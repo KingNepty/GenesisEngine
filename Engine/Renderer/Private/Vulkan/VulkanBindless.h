@@ -138,7 +138,7 @@ struct GpuSceneData
     f32 ssaoParams[4];              ///< x = enabled (0/1), y = radius, z = bias, w = intensity.
     u32 deferredGBufferA[4];        ///< x=albedoAO, y=normal, z=metallic, w=roughness texture indices.
     u32 deferredGBufferB[4];        ///< x=emissive, y=depth, z/w reserved.
-    f32 postProcessParamsA[4];      ///< x=fog enabled, y=fog density, z=exposure enabled, w=exposure.
+    f32 postProcessParamsA[4];      ///< x=fog enabled, y=fog density, z=exposure mode (0=off,1=manual,2=auto), w=exposure/auto compensation.
     f32 postProcessParamsB[4];      ///< x=tone enabled, y=gamma enabled, z=gamma, w=saturation.
     f32 postProcessParamsC[4];      ///< rgb=fog color, a=color grading enabled.
 };

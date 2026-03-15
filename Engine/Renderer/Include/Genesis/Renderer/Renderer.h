@@ -239,6 +239,7 @@ struct PostProcessStageSettings
     f32  fogDensity = 0.02f;
 
     bool enableExposure = false;
+    bool autoExposure = false; // false = manual, true = auto.
     f32  exposure = 1.0f;
 
     bool enableToneMapping = false;
@@ -400,8 +401,8 @@ public:
     void SetSSAO(bool enabled, f32 radius, f32 bias, f32 intensity = 1.0f);
 
     /// @brief Sets post-processing stage controls for the current frame.
-    /// @details SSAO is currently implemented; fog/exposure/tone/gamma/color
-    ///          grading controls are plumbed for staged follow-up implementations.
+    /// @details SSAO, fog, and exposure (manual/auto) are implemented.
+    ///          Tone/gamma/color grading controls remain plumbed for staged follow-up implementations.
     void SetPostProcessSettings(const PostProcessStageSettings& settings);
 
     // ── Shadow Mode (Phase 15-RT) ───────────────────────────────────────────

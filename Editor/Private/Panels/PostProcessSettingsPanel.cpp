@@ -58,9 +58,23 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
     changed |= ImGui::DragFloat("Fog Density", &settings.fogDensity, 0.001f, 0.0f, 1.0f);
 
     ImGui::Separator();
-    ImGui::Text("Future Post-Processing Controls");
+    ImGui::Text("Exposure");
     changed |= ImGui::Checkbox("Enable Exposure", &settings.enableExposure);
-    changed |= ImGui::DragFloat("Exposure", &settings.exposure, 0.01f, 0.0f, 16.0f);
+    int exposureMode = settings.autoExposure ? 1 : 0;
+    static const char* kExposureModes[] = { "Manual", "Auto" };
+    if (ImGui::Combo("Exposure Mode", &exposureMode, kExposureModes, IM_ARRAYSIZE(kExposureModes)))
+    {
+        settings.autoExposure = (exposureMode == 1);
+        changed = true;
+    }
+    if (settings.autoExposure)
+    {
+        changed |= ImGui::DragFloat("Auto Exposure Compensation", &settings.exposure, 0.01f, 0.0f, 4.0f);
+    }
+    else
+    {
+        changed |= ImGui::DragFloat("Exposure", &settings.exposure, 0.01f, 0.0f, 16.0f);
+    }
 
     changed |= ImGui::Checkbox("Enable Tone Mapping", &settings.enableToneMapping);
 

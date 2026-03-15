@@ -1,5 +1,7 @@
 # Lessons
 
+- Exposure-mode contract rule: when packing post-process mode flags into shared GPU params, keep a documented numeric contract (for example exposure mode 0/1/2) and apply it consistently in deferred + forward shaders.
+- Deferred post-process parity rule: when the renderer is in deferred mode, implement and verify post effects in `DeferredLighting.frag` (or deferred composite path), not only in forward/bindless shaders.
 - Mixed-path recovery rule: when full deferred baseline is missing, restore user-facing diagnostics first (skybox draw, SSAO debug targets, depth debug routing) inside the active render path before attempting a complete architecture rewrite.
 - Pipeline-activation rule: before fixing renderer regressions, verify which shader/pipeline path is actually bound at runtime (for example `LightingPass.frag` vs `DeferredLighting.frag`); patching dormant shader files can appear to compile but have zero effect.
 - Root-cause discipline rule: if viewport brightness regression appears with SSAO on and off, do not treat SSAO composite as primary cause; first compare core deferred direct/local light math against legacy shading energy calibration.

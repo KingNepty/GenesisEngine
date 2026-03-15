@@ -1,3 +1,49 @@
+# TODO - Exposure Auto/Manual Integration (2026-03-15)
+
+## Plan
+- [x] Add exposure mode data plumbing (manual/auto, default manual) from post-process component to renderer submission.
+- [x] Implement exposure application in active deferred lighting shader path.
+- [x] Mirror exposure behavior in forward/bindless lighting shaders for path parity.
+- [x] Build `GenesisEditor` and verify shader compilation/link stability.
+- [x] Update feature mapping/docs for exposure implementation status.
+
+## Review
+- Added `autoExposure` mode flag to post-process component and renderer stage settings; default remains manual (`autoExposure=false`).
+- Updated post-process panel with explicit `Exposure Mode` (`Manual`/`Auto`) and mode-specific control labels.
+- Deferred exposure is now applied in `DeferredLighting.frag.glsl` after fog using payload mode encoding:
+	- `postProcessParamsA.z = 0`: exposure disabled
+	- `postProcessParamsA.z = 1`: manual exposure (`postProcessParamsA.w` multiplier)
+	- `postProcessParamsA.z = 2`: auto exposure (luminance-derived exposure with manual compensation)
+- Mirrored exposure behavior in `LightingPass.frag.glsl` and `Bindless.frag.glsl` to keep path parity.
+- Verification: `GenesisEditor` build completed with shader recompilation (`DeferredLighting.frag.glsl -> DeferredLighting.frag.spv`) and editor link.
+
+# TODO - Fog Post Process Integration (2026-03-15)
+
+# TODO - Deferred Fog Not Working (2026-03-15)
+
+## Plan
+- [x] Confirm deferred lighting shader consumes fog params from `SceneDataBuffer`.
+- [x] Add fog blend in deferred lighting output path using existing post-process controls.
+- [x] Build `GenesisEditor` to verify shader compilation and integration.
+- [x] Document root cause and prevention notes.
+
+## Review
+- Root cause: fog was implemented in forward lighting shaders, but the active renderer path is deferred and `DeferredLighting.frag.glsl` did not apply fog at all.
+- Fix: extended deferred shader `SceneDataBuffer` tail with `postProcessParamsA/B/C` and applied the same exponential distance fog blend used in forward shaders.
+- Verification: `GenesisEditor` build reran and compiled `DeferredLighting.frag.glsl -> DeferredLighting.frag.spv`, then linked `GenesisEditor.exe` successfully.
+
+## Plan
+- [x] Verify existing fog panel values are propagated from ECS/editor/runtime into renderer scene payload.
+- [x] Implement fog application in active lighting shaders (editor and runtime paths) using existing post-process controls.
+- [x] Build `GenesisEditor` to verify shader compilation and integration stability.
+- [x] Update feature/API docs to reflect implemented fog support.
+
+## Review
+- Root cause: fog settings were already serialized and sent to `PostProcessStageSettings`, and then uploaded into `GpuSceneData.postProcessParams*`, but active lighting shaders did not consume those params.
+- Fix: added distance-based exponential fog blending to final lit color in both `LightingPass.frag.glsl` and `Bindless.frag.glsl`.
+- Data-layout safety: extended both shader `SceneDataBuffer` declarations with post-process tail fields so fog params map correctly to GPU payload offsets.
+- Performance: fog integration is a small per-fragment math block (`exp` + `mix`) in existing lighting passes; no extra render target or fullscreen pass added.
+
 # TODO - Deferred Lighting Brightness Regression (2026-03-15)
 
 ## Plan

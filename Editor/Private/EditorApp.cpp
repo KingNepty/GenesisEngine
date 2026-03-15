@@ -1492,6 +1492,16 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.enableFog = enabled;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.EnableExposure") == 0)
+            {
+                loadedPostProcess.enableExposure = enabled;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.AutoExposure") == 0)
+            {
+                loadedPostProcess.autoExposure = enabled;
+                hasPostProcessSettings = true;
+            }
 
             continue;
         }
@@ -1579,6 +1589,11 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "Post.FogDensity") == 0)
             {
                 loadedPostProcess.fogDensity = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.Exposure") == 0)
+            {
+                loadedPostProcess.exposure = floatValue;
                 hasPostProcessSettings = true;
             }
         }
@@ -1685,6 +1700,9 @@ void EditorApp::SaveEditorSettings() const
             std::fprintf(file, "Post.FogColorG=%.6f\n", settings.fogColor.y);
             std::fprintf(file, "Post.FogColorB=%.6f\n", settings.fogColor.z);
             std::fprintf(file, "Post.FogDensity=%.6f\n", settings.fogDensity);
+            std::fprintf(file, "Post.EnableExposure=%d\n", settings.enableExposure ? 1 : 0);
+            std::fprintf(file, "Post.AutoExposure=%d\n", settings.autoExposure ? 1 : 0);
+            std::fprintf(file, "Post.Exposure=%.6f\n", settings.exposure);
         }
     }
 
@@ -2119,6 +2137,7 @@ void EditorApp::RunFrame()
         Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
         f32 fogDensity = 0.02f;
         bool enableExposure = false;
+        bool autoExposure = false;
         f32 exposure = 1.0f;
         bool enableToneMapping = false;
         bool enableGammaCorrection = false;
@@ -2145,6 +2164,7 @@ void EditorApp::RunFrame()
                 fogColor = settings.fogColor;
                 fogDensity = settings.fogDensity;
                 enableExposure = settings.enableExposure;
+                autoExposure = settings.autoExposure;
                 exposure = settings.exposure;
                 enableToneMapping = settings.enableToneMapping;
                 enableGammaCorrection = settings.enableGammaCorrection;
@@ -2159,6 +2179,7 @@ void EditorApp::RunFrame()
         postSettings.fogColor = fogColor;
         postSettings.fogDensity = fogDensity;
         postSettings.enableExposure = enableExposure;
+        postSettings.autoExposure = autoExposure;
         postSettings.exposure = exposure;
         postSettings.enableToneMapping = enableToneMapping;
         postSettings.enableGammaCorrection = enableGammaCorrection;

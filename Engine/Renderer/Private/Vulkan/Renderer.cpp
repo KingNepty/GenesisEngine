@@ -3460,9 +3460,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
     sceneData.ssaoParams[1] = m_impl->ssaoRadius;
     sceneData.ssaoParams[2] = m_impl->ssaoBias;
     sceneData.ssaoParams[3] = m_impl->ssaoIntensity;
+    const f32 exposureMode = !m_impl->postProcessSettings.enableExposure
+        ? 0.0f
+        : (m_impl->postProcessSettings.autoExposure ? 2.0f : 1.0f);
     sceneData.postProcessParamsA[0] = m_impl->postProcessSettings.enableFog ? 1.0f : 0.0f;
     sceneData.postProcessParamsA[1] = m_impl->postProcessSettings.fogDensity;
-    sceneData.postProcessParamsA[2] = m_impl->postProcessSettings.enableExposure ? 1.0f : 0.0f;
+    sceneData.postProcessParamsA[2] = exposureMode;
     sceneData.postProcessParamsA[3] = m_impl->postProcessSettings.exposure;
     sceneData.postProcessParamsB[0] = m_impl->postProcessSettings.enableToneMapping ? 1.0f : 0.0f;
     sceneData.postProcessParamsB[1] = m_impl->postProcessSettings.enableGammaCorrection ? 1.0f : 0.0f;

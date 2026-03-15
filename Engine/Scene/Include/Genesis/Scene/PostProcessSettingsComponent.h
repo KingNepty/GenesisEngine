@@ -20,8 +20,8 @@ struct PostProcessSettingsComponent
     Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
     f32  fogDensity = 0.02f;
 
-    // Future post stage controls (plumbed now, implementation staged later).
     bool enableExposure = false;
+    bool autoExposure = false; // false = manual, true = auto.
     f32  exposure = 1.0f;
 
     bool enableToneMapping = false;

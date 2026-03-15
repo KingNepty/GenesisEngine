@@ -846,6 +846,7 @@ void MainLoop::Run()
                 Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
                 f32 fogDensity = 0.02f;
                 bool enableExposure = false;
+                bool autoExposure = false;
                 f32 exposure = 1.0f;
                 bool enableToneMapping = false;
                 bool enableGammaCorrection = false;
@@ -866,6 +867,7 @@ void MainLoop::Run()
                     fogColor = settings.fogColor;
                     fogDensity = settings.fogDensity;
                     enableExposure = settings.enableExposure;
+                    autoExposure = settings.autoExposure;
                     exposure = settings.exposure;
                     enableToneMapping = settings.enableToneMapping;
                     enableGammaCorrection = settings.enableGammaCorrection;
@@ -880,6 +882,7 @@ void MainLoop::Run()
                 postSettings.fogColor = fogColor;
                 postSettings.fogDensity = fogDensity;
                 postSettings.enableExposure = enableExposure;
+                postSettings.autoExposure = autoExposure;
                 postSettings.exposure = exposure;
                 postSettings.enableToneMapping = enableToneMapping;
                 postSettings.enableGammaCorrection = enableGammaCorrection;

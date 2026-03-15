@@ -95,6 +95,12 @@ layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
     uvec4 iblSpecularFacesB;
     vec4 iblTintIntensity;
     uvec4 iblParams;
+    vec4 ssaoParams;
+    uvec4 deferredGBufferA;
+    uvec4 deferredGBufferB;
+    vec4 postProcessParamsA;
+    vec4 postProcessParamsB;
+    vec4 postProcessParamsC;
 } scene;
 
 layout(set = 1, binding = 3) uniform accelerationStructureEXT sceneTLAS;
@@ -525,6 +531,31 @@ void main()
     }
 
     vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular;
+
+    if (scene.postProcessParamsA.x > 0.5)
+    {
+        float fogDensity = max(scene.postProcessParamsA.y, 0.0);
+        if (fogDensity > 0.0)
+        {
+            float viewDistance = length(scene.cameraPosition.xyz - fragWorldPos);
+            float fogFactor = 1.0 - exp(-fogDensity * viewDistance);
+            fogFactor = clamp(fogFactor, 0.0, 1.0);
+            finalColor = mix(finalColor, scene.postProcessParamsC.rgb, fogFactor);
+        }
+    }
+
+    float exposureMode = scene.postProcessParamsA.z;
+    if (exposureMode > 0.5)
+    {
+        float exposureValue = max(scene.postProcessParamsA.w, 0.0);
+        if (exposureMode > 1.5)
+        {
+            float luminance = max(dot(finalColor, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+            float autoExposure = clamp(0.18 / luminance, 0.25, 4.0);
+            exposureValue *= autoExposure;
+        }
+        finalColor *= exposureValue;
+    }
 
     if (LIGHTING_DEBUG_MODE == 1)
     {
