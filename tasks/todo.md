@@ -1,3 +1,41 @@
+# TODO - Hide Settings Helper Entities In Hierarchy (2026-03-15)
+
+## Plan
+- [x] Identify the hierarchy inclusion path for all ECS entities.
+- [x] Exclude singleton settings helper entities (Post Process and Render Settings) from hierarchy display.
+- [x] Build `GenesisEditor` and verify no compile regressions.
+
+## Review
+- Root cause: hierarchy assembly enumerated every alive entity, including settings-only singleton entities created by Render Settings and Post Process panels.
+- Fix: added `ShouldHideFromHierarchy(...)` in hierarchy panel and filtered out entities containing `RenderSettingsComponent` or `PostProcessSettingsComponent` from both root collection and parent-child linking.
+- Validation: `GenesisEditor` target builds successfully after the change.
+
+# TODO - Exposure ImGui ID Conflict (2026-03-15)
+
+## Plan
+- [x] Locate duplicate/conflicting ImGui IDs in Post Process panel exposure controls.
+- [x] Apply deterministic ID scoping fix in exposure UI block.
+- [x] Build `GenesisEditor` and verify panel compiles cleanly.
+
+## Review
+- Root cause: the exposure section used labels that could conflict in ImGui's ID namespace when combined with section/header naming.
+- Fix: wrapped exposure controls with `ImGui::PushID("ExposureSection")` / `ImGui::PopID()` and renamed manual slider label to `Manual Exposure` for additional clarity.
+
+# TODO - Post Process UX + Persistence Sweep (2026-03-15)
+
+## Plan
+- [x] Add collapsible UI sections in Post Process panel to reduce control clutter.
+- [x] Implement saturation/color grading in deferred/forward/bindless shader post chain.
+- [x] Persist all post-process values in editor settings load/save.
+- [x] Persist all post-process values in scene serialization/load.
+- [x] Build `GenesisEditor` and verify integration.
+
+## Review
+- Post Process panel now uses collapsible groups (`SSAO`, `Fog`, `Exposure`, `Tone && Gamma`, `Color Grading`) for cleaner editing.
+- Saturation (`Enable Color Grading` + `Saturation`) is now applied after tone mapping and before gamma correction in all active lighting shader paths.
+- Editor settings persistence now covers the full post-process set: SSAO, fog, exposure mode/value, tone mapping, gamma correction/value, color grading, saturation.
+- Scene serialization was upgraded to `GENESIS_SCENE 14` and now stores/loads all post-process controls, with backward-compatible loading for v13 and earlier formats.
+
 # TODO - Gamma + Tone Mapping Integration (2026-03-15)
 
 ## Plan

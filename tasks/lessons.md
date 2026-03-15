@@ -1,5 +1,8 @@
 # Lessons
 
+- Hierarchy UX rule: scene-level singleton helper entities (for example PostProcessSettingsComponent and RenderSettingsComponent carriers) should be filtered out of the user-facing hierarchy tree to avoid generic `Entity` clutter.
+- ImGui ID safety rule: when a section header and child controls can share semantic labels (for example Exposure), always scope the section with `ImGui::PushID/PopID` or unique `##` suffixes to avoid duplicate-ID conflicts.
+- Post-process completeness rule: when adding a new post effect control, update shader consumption, editor panel layout, editor settings persistence, and scene serializer fields/version together in one change.
 - Exposure-mode contract rule: when packing post-process mode flags into shared GPU params, keep a documented numeric contract (for example exposure mode 0/1/2) and apply it consistently in deferred + forward shaders.
 - Deferred post-process parity rule: when the renderer is in deferred mode, implement and verify post effects in `DeferredLighting.frag` (or deferred composite path), not only in forward/bindless shaders.
 - Mixed-path recovery rule: when full deferred baseline is missing, restore user-facing diagnostics first (skybox draw, SSAO debug targets, depth debug routing) inside the active render path before attempting a complete architecture rewrite.

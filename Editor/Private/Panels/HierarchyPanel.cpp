@@ -16,6 +16,8 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/RenderSettingsComponent.h>
+#include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Core/String/StringId.h>
 #include <imgui.h>
 #include <cstdio>
@@ -82,6 +84,12 @@ struct HierarchyFrameCache
 
 static HierarchyFrameCache g_hierarchyFrameCache{};
 static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> g_subMeshHierarchyCache{};
+
+[[nodiscard]] static bool ShouldHideFromHierarchy(ECS::Entity entity, ECS::Registry& registry)
+{
+    return registry.TryGetComponent<Scene::RenderSettingsComponent>(entity) != nullptr
+        || registry.TryGetComponent<Scene::PostProcessSettingsComponent>(entity) != nullptr;
+}
 
 [[nodiscard]] static std::filesystem::path ResolveRuntimePath(const char* runtimePathStr)
 {
@@ -323,9 +331,17 @@ void HierarchyPanel::Draw(EditorState& state,
             for (u32 row = 0; row < chunk.count; ++row)
             {
                 ECS::Entity entity = entities[row];
+                if (ShouldHideFromHierarchy(entity, registry))
+                {
+                    continue;
+                }
+
                 auto* transform = registry.TryGetComponent<Scene::TransformComponent>(entity);
                 const bool hasValidParent =
-                    (transform != nullptr) && transform->parent.IsValid() && registry.IsAlive(transform->parent);
+                    (transform != nullptr)
+                    && transform->parent.IsValid()
+                    && registry.IsAlive(transform->parent)
+                    && !ShouldHideFromHierarchy(transform->parent, registry);
 
                 if (hasValidParent)
                 {

@@ -12,10 +12,15 @@
 namespace Genesis::Editor
 {
 
-bool RenderSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
+bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedEntity, bool* pOpen)
 {
     bool changed = false;
     ImGui::Begin("Render Settings", pOpen);
+
+    if (outCreatedEntity != nullptr)
+    {
+        *outCreatedEntity = ECS::Entity::Invalid();
+    }
 
     ECS::Entity settingsEntity = ECS::Entity::Invalid();
     ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> query(registry);
@@ -34,6 +39,10 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
         {
             ECS::Entity entity = registry.CreateEntity();
             registry.AddComponent<Scene::RenderSettingsComponent>(entity, Scene::RenderSettingsComponent{});
+            if (outCreatedEntity != nullptr)
+            {
+                *outCreatedEntity = entity;
+            }
             changed = true;
         }
 
@@ -50,6 +59,11 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
 
     ImGui::End();
     return changed;
+}
+
+bool RenderSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
+{
+    return Draw(registry, nullptr, pOpen);
 }
 
 } // namespace Genesis::Editor

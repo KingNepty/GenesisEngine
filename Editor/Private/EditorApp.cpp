@@ -1502,6 +1502,21 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.autoExposure = enabled;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.EnableToneMapping") == 0)
+            {
+                loadedPostProcess.enableToneMapping = enabled;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.EnableGammaCorrection") == 0)
+            {
+                loadedPostProcess.enableGammaCorrection = enabled;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.EnableColorGrading") == 0)
+            {
+                loadedPostProcess.enableColorGrading = enabled;
+                hasPostProcessSettings = true;
+            }
 
             continue;
         }
@@ -1594,6 +1609,16 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "Post.Exposure") == 0)
             {
                 loadedPostProcess.exposure = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.Gamma") == 0)
+            {
+                loadedPostProcess.gamma = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.Saturation") == 0)
+            {
+                loadedPostProcess.saturation = floatValue;
                 hasPostProcessSettings = true;
             }
         }
@@ -1703,6 +1728,11 @@ void EditorApp::SaveEditorSettings() const
             std::fprintf(file, "Post.EnableExposure=%d\n", settings.enableExposure ? 1 : 0);
             std::fprintf(file, "Post.AutoExposure=%d\n", settings.autoExposure ? 1 : 0);
             std::fprintf(file, "Post.Exposure=%.6f\n", settings.exposure);
+            std::fprintf(file, "Post.EnableToneMapping=%d\n", settings.enableToneMapping ? 1 : 0);
+            std::fprintf(file, "Post.EnableGammaCorrection=%d\n", settings.enableGammaCorrection ? 1 : 0);
+            std::fprintf(file, "Post.Gamma=%.6f\n", settings.gamma);
+            std::fprintf(file, "Post.EnableColorGrading=%d\n", settings.enableColorGrading ? 1 : 0);
+            std::fprintf(file, "Post.Saturation=%.6f\n", settings.saturation);
         }
     }
 

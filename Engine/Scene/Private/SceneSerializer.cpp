@@ -378,7 +378,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 13");
+    AppendLine(output, "GENESIS_SCENE 14");
 
     char line[4096] = {};
     std::snprintf(
@@ -435,7 +435,8 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
             "%u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
             "%u %u %u "
-            "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g",
+            "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g "
+            "%u %u %.9g %u %u %.9g %u %.9g",
             rec.hasTransform ? 1u : 0u,
             rec.hasCamera ? 1u : 0u,
             (rec.hasPrimitive || rec.hasMesh) ? 1u : 0u,
@@ -506,7 +507,15 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pp.fogColor.x,
             pp.fogColor.y,
             pp.fogColor.z,
-            pp.fogDensity);
+            pp.fogDensity,
+            pp.enableExposure ? 1u : 0u,
+            pp.autoExposure ? 1u : 0u,
+            pp.exposure,
+            pp.enableToneMapping ? 1u : 0u,
+            pp.enableGammaCorrection ? 1u : 0u,
+            pp.gamma,
+            pp.enableColorGrading ? 1u : 0u,
+            pp.saturation);
 
         const usize lineLen = std::strlen(line);
         const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
@@ -724,7 +733,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         && sceneVersion != 4u && sceneVersion != 5u && sceneVersion != 6u
         && sceneVersion != 7u && sceneVersion != 8u && sceneVersion != 9u
         && sceneVersion != 10u && sceneVersion != 11u && sceneVersion != 12u
-        && sceneVersion != 13u)
+        && sceneVersion != 13u && sceneVersion != 14u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -795,6 +804,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int enableOcclusionCulling = 0;
         unsigned int enableSSAO = 0;
         unsigned int enableFog = 0;
+        unsigned int enableExposure = 0;
+        unsigned int autoExposure = 0;
+        unsigned int enableToneMapping = 0;
+        unsigned int enableGammaCorrection = 0;
+        unsigned int enableColorGrading = 0;
         unsigned int hasName = 0;
         unsigned int nameLength = 0;
         unsigned int hasPointLight = 0;
@@ -1181,6 +1195,32 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             while (*suffix == ' ' || *suffix == '\t')
             {
                 ++suffix;
+            }
+
+            if (sceneVersion >= 14u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &postRead) != 8)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
             }
 
             int suffixRead = 0;
@@ -1929,6 +1969,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         rec.renderSettings.enableOcclusionCulling = (enableOcclusionCulling != 0);
         rec.postProcessSettings.enableSSAO = (enableSSAO != 0);
         rec.postProcessSettings.enableFog = (enableFog != 0);
+        rec.postProcessSettings.enableExposure = (enableExposure != 0);
+        rec.postProcessSettings.autoExposure = (autoExposure != 0);
+        rec.postProcessSettings.enableToneMapping = (enableToneMapping != 0);
+        rec.postProcessSettings.enableGammaCorrection = (enableGammaCorrection != 0);
+        rec.postProcessSettings.enableColorGrading = (enableColorGrading != 0);
 
         records.PushBack(rec);
     }

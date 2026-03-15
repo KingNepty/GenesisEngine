@@ -561,6 +561,13 @@ void main()
         finalColor = ToneMapACES(max(finalColor, vec3(0.0)));
     }
 
+    if (scene.postProcessParamsC.a > 0.5)
+    {
+        float saturation = max(scene.postProcessParamsB.w, 0.0);
+        float luma = dot(finalColor, vec3(0.2126, 0.7152, 0.0722));
+        finalColor = mix(vec3(luma), finalColor, saturation);
+    }
+
     if (scene.postProcessParamsB.y > 0.5)
     {
         float gammaValue = max(scene.postProcessParamsB.z, 1e-4);
