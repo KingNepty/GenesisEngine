@@ -1,6 +1,12 @@
 # Build output
 build/
 out/
+[Bb]in/
+[Oo]bj/
+Debug/
+Release/
+x64/
+Win32/
 *.vcxproj.user
 
 # Runtime asset cache — generated, do NOT commit
@@ -20,13 +26,33 @@ CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
 _deps/
+compile_commands.json
+CMakeUserPresets.json
+CTestTestfile.cmake
+Testing/
+*.ninja
+.ninja_deps
+.ninja_log
 
 # IDE
 .vs/
 *.sln
 *.slnx
 *.suo
-.vscode/settings.json
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+imgui.ini
+.editor_*.cfg
+
+# Logs / temporary outputs
+*.log
+*.tmp
+*.temp
+ErrorsText/*_out.txt
+ErrorsText/*_err.txt
+build_log.txt
 
 # OS
 Thumbs.db
