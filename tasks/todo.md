@@ -1,3 +1,18 @@
+# TODO - Gamma + Tone Mapping Integration (2026-03-15)
+
+## Plan
+- [x] Apply tone mapping in the active deferred post-lighting shader path.
+- [x] Apply gamma correction in the active deferred post-lighting shader path.
+- [x] Mirror tone/gamma logic in forward and bindless shaders for path parity.
+- [x] Build `GenesisEditor` to verify shader compilation/link stability.
+- [x] Update feature mapping/docs to reflect gamma/tone implementation status.
+
+## Review
+- Implemented ACES-style tone mapping and configurable gamma correction in `DeferredLighting.frag.glsl` after fog/exposure.
+- Mirrored the same post chain in `LightingPass.frag.glsl` and `Bindless.frag.glsl` so deferred and forward/debug paths produce consistent results.
+- Tone mapping gate: `postProcessParamsB.x > 0.5`; gamma gate: `postProcessParamsB.y > 0.5`, gamma value from `postProcessParamsB.z`.
+- Build verification: shader recompiles were observed for `Bindless.frag.glsl`, `LightingPass.frag.glsl`, and `DeferredLighting.frag.glsl`, and the target reached editor/runtime relink in subsequent build passes.
+
 # TODO - Exposure Auto/Manual Integration (2026-03-15)
 
 ## Plan

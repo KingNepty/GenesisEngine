@@ -401,8 +401,8 @@ public:
     void SetSSAO(bool enabled, f32 radius, f32 bias, f32 intensity = 1.0f);
 
     /// @brief Sets post-processing stage controls for the current frame.
-    /// @details SSAO, fog, and exposure (manual/auto) are implemented.
-    ///          Tone/gamma/color grading controls remain plumbed for staged follow-up implementations.
+    /// @details SSAO, fog, exposure (manual/auto), tone mapping, and gamma are implemented.
+    ///          Color grading controls remain plumbed for staged follow-up implementations.
     void SetPostProcessSettings(const PostProcessStageSettings& settings);
 
     // ── Shadow Mode (Phase 15-RT) ───────────────────────────────────────────

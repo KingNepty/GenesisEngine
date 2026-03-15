@@ -16,6 +16,16 @@
 // 4 = force full shadow (pipeline integration test)
 #ifndef LIGHTING_DEBUG_MODE
 #define LIGHTING_DEBUG_MODE 0
+
+vec3 ToneMapACES(vec3 color)
+{
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
+}
 #endif
 
 #define MAX_POINT_LIGHTS 32
@@ -555,6 +565,17 @@ void main()
             exposureValue *= autoExposure;
         }
         finalColor *= exposureValue;
+    }
+
+    if (scene.postProcessParamsB.x > 0.5)
+    {
+        finalColor = ToneMapACES(max(finalColor, vec3(0.0)));
+    }
+
+    if (scene.postProcessParamsB.y > 0.5)
+    {
+        float gammaValue = max(scene.postProcessParamsB.z, 1e-4);
+        finalColor = pow(max(finalColor, vec3(0.0)), vec3(1.0 / gammaValue));
     }
 
     if (LIGHTING_DEBUG_MODE == 1)

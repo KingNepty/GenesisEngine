@@ -68,6 +68,16 @@ layout(location = 0) out vec4 outColor;
 const float PI = 3.14159265;
 const float kLegacyLightUnitScale = PI;
 
+vec3 ToneMapACES(vec3 color)
+{
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
+}
+
 float ComputeDistanceAttenuation(float distanceSq, float invRangeSq)
 {
     float rangeAtten = clamp(1.0 - (distanceSq * invRangeSq), 0.0, 1.0);
@@ -536,6 +546,17 @@ void main()
             exposureValue *= autoExposure;
         }
         lit *= exposureValue;
+    }
+
+    if (scene.postProcessParamsB.x > 0.5)
+    {
+        lit = ToneMapACES(max(lit, vec3(0.0)));
+    }
+
+    if (scene.postProcessParamsB.y > 0.5)
+    {
+        float gammaValue = max(scene.postProcessParamsB.z, 1e-4);
+        lit = pow(max(lit, vec3(0.0)), vec3(1.0 / gammaValue));
     }
 
     outColor = vec4(lit, 1.0);
