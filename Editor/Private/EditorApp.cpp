@@ -1463,6 +1463,7 @@ void EditorApp::LoadEditorSettings()
             }
             else if (std::strcmp(key, "ShowGrid") == 0) { m_preferences.showGrid = enabled; }
             else if (std::strcmp(key, "ShowFps") == 0) { m_preferences.showFps = enabled; }
+            else if (std::strcmp(key, "ShowUncappedFps") == 0) { m_preferences.showUncappedFps = enabled; }
             else if (std::strcmp(key, "ShowStats") == 0) { m_preferences.showStats = enabled; }
             else if (std::strcmp(key, "VSyncEnabled") == 0) { m_preferences.vsyncEnabled = enabled; }
             else if (std::strcmp(key, "SelectionVisualMode") == 0)
@@ -1689,6 +1690,7 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "GridColorG=%.6f\n", m_preferences.gridColor.y);
     std::fprintf(file, "GridColorB=%.6f\n", m_preferences.gridColor.z);
     std::fprintf(file, "ShowFps=%d\n", m_preferences.showFps ? 1 : 0);
+    std::fprintf(file, "ShowUncappedFps=%d\n", m_preferences.showUncappedFps ? 1 : 0);
     std::fprintf(file, "ShowStats=%d\n", m_preferences.showStats ? 1 : 0);
     std::fprintf(file, "VSyncEnabled=%d\n", m_preferences.vsyncEnabled ? 1 : 0);
     std::fprintf(file, "SelectionVisualMode=%d\n", static_cast<int>(m_preferences.selectionVisualMode));
@@ -2833,27 +2835,34 @@ void EditorApp::DrawOverlay()
             static bool s_cpuMsInitialized = false;
             static bool s_gpuMsInitialized = false;
 
-            f32 frameMsNow = static_cast<f32>(timer.DeltaTime() * 1000.0);
-            f32 fpsNow = (frameMsNow > kEpsilon) ? (1000.0f / frameMsNow) : 0.0f;
+            f32 uncappedFrameMsNow = static_cast<f32>(timer.DeltaTime() * 1000.0);
+            f32 uncappedFpsNow = (uncappedFrameMsNow > 0.1f) ? (1000.0f / uncappedFrameMsNow) : 0.0f;
+
+            f32 frameMsNow = uncappedFrameMsNow;
+            f32 fpsNow = uncappedFpsNow;
 
             f32 cpuMsNow = frameMsNow;
             f32 gpuMsNow = 0.0f;
             bool hasGpuFrameTime = false;
             f32 renderSkipPercent = 0.0f;
             bool hasRenderStats = false;
+            bool hasRenderer = false;
+            Render::RendererFrameStats frameStats{};
 
             if (m_ctx->renderer != nullptr)
             {
-                const Render::RendererFrameStats frameStats = m_ctx->renderer->GetFrameStats();
-                if (frameStats.presentedFps > kEpsilon)
-                {
-                    fpsNow = frameStats.presentedFps;
-                    hasRenderStats = true;
-                }
-
+                hasRenderer = true;
+                frameStats = m_ctx->renderer->GetFrameStats();
                 if (frameStats.presentIntervalAvgMs > kEpsilon)
                 {
                     frameMsNow = frameStats.presentIntervalAvgMs;
+                    fpsNow = 1000.0f / frameMsNow;
+                    hasRenderStats = true;
+                }
+                else if (frameStats.presentedFps > kEpsilon)
+                {
+                    fpsNow = frameStats.presentedFps;
+                    frameMsNow = 1000.0f / fpsNow;
                     hasRenderStats = true;
                 }
 
@@ -2865,6 +2874,11 @@ void EditorApp::DrawOverlay()
             {
                 const Runtime::FrameProfileData& frameProfile = profiler.GetLatestFrameData();
                 cpuMsNow = std::max(frameProfile.frameTimeMs, 0.0f);
+                if (cpuMsNow > 0.1f)
+                {
+                    uncappedFrameMsNow = cpuMsNow;
+                    uncappedFpsNow = 1000.0f / uncappedFrameMsNow;
+                }
 
                 for (const Runtime::ProfileSample& sample : frameProfile.gpuSamples)
                 {
@@ -2917,6 +2931,10 @@ void EditorApp::DrawOverlay()
             }
 
             ImGui::Text("FPS: %.1f", fpsNow);
+            if (m_preferences.showUncappedFps)
+            {
+                ImGui::Text("Uncapped FPS: %.1f", uncappedFpsNow);
+            }
             ImGui::Text("Frame: %.2f ms", frameMsNow);
             ImGui::Text("CPU Time: %.2f ms", s_cpuMsSmoothed);
             if (s_gpuMsInitialized)
@@ -2931,6 +2949,43 @@ void EditorApp::DrawOverlay()
             if (hasRenderStats)
             {
                 ImGui::Text("Render Skip: %.1f%%", renderSkipPercent);
+            }
+
+            if (hasRenderer)
+            {
+                const char* presentModeLabel = "Unknown";
+                switch (frameStats.presentMode)
+                {
+                case Render::RendererPresentMode::Fifo:
+                    presentModeLabel = "FIFO";
+                    break;
+                case Render::RendererPresentMode::Mailbox:
+                    presentModeLabel = "MAILBOX";
+                    break;
+                case Render::RendererPresentMode::Immediate:
+                    presentModeLabel = "IMMEDIATE";
+                    break;
+                case Render::RendererPresentMode::FifoRelaxed:
+                    presentModeLabel = "FIFO_RELAXED";
+                    break;
+                case Render::RendererPresentMode::Unknown:
+                default:
+                    presentModeLabel = "Unknown";
+                    break;
+                }
+
+                ImGui::Separator();
+                ImGui::Text("Present Mode: %s", presentModeLabel);
+                ImGui::Text("VSync: %s", frameStats.vsyncEnabled ? "On" : "Off");
+                if (frameStats.activeOutputRefreshHz > kEpsilon)
+                {
+                    ImGui::Text("Active Output: %.1f Hz", frameStats.activeOutputRefreshHz);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Active Output: n/a");
+                }
+                ImGui::Text("Output ID: 0x%llX", static_cast<unsigned long long>(frameStats.activeOutputId));
             }
         }
 

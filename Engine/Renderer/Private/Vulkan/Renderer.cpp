@@ -32,12 +32,18 @@
 #include <tracy/TracyVulkan.hpp>
 
 #include <GLFW/glfw3.h>
+#if defined(GEN_PLATFORM_WINDOWS)
+    #define GLFW_EXPOSE_NATIVE_WIN32
+    #include <GLFW/glfw3native.h>
+#endif
 
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <cstdint>
+#include <thread>
 #include <unordered_map>
 
 namespace Genesis::Render
@@ -58,6 +64,182 @@ static constexpr f32 kRTRayShadowStressEnableMs = 6.5f;
 static constexpr f32 kRTRayShadowStressDisableMs = 4.5f;
 static constexpr f32 kRTStressShadowDistanceScale = 0.55f;
 static constexpr f32 kRTShadowHistoryResetMotion = 0.015f;
+
+struct MonitorRefreshInfo
+{
+    GLFWmonitor* monitor = nullptr;
+    f32          refreshHz = 0.0f;
+    std::uintptr_t nativeMonitorId = 0;
+};
+
+[[nodiscard]] i32 ComputeRectOverlapArea(
+    i32 ax0, i32 ay0, i32 ax1, i32 ay1,
+    i32 bx0, i32 by0, i32 bx1, i32 by1)
+{
+    const i32 overlapX0 = std::max(ax0, bx0);
+    const i32 overlapY0 = std::max(ay0, by0);
+    const i32 overlapX1 = std::min(ax1, bx1);
+    const i32 overlapY1 = std::min(ay1, by1);
+    if (overlapX1 <= overlapX0 || overlapY1 <= overlapY0)
+    {
+        return 0;
+    }
+
+    return (overlapX1 - overlapX0) * (overlapY1 - overlapY0);
+}
+
+[[nodiscard]] MonitorRefreshInfo FindActiveWindowMonitor(GLFWwindow* window)
+{
+    if (window == nullptr)
+    {
+        return {};
+    }
+
+#if defined(GEN_PLATFORM_WINDOWS)
+    if (HWND hwnd = glfwGetWin32Window(window))
+    {
+        HMONITOR nativeMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (nativeMonitor != nullptr)
+        {
+            const std::uintptr_t nativeMonitorId = reinterpret_cast<std::uintptr_t>(nativeMonitor);
+            MONITORINFOEXW nativeInfo{};
+            nativeInfo.cbSize = sizeof(nativeInfo);
+            const bool hasNativeInfo = (GetMonitorInfoW(nativeMonitor, &nativeInfo) == TRUE);
+
+            f32 nativeRefreshHz = 0.0f;
+            if (hasNativeInfo)
+            {
+                DEVMODEW dm{};
+                dm.dmSize = sizeof(dm);
+                if (EnumDisplaySettingsW(nativeInfo.szDevice, ENUM_CURRENT_SETTINGS, &dm) == TRUE)
+                {
+                    if (dm.dmDisplayFrequency > 1u)
+                    {
+                        nativeRefreshHz = static_cast<f32>(dm.dmDisplayFrequency);
+                    }
+                }
+            }
+
+            int monitorCount = 0;
+            GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+            if (monitors != nullptr)
+            {
+                for (int i = 0; i < monitorCount; ++i)
+                {
+                    GLFWmonitor* monitor = monitors[i];
+                    if (monitor == nullptr)
+                    {
+                        continue;
+                    }
+
+                    int mx = 0;
+                    int my = 0;
+                    glfwGetMonitorPos(monitor, &mx, &my);
+                    const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+                    if (mode == nullptr)
+                    {
+                        continue;
+                    }
+
+                    if (hasNativeInfo)
+                    {
+                        const RECT& r = nativeInfo.rcMonitor;
+                        const bool sameRect =
+                            (mx == r.left) &&
+                            (my == r.top) &&
+                            (mode->width == (r.right - r.left)) &&
+                            (mode->height == (r.bottom - r.top));
+                        if (sameRect)
+                        {
+                            const f32 refreshHz =
+                                (nativeRefreshHz > 1.0f) ? nativeRefreshHz : static_cast<f32>(mode->refreshRate);
+                            return { monitor, refreshHz, nativeMonitorId };
+                        }
+                    }
+                }
+            }
+
+            // If native monitor->GLFW mapping did not match, still return authoritative native refresh.
+            if (nativeRefreshHz > 1.0f)
+            {
+                return { nullptr, nativeRefreshHz, nativeMonitorId };
+            }
+        }
+    }
+#endif
+
+    GLFWmonitor* fullscreenMonitor = glfwGetWindowMonitor(window);
+    if (fullscreenMonitor != nullptr)
+    {
+        const GLFWvidmode* mode = glfwGetVideoMode(fullscreenMonitor);
+        return { fullscreenMonitor, (mode != nullptr) ? static_cast<f32>(mode->refreshRate) : 0.0f, 0u };
+    }
+
+    int wx = 0;
+    int wy = 0;
+    int ww = 0;
+    int wh = 0;
+    glfwGetWindowPos(window, &wx, &wy);
+    glfwGetWindowSize(window, &ww, &wh);
+
+    if (ww <= 0 || wh <= 0)
+    {
+        GLFWmonitor* primary = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = (primary != nullptr) ? glfwGetVideoMode(primary) : nullptr;
+        return { primary, (mode != nullptr) ? static_cast<f32>(mode->refreshRate) : 0.0f, 0u };
+    }
+
+    int monitorCount = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+    GLFWmonitor* bestMonitor = nullptr;
+    i32 bestOverlapArea = -1;
+
+    if (monitors != nullptr)
+    {
+        for (int i = 0; i < monitorCount; ++i)
+        {
+            GLFWmonitor* monitor = monitors[i];
+            if (monitor == nullptr)
+            {
+                continue;
+            }
+
+            int mx = 0;
+            int my = 0;
+            glfwGetMonitorPos(monitor, &mx, &my);
+
+            const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+            if (mode == nullptr)
+            {
+                continue;
+            }
+
+            const i32 overlapArea = ComputeRectOverlapArea(
+                wx,
+                wy,
+                wx + ww,
+                wy + wh,
+                mx,
+                my,
+                mx + mode->width,
+                my + mode->height);
+
+            if (overlapArea > bestOverlapArea)
+            {
+                bestOverlapArea = overlapArea;
+                bestMonitor = monitor;
+            }
+        }
+    }
+
+    if (bestMonitor == nullptr)
+    {
+        bestMonitor = glfwGetPrimaryMonitor();
+    }
+
+    const GLFWvidmode* bestMode = (bestMonitor != nullptr) ? glfwGetVideoMode(bestMonitor) : nullptr;
+    return { bestMonitor, (bestMode != nullptr) ? static_cast<f32>(bestMode->refreshRate) : 0.0f, 0u };
+}
 
 [[nodiscard]] f32 FindGpuSampleMs(const Runtime::FrameProfileData& frame, const char* name)
 {
@@ -114,6 +296,23 @@ static constexpr f32 kRTShadowHistoryResetMotion = 0.015f;
         flags |= RTShadowCull_SkipFullyLit;
     }
     return flags;
+}
+
+[[nodiscard]] RendererPresentMode ToRendererPresentMode(VkPresentModeKHR mode)
+{
+    switch (mode)
+    {
+    case VK_PRESENT_MODE_FIFO_KHR:
+        return RendererPresentMode::Fifo;
+    case VK_PRESENT_MODE_MAILBOX_KHR:
+        return RendererPresentMode::Mailbox;
+    case VK_PRESENT_MODE_IMMEDIATE_KHR:
+        return RendererPresentMode::Immediate;
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
+        return RendererPresentMode::FifoRelaxed;
+    default:
+        return RendererPresentMode::Unknown;
+    }
 }
 }
 
@@ -339,6 +538,12 @@ struct Renderer::Impl
     u32 presentIntervalCount = 0;
     u32 presentIntervalCursor = 0;
     f32 presentedFpsEwma = 0.0f;
+    GLFWmonitor* activeMonitor = nullptr;
+    f32          activeMonitorRefreshHz = 0.0f;
+    std::uintptr_t activeNativeMonitorId = 0;
+    u32          monitorSwitchCooldownFrames = 0;
+    std::chrono::steady_clock::time_point nextPacedFrameTime{};
+    bool         hasNextPacedFrameTime = false;
 
     // ── Ray-Traced Shadows (Phase 15-RT) ─────────────────────────────────
     VulkanRTCapability    rtCapability;
@@ -560,6 +765,12 @@ bool Renderer::Initialize(const RendererDesc& desc)
     m_isInitialized = true;
     m_currentFrame  = 0;
     m_impl->statsStartTime = std::chrono::steady_clock::now();
+    {
+        const MonitorRefreshInfo monitorInfo = FindActiveWindowMonitor(m_impl->window);
+        m_impl->activeMonitor = monitorInfo.monitor;
+        m_impl->activeMonitorRefreshHz = monitorInfo.refreshHz;
+        m_impl->activeNativeMonitorId = monitorInfo.nativeMonitorId;
+    }
 
     {
         const f32 timestampPeriodNs = m_impl->device.DeviceProperties().limits.timestampPeriod;
@@ -700,6 +911,58 @@ bool Renderer::BeginFrame()
 
     ++m_impl->beginFrameAttempts;
 
+    if (m_impl->monitorSwitchCooldownFrames > 0u)
+    {
+        --m_impl->monitorSwitchCooldownFrames;
+    }
+
+    const MonitorRefreshInfo monitorInfo = FindActiveWindowMonitor(m_impl->window);
+    const bool hasValidRefresh = monitorInfo.refreshHz > 1.0f;
+#if defined(GEN_PLATFORM_WINDOWS)
+    const bool nativeMonitorChanged =
+        (monitorInfo.nativeMonitorId != 0u) &&
+        (m_impl->activeNativeMonitorId != 0u) &&
+        (monitorInfo.nativeMonitorId != m_impl->activeNativeMonitorId);
+#else
+    const bool nativeMonitorChanged = false;
+#endif
+    const bool monitorChanged =
+        (monitorInfo.monitor != nullptr) &&
+        (m_impl->activeMonitor != nullptr) &&
+        (monitorInfo.monitor != m_impl->activeMonitor);
+    const bool refreshChanged =
+        hasValidRefresh &&
+        (m_impl->activeMonitorRefreshHz > 0.0f) &&
+        (std::fabs(monitorInfo.refreshHz - m_impl->activeMonitorRefreshHz) > 0.5f);
+
+    if (monitorInfo.monitor != nullptr)
+    {
+        m_impl->activeMonitor = monitorInfo.monitor;
+    }
+    if (monitorInfo.nativeMonitorId != 0u)
+    {
+        m_impl->activeNativeMonitorId = monitorInfo.nativeMonitorId;
+    }
+    if (hasValidRefresh)
+    {
+        m_impl->activeMonitorRefreshHz = monitorInfo.refreshHz;
+    }
+
+    if ((nativeMonitorChanged || monitorChanged || refreshChanged) &&
+        swapchain.IsVSyncEnabled() &&
+        m_impl->monitorSwitchCooldownFrames == 0u)
+    {
+        // Drop pacing history when output timing domain changes.
+        m_impl->presentedFpsEwma = 0.0f;
+        m_impl->presentIntervalCount = 0u;
+        m_impl->presentIntervalCursor = 0u;
+        m_impl->hasLastPresentTime = false;
+        m_impl->hasNextPacedFrameTime = false;
+        m_impl->monitorSwitchCooldownFrames = 30u;
+        (void)swapchain.Recreate(m_width, m_height);
+        return false;
+    }
+
     double waitFenceMs      = 0.0;
     double acquireImageMs   = 0.0;
     double resetPoolMs      = 0.0;
@@ -718,7 +981,8 @@ bool Renderer::BeginFrame()
     // Wait for this frame's previous GPU work to complete.
     // On timeout/failure, skip the frame instead of hard-freezing the app.
     auto t0 = Clock::now();
-    if (!sync.WaitForFence(m_currentFrame))
+    static constexpr u64 kBeginFrameFenceWaitBudgetNs = 50ull * 1000ull * 1000ull; // 50 ms
+    if (!sync.WaitForFence(m_currentFrame, kBeginFrameFenceWaitBudgetNs))
     {
         auto t1 = Clock::now();
         waitFenceMs = durationMs(t0, t1);
@@ -941,6 +1205,44 @@ void Renderer::EndFrame()
         m_impl->lastPresentTime = now;
         m_impl->hasLastPresentTime = true;
         ++m_impl->presentedFrames;
+
+        // Explicit monitor-refresh pacing for mailbox-driven VSync behavior.
+        // This keeps VSync caps aligned to the active output refresh.
+        if (swapchain.IsVSyncEnabled() && m_impl->activeMonitorRefreshHz > 1.0f)
+        {
+            using Clock = std::chrono::steady_clock;
+            const f64 frameIntervalMs = 1000.0 / static_cast<f64>(m_impl->activeMonitorRefreshHz);
+            const auto frameInterval = std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<f64, std::milli>(frameIntervalMs));
+
+            if (!m_impl->hasNextPacedFrameTime)
+            {
+                m_impl->nextPacedFrameTime = now + frameInterval;
+                m_impl->hasNextPacedFrameTime = true;
+            }
+            else
+            {
+                m_impl->nextPacedFrameTime += frameInterval;
+                if (m_impl->nextPacedFrameTime < now)
+                {
+                    m_impl->nextPacedFrameTime = now + frameInterval;
+                }
+            }
+
+            auto remaining = m_impl->nextPacedFrameTime - Clock::now();
+            if (remaining > std::chrono::microseconds(300))
+            {
+                std::this_thread::sleep_for(remaining - std::chrono::microseconds(200));
+            }
+            while (Clock::now() < m_impl->nextPacedFrameTime)
+            {
+                std::this_thread::yield();
+            }
+        }
+        else
+        {
+            m_impl->hasNextPacedFrameTime = false;
+        }
     }
 
     // Advance to next frame
@@ -966,6 +1268,10 @@ RendererFrameStats Renderer::GetFrameStats() const
     stats.beginFrameAttempts = m_impl->beginFrameAttempts;
     stats.beginFrameAccepted = m_impl->beginFrameAccepted;
     stats.presentedFrames = m_impl->presentedFrames;
+    stats.vsyncEnabled = m_impl->swapchain.IsVSyncEnabled();
+    stats.presentMode = ToRendererPresentMode(m_impl->swapchain.Info().presentMode);
+    stats.activeOutputRefreshHz = m_impl->activeMonitorRefreshHz;
+    stats.activeOutputId = static_cast<u64>(m_impl->activeNativeMonitorId);
 
     if (m_impl->beginFrameAttempts > 0)
     {
@@ -1023,6 +1329,7 @@ void Renderer::SetVSyncEnabled(bool enabled)
     }
 
     m_impl->swapchain.SetVSyncEnabled(enabled);
+    m_impl->hasNextPacedFrameTime = false;
     (void)m_impl->swapchain.Recreate(m_width, m_height);
 }
 

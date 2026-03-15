@@ -260,16 +260,8 @@ VkPresentModeKHR VulkanSwapchain::ChoosePresentMode() const
 
     if (m_vsyncEnabled)
     {
-        // Prefer FIFO to keep render pacing synchronized and avoid runaway GPU usage.
-        for (u32 i = 0; i < modeCount; ++i)
-        {
-            if (modes[i] == VK_PRESENT_MODE_FIFO_KHR)
-            {
-                return VK_PRESENT_MODE_FIFO_KHR;
-            }
-        }
-
-        // Fallback: mailbox if FIFO is unexpectedly missing on this platform.
+        // Prefer mailbox for low-latency tear-free present; renderer pacing
+        // enforces active-output refresh cap when VSync is enabled.
         for (u32 i = 0; i < modeCount; ++i)
         {
             if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
@@ -278,7 +270,25 @@ VkPresentModeKHR VulkanSwapchain::ChoosePresentMode() const
             }
         }
 
-        // FIFO is typically guaranteed by Vulkan spec for presentable surfaces.
+        // Fallback to FIFO for broad compatibility.
+        for (u32 i = 0; i < modeCount; ++i)
+        {
+            if (modes[i] == VK_PRESENT_MODE_FIFO_KHR)
+            {
+                return VK_PRESENT_MODE_FIFO_KHR;
+            }
+        }
+
+        // Fallback: relaxed FIFO if exposed.
+        for (u32 i = 0; i < modeCount; ++i)
+        {
+            if (modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR)
+            {
+                return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            }
+        }
+
+        // FIFO is guaranteed by Vulkan spec for presentable surfaces.
         return VK_PRESENT_MODE_FIFO_KHR;
     }
 

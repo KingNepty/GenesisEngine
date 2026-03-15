@@ -36,6 +36,7 @@ struct EditorPreferences
     Vec3        gridColor         = Vec3(0.3f, 0.3f, 0.3f);
     bool        vsyncEnabled      = true;
     bool        showFps           = true;
+    bool        showUncappedFps   = false;
     bool        showStats         = false;
     SelectionVisualMode selectionVisualMode = SelectionVisualMode::Outline;
     Vec3               selectionColor = Vec3(0.95f, 0.65f, 0.15f);

@@ -114,6 +114,15 @@ struct BindlessMeshDrawDesc
     u32             editorSelectionFlags = 0;
 };
 
+enum class RendererPresentMode : u8
+{
+    Unknown = 0,
+    Fifo,
+    Mailbox,
+    Immediate,
+    FifoRelaxed,
+};
+
 /// @brief Runtime renderer frame pacing statistics.
 /// @details These values reflect renderer submission/presentation behavior,
 ///          not just app loop tick rate.
@@ -129,6 +138,10 @@ struct RendererFrameStats
     u64 beginFrameAttempts = 0;          ///< Total BeginFrame calls.
     u64 beginFrameAccepted = 0;          ///< BeginFrame calls that proceeded.
     u64 presentedFrames = 0;             ///< Total successful presents.
+    bool vsyncEnabled = true;            ///< Current VSync preference on swapchain.
+    RendererPresentMode presentMode = RendererPresentMode::Unknown; ///< Active swapchain present mode.
+    f32 activeOutputRefreshHz = 0.0f;    ///< Active output refresh detected by platform monitor query.
+    u64 activeOutputId = 0;              ///< Platform monitor identity (0 when unavailable).
 };
 
 struct RTShadowFeatureToggles

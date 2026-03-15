@@ -1,3 +1,47 @@
+# TODO - Live Present Diagnostics + Uncapped FPS Toggle (2026-03-15)
+
+## Plan
+- [x] Add renderer-exposed live present diagnostics (present mode, vsync state, active output refresh, output id).
+- [x] Display live diagnostics in editor overlay under FPS metrics.
+- [x] Add `Uncapped FPS` preference under Preferences > Debug FPS and persist it in `.editor_settings.cfg`.
+- [x] Build `GenesisEditor` and verify compilation.
+
+## Review
+- User report after monitor-switch fixes: issue still persisted, requiring higher-fidelity runtime observability.
+- Implemented live overlay diagnostics sourced from `RendererFrameStats` so monitor/present state can be observed directly in-editor while reproducing.
+- Added optional `Uncapped FPS` overlay metric (app loop delta based) to compare against presented FPS and spot compositor/present pacing divergence immediately.
+- Preference persistence wired through settings load/save key: `ShowUncappedFps`.
+- Follow-up correction after user validation:
+	- Fixed `BeginFrame` fence wait to use a bounded blocking budget instead of zero-wait polling, preventing runaway frame skipping and bogus ultra-high uncapped FPS values.
+	- Updated uncapped FPS metric to use profiler CPU frame time when available, with tiny-delta guardrails.
+	- Implemented monitor-refresh pacing in renderer (`activeOutputRefreshHz`) when VSync is enabled, and switched VSync present preference to mailbox-first with FIFO fallback so VSync cap can track active monitor refresh (120/180) without uncapped runaway.
+
+# TODO - VSync Multi-Monitor FPS Reporting + Monitor Switch Handling (2026-03-15)
+
+## Plan
+- [x] Trace VSync present pacing and FPS computation path in Vulkan renderer.
+- [x] Track active GLFW monitor refresh for the editor window and detect monitor switches.
+- [x] Recreate swapchain on monitor/refresh switch while VSync is enabled to avoid stale pacing mode.
+- [x] Clamp impossible VSync FPS spikes above active monitor refresh to keep overlay/profiler values correct.
+- [x] Build `GenesisEditor` to verify compile/regression safety.
+
+## Review
+- Root cause 1: renderer FPS metric was derived from `vkQueuePresentKHR` call cadence, which can transiently exceed real scanout cadence with FIFO queueing, producing inflated values (for example ~140 FPS on a 120 Hz monitor).
+- Root cause 2: renderer had no active-monitor refresh tracking and no monitor-switch hook, so moving the editor window between mixed-refresh monitors could leave pacing behavior stale until other swapchain-recreate events happened.
+- Root cause 3 (follow-up): editor overlay could mix app-loop FPS with present-interval frame time when one render stat was missing/stale, yielding contradictory displays (for example ~100 FPS while frame time remained ~8.33 ms).
+- Root cause 4 (follow-up): VSync FPS sanity clamp depended on monitor-refresh detection; with ambiguous windowed-monitor mapping on mixed-refresh setups it could incorrectly pin reported FPS to 120 on both monitors.
+- Fixes:
+	- Added active monitor detection for windowed/fullscreen GLFW windows by selecting the monitor with maximum overlap.
+	- Tracked active monitor refresh rate in renderer runtime state.
+	- Added monitor/refresh change detection in `BeginFrame()` and forced swapchain recreation (with cooldown) when VSync is enabled.
+	- Added VSync-aware FPS sanity clamping to prevent reporting impossible FPS above the active monitor refresh.
+	- Reset pacing history (`presentIntervals`, EWMA, last-present timestamp) on monitor/refresh switch to avoid stale 120 Hz frame-time carryover after output changes.
+	- Updated editor overlay to compute both FPS and frame time from the same present-interval source whenever available.
+	- Replaced monitor detection with native Win32 monitor lookup (`MonitorFromWindow` + `glfwGetWin32Monitor`) for reliable active-output detection in windowed mode.
+	- Removed hard VSync FPS clamping and retained monitor-switch pacing-history reset to avoid stale data without enforcing wrong caps.
+	- Follow-up hardening: switched monitor-change trigger to authoritative native monitor identity (`HMONITOR`) + `EnumDisplaySettings` refresh frequency, then recreate swapchain when native output or refresh changes.
+- Validation: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code `0`).
+
 # TODO - RT Shadow Distance Pop + Performance Sweep (2026-03-15)
 
 ## Plan

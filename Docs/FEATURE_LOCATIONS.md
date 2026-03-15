@@ -201,7 +201,7 @@ This document maps every major engine feature to its source files. All paths are
 | Editor Application | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Panel Visibility Persistence | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Editor Camera | `Editor/Include/Genesis/Editor/EditorCamera.h` | `Editor/Private/EditorCamera.cpp` |
-| Editor Preferences (project-local persistence via `.editor_settings.cfg`, includes VSync toggle) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorApp.cpp` |
+| Editor Preferences (project-local persistence via `.editor_settings.cfg`, includes VSync + Uncapped FPS toggles) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorApp.cpp` |
 | Editor Selection Visualization Settings (outline/bounds mode, color, thickness, padding) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` |
 | Editor Selection System (stable click pick, box selection, projected AABB debug) | `Editor/Include/Genesis/Editor/EditorSelectionSystem.h` | `Editor/Private/EditorSelectionSystem.cpp` |
 | Editor Reusable Assets (unit wire cube for bounds rendering) | `Editor/Include/Genesis/Editor/EditorAssets.h` | `Editor/Private/EditorAssets.cpp` |
@@ -217,7 +217,7 @@ This document maps every major engine feature to its source files. All paths are
 | Duplicate Action (Edit + Ctrl+D) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Native OS File Dialog Bridge (Open/Save/Import) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Recent Scenes Persistence | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
-| Overlay Presented FPS + Frame/CPU/GPU Time + Real Draw Calls + Batch Metrics | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Overlay Presented FPS + Uncapped FPS + Live Present Diagnostics (mode/vsync/output Hz/output id) + Real Draw Calls + Batch Metrics | `Editor/Include/Genesis/Editor/EditorApp.h` / `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Editor/Private/EditorApp.cpp` / `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Editor Scene Frustum Culling (settings-driven conservative per-submesh test) | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` / `Engine/Core/Include/Genesis/Core/Math/Frustum.h` | `Editor/Private/EditorApp.cpp` |
 | Entry Point | — | `Editor/Private/Main.cpp` |
 

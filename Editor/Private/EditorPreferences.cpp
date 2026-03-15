@@ -95,9 +95,14 @@ bool EditorPreferences::DrawPanel(bool* open)
     }
 
     ImGui::Separator();
-    ImGui::Text("Overlay");
+    ImGui::Text("Debug FPS");
 
     if (ImGui::Checkbox("Show FPS", &showFps))
+    {
+        changed = true;
+    }
+
+    if (ImGui::Checkbox("Uncapped FPS", &showUncappedFps))
     {
         changed = true;
     }
