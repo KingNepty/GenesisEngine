@@ -1,3 +1,20 @@
+# TODO - RT Shadow Distance Pop + Performance Sweep (2026-03-15)
+
+## Plan
+- [x] Trace RT shadow distance handling in compute + lighting sample paths to identify hard-cutoff behavior.
+- [x] Implement smooth receiver-distance fade near max RT range to remove whole-map pop in/out.
+- [x] Wire RT shadow culling toggles to actual compute culling flags and TLAS submission behavior.
+- [x] Build `GenesisEditor` and verify shader + renderer integration compiles cleanly.
+
+## Review
+- Root cause (pop): RT mask sampling used a hard effective range boundary (`maxRayDistance`) with no lighting-side receiver-distance fade, so visibility switched abruptly at the configured distance.
+- Root cause (lag): RT feature toggles for culling were not applied to RT config flags, and TLAS instance submission path always used camera-independent inclusion, keeping RT work high in heavy scenes.
+- Fixes:
+	- Added smooth distance fade in `LightingPass.frag.glsl`, `DeferredLighting.frag.glsl`, and `Bindless.frag.glsl` using camera-to-fragment distance vs `rtShadowParams.z`.
+	- Added renderer helper to translate `RTShadowFeatureToggles` into `RTShadowConfig.cullingFlags` and applied it during init, directional-light updates, and toggle updates.
+	- Re-enabled optional TLAS distance culling via `AddInstance(inst, cameraPos, dynamicShadowDistance)` when `enableShadowDistanceCulling` is enabled.
+- Validation: `Build_CMakeTools` completed successfully with shader recompiles and `GenesisEditor.exe` link.
+
 # TODO - Hide Settings Helper Entities In Hierarchy (2026-03-15)
 
 ## Plan

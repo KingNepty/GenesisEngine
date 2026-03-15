@@ -75,7 +75,7 @@ layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
     vec4 cascadeSplits;
     vec4 shadowParams;
     vec4 shadowCascadeCount;
-    vec4 rtShadowParams;    // x = RT shadow tex index, y = RT enabled (0/1), z = RT range, w = unused
+    vec4 rtShadowParams;    // x = RT shadow tex index, y = RT enabled (0/1), z = RT range, w = min remap visibility
     mat4 rtShadowViewProj;  // VP matrix corresponding to the RT shadow mask frame
     vec4 editorSelectionColor;
     vec4 editorSelectionParams;
@@ -205,7 +205,19 @@ float SampleRTShadow(vec3 worldPos)
 
     float visibility = texture(textures[nonuniformEXT(rtShadowTexIdx)], uv).r;
     float remapMin = clamp(scene.rtShadowParams.w, 0.0, 0.9);
-    return mix(remapMin, 1.0, visibility);
+    visibility = mix(remapMin, 1.0, visibility);
+
+    float shadowRange = scene.rtShadowParams.z;
+    if (shadowRange > 0.0)
+    {
+        float fadeWidth = max(shadowRange * 0.20, 5.0);
+        float fadeStart = max(shadowRange - fadeWidth, 0.0);
+        float distToCamera = distance(worldPos, scene.cameraPosition.xyz);
+        float fadeWeight = 1.0 - smoothstep(fadeStart, shadowRange, distToCamera);
+        visibility = mix(1.0, visibility, fadeWeight);
+    }
+
+    return visibility;
 }
 
 bool HasDebugCSMShadowData()

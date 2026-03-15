@@ -55,7 +55,7 @@ layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
     vec4 cascadeSplits;     // view-space split distances
     vec4 shadowParams;      // x = shadow tex index, y = bias, z = atlas size, w = normal bias
     vec4 shadowCascadeCount; // x = num cascades
-    vec4 rtShadowParams;    // x = RT shadow tex index, y = RT enabled (0/1), z = RT range, w = unused
+    vec4 rtShadowParams;    // x = RT shadow tex index, y = RT enabled (0/1), z = RT range, w = min remap visibility
     mat4 rtShadowViewProj;  // View-projection matching the RT shadow mask frame
     vec4 localLightCounts;
     vec4 pointPosRadius[MAX_POINT_LIGHTS];
@@ -181,7 +181,21 @@ float SampleRTShadow(vec3 worldPos)
         return 1.0;
     }
 
-    return texture(textures[nonuniformEXT(rtShadowTexIdx)], uv).r;
+    float visibility = texture(textures[nonuniformEXT(rtShadowTexIdx)], uv).r;
+    float remapMin = clamp(scene.rtShadowParams.w, 0.0, 0.9);
+    visibility = mix(remapMin, 1.0, visibility);
+
+    float shadowRange = scene.rtShadowParams.z;
+    if (shadowRange > 0.0)
+    {
+        float fadeWidth = max(shadowRange * 0.20, 5.0);
+        float fadeStart = max(shadowRange - fadeWidth, 0.0);
+        float distToCamera = distance(worldPos, scene.cameraPosition.xyz);
+        float fadeWeight = 1.0 - smoothstep(fadeStart, shadowRange, distToCamera);
+        visibility = mix(1.0, visibility, fadeWeight);
+    }
+
+    return visibility;
 }
 
 bool HasDebugCSMShadowData()

@@ -93,6 +93,28 @@ static constexpr f32 kRTShadowHistoryResetMotion = 0.015f;
     }
     return sum * (1.0f / 16.0f);
 }
+
+[[nodiscard]] u32 BuildRTShadowCullingFlags(const RTShadowFeatureToggles& toggles)
+{
+    u32 flags = 0u;
+    if (toggles.enableBackfaceCulling)
+    {
+        flags |= RTShadowCull_Backface;
+    }
+    if (toggles.enableShadowDistanceCulling)
+    {
+        flags |= RTShadowCull_ShadowDistance;
+    }
+    if (toggles.enableShadowLod)
+    {
+        flags |= RTShadowCull_ShadowLod;
+    }
+    if (toggles.enableSkipRaysFullyLit)
+    {
+        flags |= RTShadowCull_SkipFullyLit;
+    }
+    return flags;
+}
 }
 
 // ── PIMPL Implementation ────────────────────────────────────────────────────
@@ -2189,6 +2211,7 @@ void Renderer::SetupRTShadows()
     rtConfig.checkerboard    = impl.rtCapability.IsCheckerboardEnabled();
     rtConfig.shadowBias      = impl.shadowBias;
     rtConfig.normalBias      = impl.shadowNormalBias;
+    rtConfig.cullingFlags    = BuildRTShadowCullingFlags(impl.rtShadowFeatureToggles);
     rtConfig.shadowDistance   = rtMaxDistance;
     rtConfig.maxRayDistance   = rtMaxDistance;
     impl.rtShadows.SetConfig(rtConfig);
@@ -2547,6 +2570,7 @@ void Renderer::SetDirectionalLight(const Vec3& direction, const Vec3& color,
         rtConfig.checkerboard    = m_impl->rtCapability.IsCheckerboardEnabled();
         rtConfig.shadowBias      = m_impl->shadowBias;
         rtConfig.normalBias      = m_impl->shadowNormalBias;
+        rtConfig.cullingFlags    = BuildRTShadowCullingFlags(m_impl->rtShadowFeatureToggles);
         rtConfig.shadowDistance  = m_impl->shadowDistance;
         rtConfig.maxRayDistance  = m_impl->shadowDistance;
         m_impl->rtShadows.SetConfig(rtConfig);
@@ -2580,6 +2604,13 @@ void Renderer::SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles)
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
 
     m_impl->rtShadowFeatureToggles = toggles;
+
+    if (m_impl->rtShadowReady)
+    {
+        RTShadowConfig config = m_impl->rtShadows.Config();
+        config.cullingFlags = BuildRTShadowCullingFlags(toggles);
+        m_impl->rtShadows.SetConfig(config);
+    }
 
     if (m_impl->rtShadowReady && m_impl->shadowDenoiser.IsReady())
     {
@@ -3866,7 +3897,21 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     : draw.model;
                 inst.customIndex = i;
                 inst.mask = 0xFF;
-                if (!m_impl->accelStructure.AddInstance(inst))
+
+                const f32 cameraPos[3] =
+                {
+                    m_impl->cameraPosition.x,
+                    m_impl->cameraPosition.y,
+                    m_impl->cameraPosition.z,
+                };
+
+                const bool enableTlasDistanceCull =
+                    m_impl->rtShadowFeatureToggles.enableShadowDistanceCulling;
+
+                const f32* cameraPosPtr = enableTlasDistanceCull ? cameraPos : nullptr;
+                const f32 tlasCullDistance = enableTlasDistanceCull ? dynamicShadowDistance : 0.0f;
+
+                if (!m_impl->accelStructure.AddInstance(inst, cameraPosPtr, tlasCullDistance))
                 {
                     GEN_LOG_WARN(Core::Log::Category::Renderer,
                         "[RTShadow] Failed to queue TLAS instance %u", i);
