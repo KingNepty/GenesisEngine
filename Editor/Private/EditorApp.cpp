@@ -1488,6 +1488,22 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.enableSSAO = enabled;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.EnableFXAA") == 0)
+            {
+                loadedPostProcess.antiAliasingMode = enabled
+                    ? Scene::AntiAliasingMode::FXAA
+                    : Scene::AntiAliasingMode::None;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.AntiAliasingMode") == 0)
+            {
+                if (intValue >= static_cast<int>(Scene::AntiAliasingMode::None)
+                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::MSAA))
+                {
+                    loadedPostProcess.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(intValue);
+                }
+                hasPostProcessSettings = true;
+            }
             else if (std::strcmp(key, "Post.EnableFog") == 0)
             {
                 loadedPostProcess.enableFog = enabled;
@@ -1718,6 +1734,7 @@ void EditorApp::SaveEditorSettings() const
         {
             const Scene::PostProcessSettingsComponent& settings =
                 registry.GetComponent<Scene::PostProcessSettingsComponent>(postEntity);
+            std::fprintf(file, "Post.AntiAliasingMode=%d\n", static_cast<int>(settings.antiAliasingMode));
             std::fprintf(file, "Post.EnableSSAO=%d\n", settings.enableSSAO ? 1 : 0);
             std::fprintf(file, "Post.SSAORadius=%.6f\n", settings.ssaoRadius);
             std::fprintf(file, "Post.SSAOBias=%.6f\n", settings.ssaoBias);
@@ -2161,6 +2178,7 @@ void EditorApp::RunFrame()
         m_selectionSystem.BeginRenderableRegistration();
         bool enableFrustumCulling = true;
         bool enableOcclusionCulling = false;
+        Scene::AntiAliasingMode antiAliasingMode = Scene::AntiAliasingMode::None;
         bool enableSSAO = false;
         f32 ssaoRadius = 0.5f;
         f32 ssaoBias = 0.025f;
@@ -2188,6 +2206,7 @@ void EditorApp::RunFrame()
         ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> postProcessQuery(*ctx.registry);
         postProcessQuery.ForEach([&](const Scene::PostProcessSettingsComponent& settings)
             {
+                antiAliasingMode = settings.antiAliasingMode;
                 enableSSAO = settings.enableSSAO;
                 ssaoRadius = settings.ssaoRadius;
                 ssaoBias = settings.ssaoBias;
@@ -2207,6 +2226,8 @@ void EditorApp::RunFrame()
 
         renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
         Render::PostProcessStageSettings postSettings{};
+        postSettings.antiAliasingMode = static_cast<Render::AntiAliasingMode>(
+            static_cast<int>(antiAliasingMode));
         postSettings.enableFog = enableFog;
         postSettings.fogColor = fogColor;
         postSettings.fogDensity = fogDensity;
@@ -2846,12 +2867,10 @@ void EditorApp::DrawOverlay()
             bool hasGpuFrameTime = false;
             f32 renderSkipPercent = 0.0f;
             bool hasRenderStats = false;
-            bool hasRenderer = false;
             Render::RendererFrameStats frameStats{};
 
             if (m_ctx->renderer != nullptr)
             {
-                hasRenderer = true;
                 frameStats = m_ctx->renderer->GetFrameStats();
                 if (frameStats.presentIntervalAvgMs > kEpsilon)
                 {
@@ -2949,43 +2968,6 @@ void EditorApp::DrawOverlay()
             if (hasRenderStats)
             {
                 ImGui::Text("Render Skip: %.1f%%", renderSkipPercent);
-            }
-
-            if (hasRenderer)
-            {
-                const char* presentModeLabel = "Unknown";
-                switch (frameStats.presentMode)
-                {
-                case Render::RendererPresentMode::Fifo:
-                    presentModeLabel = "FIFO";
-                    break;
-                case Render::RendererPresentMode::Mailbox:
-                    presentModeLabel = "MAILBOX";
-                    break;
-                case Render::RendererPresentMode::Immediate:
-                    presentModeLabel = "IMMEDIATE";
-                    break;
-                case Render::RendererPresentMode::FifoRelaxed:
-                    presentModeLabel = "FIFO_RELAXED";
-                    break;
-                case Render::RendererPresentMode::Unknown:
-                default:
-                    presentModeLabel = "Unknown";
-                    break;
-                }
-
-                ImGui::Separator();
-                ImGui::Text("Present Mode: %s", presentModeLabel);
-                ImGui::Text("VSync: %s", frameStats.vsyncEnabled ? "On" : "Off");
-                if (frameStats.activeOutputRefreshHz > kEpsilon)
-                {
-                    ImGui::Text("Active Output: %.1f Hz", frameStats.activeOutputRefreshHz);
-                }
-                else
-                {
-                    ImGui::TextDisabled("Active Output: n/a");
-                }
-                ImGui::Text("Output ID: 0x%llX", static_cast<unsigned long long>(frameStats.activeOutputId));
             }
         }
 

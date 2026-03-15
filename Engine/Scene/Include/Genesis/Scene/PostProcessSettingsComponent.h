@@ -8,9 +8,20 @@
 namespace Genesis::Scene
 {
 
+enum class AntiAliasingMode : int
+{
+    None = 0,
+    FXAA = 1,
+    TAA = 2,
+    SMAA = 3,
+    MSAA = 4,
+};
+
 /// @brief Scene-level post process settings.
 struct PostProcessSettingsComponent
 {
+    AntiAliasingMode antiAliasingMode = AntiAliasingMode::None;
+
     bool enableSSAO = false;
     f32  ssaoRadius = 0.5f;
     f32  ssaoBias = 0.025f;

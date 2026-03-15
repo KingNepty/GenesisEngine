@@ -55,6 +55,30 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
     Scene::PostProcessSettingsComponent& settings =
         registry.GetComponent<Scene::PostProcessSettingsComponent>(settingsEntity);
 
+    if (ImGui::CollapsingHeader("Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        int aaMode = static_cast<int>(settings.antiAliasingMode);
+        static const char* kAaModes[] = { "None", "FXAA", "TAA", "SMAA", "MSAA" };
+        if (ImGui::Combo("Mode", &aaMode, kAaModes, IM_ARRAYSIZE(kAaModes)))
+        {
+            settings.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(aaMode);
+            changed = true;
+        }
+
+        if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                "MSAA is not recommended when deferred renderer is used");
+        }
+
+        if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA
+            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA
+            || settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        {
+            ImGui::TextDisabled("Only FXAA is currently implemented.");
+        }
+    }
+
     if (ImGui::CollapsingHeader("SSAO", ImGuiTreeNodeFlags_DefaultOpen))
     {
         changed |= ImGui::Checkbox("Enable SSAO", &settings.enableSSAO);

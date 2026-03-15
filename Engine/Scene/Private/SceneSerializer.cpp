@@ -378,7 +378,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 14");
+    AppendLine(output, "GENESIS_SCENE 16");
 
     char line[4096] = {};
     std::snprintf(
@@ -436,7 +436,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             "%u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
             "%u %u %u "
             "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g "
-            "%u %u %.9g %u %u %.9g %u %.9g",
+            "%u %u %.9g %u %u %.9g %u %.9g %u",
             rec.hasTransform ? 1u : 0u,
             rec.hasCamera ? 1u : 0u,
             (rec.hasPrimitive || rec.hasMesh) ? 1u : 0u,
@@ -515,7 +515,8 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pp.enableGammaCorrection ? 1u : 0u,
             pp.gamma,
             pp.enableColorGrading ? 1u : 0u,
-            pp.saturation);
+            pp.saturation,
+            static_cast<u32>(pp.antiAliasingMode));
 
         const usize lineLen = std::strlen(line);
         const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
@@ -733,7 +734,8 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         && sceneVersion != 4u && sceneVersion != 5u && sceneVersion != 6u
         && sceneVersion != 7u && sceneVersion != 8u && sceneVersion != 9u
         && sceneVersion != 10u && sceneVersion != 11u && sceneVersion != 12u
-        && sceneVersion != 13u && sceneVersion != 14u)
+        && sceneVersion != 13u && sceneVersion != 14u && sceneVersion != 15u
+        && sceneVersion != 16u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -809,6 +811,8 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int enableToneMapping = 0;
         unsigned int enableGammaCorrection = 0;
         unsigned int enableColorGrading = 0;
+        unsigned int enableFXAA = 0;
+        unsigned int antiAliasingMode = 0;
         unsigned int hasName = 0;
         unsigned int nameLength = 0;
         unsigned int hasPointLight = 0;
@@ -1197,7 +1201,59 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 ++suffix;
             }
 
-            if (sceneVersion >= 14u)
+            if (sceneVersion >= 16u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f %u%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &antiAliasingMode,
+                        &postRead) != 9)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+            }
+            else if (sceneVersion >= 15u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f %u%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &enableFXAA,
+                        &postRead) != 9)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+            }
+            else if (sceneVersion >= 14u)
             {
                 int postRead = 0;
                 if (std::sscanf(
@@ -1974,6 +2030,34 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         rec.postProcessSettings.enableToneMapping = (enableToneMapping != 0);
         rec.postProcessSettings.enableGammaCorrection = (enableGammaCorrection != 0);
         rec.postProcessSettings.enableColorGrading = (enableColorGrading != 0);
+        if (sceneVersion >= 16u)
+        {
+            switch (antiAliasingMode)
+            {
+                case static_cast<unsigned int>(AntiAliasingMode::FXAA):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::FXAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::TAA):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::TAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::SMAA):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::MSAA):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::MSAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::None):
+                default:
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::None;
+                    break;
+            }
+        }
+        else
+        {
+            rec.postProcessSettings.antiAliasingMode = (enableFXAA != 0)
+                ? AntiAliasingMode::FXAA
+                : AntiAliasingMode::None;
+        }
 
         records.PushBack(rec);
     }

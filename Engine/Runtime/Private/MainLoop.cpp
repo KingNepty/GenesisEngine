@@ -842,6 +842,7 @@ void MainLoop::Run()
                 f32 ssaoRadius = 0.5f;
                 f32 ssaoBias = 0.025f;
                 f32 ssaoIntensity = 1.0f;
+                Scene::AntiAliasingMode antiAliasingMode = Scene::AntiAliasingMode::None;
                 bool enableFog = false;
                 Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
                 f32 fogDensity = 0.02f;
@@ -859,6 +860,7 @@ void MainLoop::Run()
                 ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> postProcessQuery(*m_ctx->registry);
                 postProcessQuery.ForEach([&](const Scene::PostProcessSettingsComponent& settings)
                 {
+                    antiAliasingMode = settings.antiAliasingMode;
                     enableSSAO = settings.enableSSAO;
                     ssaoRadius = settings.ssaoRadius;
                     ssaoBias = settings.ssaoBias;
@@ -878,6 +880,8 @@ void MainLoop::Run()
 
                 renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
                 Render::PostProcessStageSettings postSettings{};
+                postSettings.antiAliasingMode = static_cast<Render::AntiAliasingMode>(
+                    static_cast<int>(antiAliasingMode));
                 postSettings.enableFog = enableFog;
                 postSettings.fogColor = fogColor;
                 postSettings.fogDensity = fogDensity;

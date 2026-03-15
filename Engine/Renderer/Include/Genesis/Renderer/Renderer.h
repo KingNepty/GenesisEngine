@@ -22,6 +22,15 @@ struct GLFWwindow;
 namespace Genesis::Render
 {
 
+enum class AntiAliasingMode : int
+{
+    None = 0,
+    FXAA = 1,
+    TAA = 2,
+    SMAA = 3,
+    MSAA = 4,
+};
+
 enum class EditorSelectionDebugView : u8
 {
     None = 0,
@@ -247,6 +256,8 @@ struct SkyboxData
 /// @brief CPU-side post-processing controls submitted to the renderer.
 struct PostProcessStageSettings
 {
+    AntiAliasingMode antiAliasingMode = AntiAliasingMode::None;
+
     bool enableFog = false;
     Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
     f32  fogDensity = 0.02f;

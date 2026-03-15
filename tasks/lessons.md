@@ -56,3 +56,4 @@
 - Fence-wait rule: avoid zero-budget `WaitForFence` polling in main render loops; it can cause massive frame skipping/spin loops, misleading FPS telemetry (e.g., 30k), and unstable present pacing behavior.
 - VSync-mode rule: do not treat MAILBOX as a strict replacement for FIFO when users expect refresh-locked caps; preserve FIFO as default VSync mode unless user explicitly opts into low-latency mailbox behavior.
 - Mailbox pacing rule: when using mailbox as VSync backend on mixed-refresh desktops, pair it with explicit frame pacing tied to active output refresh; mailbox alone can run uncapped.
+- UI modeling rule: when a post-process feature is expected to expand to multiple mutually-exclusive techniques (for example FXAA/TAA/SMAA/MSAA), use a persisted enum mode from the start instead of a single boolean checkbox.

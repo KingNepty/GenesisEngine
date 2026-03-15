@@ -1,3 +1,38 @@
+# TODO - Post Process FXAA Integration (2026-03-15)
+
+## Plan
+- [x] Add FXAA toggle to scene post-process settings + editor panel.
+- [x] Propagate FXAA setting from editor/runtime scene queries to renderer post settings.
+- [x] Implement fullscreen FXAA pass in Vulkan renderer post-processing flow.
+- [x] Persist FXAA in editor settings and scene serialization.
+- [x] Build `GenesisEditor` and verify shader compilation/link/runtime integration.
+
+## Review
+- Added scene-level anti-aliasing control and surfaced it in Post Process panel under a new `Anti-Aliasing` section.
+- Editor/runtime now submit FXAA state through `PostProcessStageSettings` each frame.
+- Implemented `FXAA.frag.glsl` and integrated a fullscreen FXAA pass in the Vulkan post-processing tail.
+- Renderer now keeps a dedicated FXAA intermediate color image and returns it for Scene Color viewport display when FXAA is enabled.
+- Persistence added in both editor project settings (`Post.EnableFXAA`) and scene serialization (`GENESIS_SCENE 15`, backward compatible load for v14 and older).
+- Build validation: `GenesisEditor` target rebuild includes `FXAA.frag.glsl -> FXAA.frag.spv`, and current workspace reports no compile/lint errors.
+
+## Follow-up (Enum Migration)
+- Replaced the FXAA checkbox with anti-aliasing enum mode (`None`, `FXAA`, `TAA`, `SMAA`, `MSAA`) in post-process component, renderer settings, and panel UI.
+- Kept backward compatibility for old persisted key `Post.EnableFXAA` and scene version 15 FXAA boolean payload.
+- Scene serialization bumped to `GENESIS_SCENE 16` and now stores enum `antiAliasingMode` value.
+- Added panel warning text for deferred + MSAA: `MSAA is not recommended when deferred renderer is used`.
+
+# TODO - Remove Monitor Debug Overlay (2026-03-15)
+
+## Plan
+- [x] Remove monitor/present debug text from editor FPS overlay.
+- [x] Keep core FPS/frametime and Uncapped FPS display intact.
+- [x] Build `GenesisEditor` and verify compilation.
+
+## Review
+- User confirmed VSync behavior is now acceptable and requested removal of monitor debug telemetry lines.
+- Removed `Present Mode`, `VSync`, `Active Output`, and `Output ID` overlay text from `EditorApp::DrawOverlay()`.
+- Left existing FPS and `Uncapped FPS` metrics untouched.
+
 # TODO - Live Present Diagnostics + Uncapped FPS Toggle (2026-03-15)
 
 ## Plan
