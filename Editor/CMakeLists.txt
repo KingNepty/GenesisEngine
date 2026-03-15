@@ -1,0 +1,98 @@
+# ============================================================================
+# Genesis Editor — Scene Editor Application
+# ============================================================================
+# Separate executable from Sandbox. Provides a docking ImGui editor with
+# hierarchy, inspector, viewport, console panels, gizmos, undo/redo, and
+# play/stop mode.
+# ============================================================================
+
+add_executable(GenesisEditor
+    Private/Main.cpp
+    Private/EditorApp.cpp
+    Private/EditorState.cpp
+    Private/EditorSelectionSystem.cpp
+    Private/EditorAssets.cpp
+    Private/EditorCamera.cpp
+    Private/UndoRedo.cpp
+    Private/Gizmos.cpp
+    Private/SubMeshProxy.cpp
+    Private/EditorPreferences.cpp
+    Private/EntityNaming.cpp
+    Private/MaterialFile.cpp
+    Private/Panels/HierarchyPanel.cpp
+    Private/Panels/InspectorPanel.cpp
+    Private/Panels/ViewportPanel.cpp
+    Private/Panels/ConsolePanel.cpp
+    Private/Panels/AssetBrowserPanel.cpp
+    Private/Panels/MaterialEditorPanel.cpp
+    Private/Panels/RenderSettingsPanel.cpp
+    Private/Panels/PostProcessSettingsPanel.cpp
+    Private/Panels/ImportSettingsPanel.cpp
+    Private/Panels/ProfilerPanel.cpp
+    Include/Genesis/Editor/EditorApp.h
+    Include/Genesis/Editor/EditorState.h
+    Include/Genesis/Editor/EditorSelectionSystem.h
+    Include/Genesis/Editor/EditorAssets.h
+    Include/Genesis/Editor/EditorCamera.h
+    Include/Genesis/Editor/UndoRedo.h
+    Include/Genesis/Editor/Gizmos.h
+    Include/Genesis/Editor/SubMeshProxy.h
+    Include/Genesis/Editor/EditorPreferences.h
+    Include/Genesis/Editor/EntityNaming.h
+    Include/Genesis/Editor/AssetDragDropPayload.h
+    Include/Genesis/Editor/MaterialFile.h
+    Include/Genesis/Editor/Panels/HierarchyPanel.h
+    Include/Genesis/Editor/Panels/InspectorPanel.h
+    Include/Genesis/Editor/Panels/ViewportPanel.h
+    Include/Genesis/Editor/Panels/ConsolePanel.h
+    Include/Genesis/Editor/Panels/AssetBrowserPanel.h
+    Include/Genesis/Editor/Panels/MaterialEditorPanel.h
+    Include/Genesis/Editor/Panels/RenderSettingsPanel.h
+    Include/Genesis/Editor/Panels/PostProcessSettingsPanel.h
+    Include/Genesis/Editor/Panels/ImportSettingsPanel.h
+    Include/Genesis/Editor/Panels/ProfilerPanel.h
+)
+
+target_include_directories(GenesisEditor
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include"
+)
+
+target_link_libraries(GenesisEditor
+    PRIVATE
+        Genesis::Runtime
+        imgui_impl
+    stb_headers
+)
+
+set_target_properties(GenesisEditor PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    FOLDER "Editor"
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+# Avoid LNK1168 when a previous instance is still running.
+if(WIN32)
+    add_custom_command(TARGET GenesisEditor PRE_LINK
+        COMMAND cmd /c "taskkill /F /IM GenesisEditor.exe >NUL 2>NUL || exit /b 0"
+        VERBATIM
+    )
+endif()
+
+# Depend on shader compilation (shared with Sandbox).
+if(TARGET CompileShaders)
+    add_dependencies(GenesisEditor CompileShaders)
+endif()
+
+# Copy fonts to project root Fonts/ so they're accessible at runtime (same convention as Shaders/).
+add_custom_command(TARGET GenesisEditor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/Include/Genesis/Editor/Assets/Fonts"
+        "${CMAKE_SOURCE_DIR}/Fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/Include/Genesis/Editor/Assets/Fonts"
+        "$<TARGET_FILE_DIR:GenesisEditor>/Fonts"
+    COMMENT "Copying editor fonts to project Fonts/ and executable Fonts/ directories"
+    VERBATIM
+)

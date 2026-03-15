@@ -1,0 +1,70 @@
+#pragma once
+
+/// @file EditorState.h
+/// @brief Central editor state — selection, mode, and shared data.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/ECS/Entity.h>
+
+namespace Genesis::Editor
+{
+
+/// @brief Editor interaction mode.
+enum class EditorMode : u8
+{
+    Edit,       ///< Scene editing mode (default).
+    Play,       ///< Simulating the scene.
+};
+
+/// @brief Active gizmo operation.
+enum class GizmoOperation : u8
+{
+    Translate,
+    Rotate,
+    Scale,
+};
+
+/// @brief Active gizmo coordinate space.
+enum class GizmoSpace : u8
+{
+    World,
+    Local,
+};
+
+/// @brief Central state shared across all editor panels.
+struct EditorState
+{
+    static constexpr u32 kInvalidSubMeshIndex = 0xFFFFFFFFu;
+
+    EditorMode      mode           = EditorMode::Edit;
+    ECS::Entity     selectedEntity = ECS::Entity::Invalid();
+    u32             selectedSubMeshIndex = kInvalidSubMeshIndex;
+    GizmoOperation  gizmoOp        = GizmoOperation::Translate;
+    GizmoSpace      gizmoSpace     = GizmoSpace::World;
+
+    bool viewportHovered  = false;
+    bool viewportFocused  = false;
+    bool sceneDirty       = false;
+    f32  viewportScreenX  = 0.0f;
+    f32  viewportScreenY  = 0.0f;
+    f32  viewportWidth    = 800.0f;
+    f32  viewportHeight   = 600.0f;
+
+    /// @brief Returns true if an entity is currently selected.
+    [[nodiscard]] bool HasSelection() const { return selectedEntity.IsValid(); }
+
+    /// @brief Returns true if a specific submesh on the selected entity is active.
+    [[nodiscard]] bool HasSubMeshSelection() const
+    {
+        return selectedEntity.IsValid() && selectedSubMeshIndex != kInvalidSubMeshIndex;
+    }
+
+    /// @brief Clears the current entity selection.
+    void ClearSelection()
+    {
+        selectedEntity = ECS::Entity::Invalid();
+        selectedSubMeshIndex = kInvalidSubMeshIndex;
+    }
+};
+
+} // namespace Genesis::Editor

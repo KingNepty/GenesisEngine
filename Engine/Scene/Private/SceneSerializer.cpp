@@ -1,0 +1,2043 @@
+/// @file SceneSerializer.cpp
+/// @brief Implementation of scene save/load.
+
+#include <Genesis/Scene/SceneSerializer.h>
+
+#include <Genesis/Core/Assert.h>
+#include <Genesis/Core/Memory/Allocator.h>
+#include <Genesis/Core/Containers/Array.h>
+#include <Genesis/Core/Containers/HashMap.h>
+#include <Genesis/Core/String/String.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/World.h>
+#include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/RenderSettingsComponent.h>
+#include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/LightComponent.h>
+
+#include <cstdio>
+#include <cstring>
+#include <tuple>
+#include <utility>
+
+namespace Genesis::Scene
+{
+
+namespace
+{
+struct LegacyPrimitiveData
+{
+    u32            primitiveType = 0;
+    Asset::AssetID meshAssetId{};
+    bool           visible = true;
+};
+
+struct SerializedEntity
+{
+    bool               hasTransform = false;
+    TransformComponent transform{};
+    i32                parentSerializedIndex = -1;
+
+    bool            hasCamera = false;
+    CameraComponent camera{};
+    bool               hasPrimitive = false;
+    LegacyPrimitiveData primitive{};
+    bool          hasMesh = false;
+    MeshComponent mesh{};
+    bool              hasMaterial = false;
+    MaterialComponent material{};
+    bool          hasName = false;
+    NameComponent name{};
+    bool                    hasRenderSettings = false;
+    RenderSettingsComponent renderSettings{};
+    bool                         hasPostProcessSettings = false;
+    PostProcessSettingsComponent postProcessSettings{};
+    bool                       hasDirectionalLight = false;
+    DirectionalLightComponent  directionalLight{};
+    bool                       hasPointLight = false;
+    PointLightComponent        pointLight{};
+    bool                       hasSpotLight = false;
+    SpotLightComponent         spotLight{};
+    bool                       hasSkylight = false;
+    SkylightComponent          skylight{};
+    bool                       hasSkybox = false;
+    SkyboxComponent            skybox{};
+};
+
+void AppendLine(String& dst, const char* text)
+{
+    dst.Append(text);
+    dst.PushBack('\n');
+}
+} // anonymous namespace
+
+SceneSerializer::SceneSerializer(Core::Memory::Allocator* allocator)
+    : m_allocator(allocator)
+{
+    GEN_ASSERT(allocator != nullptr, "SceneSerializer: allocator must not be null");
+}
+
+Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, StringView path) const
+{
+    if (path.IsEmpty())
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidPath);
+    }
+
+    ECS::Registry& registry = world.GetRegistry();
+    Core::Memory::Allocator* allocator = world.GetAllocator();
+
+    Array<SerializedEntity> records(allocator);
+    Array<ECS::Entity> recordEntities(allocator);
+    HashMap<ECS::Entity, u32, ECS::EntityHash> entityToRecord(allocator);
+
+    ECS::Query<ECS::Read<TransformComponent>> transformQuery(registry);
+    transformQuery.ForEachWithEntity([&](ECS::Entity entity, const TransformComponent& transform)
+    {
+        SerializedEntity rec{};
+        rec.hasTransform = true;
+        rec.transform = transform;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<CameraComponent>> cameraQuery(registry);
+    cameraQuery.ForEachWithEntity([&](ECS::Entity entity, const CameraComponent& camera)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasCamera = true;
+            records[*existing].camera = camera;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasCamera = true;
+        rec.camera = camera;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<MeshComponent>> primitiveQuery(registry);
+    primitiveQuery.ForEachWithEntity([&](ECS::Entity entity, const MeshComponent& mesh)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasPrimitive = true;
+            records[*existing].primitive.primitiveType = static_cast<u32>(mesh.geometryType);
+            records[*existing].primitive.meshAssetId = mesh.meshAssetId;
+            records[*existing].primitive.visible = mesh.visible;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasPrimitive = true;
+        rec.primitive.primitiveType = static_cast<u32>(mesh.geometryType);
+        rec.primitive.meshAssetId = mesh.meshAssetId;
+        rec.primitive.visible = mesh.visible;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<MaterialComponent>> materialQuery(registry);
+    materialQuery.ForEachWithEntity([&](ECS::Entity entity, const MaterialComponent& material)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasMaterial = true;
+            records[*existing].material = material;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasMaterial = true;
+        rec.material = material;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<NameComponent>> nameQuery(registry);
+    nameQuery.ForEachWithEntity([&](ECS::Entity entity, const NameComponent& name)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasName = true;
+            records[*existing].name = name;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasName = true;
+        rec.name = name;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<MeshComponent>> meshQuery(registry);
+    meshQuery.ForEachWithEntity([&](ECS::Entity entity, const MeshComponent& mesh)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasMesh = true;
+            records[*existing].mesh = mesh;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasMesh = true;
+        rec.mesh = mesh;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<DirectionalLightComponent>> lightQuery(registry);
+    lightQuery.ForEachWithEntity([&](ECS::Entity entity, const DirectionalLightComponent& light)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasDirectionalLight = true;
+            records[*existing].directionalLight = light;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasDirectionalLight = true;
+        rec.directionalLight = light;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<PointLightComponent>> pointLightQuery(registry);
+    pointLightQuery.ForEachWithEntity([&](ECS::Entity entity, const PointLightComponent& light)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasPointLight = true;
+            records[*existing].pointLight = light;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasPointLight = true;
+        rec.pointLight = light;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<SpotLightComponent>> spotLightQuery(registry);
+    spotLightQuery.ForEachWithEntity([&](ECS::Entity entity, const SpotLightComponent& light)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasSpotLight = true;
+            records[*existing].spotLight = light;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasSpotLight = true;
+        rec.spotLight = light;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<SkylightComponent>> skylightQuery(registry);
+    skylightQuery.ForEachWithEntity([&](ECS::Entity entity, const SkylightComponent& skylight)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasSkylight = true;
+            records[*existing].skylight = skylight;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasSkylight = true;
+        rec.skylight = skylight;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<SkyboxComponent>> skyboxQuery(registry);
+    skyboxQuery.ForEachWithEntity([&](ECS::Entity entity, const SkyboxComponent& skybox)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasSkybox = true;
+            records[*existing].skybox = skybox;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasSkybox = true;
+        rec.skybox = skybox;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<RenderSettingsComponent>> renderSettingsQuery(registry);
+    renderSettingsQuery.ForEachWithEntity([&](ECS::Entity entity, const RenderSettingsComponent& renderSettings)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasRenderSettings = true;
+            records[*existing].renderSettings = renderSettings;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasRenderSettings = true;
+        rec.renderSettings = renderSettings;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<PostProcessSettingsComponent>> postProcessQuery(registry);
+    postProcessQuery.ForEachWithEntity([&](ECS::Entity entity, const PostProcessSettingsComponent& settings)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasPostProcessSettings = true;
+            records[*existing].postProcessSettings = settings;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasPostProcessSettings = true;
+        rec.postProcessSettings = settings;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        if (!records[i].hasTransform || !records[i].transform.parent.IsValid())
+        {
+            records[i].parentSerializedIndex = -1;
+            continue;
+        }
+
+        const u32* parentIndex = entityToRecord.Find(records[i].transform.parent);
+        records[i].parentSerializedIndex = (parentIndex != nullptr) ? static_cast<i32>(*parentIndex) : -1;
+    }
+
+    String output(m_allocator);
+    AppendLine(output, "GENESIS_SCENE 13");
+
+    char line[4096] = {};
+    std::snprintf(
+        line,
+        sizeof(line),
+        "WORLD %llu %u",
+        static_cast<unsigned long long>(world.GetName().GetHash()),
+        world.IsActive() ? 1u : 0u);
+    AppendLine(output, line);
+
+    std::snprintf(line, sizeof(line), "COUNT %u", static_cast<u32>(records.Size()));
+    AppendLine(output, line);
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        const SerializedEntity& rec = records[i];
+
+        const TransformComponent t = rec.hasTransform ? rec.transform : TransformComponent{};
+        const CameraComponent c = rec.hasCamera ? rec.camera : CameraComponent{};
+        const MeshComponent mesh = rec.hasMesh ? rec.mesh : MeshComponent{};
+        LegacyPrimitiveData p = rec.hasPrimitive ? rec.primitive : LegacyPrimitiveData{};
+        if (rec.hasMesh)
+        {
+            p.primitiveType = static_cast<u32>(mesh.geometryType);
+            p.meshAssetId = mesh.meshAssetId;
+            p.visible = mesh.visible;
+        }
+        const MaterialComponent m = rec.hasMaterial ? rec.material : MaterialComponent{};
+        const NameComponent n = rec.hasName ? rec.name : NameComponent{};
+        const RenderSettingsComponent rs = rec.hasRenderSettings ? rec.renderSettings : RenderSettingsComponent{};
+        const PostProcessSettingsComponent pp = rec.hasPostProcessSettings
+            ? rec.postProcessSettings
+            : PostProcessSettingsComponent{};
+        const DirectionalLightComponent l = rec.hasDirectionalLight ? rec.directionalLight : DirectionalLightComponent{};
+        const PointLightComponent pl = rec.hasPointLight ? rec.pointLight : PointLightComponent{};
+        const SpotLightComponent sl = rec.hasSpotLight ? rec.spotLight : SpotLightComponent{};
+        const SkylightComponent skl = rec.hasSkylight ? rec.skylight : SkylightComponent{};
+        const SkyboxComponent skb = rec.hasSkybox ? rec.skybox : SkyboxComponent{};
+
+        Asset::AssetID legacyMaterialAssetId = mesh.materialAssetId;
+        if (mesh.materialSlotCount > 0 && mesh.materialSlotCount <= MeshComponent::kMaxMaterialSlots)
+        {
+            legacyMaterialAssetId = mesh.materialSlots[0];
+        }
+
+        std::snprintf(
+            line,
+            sizeof(line),
+            "E %u %u %u %u %u %u %d "
+            "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g "
+            "%u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g %.9g "
+            "%u %u %llu %llu %u "
+            "%u %llu %llu "
+            "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
+            "%u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
+            "%u %u %u "
+            "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g",
+            rec.hasTransform ? 1u : 0u,
+            rec.hasCamera ? 1u : 0u,
+            (rec.hasPrimitive || rec.hasMesh) ? 1u : 0u,
+            rec.hasMesh ? 1u : 0u,
+            rec.hasDirectionalLight ? 1u : 0u,
+            rec.hasMaterial ? 1u : 0u,
+            rec.parentSerializedIndex,
+            t.localPosition.x,
+            t.localPosition.y,
+            t.localPosition.z,
+            t.localRotation.x,
+            t.localRotation.y,
+            t.localRotation.z,
+            t.localRotation.w,
+            t.localScale.x,
+            t.localScale.y,
+            t.localScale.z,
+            c.isActive ? 1u : 0u,
+            c.camera.position.x,
+            c.camera.position.y,
+            c.camera.position.z,
+            c.camera.orientation.x,
+            c.camera.orientation.y,
+            c.camera.orientation.z,
+            c.camera.orientation.w,
+            static_cast<u32>(c.camera.projectionMode),
+            c.camera.fovY,
+            c.camera.orthoSize,
+            c.camera.nearPlane,
+            c.camera.farPlane,
+            c.camera.aspectRatio,
+            p.primitiveType,
+            p.meshAssetId.IsValid() ? 1u : 0u,
+            static_cast<unsigned long long>(p.meshAssetId.high),
+            static_cast<unsigned long long>(p.meshAssetId.low),
+            p.visible ? 1u : 0u,
+            legacyMaterialAssetId.IsValid() ? 1u : 0u,
+            static_cast<unsigned long long>(legacyMaterialAssetId.high),
+            static_cast<unsigned long long>(legacyMaterialAssetId.low),
+            l.direction.x,
+            l.direction.y,
+            l.direction.z,
+            l.color.x,
+            l.color.y,
+            l.color.z,
+            l.intensity,
+            l.castShadows ? 1u : 0u,
+            static_cast<u32>(m.materialType),
+            static_cast<u32>(m.alphaType),
+            m.roughness,
+            m.specular,
+            m.metallic,
+            m.alphaCutoff,
+            m.baseColor.x,
+            m.baseColor.y,
+            m.baseColor.z,
+            m.baseColor.w,
+            m.textureIndex,
+            rec.hasRenderSettings ? 1u : 0u,
+            rs.enableFrustumCulling ? 1u : 0u,
+            rs.enableOcclusionCulling ? 1u : 0u,
+            rec.hasPostProcessSettings ? 1u : 0u,
+            pp.enableSSAO ? 1u : 0u,
+            pp.ssaoRadius,
+            pp.ssaoBias,
+            pp.ssaoIntensity,
+            pp.enableFog ? 1u : 0u,
+            pp.fogColor.x,
+            pp.fogColor.y,
+            pp.fogColor.z,
+            pp.fogDensity);
+
+        const usize lineLen = std::strlen(line);
+        const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
+        const u32 nameLength = hasNameValue != 0u ? static_cast<u32>(std::strlen(n.name)) : 0u;
+        if (hasNameValue != 0u)
+        {
+            std::snprintf(
+                line + lineLen,
+                sizeof(line) - lineLen,
+                " %u %u %s",
+                hasNameValue,
+                nameLength,
+                n.name);
+        }
+        else
+        {
+            std::snprintf(
+                line + lineLen,
+                sizeof(line) - lineLen,
+                " %u %u",
+                0u,
+                0u);
+        }
+
+        const usize suffixOffset = std::strlen(line);
+        std::snprintf(
+            line + suffixOffset,
+            sizeof(line) - suffixOffset,
+            " %u %.9g %.9g %.9g %.9g %.9g %u %.9g"
+            " %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %.9g"
+            " %u %.9g %.9g %.9g %.9g %u %u %u %u %u %u %u %u %u",
+            rec.hasPointLight ? 1u : 0u,
+            pl.color.x,
+            pl.color.y,
+            pl.color.z,
+            pl.intensity,
+            pl.radius,
+            pl.castShadows ? 1u : 0u,
+            pl.shadowBias,
+            rec.hasSpotLight ? 1u : 0u,
+            sl.direction.x,
+            sl.direction.y,
+            sl.direction.z,
+            sl.color.x,
+            sl.color.y,
+            sl.color.z,
+            sl.intensity,
+            sl.range,
+            sl.innerAngle,
+            sl.outerAngle,
+            sl.castShadows ? 1u : 0u,
+            sl.shadowBias,
+            rec.hasSkylight ? 1u : 0u,
+            skl.color.x,
+            skl.color.y,
+            skl.color.z,
+            skl.intensity,
+            static_cast<u32>(skl.sourceType),
+            skl.realTimeRecapture ? 1u : 0u,
+            skl.captureRevision,
+            skl.specifiedCubemapTextureIndices[0],
+            skl.specifiedCubemapTextureIndices[1],
+            skl.specifiedCubemapTextureIndices[2],
+            skl.specifiedCubemapTextureIndices[3],
+            skl.specifiedCubemapTextureIndices[4],
+            skl.specifiedCubemapTextureIndices[5]);
+
+        const usize skyboxOffset = std::strlen(line);
+        std::snprintf(
+            line + skyboxOffset,
+            sizeof(line) - skyboxOffset,
+            " %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g"
+            " %u %u %u %u %u %u"
+            " %.9g %.9g %.9g %.9g"
+            " %.9g %.9g %.9g %.9g",
+            rec.hasSkybox ? 1u : 0u,
+            static_cast<u32>(skb.mode),
+            skb.gradientTopColor.x,
+            skb.gradientTopColor.y,
+            skb.gradientTopColor.z,
+            skb.gradientHorizonColor.x,
+            skb.gradientHorizonColor.y,
+            skb.gradientHorizonColor.z,
+            skb.gradientBottomColor.x,
+            skb.gradientBottomColor.y,
+            skb.gradientBottomColor.z,
+            skb.gradientExponent,
+            skb.cubemapTextureIndices[0],
+            skb.cubemapTextureIndices[1],
+            skb.cubemapTextureIndices[2],
+            skb.cubemapTextureIndices[3],
+            skb.cubemapTextureIndices[4],
+            skb.cubemapTextureIndices[5],
+            skb.cubemapTint.x,
+            skb.cubemapTint.y,
+            skb.cubemapTint.z,
+            skb.cubemapExposure,
+            skb.ambientColor.x,
+            skb.ambientColor.y,
+            skb.ambientColor.z,
+            skb.ambientIntensity);
+
+        const u32 slotCountToWrite = (mesh.materialSlotCount <= MeshComponent::kMaxMaterialSlots)
+            ? mesh.materialSlotCount
+            : MeshComponent::kMaxMaterialSlots;
+        const usize msStart = std::strlen(line);
+        std::snprintf(
+            line + msStart,
+            sizeof(line) - msStart,
+            " MS %u",
+            static_cast<unsigned int>(slotCountToWrite));
+
+        for (u32 slotIndex = 0; slotIndex < slotCountToWrite; ++slotIndex)
+        {
+            const usize slotStart = std::strlen(line);
+            std::snprintf(
+                line + slotStart,
+                sizeof(line) - slotStart,
+                " %llu %llu",
+                static_cast<unsigned long long>(mesh.materialSlots[slotIndex].high),
+                static_cast<unsigned long long>(mesh.materialSlots[slotIndex].low));
+        }
+
+        AppendLine(output, line);
+    }
+
+    String pathString(m_allocator, path);
+
+    std::FILE* file = nullptr;
+    fopen_s(&file, pathString.CStr(), "wb");
+    if (file == nullptr)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoWriteFailed);
+    }
+
+    const usize writeCount = std::fwrite(output.CStr(), 1, output.Length(), file);
+    std::fclose(file);
+
+    if (writeCount != output.Length())
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoWriteFailed);
+    }
+
+    return Result<void, SceneSerializerError>::Ok();
+}
+
+Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, StringView path) const
+{
+    if (path.IsEmpty())
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidPath);
+    }
+
+    String pathString(m_allocator, path);
+
+    std::FILE* file = nullptr;
+    fopen_s(&file, pathString.CStr(), "rb");
+    if (file == nullptr)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoReadFailed);
+    }
+
+    if (std::fseek(file, 0, SEEK_END) != 0)
+    {
+        std::fclose(file);
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoReadFailed);
+    }
+
+    const long fileSize = std::ftell(file);
+    if (fileSize < 0)
+    {
+        std::fclose(file);
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoReadFailed);
+    }
+
+    if (std::fseek(file, 0, SEEK_SET) != 0)
+    {
+        std::fclose(file);
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoReadFailed);
+    }
+
+    Array<char> text(world.GetAllocator());
+    text.Resize(static_cast<usize>(fileSize) + 1);
+
+    const usize readCount = std::fread(text.Data(), 1, static_cast<usize>(fileSize), file);
+    std::fclose(file);
+
+    if (readCount != static_cast<usize>(fileSize))
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::IoReadFailed);
+    }
+
+    text[readCount] = '\0';
+
+    if (text.IsEmpty())
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    world.Reset();
+
+    char* context = nullptr;
+    char* line = strtok_s(text.Data(), "\r\n", &context);
+    if (line == nullptr)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    unsigned int sceneVersion = 0;
+    if (std::sscanf(line, "GENESIS_SCENE %u", &sceneVersion) != 1u)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+    if (sceneVersion != 1u && sceneVersion != 2u && sceneVersion != 3u
+        && sceneVersion != 4u && sceneVersion != 5u && sceneVersion != 6u
+        && sceneVersion != 7u && sceneVersion != 8u && sceneVersion != 9u
+        && sceneVersion != 10u && sceneVersion != 11u && sceneVersion != 12u
+        && sceneVersion != 13u)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    line = strtok_s(nullptr, "\r\n", &context);
+    if (line == nullptr)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    unsigned long long worldHash = 0;
+    unsigned int worldActive = 0;
+    if (std::sscanf(line, "WORLD %llu %u", &worldHash, &worldActive) != 2)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    line = strtok_s(nullptr, "\r\n", &context);
+    if (line == nullptr)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    unsigned int count = 0;
+    if (std::sscanf(line, "COUNT %u", &count) != 1)
+    {
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    Array<SerializedEntity> records(world.GetAllocator());
+    records.Reserve(count);
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        line = strtok_s(nullptr, "\r\n", &context);
+        if (line == nullptr)
+        {
+            return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+        }
+
+        SerializedEntity rec{};
+
+        unsigned int hasTransform = 0;
+        unsigned int hasCamera = 0;
+        unsigned int hasPrimitive = 0;
+        unsigned int hasMesh = 0;
+        unsigned int hasDirectionalLight = 0;
+        unsigned int hasMaterial = 0;
+        unsigned int hasRenderSettings = 0;
+        unsigned int hasPostProcessSettings = 0;
+        int parentSerializedIndex = -1;
+
+        unsigned int camActive = 0;
+        unsigned int projectionMode = 0;
+        unsigned int primitiveType = 0;
+        unsigned int primitiveHasAssetId = 0;
+        unsigned long long primitiveAssetHigh = 0;
+        unsigned long long primitiveAssetLow = 0;
+        unsigned int primitiveVisible = 1;
+        unsigned int meshHasMaterialAssetId = 0;
+        unsigned long long meshMaterialAssetHigh = 0;
+        unsigned long long meshMaterialAssetLow = 0;
+        unsigned int castShadows = 0;
+        unsigned int materialType = 0;
+        unsigned int alphaType = 0;
+        unsigned int textureIndex = 0;
+        unsigned int enableFrustumCulling = 1;
+        unsigned int enableOcclusionCulling = 0;
+        unsigned int enableSSAO = 0;
+        unsigned int enableFog = 0;
+        unsigned int hasName = 0;
+        unsigned int nameLength = 0;
+        unsigned int hasPointLight = 0;
+        unsigned int pointCastShadows = 0;
+        unsigned int hasSkylight = 0;
+        unsigned int hasSkybox = 0;
+        unsigned int skyboxMode = 0;
+        unsigned int hasSpotLight = 0;
+        unsigned int spotCastShadows = 0;
+        int charsRead = 0;
+
+        int parsed = 0;
+        if (sceneVersion >= 7u)
+        {
+            if (sceneVersion >= 13u)
+            {
+                parsed = std::sscanf(
+                    line,
+                    "E %u %u %u %u %u %u %d "
+                    "%f %f %f %f %f %f %f %f %f %f "
+                    "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                    "%u %u %llu %llu %u "
+                    "%u %llu %llu "
+                    "%f %f %f %f %f %f %f %u "
+                    "%u %u %f %f %f %f %f %f %f %f %u "
+                    "%u %u %u "
+                    "%u %u %f %f %f %u %f %f %f %f%n",
+                    &hasTransform,
+                    &hasCamera,
+                    &hasPrimitive,
+                    &hasMesh,
+                    &hasDirectionalLight,
+                    &hasMaterial,
+                    &parentSerializedIndex,
+                    &rec.transform.localPosition.x,
+                    &rec.transform.localPosition.y,
+                    &rec.transform.localPosition.z,
+                    &rec.transform.localRotation.x,
+                    &rec.transform.localRotation.y,
+                    &rec.transform.localRotation.z,
+                    &rec.transform.localRotation.w,
+                    &rec.transform.localScale.x,
+                    &rec.transform.localScale.y,
+                    &rec.transform.localScale.z,
+                    &camActive,
+                    &rec.camera.camera.position.x,
+                    &rec.camera.camera.position.y,
+                    &rec.camera.camera.position.z,
+                    &rec.camera.camera.orientation.x,
+                    &rec.camera.camera.orientation.y,
+                    &rec.camera.camera.orientation.z,
+                    &rec.camera.camera.orientation.w,
+                    &projectionMode,
+                    &rec.camera.camera.fovY,
+                    &rec.camera.camera.orthoSize,
+                    &rec.camera.camera.nearPlane,
+                    &rec.camera.camera.farPlane,
+                    &rec.camera.camera.aspectRatio,
+                    &primitiveType,
+                    &primitiveHasAssetId,
+                    &primitiveAssetHigh,
+                    &primitiveAssetLow,
+                    &primitiveVisible,
+                    &meshHasMaterialAssetId,
+                    &meshMaterialAssetHigh,
+                    &meshMaterialAssetLow,
+                    &rec.directionalLight.direction.x,
+                    &rec.directionalLight.direction.y,
+                    &rec.directionalLight.direction.z,
+                    &rec.directionalLight.color.x,
+                    &rec.directionalLight.color.y,
+                    &rec.directionalLight.color.z,
+                    &rec.directionalLight.intensity,
+                    &castShadows,
+                    &materialType,
+                    &alphaType,
+                    &rec.material.roughness,
+                    &rec.material.specular,
+                    &rec.material.metallic,
+                    &rec.material.alphaCutoff,
+                    &rec.material.baseColor.x,
+                    &rec.material.baseColor.y,
+                    &rec.material.baseColor.z,
+                    &rec.material.baseColor.w,
+                    &textureIndex,
+                    &hasRenderSettings,
+                    &enableFrustumCulling,
+                    &enableOcclusionCulling,
+                    &hasPostProcessSettings,
+                    &enableSSAO,
+                    &rec.postProcessSettings.ssaoRadius,
+                    &rec.postProcessSettings.ssaoBias,
+                    &rec.postProcessSettings.ssaoIntensity,
+                    &enableFog,
+                    &rec.postProcessSettings.fogColor.x,
+                    &rec.postProcessSettings.fogColor.y,
+                    &rec.postProcessSettings.fogColor.z,
+                    &rec.postProcessSettings.fogDensity,
+                    &charsRead);
+
+                if (parsed != 71)
+                {
+                    // Fallback: parse numeric prefix without %n.
+                    parsed = std::sscanf(
+                        line,
+                        "E %u %u %u %u %u %u %d "
+                        "%f %f %f %f %f %f %f %f %f %f "
+                        "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                        "%u %u %llu %llu %u "
+                        "%u %llu %llu "
+                        "%f %f %f %f %f %f %f %u "
+                        "%u %u %f %f %f %f %f %f %f %f %u "
+                        "%u %u %u "
+                        "%u %u %f %f %f %u %f %f %f %f",
+                        &hasTransform,
+                        &hasCamera,
+                        &hasPrimitive,
+                        &hasMesh,
+                        &hasDirectionalLight,
+                        &hasMaterial,
+                        &parentSerializedIndex,
+                        &rec.transform.localPosition.x,
+                        &rec.transform.localPosition.y,
+                        &rec.transform.localPosition.z,
+                        &rec.transform.localRotation.x,
+                        &rec.transform.localRotation.y,
+                        &rec.transform.localRotation.z,
+                        &rec.transform.localRotation.w,
+                        &rec.transform.localScale.x,
+                        &rec.transform.localScale.y,
+                        &rec.transform.localScale.z,
+                        &camActive,
+                        &rec.camera.camera.position.x,
+                        &rec.camera.camera.position.y,
+                        &rec.camera.camera.position.z,
+                        &rec.camera.camera.orientation.x,
+                        &rec.camera.camera.orientation.y,
+                        &rec.camera.camera.orientation.z,
+                        &rec.camera.camera.orientation.w,
+                        &projectionMode,
+                        &rec.camera.camera.fovY,
+                        &rec.camera.camera.orthoSize,
+                        &rec.camera.camera.nearPlane,
+                        &rec.camera.camera.farPlane,
+                        &rec.camera.camera.aspectRatio,
+                        &primitiveType,
+                        &primitiveHasAssetId,
+                        &primitiveAssetHigh,
+                        &primitiveAssetLow,
+                        &primitiveVisible,
+                        &meshHasMaterialAssetId,
+                        &meshMaterialAssetHigh,
+                        &meshMaterialAssetLow,
+                        &rec.directionalLight.direction.x,
+                        &rec.directionalLight.direction.y,
+                        &rec.directionalLight.direction.z,
+                        &rec.directionalLight.color.x,
+                        &rec.directionalLight.color.y,
+                        &rec.directionalLight.color.z,
+                        &rec.directionalLight.intensity,
+                        &castShadows,
+                        &materialType,
+                        &alphaType,
+                        &rec.material.roughness,
+                        &rec.material.specular,
+                        &rec.material.metallic,
+                        &rec.material.alphaCutoff,
+                        &rec.material.baseColor.x,
+                        &rec.material.baseColor.y,
+                        &rec.material.baseColor.z,
+                        &rec.material.baseColor.w,
+                        &textureIndex,
+                        &hasRenderSettings,
+                        &enableFrustumCulling,
+                        &enableOcclusionCulling,
+                        &hasPostProcessSettings,
+                        &enableSSAO,
+                        &rec.postProcessSettings.ssaoRadius,
+                        &rec.postProcessSettings.ssaoBias,
+                        &rec.postProcessSettings.ssaoIntensity,
+                        &enableFog,
+                        &rec.postProcessSettings.fogColor.x,
+                        &rec.postProcessSettings.fogColor.y,
+                        &rec.postProcessSettings.fogColor.z,
+                        &rec.postProcessSettings.fogDensity);
+
+                    if (parsed != 71)
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+
+                    hasName = 0;
+                    nameLength = 0;
+                    hasPointLight = 0;
+                    hasSpotLight = 0;
+                    pointCastShadows = 0;
+                    spotCastShadows = 0;
+                }
+            }
+            else
+            {
+                parsed = std::sscanf(
+                    line,
+                    "E %u %u %u %u %u %u %d "
+                    "%f %f %f %f %f %f %f %f %f %f "
+                    "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                    "%u %u %llu %llu %u "
+                    "%u %llu %llu "
+                    "%f %f %f %f %f %f %f %u "
+                    "%u %u %f %f %f %f %f %f %f %f %u "
+                    "%u %u %u "
+                    "%u %u %f %f %u %f %f %f %f%n",
+                    &hasTransform,
+                    &hasCamera,
+                    &hasPrimitive,
+                    &hasMesh,
+                    &hasDirectionalLight,
+                    &hasMaterial,
+                    &parentSerializedIndex,
+                    &rec.transform.localPosition.x,
+                    &rec.transform.localPosition.y,
+                    &rec.transform.localPosition.z,
+                    &rec.transform.localRotation.x,
+                    &rec.transform.localRotation.y,
+                    &rec.transform.localRotation.z,
+                    &rec.transform.localRotation.w,
+                    &rec.transform.localScale.x,
+                    &rec.transform.localScale.y,
+                    &rec.transform.localScale.z,
+                    &camActive,
+                    &rec.camera.camera.position.x,
+                    &rec.camera.camera.position.y,
+                    &rec.camera.camera.position.z,
+                    &rec.camera.camera.orientation.x,
+                    &rec.camera.camera.orientation.y,
+                    &rec.camera.camera.orientation.z,
+                    &rec.camera.camera.orientation.w,
+                    &projectionMode,
+                    &rec.camera.camera.fovY,
+                    &rec.camera.camera.orthoSize,
+                    &rec.camera.camera.nearPlane,
+                    &rec.camera.camera.farPlane,
+                    &rec.camera.camera.aspectRatio,
+                    &primitiveType,
+                    &primitiveHasAssetId,
+                    &primitiveAssetHigh,
+                    &primitiveAssetLow,
+                    &primitiveVisible,
+                    &meshHasMaterialAssetId,
+                    &meshMaterialAssetHigh,
+                    &meshMaterialAssetLow,
+                    &rec.directionalLight.direction.x,
+                    &rec.directionalLight.direction.y,
+                    &rec.directionalLight.direction.z,
+                    &rec.directionalLight.color.x,
+                    &rec.directionalLight.color.y,
+                    &rec.directionalLight.color.z,
+                    &rec.directionalLight.intensity,
+                    &castShadows,
+                    &materialType,
+                    &alphaType,
+                    &rec.material.roughness,
+                    &rec.material.specular,
+                    &rec.material.metallic,
+                    &rec.material.alphaCutoff,
+                    &rec.material.baseColor.x,
+                    &rec.material.baseColor.y,
+                    &rec.material.baseColor.z,
+                    &rec.material.baseColor.w,
+                    &textureIndex,
+                    &hasRenderSettings,
+                    &enableFrustumCulling,
+                    &enableOcclusionCulling,
+                    &hasPostProcessSettings,
+                    &enableSSAO,
+                    &rec.postProcessSettings.ssaoRadius,
+                    &rec.postProcessSettings.ssaoBias,
+                    &enableFog,
+                    &rec.postProcessSettings.fogColor.x,
+                    &rec.postProcessSettings.fogColor.y,
+                    &rec.postProcessSettings.fogColor.z,
+                    &rec.postProcessSettings.fogDensity,
+                    &charsRead);
+                if (parsed != 70)
+                {
+                    // Fallback: parse core v6-compatible numeric prefix without %n.
+                    parsed = std::sscanf(
+                        line,
+                        "E %u %u %u %u %u %u %d "
+                        "%f %f %f %f %f %f %f %f %f %f "
+                        "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                        "%u %u %llu %llu %u "
+                        "%u %llu %llu "
+                        "%f %f %f %f %f %f %f %u "
+                        "%u %u %f %f %f %f %f %f %f %f %u "
+                        "%u %u %u "
+                        "%u %u %f %f %u %f %f %f %f",
+                        &hasTransform,
+                        &hasCamera,
+                        &hasPrimitive,
+                        &hasMesh,
+                        &hasDirectionalLight,
+                        &hasMaterial,
+                        &parentSerializedIndex,
+                        &rec.transform.localPosition.x,
+                        &rec.transform.localPosition.y,
+                        &rec.transform.localPosition.z,
+                        &rec.transform.localRotation.x,
+                        &rec.transform.localRotation.y,
+                        &rec.transform.localRotation.z,
+                        &rec.transform.localRotation.w,
+                        &rec.transform.localScale.x,
+                        &rec.transform.localScale.y,
+                        &rec.transform.localScale.z,
+                        &camActive,
+                        &rec.camera.camera.position.x,
+                        &rec.camera.camera.position.y,
+                        &rec.camera.camera.position.z,
+                        &rec.camera.camera.orientation.x,
+                        &rec.camera.camera.orientation.y,
+                        &rec.camera.camera.orientation.z,
+                        &rec.camera.camera.orientation.w,
+                        &projectionMode,
+                        &rec.camera.camera.fovY,
+                        &rec.camera.camera.orthoSize,
+                        &rec.camera.camera.nearPlane,
+                        &rec.camera.camera.farPlane,
+                        &rec.camera.camera.aspectRatio,
+                        &primitiveType,
+                        &primitiveHasAssetId,
+                        &primitiveAssetHigh,
+                        &primitiveAssetLow,
+                        &primitiveVisible,
+                        &meshHasMaterialAssetId,
+                        &meshMaterialAssetHigh,
+                        &meshMaterialAssetLow,
+                        &rec.directionalLight.direction.x,
+                        &rec.directionalLight.direction.y,
+                        &rec.directionalLight.direction.z,
+                        &rec.directionalLight.color.x,
+                        &rec.directionalLight.color.y,
+                        &rec.directionalLight.color.z,
+                        &rec.directionalLight.intensity,
+                        &castShadows,
+                        &materialType,
+                        &alphaType,
+                        &rec.material.roughness,
+                        &rec.material.specular,
+                        &rec.material.metallic,
+                        &rec.material.alphaCutoff,
+                        &rec.material.baseColor.x,
+                        &rec.material.baseColor.y,
+                        &rec.material.baseColor.z,
+                        &rec.material.baseColor.w,
+                        &textureIndex,
+                        &hasRenderSettings,
+                        &enableFrustumCulling,
+                        &enableOcclusionCulling,
+                        &hasPostProcessSettings,
+                        &enableSSAO,
+                        &rec.postProcessSettings.ssaoRadius,
+                        &rec.postProcessSettings.ssaoBias,
+                        &enableFog,
+                        &rec.postProcessSettings.fogColor.x,
+                        &rec.postProcessSettings.fogColor.y,
+                        &rec.postProcessSettings.fogColor.z,
+                        &rec.postProcessSettings.fogDensity);
+
+                    if (parsed != 70)
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+
+                    hasName = 0;
+                    nameLength = 0;
+                    hasPointLight = 0;
+                    hasSpotLight = 0;
+                    pointCastShadows = 0;
+                    spotCastShadows = 0;
+                }
+            }
+
+            const char* suffix = line + charsRead;
+            while (*suffix == ' ' || *suffix == '\t')
+            {
+                ++suffix;
+            }
+
+            int suffixRead = 0;
+            if (std::sscanf(suffix, "%u %u%n", &hasName, &nameLength, &suffixRead) != 2)
+            {
+                hasName = 0;
+                nameLength = 0;
+                suffixRead = 0;
+            }
+
+            suffix += suffixRead;
+            while (*suffix == ' ' || *suffix == '\t')
+            {
+                ++suffix;
+            }
+
+            if (hasName != 0)
+            {
+                const usize availableLen = std::strlen(suffix);
+                if (nameLength == 0 ||
+                    nameLength > NameComponent::kMaxNameLength ||
+                    availableLen < static_cast<usize>(nameLength))
+                {
+                    hasName = 0;
+                    nameLength = 0;
+                }
+                else
+                {
+                    std::memcpy(rec.name.name, suffix, nameLength);
+                    rec.name.name[nameLength] = '\0';
+                }
+            }
+
+            suffix += static_cast<usize>(nameLength);
+            while (*suffix == ' ' || *suffix == '\t')
+            {
+                ++suffix;
+            }
+
+            if (sceneVersion >= 8u)
+            {
+                int lightCharsRead = 0;
+                const int lightParsed = std::sscanf(
+                    suffix,
+                    "%u %f %f %f %f %f %u %f "
+                    "%u %f %f %f %f %f %f %f %f %f %f %u %f%n",
+                    &hasPointLight,
+                    &rec.pointLight.color.x,
+                    &rec.pointLight.color.y,
+                    &rec.pointLight.color.z,
+                    &rec.pointLight.intensity,
+                    &rec.pointLight.radius,
+                    &pointCastShadows,
+                    &rec.pointLight.shadowBias,
+                    &hasSpotLight,
+                    &rec.spotLight.direction.x,
+                    &rec.spotLight.direction.y,
+                    &rec.spotLight.direction.z,
+                    &rec.spotLight.color.x,
+                    &rec.spotLight.color.y,
+                    &rec.spotLight.color.z,
+                    &rec.spotLight.intensity,
+                    &rec.spotLight.range,
+                    &rec.spotLight.innerAngle,
+                    &rec.spotLight.outerAngle,
+                    &spotCastShadows,
+                    &rec.spotLight.shadowBias,
+                    &lightCharsRead);
+
+                if (lightParsed != 21)
+                {
+                    // Backward compatibility for malformed early v8 files:
+                    // spotlight suffix was written with one missing float placeholder,
+                    // so outerAngle was consumed as an integer and shadowBias dropped.
+                    f32 legacySpotCastShadowAsFloat = 0.0f;
+                    unsigned int legacyOuterAsUint = 0;
+                    lightCharsRead = 0;
+                    const int legacyParsed = std::sscanf(
+                        suffix,
+                        "%u %f %f %f %f %f %u %f "
+                        "%u %f %f %f %f %f %f %f %f %f %u %f%n",
+                        &hasPointLight,
+                        &rec.pointLight.color.x,
+                        &rec.pointLight.color.y,
+                        &rec.pointLight.color.z,
+                        &rec.pointLight.intensity,
+                        &rec.pointLight.radius,
+                        &pointCastShadows,
+                        &rec.pointLight.shadowBias,
+                        &hasSpotLight,
+                        &rec.spotLight.direction.x,
+                        &rec.spotLight.direction.y,
+                        &rec.spotLight.direction.z,
+                        &rec.spotLight.color.x,
+                        &rec.spotLight.color.y,
+                        &rec.spotLight.color.z,
+                        &rec.spotLight.intensity,
+                        &rec.spotLight.range,
+                        &rec.spotLight.innerAngle,
+                        &legacyOuterAsUint,
+                        &legacySpotCastShadowAsFloat,
+                        &lightCharsRead);
+
+                    if (legacyParsed != 20)
+                    {
+                        hasPointLight = 0;
+                        hasSpotLight = 0;
+                        pointCastShadows = 0;
+                        spotCastShadows = 0;
+                    }
+                    else
+                    {
+                        (void)legacyOuterAsUint;
+                        rec.spotLight.outerAngle = 0.5236f;
+                        spotCastShadows = (legacySpotCastShadowAsFloat != 0.0f) ? 1u : 0u;
+                        rec.spotLight.shadowBias = 0.003f;
+                    }
+                }
+
+                rec.hasPointLight = (hasPointLight != 0);
+                rec.hasSpotLight = (hasSpotLight != 0);
+                rec.pointLight.castShadows = (pointCastShadows != 0);
+                rec.spotLight.castShadows = (spotCastShadows != 0);
+
+                const char* trailingSuffix = suffix + static_cast<usize>(lightCharsRead);
+                if (sceneVersion >= 12u)
+                {
+                    int skyCharsRead = 0;
+                    unsigned int skylightSourceType = 0;
+                    unsigned int skylightRealtime = 1;
+                    const int skyParsed = std::sscanf(
+                        trailingSuffix,
+                        "%u %f %f %f %f %u %u %u %u %u %u %u %u %u%n",
+                        &hasSkylight,
+                        &rec.skylight.color.x,
+                        &rec.skylight.color.y,
+                        &rec.skylight.color.z,
+                        &rec.skylight.intensity,
+                        &skylightSourceType,
+                        &skylightRealtime,
+                        &rec.skylight.captureRevision,
+                        &rec.skylight.specifiedCubemapTextureIndices[0],
+                        &rec.skylight.specifiedCubemapTextureIndices[1],
+                        &rec.skylight.specifiedCubemapTextureIndices[2],
+                        &rec.skylight.specifiedCubemapTextureIndices[3],
+                        &rec.skylight.specifiedCubemapTextureIndices[4],
+                        &rec.skylight.specifiedCubemapTextureIndices[5],
+                        &skyCharsRead);
+                    if (skyParsed == 14)
+                    {
+                        rec.hasSkylight = (hasSkylight != 0);
+                        rec.skylight.sourceType = static_cast<SkylightComponent::SourceType>(skylightSourceType);
+                        rec.skylight.realTimeRecapture = (skylightRealtime != 0u);
+                        trailingSuffix += static_cast<usize>(skyCharsRead);
+                    }
+                }
+                else if (sceneVersion >= 10u)
+                {
+                    int skyCharsRead = 0;
+                    const int skyParsed = std::sscanf(
+                        trailingSuffix,
+                        "%u %f %f %f %f%n",
+                        &hasSkylight,
+                        &rec.skylight.color.x,
+                        &rec.skylight.color.y,
+                        &rec.skylight.color.z,
+                        &rec.skylight.intensity,
+                        &skyCharsRead);
+                    if (skyParsed == 5)
+                    {
+                        rec.hasSkylight = (hasSkylight != 0);
+                        trailingSuffix += static_cast<usize>(skyCharsRead);
+                    }
+                }
+
+                if (sceneVersion >= 11u)
+                {
+                    int skyboxCharsRead = 0;
+                    const int skyboxParsed = std::sscanf(
+                        trailingSuffix,
+                        "%u %u %f %f %f %f %f %f %f %f %f %f "
+                        "%u %u %u %u %u %u "
+                        "%f %f %f %f %f %f %f %f%n",
+                        &hasSkybox,
+                        &skyboxMode,
+                        &rec.skybox.gradientTopColor.x,
+                        &rec.skybox.gradientTopColor.y,
+                        &rec.skybox.gradientTopColor.z,
+                        &rec.skybox.gradientHorizonColor.x,
+                        &rec.skybox.gradientHorizonColor.y,
+                        &rec.skybox.gradientHorizonColor.z,
+                        &rec.skybox.gradientBottomColor.x,
+                        &rec.skybox.gradientBottomColor.y,
+                        &rec.skybox.gradientBottomColor.z,
+                        &rec.skybox.gradientExponent,
+                        &rec.skybox.cubemapTextureIndices[0],
+                        &rec.skybox.cubemapTextureIndices[1],
+                        &rec.skybox.cubemapTextureIndices[2],
+                        &rec.skybox.cubemapTextureIndices[3],
+                        &rec.skybox.cubemapTextureIndices[4],
+                        &rec.skybox.cubemapTextureIndices[5],
+                        &rec.skybox.cubemapTint.x,
+                        &rec.skybox.cubemapTint.y,
+                        &rec.skybox.cubemapTint.z,
+                        &rec.skybox.cubemapExposure,
+                        &rec.skybox.ambientColor.x,
+                        &rec.skybox.ambientColor.y,
+                        &rec.skybox.ambientColor.z,
+                        &rec.skybox.ambientIntensity,
+                        &skyboxCharsRead);
+
+                    if (skyboxParsed == 26)
+                    {
+                        rec.hasSkybox = (hasSkybox != 0u);
+                        rec.skybox.mode = static_cast<SkyboxMode>(skyboxMode);
+                        trailingSuffix += static_cast<usize>(skyboxCharsRead);
+                    }
+                }
+
+                if (sceneVersion >= 9u)
+                {
+                    const char* slotsSuffix = trailingSuffix;
+                    while (*slotsSuffix == ' ' || *slotsSuffix == '\t')
+                    {
+                        ++slotsSuffix;
+                    }
+
+                    unsigned int slotCount = 0;
+                    int slotsPrefixChars = 0;
+                    if (std::sscanf(slotsSuffix, "MS %u%n", &slotCount, &slotsPrefixChars) == 1)
+                    {
+                        rec.mesh.materialSlotCount =
+                            (slotCount <= MeshComponent::kMaxMaterialSlots)
+                                ? static_cast<u32>(slotCount)
+                                : MeshComponent::kMaxMaterialSlots;
+
+                        const char* slotValues = slotsSuffix + static_cast<usize>(slotsPrefixChars);
+                        for (u32 slotIndex = 0; slotIndex < rec.mesh.materialSlotCount; ++slotIndex)
+                        {
+                            unsigned long long slotHigh = 0;
+                            unsigned long long slotLow = 0;
+                            int slotChars = 0;
+                            const int slotParsed = std::sscanf(
+                                slotValues,
+                                " %llu %llu%n",
+                                &slotHigh,
+                                &slotLow,
+                                &slotChars);
+                            if (slotParsed != 2)
+                            {
+                                rec.mesh.materialSlotCount = slotIndex;
+                                break;
+                            }
+
+                            rec.mesh.materialSlots[slotIndex] = Asset::AssetID{
+                                static_cast<u64>(slotHigh),
+                                static_cast<u64>(slotLow)};
+                            slotValues += static_cast<usize>(slotChars);
+                        }
+                    }
+                }
+            }
+        }
+        else if (sceneVersion >= 6u)
+        {
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %llu %u "
+                "%u %llu %llu "
+                "%f %f %f %f %f %f %f %u "
+                "%u %u %f %f %f %f %f %f %f %f %u "
+                "%u %u %u "
+                "%u %u %f %f %u %f %f %f %f",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasMesh,
+                &hasDirectionalLight,
+                &hasMaterial,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasAssetId,
+                &primitiveAssetHigh,
+                &primitiveAssetLow,
+                &primitiveVisible,
+                &meshHasMaterialAssetId,
+                &meshMaterialAssetHigh,
+                &meshMaterialAssetLow,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows,
+                &materialType,
+                &alphaType,
+                &rec.material.roughness,
+                &rec.material.specular,
+                &rec.material.metallic,
+                &rec.material.alphaCutoff,
+                &rec.material.baseColor.x,
+                &rec.material.baseColor.y,
+                &rec.material.baseColor.z,
+                &rec.material.baseColor.w,
+                &textureIndex,
+                &hasRenderSettings,
+                &enableFrustumCulling,
+                &enableOcclusionCulling,
+                &hasPostProcessSettings,
+                &enableSSAO,
+                &rec.postProcessSettings.ssaoRadius,
+                &rec.postProcessSettings.ssaoBias,
+                &enableFog,
+                &rec.postProcessSettings.fogColor.x,
+                &rec.postProcessSettings.fogColor.y,
+                &rec.postProcessSettings.fogColor.z,
+                &rec.postProcessSettings.fogDensity);
+            if (parsed != 69)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+        }
+        else if (sceneVersion >= 5u)
+        {
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %llu %u "
+                "%f %f %f %f %f %f %f %u "
+                "%u %u %f %f %f %f %f %f %f %f %u "
+                "%u %u %u "
+                "%u %u %f %f %u %f %f %f %f",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasDirectionalLight,
+                &hasMaterial,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasAssetId,
+                &primitiveAssetHigh,
+                &primitiveAssetLow,
+                &primitiveVisible,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows,
+                &materialType,
+                &alphaType,
+                &rec.material.roughness,
+                &rec.material.specular,
+                &rec.material.metallic,
+                &rec.material.alphaCutoff,
+                &rec.material.baseColor.x,
+                &rec.material.baseColor.y,
+                &rec.material.baseColor.z,
+                &rec.material.baseColor.w,
+                &textureIndex,
+                &hasRenderSettings,
+                &enableFrustumCulling,
+                &enableOcclusionCulling,
+                &hasPostProcessSettings,
+                &enableSSAO,
+                &rec.postProcessSettings.ssaoRadius,
+                &rec.postProcessSettings.ssaoBias,
+                &enableFog,
+                &rec.postProcessSettings.fogColor.x,
+                &rec.postProcessSettings.fogColor.y,
+                &rec.postProcessSettings.fogColor.z,
+                &rec.postProcessSettings.fogDensity);
+            if (parsed != 65)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+        }
+        else if (sceneVersion >= 4u)
+        {
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %llu %u "
+                "%f %f %f %f %f %f %f %u "
+                "%u %u %f %f %f %f %f %f %f %f %u "
+                "%u %u %u",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasDirectionalLight,
+                &hasMaterial,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasAssetId,
+                &primitiveAssetHigh,
+                &primitiveAssetLow,
+                &primitiveVisible,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows,
+                &materialType,
+                &alphaType,
+                &rec.material.roughness,
+                &rec.material.specular,
+                &rec.material.metallic,
+                &rec.material.alphaCutoff,
+                &rec.material.baseColor.x,
+                &rec.material.baseColor.y,
+                &rec.material.baseColor.z,
+                &rec.material.baseColor.w,
+                &textureIndex,
+                &hasRenderSettings,
+                &enableFrustumCulling,
+                &enableOcclusionCulling);
+            if (parsed != 56)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+        }
+        else if (sceneVersion >= 3u)
+        {
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %llu %u "
+                "%f %f %f %f %f %f %f %u "
+                "%u %u %f %f %f %f %f %f %f %f %u",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasDirectionalLight,
+                &hasMaterial,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasAssetId,
+                &primitiveAssetHigh,
+                &primitiveAssetLow,
+                &primitiveVisible,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows,
+                &materialType,
+                &alphaType,
+                &rec.material.roughness,
+                &rec.material.specular,
+                &rec.material.metallic,
+                &rec.material.alphaCutoff,
+                &rec.material.baseColor.x,
+                &rec.material.baseColor.y,
+                &rec.material.baseColor.z,
+                &rec.material.baseColor.w,
+                &textureIndex);
+            if (parsed != 53)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+        }
+        else if (sceneVersion >= 2u)
+        {
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %llu %u "
+                "%f %f %f %f %f %f %f %u",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasDirectionalLight,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasAssetId,
+                &primitiveAssetHigh,
+                &primitiveAssetLow,
+                &primitiveVisible,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows);
+            if (parsed != 42)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+        }
+        else
+        {
+            unsigned int primitiveHasPath = 0;
+            unsigned long long primitivePathHash = 0;
+            parsed = std::sscanf(
+                line,
+                "E %u %u %u %u %d "
+                "%f %f %f %f %f %f %f %f %f %f "
+                "%u %f %f %f %f %f %f %f %u %f %f %f %f %f "
+                "%u %u %llu %u "
+                "%f %f %f %f %f %f %f %u",
+                &hasTransform,
+                &hasCamera,
+                &hasPrimitive,
+                &hasDirectionalLight,
+                &parentSerializedIndex,
+                &rec.transform.localPosition.x,
+                &rec.transform.localPosition.y,
+                &rec.transform.localPosition.z,
+                &rec.transform.localRotation.x,
+                &rec.transform.localRotation.y,
+                &rec.transform.localRotation.z,
+                &rec.transform.localRotation.w,
+                &rec.transform.localScale.x,
+                &rec.transform.localScale.y,
+                &rec.transform.localScale.z,
+                &camActive,
+                &rec.camera.camera.position.x,
+                &rec.camera.camera.position.y,
+                &rec.camera.camera.position.z,
+                &rec.camera.camera.orientation.x,
+                &rec.camera.camera.orientation.y,
+                &rec.camera.camera.orientation.z,
+                &rec.camera.camera.orientation.w,
+                &projectionMode,
+                &rec.camera.camera.fovY,
+                &rec.camera.camera.orthoSize,
+                &rec.camera.camera.nearPlane,
+                &rec.camera.camera.farPlane,
+                &rec.camera.camera.aspectRatio,
+                &primitiveType,
+                &primitiveHasPath,
+                &primitivePathHash,
+                &primitiveVisible,
+                &rec.directionalLight.direction.x,
+                &rec.directionalLight.direction.y,
+                &rec.directionalLight.direction.z,
+                &rec.directionalLight.color.x,
+                &rec.directionalLight.color.y,
+                &rec.directionalLight.color.z,
+                &rec.directionalLight.intensity,
+                &castShadows);
+
+            if (parsed != 41)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            primitiveHasAssetId = 0;
+            primitiveAssetHigh = 0;
+            primitiveAssetLow = 0;
+        }
+
+        if (parsed <= 0)
+        {
+            return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+        }
+
+        rec.hasTransform = (hasTransform != 0);
+        rec.hasCamera = (hasCamera != 0);
+        rec.hasPrimitive = (hasPrimitive != 0);
+        rec.hasMesh = (hasMesh != 0);
+        rec.hasDirectionalLight = (hasDirectionalLight != 0);
+        rec.hasMaterial = (hasMaterial != 0);
+        rec.hasName = (hasName != 0);
+        rec.hasRenderSettings = (hasRenderSettings != 0);
+        rec.hasPostProcessSettings = (hasPostProcessSettings != 0);
+        rec.parentSerializedIndex = parentSerializedIndex;
+        rec.camera.isActive = (camActive != 0);
+        rec.camera.camera.projectionMode = static_cast<ProjectionMode>(projectionMode);
+        rec.transform.dirty = true;
+        rec.primitive.primitiveType = primitiveType;
+        rec.primitive.meshAssetId = primitiveHasAssetId != 0
+            ? Asset::AssetID{static_cast<u64>(primitiveAssetHigh), static_cast<u64>(primitiveAssetLow)}
+            : Asset::AssetID::Invalid();
+        rec.primitive.visible = (primitiveVisible != 0);
+        if (rec.hasPrimitive)
+        {
+            rec.hasMesh = true;
+            rec.mesh.geometryType = static_cast<MeshGeometryType>(rec.primitive.primitiveType);
+            rec.mesh.meshAssetId = rec.primitive.meshAssetId;
+            rec.mesh.visible = rec.primitive.visible;
+        }
+        rec.mesh.materialAssetId = meshHasMaterialAssetId != 0
+            ? Asset::AssetID{static_cast<u64>(meshMaterialAssetHigh), static_cast<u64>(meshMaterialAssetLow)}
+            : Asset::AssetID::Invalid();
+        if (rec.mesh.materialSlotCount == 0)
+        {
+            rec.mesh.materialSlotCount = rec.mesh.materialAssetId.IsValid() ? 1u : 0u;
+            if (rec.mesh.materialSlotCount > 0)
+            {
+                rec.mesh.materialSlots[0] = rec.mesh.materialAssetId;
+            }
+        }
+        else
+        {
+            rec.mesh.materialAssetId = rec.mesh.materialSlots[0];
+        }
+        rec.directionalLight.castShadows = (castShadows != 0);
+        rec.material.materialType = static_cast<MaterialType>(materialType);
+        rec.material.alphaType = static_cast<AlphaType>(alphaType);
+        rec.material.textureIndex = textureIndex;
+        rec.renderSettings.enableFrustumCulling = (enableFrustumCulling != 0);
+        rec.renderSettings.enableOcclusionCulling = (enableOcclusionCulling != 0);
+        rec.postProcessSettings.enableSSAO = (enableSSAO != 0);
+        rec.postProcessSettings.enableFog = (enableFog != 0);
+
+        records.PushBack(rec);
+    }
+
+    ECS::Registry& registry = world.GetRegistry();
+    Array<ECS::Entity> entities(world.GetAllocator());
+    entities.Reserve(records.Size());
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        ECS::Entity entity = registry.CreateEntity();
+        entities.PushBack(entity);
+    }
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        const SerializedEntity& rec = records[i];
+        ECS::Entity entity = entities[i];
+
+        if (rec.hasTransform)
+        {
+            TransformComponent transform = rec.transform;
+            transform.parent = ECS::Entity::Invalid();
+            registry.AddComponent<TransformComponent>(entity, transform);
+        }
+
+        if (rec.hasCamera)
+        {
+            registry.AddComponent<CameraComponent>(entity, rec.camera);
+        }
+
+        if (rec.hasMesh)
+        {
+            registry.AddComponent<MeshComponent>(entity, rec.mesh);
+        }
+
+        if (rec.hasDirectionalLight)
+        {
+            registry.AddComponent<DirectionalLightComponent>(entity, rec.directionalLight);
+        }
+
+        if (rec.hasMaterial)
+        {
+            registry.AddComponent<MaterialComponent>(entity, rec.material);
+        }
+
+        if (rec.hasPointLight)
+        {
+            registry.AddComponent<PointLightComponent>(entity, rec.pointLight);
+        }
+
+        if (rec.hasSpotLight)
+        {
+            registry.AddComponent<SpotLightComponent>(entity, rec.spotLight);
+        }
+
+        if (rec.hasSkylight)
+        {
+            registry.AddComponent<SkylightComponent>(entity, rec.skylight);
+        }
+
+        if (rec.hasSkybox)
+        {
+            registry.AddComponent<SkyboxComponent>(entity, rec.skybox);
+        }
+
+        if (rec.hasName)
+        {
+            registry.AddComponent<NameComponent>(entity, rec.name);
+        }
+
+        if (rec.hasRenderSettings)
+        {
+            registry.AddComponent<RenderSettingsComponent>(entity, rec.renderSettings);
+        }
+
+        if (rec.hasPostProcessSettings)
+        {
+            registry.AddComponent<PostProcessSettingsComponent>(entity, rec.postProcessSettings);
+        }
+    }
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        const SerializedEntity& rec = records[i];
+        if (!rec.hasTransform)
+        {
+            continue;
+        }
+
+        if (rec.parentSerializedIndex < 0)
+        {
+            continue;
+        }
+
+        if (static_cast<u32>(rec.parentSerializedIndex) >= entities.Size())
+        {
+            return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+        }
+
+        TransformComponent& transform = registry.GetComponent<TransformComponent>(entities[i]);
+        transform.parent = entities[static_cast<usize>(rec.parentSerializedIndex)];
+        transform.dirty = true;
+    }
+
+    world.SetName(StringId::FromHash(static_cast<u64>(worldHash)));
+    world.SetActive(worldActive != 0);
+
+    return Result<void, SceneSerializerError>::Ok();
+}
+
+} // namespace Genesis::Scene

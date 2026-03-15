@@ -1,0 +1,5 @@
+[ERROR] [Renderer ] [Vulkan] vkBeginCommandBuffer(): Cannot be called for VkCommandBuffer 0x1775c75c950 while it is still in the recording state. Must first call vkEndCommandBuffer().
+The Vulkan spec states: commandBuffer must not be in the recording or pending state (https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#VUID-vkBeginCommandBuffer-commandBuffer-00049) (VulkanDevice.cpp:74)
+[ERROR] [Renderer ] [Vulkan] vkEndCommandBuffer(): Cannot be called for VkCommandBuffer 0x1775c75c950 when it is not in a recording state, vkBeginCommandBuffer() must first be called.
+The Vulkan spec states: commandBuffer must be in the recording state (https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#VUID-vkEndCommandBuffer-commandBuffer-00059) (VulkanDevice.cpp:74)
+[ERROR] [Renderer ] [Vulkan] vkQueueSubmit(): pSubmits[0].pCommandBuffers[0] VkCommandBuffer 0x1775c75c950 recorded with VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT has been submitted 2 times. (VulkanDevice.cpp:74)

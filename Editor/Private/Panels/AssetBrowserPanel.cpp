@@ -1,0 +1,1742 @@
+/// @file AssetBrowserPanel.cpp
+/// @brief Implementation of the ImGui asset browser panel.
+/// @details Provides directory navigation, file listing with type icons,
+///          drag-drop source for .gena assets, search filtering, and
+///          context menu actions (reimport, refresh, etc.).
+
+#include <Genesis/Editor/Panels/AssetBrowserPanel.h>
+#include <Genesis/Editor/AssetDragDropPayload.h>
+#include <Genesis/Editor/EditorState.h>
+#include <Genesis/Runtime/EngineContext.h>
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/AssetImporter.h>
+#include <Genesis/Asset/AssetRegistry.h>
+#include <Genesis/Platform/FileWatcher.h>
+#include <Genesis/Platform/FileSystem.h>
+#include <Genesis/Core/Log/Log.h>
+
+#include <imgui.h>
+
+#include <cstring>
+#include <cstdio>
+#include <array>
+#include <vector>
+#include <string>
+#include <filesystem>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <commdlg.h>
+#undef CreateDirectory
+#undef DeleteFile
+#undef CopyFile
+#endif
+
+namespace Genesis::Editor
+{
+
+namespace
+{
+static constexpr auto kLogCategory = Core::Log::Category::Editor;
+
+[[nodiscard]] char ToLowerAscii(char c)
+{
+    if (c >= 'A' && c <= 'Z')
+    {
+        return static_cast<char>(c + 32);
+    }
+    return c;
+}
+
+[[nodiscard]] bool EqualsIgnoreCase(const char* a, const char* b)
+{
+    if (a == nullptr || b == nullptr)
+    {
+        return false;
+    }
+
+    while (*a != '\0' && *b != '\0')
+    {
+        if (ToLowerAscii(*a) != ToLowerAscii(*b))
+        {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+
+    return (*a == '\0' && *b == '\0');
+}
+
+[[nodiscard]] bool ContainsIgnoreCase(const char* text, const char* needle)
+{
+    if (text == nullptr || needle == nullptr)
+    {
+        return false;
+    }
+
+    const usize textLen = std::strlen(text);
+    const usize needleLen = std::strlen(needle);
+    if (needleLen == 0 || needleLen > textLen)
+    {
+        return false;
+    }
+
+    for (usize i = 0; i <= textLen - needleLen; ++i)
+    {
+        bool match = true;
+        for (usize j = 0; j < needleLen; ++j)
+        {
+            if (ToLowerAscii(text[i + j]) != ToLowerAscii(needle[j]))
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool MatchesFilter(const char* name, const char* filter)
+{
+    if (filter[0] == '\0')
+    {
+        return true;
+    }
+
+    const usize nameLen   = std::strlen(name);
+    const usize filterLen = std::strlen(filter);
+    if (filterLen > nameLen)
+    {
+        return false;
+    }
+
+    for (usize i = 0; i <= nameLen - filterLen; ++i)
+    {
+        bool match = true;
+        for (usize j = 0; j < filterLen; ++j)
+        {
+            char a = name[i + j];
+            char b = filter[j];
+            if (a >= 'A' && a <= 'Z') { a = static_cast<char>(a + 32); }
+            if (b >= 'A' && b <= 'Z') { b = static_cast<char>(b + 32); }
+            if (a != b)
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool IsSourceAssetExtension(const char* ext)
+{
+    return std::strcmp(ext, ".png")  == 0 ||
+           std::strcmp(ext, ".jpg")  == 0 ||
+           std::strcmp(ext, ".jpeg") == 0 ||
+           std::strcmp(ext, ".tga")  == 0 ||
+           std::strcmp(ext, ".bmp")  == 0 ||
+           std::strcmp(ext, ".gmat") == 0 ||
+           std::strcmp(ext, ".gltf") == 0 ||
+           std::strcmp(ext, ".glb")  == 0 ||
+           std::strcmp(ext, ".fbx")  == 0 ||
+           std::strcmp(ext, ".obj")  == 0 ||
+           std::strcmp(ext, ".dae")  == 0 ||
+           std::strcmp(ext, ".3ds")  == 0 ||
+           std::strcmp(ext, ".ply")  == 0 ||
+           std::strcmp(ext, ".stl")  == 0 ||
+           std::strcmp(ext, ".x")    == 0 ||
+           std::strcmp(ext, ".blend") == 0;
+}
+
+void NormalizePathSlashes(char* path)
+{
+    if (path == nullptr)
+    {
+        return;
+    }
+
+    for (char* c = path; *c != '\0'; ++c)
+    {
+        if (*c == '\\')
+        {
+            *c = '/';
+        }
+    }
+}
+
+[[nodiscard]] bool IsGmatSourceEntry(const AssetBrowserEntry& entry)
+{
+    return entry.isSourceAsset && EqualsIgnoreCase(entry.extension, ".gmat");
+}
+
+[[nodiscard]] bool IsInternalArtifactExtension(const char* ext)
+{
+    return EqualsIgnoreCase(ext, ".gena") ||
+           EqualsIgnoreCase(ext, ".genasset");
+}
+
+[[nodiscard]] bool IsInternalArtifactPath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    return ContainsIgnoreCase(path, "/library/") ||
+           ContainsIgnoreCase(path, "\\library\\") ||
+           ContainsIgnoreCase(path, "/.genesiscache/") ||
+           ContainsIgnoreCase(path, "\\.genesiscache\\");
+}
+
+[[nodiscard]] bool IsInternalDirectoryName(const char* name)
+{
+    return EqualsIgnoreCase(name, "Library") || EqualsIgnoreCase(name, ".GenesisCache");
+}
+
+[[nodiscard]] const char* GetLogicalAssetTypeLabel(Asset::GenaAssetType type)
+{
+    switch (type)
+    {
+        case Asset::GenaAssetType::Mesh:     return "Mesh Asset";
+        case Asset::GenaAssetType::Texture:  return "Texture Asset";
+        case Asset::GenaAssetType::Shader:   return "Shader Asset";
+        case Asset::GenaAssetType::Material: return "Material Asset";
+        case Asset::GenaAssetType::Scene:    return "Scene Asset";
+        default:                             return "Asset";
+    }
+}
+
+void BuildLogicalDisplayName(const AssetBrowserEntry& entry, char* outLabel, usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    if (entry.isDirectory)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", entry.name);
+        return;
+    }
+
+    if (!entry.isSourceAsset)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", entry.name);
+        return;
+    }
+
+    const char* ext = std::strrchr(entry.name, '.');
+    usize stemLen = std::strlen(entry.name);
+    if (ext != nullptr)
+    {
+        stemLen = static_cast<usize>(ext - entry.name);
+    }
+
+    const char* typeLabel = GetLogicalAssetTypeLabel(entry.assetType);
+    std::snprintf(outLabel,
+                  outLabelSize,
+                  "%.*s (%s)",
+                  static_cast<int>(stemLen),
+                  entry.name,
+                  typeLabel);
+}
+
+[[nodiscard]] Asset::GenaAssetType DetectTypeFromSourceExt(const char* ext)
+{
+    if (std::strcmp(ext, ".png")  == 0 ||
+        std::strcmp(ext, ".jpg")  == 0 ||
+        std::strcmp(ext, ".jpeg") == 0 ||
+        std::strcmp(ext, ".tga")  == 0 ||
+        std::strcmp(ext, ".bmp")  == 0)
+    {
+        return Asset::GenaAssetType::Texture;
+    }
+    if (std::strcmp(ext, ".gltf") == 0 ||
+        std::strcmp(ext, ".glb")  == 0 ||
+        std::strcmp(ext, ".fbx")  == 0 ||
+        std::strcmp(ext, ".obj")  == 0 ||
+        std::strcmp(ext, ".dae")  == 0 ||
+        std::strcmp(ext, ".3ds")  == 0 ||
+        std::strcmp(ext, ".ply")  == 0 ||
+        std::strcmp(ext, ".stl")  == 0 ||
+        std::strcmp(ext, ".x")    == 0 ||
+        std::strcmp(ext, ".blend") == 0)
+    {
+        return Asset::GenaAssetType::Mesh;
+    }
+    if (std::strcmp(ext, ".gmat") == 0)
+    {
+        return Asset::GenaAssetType::Material;
+    }
+
+    return Asset::GenaAssetType::Unknown;
+}
+
+[[nodiscard]] bool CreateMaterialSourceAsset(const char* currentDir, Asset::AssetImporter* importer)
+{
+    if (currentDir == nullptr || currentDir[0] == '\0')
+    {
+        return false;
+    }
+
+    static constexpr const char* kMaterialTemplate =
+        "GENESIS_GMAT 1\n"
+        "materialType=0\n"
+        "alphaType=0\n"
+        "roughness=0.5\n"
+        "specular=0.5\n"
+        "metallic=0\n"
+        "alphaCutoff=0.5\n"
+        "baseColor=1 1 1 1\n"
+        "textureIndex=0\n";
+
+    char fileName[64] = {};
+    char filePath[1024] = {};
+
+    for (u32 i = 0; i < 1000; ++i)
+    {
+        if (i == 0)
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewMaterial.gmat");
+        }
+        else
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewMaterial_%03u.gmat", i);
+        }
+
+        std::snprintf(filePath, sizeof(filePath), "%s/%s", currentDir, fileName);
+        if (!Platform::FileExists(StringView(filePath)))
+        {
+            auto writeResult = Platform::WriteFileText(
+                StringView(filePath),
+                StringView(kMaterialTemplate));
+
+            if (writeResult.IsError())
+            {
+                GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create material: %s", filePath);
+                return false;
+            }
+
+            if (importer != nullptr)
+            {
+                static_cast<void>(importer->RequestReimport(
+                    StringView(filePath),
+                    StringView(),
+                    Asset::GenaAssetType::Material));
+            }
+
+            GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Created material: %s", filePath);
+            return true;
+        }
+    }
+
+    GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create material: no available name");
+    return false;
+}
+
+void NormalizeSlashes(std::string& path)
+{
+    for (char& c : path)
+    {
+        if (c == '\\')
+        {
+            c = '/';
+        }
+    }
+}
+
+[[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
+{
+    std::array<char, 65536> out{};
+    if (filter == nullptr)
+    {
+        return out;
+    }
+
+    usize wi = 0;
+    for (usize i = 0; filter[i] != '\0' && wi + 1 < out.size(); ++i)
+    {
+        out[wi++] = (filter[i] == '|') ? '\0' : filter[i];
+    }
+    if (wi < out.size())
+    {
+        out[wi++] = '\0';
+    }
+    if (wi < out.size())
+    {
+        out[wi] = '\0';
+    }
+    return out;
+}
+
+[[nodiscard]] bool OpenImportAssetsDialog(std::vector<std::string>& outPaths)
+{
+#if defined(_WIN32)
+    outPaths.clear();
+
+    std::array<char, 65536> fileBuffer{};
+    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(
+        "Supported Assets|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.gltf;*.glb;*.fbx;*.obj;*.dae;*.3ds;*.ply;*.stl;*.x;*.blend;*.gmat|All Files (*.*)|*.*");
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filterBuffer.data();
+    ofn.lpstrFile = fileBuffer.data();
+    ofn.nMaxFile = static_cast<DWORD>(fileBuffer.size());
+    ofn.lpstrTitle = "Import Assets";
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_EXPLORER | OFN_ALLOWMULTISELECT;
+
+    if (!::GetOpenFileNameA(&ofn))
+    {
+        return false;
+    }
+
+    const char* first = fileBuffer.data();
+    const char* second = first + std::strlen(first) + 1;
+    if (*second == '\0')
+    {
+        std::string selected(first);
+        NormalizeSlashes(selected);
+        outPaths.push_back(selected);
+        return true;
+    }
+
+    const std::string directory(first);
+    const char* it = second;
+    while (*it != '\0')
+    {
+        std::string fullPath = directory;
+        if (!fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\')
+        {
+            fullPath.push_back('/');
+        }
+        fullPath += it;
+        NormalizeSlashes(fullPath);
+        outPaths.push_back(fullPath);
+        it += std::strlen(it) + 1;
+    }
+
+    return !outPaths.empty();
+#else
+    (void)outPaths;
+    return false;
+#endif
+}
+
+[[nodiscard]] bool ImportFilesIntoDirectory(const char* destinationDir,
+                                            const std::vector<std::string>& sourceFiles,
+                                            Asset::AssetImporter* importer)
+{
+    if (destinationDir == nullptr || destinationDir[0] == '\0' || sourceFiles.empty())
+    {
+        return false;
+    }
+
+    std::filesystem::path dstDir(destinationDir);
+    std::error_code ec;
+    std::filesystem::create_directories(dstDir, ec);
+
+    bool importedAny = false;
+    for (const std::string& srcPathStr : sourceFiles)
+    {
+        std::filesystem::path srcPath(srcPathStr);
+        if (!std::filesystem::exists(srcPath, ec))
+        {
+            continue;
+        }
+
+        std::filesystem::path dstPath = dstDir / srcPath.filename();
+        ec.clear();
+        std::filesystem::copy_file(srcPath, dstPath, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+        {
+            continue;
+        }
+
+        importedAny = true;
+        if (importer != nullptr)
+        {
+            std::string normalized = dstPath.string();
+            NormalizeSlashes(normalized);
+            static_cast<void>(importer->RequestReimport(
+                StringView(normalized.c_str()),
+                StringView(),
+                Asset::GenaAssetType::Unknown));
+        }
+    }
+
+    return importedAny;
+}
+
+} // anonymous namespace
+
+void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* database)
+{
+    if (assetRoot.IsEmpty())
+    {
+        GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Empty asset root path");
+        return;
+    }
+
+    const usize copyLen = (assetRoot.Length() < sizeof(m_assetRoot) - 1)
+                            ? assetRoot.Length()
+                            : sizeof(m_assetRoot) - 1;
+    std::memcpy(m_assetRoot, assetRoot.Data(), copyLen);
+    m_assetRoot[copyLen] = '\0';
+
+    std::memcpy(m_currentDir, m_assetRoot, copyLen);
+    m_currentDir[copyLen] = '\0';
+    NormalizePathSlashes(m_assetRoot);
+    NormalizePathSlashes(m_currentDir);
+
+    m_assetDatabase = database;
+    m_initialized   = true;
+    m_needsRefresh  = true;
+
+    GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Initialized with root: %s", m_assetRoot);
+}
+
+void AssetBrowserPanel::Draw(
+    EditorState& state,
+    Runtime::EngineContext& ctx,
+    Asset::AssetImporter* importer,
+    Platform::FileWatcher* watcher,
+    bool* pOpen)
+{
+    (void)watcher;
+
+    if (!ImGui::Begin("Asset Browser", pOpen))
+    {
+        ImGui::End();
+        return;
+    }
+
+    if (!m_initialized)
+    {
+        ImGui::TextDisabled("Asset browser not initialized.");
+        ImGui::TextDisabled("Set project asset directory to enable.");
+        ImGui::End();
+        return;
+    }
+
+    if (m_needsRefresh)
+    {
+        ScanDirectory(StringView(m_currentDir));
+        m_needsRefresh = false;
+    }
+
+    {
+        const bool canGoBack = (std::strcmp(m_currentDir, m_assetRoot) != 0);
+        if (!canGoBack) { ImGui::BeginDisabled(); }
+        if (ImGui::Button("<"))
+        {
+            const usize len = std::strlen(m_currentDir);
+            if (len > 0)
+            {
+                usize sepPos = len;
+                for (usize i = len - 1; i > 0; --i)
+                {
+                    if (m_currentDir[i] == '/' || m_currentDir[i] == '\\')
+                    {
+                        sepPos = i;
+                        break;
+                    }
+                }
+                if (sepPos < len)
+                {
+                    m_currentDir[sepPos] = '\0';
+                    m_needsRefresh = true;
+                }
+            }
+        }
+        if (!canGoBack) { ImGui::EndDisabled(); }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh"))
+        {
+            m_needsRefresh = true;
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button(m_showListView ? "Grid" : "List"))
+        {
+            m_showListView = !m_showListView;
+        }
+
+        ImGui::SameLine();
+        if (!m_showListView)
+        {
+            ImGui::SetNextItemWidth(100.0f);
+            ImGui::SliderFloat("Size", &m_thumbnailSize, 48.0f, 128.0f, "%.0f");
+            ImGui::SameLine();
+        }
+
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        ImGui::InputTextWithHint("##Filter", "Search assets...", m_searchFilter, sizeof(m_searchFilter));
+    }
+
+    DrawBreadcrumbs();
+    ImGui::Separator();
+
+    constexpr f32 kTreeWidth = 180.0f;
+    ImGui::BeginChild("DirTree", ImVec2(kTreeWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+    DrawDirectoryTree(StringView(m_assetRoot));
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+
+    ImGui::BeginChild("ContentArea", ImVec2(0, 0), ImGuiChildFlags_None);
+    DrawContentArea(state, ctx, importer);
+    DrawContextMenu(importer);
+    DrawRenamePopup();
+    ImGui::EndChild();
+
+    ImGui::End();
+}
+
+void AssetBrowserPanel::Refresh()
+{
+    m_needsRefresh = true;
+}
+
+StringView AssetBrowserPanel::GetSelectedAssetPath() const
+{
+    if (m_selectedPath[0] == '\0')
+    {
+        return StringView();
+    }
+
+    return StringView(m_selectedPath);
+}
+
+StringView AssetBrowserPanel::GetDragPayloadPath() const
+{
+    if (m_dragPath[0] == '\0')
+    {
+        return StringView();
+    }
+
+    return StringView(m_dragPath);
+}
+
+bool AssetBrowserPanel::ConsumeOpenMaterialEditorRequest()
+{
+    const bool requested = m_requestOpenMaterialEditor;
+    m_requestOpenMaterialEditor = false;
+    return requested;
+}
+
+void AssetBrowserPanel::ScanDirectory(StringView path)
+{
+    m_entryCount = 0;
+
+    if (path.IsEmpty())
+    {
+        return;
+    }
+
+    char currentDirBuf[1024] = {};
+    const usize pathLen = (path.Length() < sizeof(currentDirBuf) - 1)
+                            ? path.Length()
+                            : sizeof(currentDirBuf) - 1;
+    std::memcpy(currentDirBuf, path.Data(), pathLen);
+    currentDirBuf[pathLen] = '\0';
+
+    const usize rootLen = std::strlen(m_assetRoot);
+    if (rootLen == 0 || std::strncmp(currentDirBuf, m_assetRoot, rootLen) != 0)
+    {
+        return;
+    }
+
+    const char* rootName = m_assetRoot;
+    for (const char* it = m_assetRoot; *it != '\0'; ++it)
+    {
+        if (*it == '/' || *it == '\\')
+        {
+            rootName = it + 1;
+        }
+    }
+
+    if (rootName[0] == '\0')
+    {
+        return;
+    }
+
+    char dirPrefix[512] = {};
+    const char* remainder = currentDirBuf + rootLen;
+    while (*remainder == '/' || *remainder == '\\')
+    {
+        ++remainder;
+    }
+
+    if (*remainder != '\0')
+    {
+        std::snprintf(dirPrefix, sizeof(dirPrefix), "%s/%s", rootName, remainder);
+    }
+    else
+    {
+        std::snprintf(dirPrefix, sizeof(dirPrefix), "%s", rootName);
+    }
+
+    for (char* c = dirPrefix; *c != '\0'; ++c)
+    {
+        if (*c == '\\')
+        {
+            *c = '/';
+        }
+    }
+
+#ifdef _WIN32
+    // Physical listing for immediate feedback (new folders/files appear instantly).
+    char searchPattern[1024] = {};
+    std::snprintf(searchPattern, sizeof(searchPattern), "%s\\*", currentDirBuf);
+
+    WIN32_FIND_DATAA findData = {};
+    HANDLE findHandle = ::FindFirstFileA(searchPattern, &findData);
+    if (findHandle != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (m_entryCount >= kMaxEntries)
+            {
+                break;
+            }
+
+            if (std::strcmp(findData.cFileName, ".") == 0 ||
+                std::strcmp(findData.cFileName, "..") == 0)
+            {
+                continue;
+            }
+
+            if (findData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
+            {
+                continue;
+            }
+
+            const bool isDirectory = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            const usize nameLen = std::strlen(findData.cFileName);
+
+            if (isDirectory && IsInternalDirectoryName(findData.cFileName))
+            {
+                continue;
+            }
+
+            bool exists = false;
+            for (u32 e = 0; e < m_entryCount; ++e)
+            {
+                if (std::strcmp(m_entries[e].name, findData.cFileName) == 0)
+                {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists)
+            {
+                continue;
+            }
+
+            AssetBrowserEntry& entry = m_entries[m_entryCount++];
+            std::memset(&entry, 0, sizeof(AssetBrowserEntry));
+
+            const usize nameCopy = (nameLen < sizeof(entry.name) - 1) ? nameLen : sizeof(entry.name) - 1;
+            std::memcpy(entry.name, findData.cFileName, nameCopy);
+            entry.name[nameCopy] = '\0';
+
+            entry.isDirectory = isDirectory;
+            std::snprintf(entry.relativePath, sizeof(entry.relativePath), "%s/%s", currentDirBuf, entry.name);
+            for (char* c = entry.relativePath; *c != '\0'; ++c)
+            {
+                if (*c == '\\')
+                {
+                    *c = '/';
+                }
+            }
+
+            if (!entry.isDirectory)
+            {
+                const char* dot = nullptr;
+                for (const char* p = entry.name + nameLen; p > entry.name; --p)
+                {
+                    if (*(p - 1) == '.')
+                    {
+                        dot = p - 1;
+                        break;
+                    }
+                }
+
+                if (dot != nullptr)
+                {
+                    const usize extLen = nameLen - static_cast<usize>(dot - entry.name);
+                    const usize extCopy = (extLen < sizeof(entry.extension) - 1)
+                                            ? extLen
+                                            : sizeof(entry.extension) - 1;
+                    for (usize k = 0; k < extCopy; ++k)
+                    {
+                        char c = dot[k];
+                        if (c >= 'A' && c <= 'Z') { c = static_cast<char>(c + 32); }
+                        entry.extension[k] = c;
+                    }
+                    entry.extension[extCopy] = '\0';
+                }
+
+                entry.isGenaAsset   = EqualsIgnoreCase(entry.extension, ".gena");
+                entry.isSourceAsset = IsSourceAssetExtension(entry.extension);
+                entry.isInternalArtifact = IsInternalArtifactExtension(entry.extension) ||
+                                           IsInternalArtifactPath(entry.relativePath);
+                entry.assetType     = DetectTypeFromSourceExt(entry.extension);
+                if (entry.isInternalArtifact)
+                {
+                    --m_entryCount;
+                    continue;
+                }
+
+                if (entry.isGenaAsset)
+                {
+                    entry.assetType = Asset::GenaAssetType::Unknown;
+                }
+
+                if (m_assetDatabase != nullptr)
+                {
+                    char sourceRel[512] = {};
+                    std::snprintf(sourceRel, sizeof(sourceRel), "%s/%s", dirPrefix, entry.name);
+                    for (char* p = sourceRel; *p != '\0'; ++p)
+                    {
+                        if (*p == '\\') { *p = '/'; }
+                    }
+
+                    const Asset::AssetDescriptor* descriptor =
+                        m_assetDatabase->FindBySourcePath(StringView(sourceRel));
+                    if (descriptor != nullptr)
+                    {
+                        entry.assetId = descriptor->assetId;
+                        std::snprintf(entry.runtimePath,
+                                      sizeof(entry.runtimePath),
+                                      "%s",
+                                      descriptor->runtimePath);
+                        if (descriptor->assetType != Asset::GenaAssetType::Unknown)
+                        {
+                            entry.assetType = descriptor->assetType;
+                        }
+                    }
+                }
+            }
+        }
+        while (::FindNextFileA(findHandle, &findData));
+
+        ::FindClose(findHandle);
+    }
+#endif
+
+    // Database augmentation: attach IDs/types and include descriptor-backed entries
+    // that may not be visible through immediate filesystem enumeration.
+    if (m_assetDatabase != nullptr)
+    {
+        static constexpr u32 kMaxQueriedDescriptors = kMaxEntries * 4;
+        const Asset::AssetDescriptor* descriptors[kMaxQueriedDescriptors] = {};
+        const u32 descriptorCount = m_assetDatabase->GetDescriptorsInDirectory(
+            StringView(dirPrefix),
+            descriptors,
+            kMaxQueriedDescriptors);
+
+        const usize dirPrefixLen = std::strlen(dirPrefix);
+        const usize rootNameLen  = std::strlen(rootName);
+
+        for (u32 i = 0; i < descriptorCount && m_entryCount < kMaxEntries; ++i)
+        {
+            const Asset::AssetDescriptor* desc = descriptors[i];
+            if (desc == nullptr)
+            {
+                continue;
+            }
+
+            const char* sourcePath = desc->sourcePath;
+            if (sourcePath == nullptr || std::strncmp(sourcePath, dirPrefix, dirPrefixLen) != 0)
+            {
+                continue;
+            }
+
+            if (IsInternalArtifactPath(sourcePath))
+            {
+                continue;
+            }
+
+            const char* sub = sourcePath + dirPrefixLen;
+            if (*sub == '/' || *sub == '\\')
+            {
+                ++sub;
+            }
+            if (*sub == '\0')
+            {
+                continue;
+            }
+
+            const char* slash = std::strchr(sub, '/');
+            if (slash != nullptr)
+            {
+                const usize segLen = static_cast<usize>(slash - sub);
+                if (segLen == 0)
+                {
+                    continue;
+                }
+
+                bool exists = false;
+                for (u32 e = 0; e < m_entryCount; ++e)
+                {
+                    if (!m_entries[e].isDirectory)
+                    {
+                        continue;
+                    }
+                    if (std::strncmp(m_entries[e].name, sub, segLen) == 0 &&
+                        m_entries[e].name[segLen] == '\0')
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (exists || m_entryCount >= kMaxEntries)
+                {
+                    continue;
+                }
+
+                AssetBrowserEntry& entry = m_entries[m_entryCount++];
+                std::memset(&entry, 0, sizeof(AssetBrowserEntry));
+
+                const usize copyLen = (segLen < sizeof(entry.name) - 1) ? segLen : sizeof(entry.name) - 1;
+                std::memcpy(entry.name, sub, copyLen);
+                entry.name[copyLen] = '\0';
+
+                entry.isDirectory = true;
+                std::snprintf(entry.relativePath, sizeof(entry.relativePath), "%s/%s", currentDirBuf, entry.name);
+                continue;
+            }
+
+            i32 existingIndex = -1;
+            for (u32 e = 0; e < m_entryCount; ++e)
+            {
+                if (m_entries[e].isDirectory)
+                {
+                    continue;
+                }
+                if (std::strcmp(m_entries[e].name, sub) == 0)
+                {
+                    existingIndex = static_cast<i32>(e);
+                    break;
+                }
+            }
+
+            if (existingIndex >= 0)
+            {
+                AssetBrowserEntry& existing = m_entries[static_cast<u32>(existingIndex)];
+                existing.assetId = desc->assetId;
+                std::snprintf(existing.runtimePath,
+                              sizeof(existing.runtimePath),
+                              "%s",
+                              desc->runtimePath);
+                if (desc->assetType != Asset::GenaAssetType::Unknown)
+                {
+                    existing.assetType = desc->assetType;
+                }
+                continue;
+            }
+
+            if (m_entryCount >= kMaxEntries)
+            {
+                continue;
+            }
+
+            AssetBrowserEntry& entry = m_entries[m_entryCount++];
+            std::memset(&entry, 0, sizeof(AssetBrowserEntry));
+
+            const usize fileLen  = std::strlen(sub);
+            const usize nameCopy = (fileLen < sizeof(entry.name) - 1) ? fileLen : sizeof(entry.name) - 1;
+            std::memcpy(entry.name, sub, nameCopy);
+            entry.name[nameCopy] = '\0';
+
+            const char* relativeFromRoot = sourcePath + rootNameLen;
+            if (*relativeFromRoot == '/' || *relativeFromRoot == '\\')
+            {
+                ++relativeFromRoot;
+            }
+            if (*relativeFromRoot != '\0')
+            {
+                std::snprintf(entry.relativePath, sizeof(entry.relativePath), "%s/%s", m_assetRoot, relativeFromRoot);
+            }
+            else
+            {
+                std::snprintf(entry.relativePath, sizeof(entry.relativePath), "%s/%s", currentDirBuf, entry.name);
+            }
+
+            for (char* c = entry.relativePath; *c != '\0'; ++c)
+            {
+                if (*c == '\\')
+                {
+                    *c = '/';
+                }
+            }
+
+            const char* dot = nullptr;
+            for (const char* p = entry.name + fileLen; p > entry.name; --p)
+            {
+                if (*(p - 1) == '.')
+                {
+                    dot = p - 1;
+                    break;
+                }
+            }
+
+            if (dot != nullptr)
+            {
+                const usize extLen = fileLen - static_cast<usize>(dot - entry.name);
+                const usize extCopy = (extLen < sizeof(entry.extension) - 1) ? extLen : sizeof(entry.extension) - 1;
+                for (usize k = 0; k < extCopy; ++k)
+                {
+                    char c = dot[k];
+                    if (c >= 'A' && c <= 'Z') { c = static_cast<char>(c + 32); }
+                    entry.extension[k] = c;
+                }
+                entry.extension[extCopy] = '\0';
+            }
+
+            entry.assetId       = desc->assetId;
+            std::snprintf(entry.runtimePath,
+                          sizeof(entry.runtimePath),
+                          "%s",
+                          desc->runtimePath);
+            entry.isDirectory   = false;
+            entry.isGenaAsset   = EqualsIgnoreCase(entry.extension, ".gena");
+            entry.isSourceAsset = IsSourceAssetExtension(entry.extension);
+            entry.isInternalArtifact = IsInternalArtifactExtension(entry.extension) ||
+                                       IsInternalArtifactPath(entry.relativePath) ||
+                                       IsInternalArtifactPath(desc->runtimePath);
+
+            if (entry.isInternalArtifact)
+            {
+                --m_entryCount;
+                continue;
+            }
+
+            entry.assetType     = (desc->assetType != Asset::GenaAssetType::Unknown)
+                                    ? desc->assetType
+                                    : DetectTypeFromSourceExt(entry.extension);
+
+            if (entry.isGenaAsset && desc->assetType == Asset::GenaAssetType::Unknown)
+            {
+                entry.assetType = Asset::GenaAssetType::Unknown;
+            }
+        }
+    }
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        for (u32 j = i + 1; j < m_entryCount; ++j)
+        {
+            bool swap = false;
+
+            if (m_entries[i].isDirectory && !m_entries[j].isDirectory)
+            {
+                swap = false;
+            }
+            else if (!m_entries[i].isDirectory && m_entries[j].isDirectory)
+            {
+                swap = true;
+            }
+            else if (std::strcmp(m_entries[i].name, m_entries[j].name) > 0)
+            {
+                swap = true;
+            }
+
+            if (swap)
+            {
+                AssetBrowserEntry temp = m_entries[i];
+                m_entries[i] = m_entries[j];
+                m_entries[j] = temp;
+            }
+        }
+    }
+}
+
+void AssetBrowserPanel::DrawDirectoryTree(StringView rootPath)
+{
+    if (rootPath.IsEmpty())
+    {
+        return;
+    }
+
+    // Extract directory name from the root path.
+    const char* displayName = "Assets";
+    usize rootLen = rootPath.Length();
+    for (usize i = rootLen; i > 0; --i)
+    {
+        char c = rootPath[i - 1];
+        if (c == '/' || c == '\\')
+        {
+            if (i < rootLen)
+            {
+                displayName = rootPath.Data() + i;
+            }
+            break;
+        }
+    }
+
+    DrawDirectoryTreeNode(rootPath, StringView(displayName));
+}
+
+void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath, StringView displayName)
+{
+    char pathBuf[1024] = {};
+    const usize pathLen = (dirPath.Length() < sizeof(pathBuf) - 1) ? dirPath.Length() : sizeof(pathBuf) - 1;
+    std::memcpy(pathBuf, dirPath.Data(), pathLen);
+    pathBuf[pathLen] = '\0';
+
+    char nameBuf[256] = {};
+    const usize nameLen = (displayName.Length() < sizeof(nameBuf) - 1) ? displayName.Length() : sizeof(nameBuf) - 1;
+    std::memcpy(nameBuf, displayName.Data(), nameLen);
+    nameBuf[nameLen] = '\0';
+
+    bool isCurrentDir = (std::strcmp(pathBuf, m_currentDir) == 0);
+
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
+    if (isCurrentDir)
+    {
+        flags |= ImGuiTreeNodeFlags_Selected;
+    }
+
+    // Check if this directory has subdirectories.
+    bool hasSubdirs = false;
+#ifdef _WIN32
+    char searchPattern[1024] = {};
+    std::snprintf(searchPattern, sizeof(searchPattern), "%s\\*", pathBuf);
+
+    WIN32_FIND_DATAA findData = {};
+    HANDLE findHandle = ::FindFirstFileA(searchPattern, &findData);
+    if (findHandle != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                std::strcmp(findData.cFileName, ".") != 0 &&
+                std::strcmp(findData.cFileName, "..") != 0 &&
+                !(findData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+            {
+                hasSubdirs = true;
+                break;
+            }
+        } while (::FindNextFileA(findHandle, &findData));
+        ::FindClose(findHandle);
+    }
+#endif
+
+    if (!hasSubdirs)
+    {
+        flags |= ImGuiTreeNodeFlags_Leaf;
+    }
+
+    bool nodeOpen = ImGui::TreeNodeEx(nameBuf, flags);
+
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+    {
+        std::memcpy(m_currentDir, pathBuf, pathLen);
+        m_currentDir[pathLen] = '\0';
+        m_needsRefresh = true;
+    }
+
+    if (nodeOpen)
+    {
+#ifdef _WIN32
+        // Draw child directories.
+        HANDLE findHandle2 = ::FindFirstFileA(searchPattern, &findData);
+        if (findHandle2 != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                    std::strcmp(findData.cFileName, ".") != 0 &&
+                    std::strcmp(findData.cFileName, "..") != 0 &&
+                    !(findData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+                {
+                    char childPath[1024] = {};
+                    std::snprintf(childPath, sizeof(childPath), "%s/%s", pathBuf, findData.cFileName);
+                    DrawDirectoryTreeNode(StringView(childPath), StringView(findData.cFileName));
+                }
+            } while (::FindNextFileA(findHandle2, &findData));
+            ::FindClose(findHandle2);
+        }
+#endif
+
+        ImGui::TreePop();
+    }
+}
+
+void AssetBrowserPanel::DrawContentArea(
+    EditorState& state,
+    Runtime::EngineContext& ctx,
+    Asset::AssetImporter* importer)
+{
+    if (m_entryCount == 0)
+    {
+        ImGui::TextDisabled("(empty directory)");
+        return;
+    }
+
+    if (m_showListView)
+    {
+        // ── List view ───────────────────────────────────────────────────
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            const auto& entry = m_entries[i];
+            if (!MatchesFilter(entry.name, m_searchFilter))
+            {
+                continue;
+            }
+
+            DrawAssetEntry(entry, state, ctx, importer);
+        }
+    }
+    else
+    {
+        // ── Grid view ───────────────────────────────────────────────────
+        const f32 cellSize = m_thumbnailSize + 8.0f;
+        const f32 panelWidth = ImGui::GetContentRegionAvail().x;
+        u32 columns = static_cast<u32>(panelWidth / cellSize);
+        if (columns < 1)
+        {
+            columns = 1;
+        }
+
+        u32 col = 0;
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            const auto& entry = m_entries[i];
+            if (!MatchesFilter(entry.name, m_searchFilter))
+            {
+                continue;
+            }
+
+            if (col > 0)
+            {
+                ImGui::SameLine();
+            }
+
+            ImGui::PushID(static_cast<int>(i));
+
+            ImGui::BeginGroup();
+
+            // Icon/type color button.
+            const char* icon = entry.isDirectory ? "[D]" : GetAssetTypeIcon(entry.assetType);
+            u32 color = entry.isDirectory ? IM_COL32(255, 200, 60, 255) : GetAssetTypeColor(entry.assetType);
+
+            ImGui::PushStyleColor(ImGuiCol_Button, color);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, color);
+
+            bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
+            if (isSelected)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(200, 200, 255, 255));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
+            }
+
+            if (ImGui::Button(icon, ImVec2(m_thumbnailSize, m_thumbnailSize)))
+            {
+                if (entry.isDirectory)
+                {
+                    // Navigate into directory.
+                    std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                    m_needsRefresh = true;
+                }
+                else
+                {
+                    std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                }
+            }
+
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
+            {
+                if (entry.isDirectory)
+                {
+                    std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                    m_needsRefresh = true;
+                }
+                else
+                {
+                    std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                    if (IsGmatSourceEntry(entry))
+                    {
+                        m_requestOpenMaterialEditor = true;
+                    }
+                }
+            }
+
+            // Context menu per item (grid view).
+            if (ImGui::BeginPopupContextItem())
+            {
+                if (ImGui::MenuItem("Rename"))
+                {
+                    std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
+                    std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", entry.name);
+                    m_openRenamePopup = true;
+                }
+
+                if (entry.isSourceAsset && importer != nullptr)
+                {
+                    if (ImGui::MenuItem("Reimport"))
+                    {
+                        (void)importer->RequestReimport(
+                            StringView(entry.relativePath),
+                            StringView(),
+                            Asset::GenaAssetType::Unknown);
+                    }
+                }
+
+                if (ImGui::MenuItem("Show in Explorer"))
+                {
+#ifdef _WIN32
+                    char cmd[1024] = {};
+                    std::snprintf(cmd, sizeof(cmd), "explorer /select,\"%s\"", entry.relativePath);
+                    static_cast<void>(::system(cmd));
+#endif
+                }
+
+                ImGui::EndPopup();
+            }
+
+            if (isSelected)
+            {
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor();
+            }
+
+            ImGui::PopStyleColor(3);
+
+            // Drag source for spawnable logical assets only.
+            if (!entry.isDirectory &&
+                entry.isSourceAsset &&
+                entry.assetId.IsValid() &&
+                IsSpawnableAssetType(entry.assetType))
+            {
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+                {
+                    AssetDragDropPayload payload{};
+                    payload.assetId = entry.assetId;
+                    payload.assetType = entry.assetType;
+                    std::snprintf(payload.runtimePath,
+                                  sizeof(payload.runtimePath),
+                                  "%s",
+                                  entry.runtimePath);
+
+                    ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
+                                              &payload,
+                                              sizeof(payload));
+                    ImGui::Text("%s", entry.name);
+                    ImGui::Text("Type: %s", GetLogicalAssetTypeLabel(entry.assetType));
+                    ImGui::EndDragDropSource();
+
+                    std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                    m_isDragging = true;
+                }
+            }
+
+            // Tooltip on hover.
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::BeginTooltip();
+                ImGui::Text("Name: %s", entry.name);
+                ImGui::Text("Path: %s", entry.relativePath);
+                if (!entry.isDirectory)
+                {
+                    if (entry.isSourceAsset)
+                    {
+                        ImGui::Text("Logical: %s", GetLogicalAssetTypeLabel(entry.assetType));
+                        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Source Asset (importable)");
+                    }
+                    else
+                    {
+                        ImGui::Text("Type: %s", entry.extension);
+                    }
+                }
+                ImGui::EndTooltip();
+            }
+
+            // Truncate label to fit under the icon.
+            char truncName[32] = {};
+            char displayName[192] = {};
+            BuildLogicalDisplayName(entry, displayName, sizeof(displayName));
+
+            const usize maxLabelLen = static_cast<usize>(m_thumbnailSize / 7.0f);
+            usize nameLenVal = std::strlen(displayName);
+            if (nameLenVal > maxLabelLen && maxLabelLen > 3)
+            {
+                std::memcpy(truncName, displayName, maxLabelLen - 3);
+                truncName[maxLabelLen - 3] = '.';
+                truncName[maxLabelLen - 2] = '.';
+                truncName[maxLabelLen - 1] = '.';
+                truncName[maxLabelLen]     = '\0';
+            }
+            else
+            {
+                const usize copyLen = (nameLenVal < sizeof(truncName) - 1)
+                                        ? nameLenVal
+                                        : sizeof(truncName) - 1;
+                std::memcpy(truncName, displayName, copyLen);
+                truncName[copyLen] = '\0';
+            }
+
+            ImGui::TextWrapped("%s", truncName);
+            ImGui::EndGroup();
+
+            ImGui::PopID();
+
+            ++col;
+            if (col >= columns)
+            {
+                col = 0;
+            }
+        }
+    }
+}
+
+void AssetBrowserPanel::DrawAssetEntry(
+    const AssetBrowserEntry& entry,
+    EditorState& /*state*/,
+    Runtime::EngineContext& /*ctx*/,
+    Asset::AssetImporter* importer)
+{
+    // List view mode: single line per entry.
+    const char* icon = entry.isDirectory ? "[D] " : GetAssetTypeIcon(entry.assetType);
+    bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
+
+    char displayName[256] = {};
+    BuildLogicalDisplayName(entry, displayName, sizeof(displayName));
+
+    char label[640] = {};
+    std::snprintf(label, sizeof(label), "%s  %s", icon, displayName);
+
+    if (ImGui::Selectable(label, isSelected, ImGuiSelectableFlags_AllowDoubleClick))
+    {
+        if (entry.isDirectory && ImGui::IsMouseDoubleClicked(0))
+        {
+            std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
+            m_needsRefresh = true;
+        }
+        else
+        {
+            std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+        }
+    }
+
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
+    {
+        if (entry.isDirectory)
+        {
+            std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
+            m_needsRefresh = true;
+        }
+        else
+        {
+            std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+            if (IsGmatSourceEntry(entry))
+            {
+                m_requestOpenMaterialEditor = true;
+            }
+        }
+    }
+
+    // Drag source for spawnable logical assets.
+    if (!entry.isDirectory &&
+        entry.isSourceAsset &&
+        entry.assetId.IsValid() &&
+        IsSpawnableAssetType(entry.assetType))
+    {
+        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+        {
+            AssetDragDropPayload payload{};
+            payload.assetId = entry.assetId;
+            payload.assetType = entry.assetType;
+            std::snprintf(payload.runtimePath,
+                          sizeof(payload.runtimePath),
+                          "%s",
+                          entry.runtimePath);
+
+            ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
+                                      &payload,
+                                      sizeof(payload));
+            ImGui::Text("%s", entry.name);
+            ImGui::Text("Type: %s", GetLogicalAssetTypeLabel(entry.assetType));
+            ImGui::EndDragDropSource();
+
+            std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+            m_isDragging = true;
+        }
+    }
+
+    // Context menu per item.
+    if (ImGui::BeginPopupContextItem())
+    {
+        if (ImGui::MenuItem("Rename"))
+        {
+            std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
+            std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", entry.name);
+            m_openRenamePopup = true;
+        }
+
+        if (entry.isSourceAsset && importer != nullptr)
+        {
+            if (ImGui::MenuItem("Reimport"))
+            {
+                (void)importer->RequestReimport(
+                    StringView(entry.relativePath),
+                    StringView(), // Auto-derive output path.
+                    Asset::GenaAssetType::Unknown);
+            }
+        }
+        if (ImGui::MenuItem("Show in Explorer"))
+        {
+#ifdef _WIN32
+            char cmd[1024] = {};
+            std::snprintf(cmd, sizeof(cmd), "explorer /select,\"%s\"", entry.relativePath);
+            static_cast<void>(::system(cmd));
+#endif
+        }
+        ImGui::EndPopup();
+    }
+}
+
+void AssetBrowserPanel::DrawBreadcrumbs()
+{
+    const usize rootLen = std::strlen(m_assetRoot);
+    const usize currentLen = std::strlen(m_currentDir);
+
+    if (currentLen < rootLen)
+    {
+        ImGui::Text("Assets");
+        return;
+    }
+
+    // Build breadcrumb segments.
+    ImGui::Text("Assets");
+
+    if (currentLen > rootLen)
+    {
+        const char* remainder = m_currentDir + rootLen;
+        if (*remainder == '/' || *remainder == '\\')
+        {
+            ++remainder;
+        }
+
+        char segment[256] = {};
+        u32 segStart = 0;
+        const usize remLen = std::strlen(remainder);
+
+        for (usize i = 0; i <= remLen; ++i)
+        {
+            if (i == remLen || remainder[i] == '/' || remainder[i] == '\\')
+            {
+                const usize segLen = i - segStart;
+                if (segLen > 0 && segLen < sizeof(segment))
+                {
+                    std::memcpy(segment, remainder + segStart, segLen);
+                    segment[segLen] = '\0';
+
+                    ImGui::SameLine();
+                    ImGui::TextDisabled(">");
+                    ImGui::SameLine();
+
+                    // Build the full path up to this segment for clicking.
+                    char segPath[1024] = {};
+                    std::snprintf(segPath, sizeof(segPath), "%.*s",
+                                  static_cast<int>(rootLen + 1 + i),
+                                  m_currentDir);
+
+                    if (ImGui::SmallButton(segment))
+                    {
+                        const usize spLen = std::strlen(segPath);
+                        std::memcpy(m_currentDir, segPath, spLen);
+                        m_currentDir[spLen] = '\0';
+                        m_needsRefresh = true;
+                    }
+                }
+                segStart = static_cast<u32>(i + 1);
+            }
+        }
+    }
+}
+
+void AssetBrowserPanel::DrawContextMenu(Asset::AssetImporter* importer)
+{
+    if (ImGui::BeginPopupContextWindow("AssetBrowserContext", ImGuiPopupFlags_NoOpenOverItems | ImGuiPopupFlags_MouseButtonRight))
+    {
+        if (ImGui::MenuItem("Refresh"))
+        {
+            m_needsRefresh = true;
+        }
+
+        if (ImGui::BeginMenu("Create"))
+        {
+            if (ImGui::MenuItem("Folder"))
+            {
+                char newDir[1024] = {};
+                std::snprintf(newDir, sizeof(newDir), "%s/NewFolder", m_currentDir);
+                (void)Platform::CreateDirectory(StringView(newDir));
+                m_needsRefresh = true;
+            }
+
+            if (ImGui::MenuItem("Material"))
+            {
+                if (CreateMaterialSourceAsset(m_currentDir, importer))
+                {
+                    m_needsRefresh = true;
+                }
+            }
+
+            ImGui::EndMenu();
+        }
+
+        if (importer != nullptr)
+        {
+            ImGui::Separator();
+            if (ImGui::MenuItem("Import Assets..."))
+            {
+                std::vector<std::string> selectedFiles;
+                if (OpenImportAssetsDialog(selectedFiles))
+                {
+                    if (ImportFilesIntoDirectory(m_currentDir, selectedFiles, importer))
+                    {
+                        m_needsRefresh = true;
+                    }
+                }
+            }
+            if (ImGui::MenuItem("Import All Source Assets"))
+            {
+                // Queue reimport for all source assets in the current directory.
+                for (u32 i = 0; i < m_entryCount; ++i)
+                {
+                    const auto& entry = m_entries[i];
+                    if (entry.isSourceAsset)
+                    {
+                        (void)importer->RequestReimport(
+                            StringView(entry.relativePath),
+                            StringView(),
+                            Asset::GenaAssetType::Unknown);
+                    }
+                }
+            }
+        }
+
+        ImGui::EndPopup();
+    }
+}
+
+void AssetBrowserPanel::DrawRenamePopup()
+{
+    if (m_openRenamePopup)
+    {
+        ImGui::OpenPopup("Rename Asset");
+        m_openRenamePopup = false;
+    }
+
+    if (!ImGui::BeginPopupModal("Rename Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return;
+    }
+
+    ImGui::TextUnformatted("Rename file or folder:");
+    ImGui::SetNextItemWidth(340.0f);
+    ImGui::InputText("New Name", m_renameNewName, sizeof(m_renameNewName));
+
+    const bool hasName = (m_renameNewName[0] != '\0');
+    if (!hasName)
+    {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::Button("Rename"))
+    {
+        std::filesystem::path oldPath(m_renameSourcePath);
+        std::filesystem::path newPath = oldPath.parent_path() / m_renameNewName;
+
+        std::error_code ec;
+        std::filesystem::rename(oldPath, newPath, ec);
+        if (ec)
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[AssetBrowser] Rename failed: %s -> %s",
+                         oldPath.string().c_str(),
+                         newPath.string().c_str());
+        }
+        else
+        {
+            std::string oldNorm = oldPath.string();
+            std::string newNorm = newPath.string();
+            NormalizeSlashes(oldNorm);
+            NormalizeSlashes(newNorm);
+
+            if (std::strcmp(m_currentDir, oldNorm.c_str()) == 0)
+            {
+                std::snprintf(m_currentDir, sizeof(m_currentDir), "%s", newNorm.c_str());
+            }
+            if (std::strcmp(m_selectedPath, oldNorm.c_str()) == 0)
+            {
+                std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", newNorm.c_str());
+            }
+
+            m_needsRefresh = true;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    if (!hasName)
+    {
+        ImGui::EndDisabled();
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+}
+
+const char* AssetBrowserPanel::GetAssetTypeIcon(Asset::GenaAssetType type)
+{
+    switch (type)
+    {
+        case Asset::GenaAssetType::Mesh:     return "[M]";
+        case Asset::GenaAssetType::Texture:  return "[T]";
+        case Asset::GenaAssetType::Shader:   return "[S]";
+        case Asset::GenaAssetType::Material: return "[Mt]";
+        case Asset::GenaAssetType::Scene:    return "[Sc]";
+        default:                             return "[?]";
+    }
+}
+
+u32 AssetBrowserPanel::GetAssetTypeColor(Asset::GenaAssetType type)
+{
+    switch (type)
+    {
+        case Asset::GenaAssetType::Mesh:     return IM_COL32(100, 180, 255, 180);
+        case Asset::GenaAssetType::Texture:  return IM_COL32(100, 220, 100, 180);
+        case Asset::GenaAssetType::Shader:   return IM_COL32(220, 100, 220, 180);
+        case Asset::GenaAssetType::Material: return IM_COL32(220, 180, 100, 180);
+        case Asset::GenaAssetType::Scene:    return IM_COL32(220, 220, 100, 180);
+        default:                             return IM_COL32(150, 150, 150, 180);
+    }
+}
+
+} // namespace Genesis::Editor

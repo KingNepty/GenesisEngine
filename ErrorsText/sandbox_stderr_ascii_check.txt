@@ -1,0 +1,17 @@
+[37m[INFO ] [Core     ] Log system test: integer=42, float=3.14 (Main.cpp:860)[0m
+[33m[WARN ] [Renderer ] Warning test: all clear (Main.cpp:861)[0m
+[31m[ERROR] [Physics  ] Error test: code=404 (Main.cpp:862)[0m
+[33m[WARN ] [Core     ] This warning SHOULD appear (at threshold) (Main.cpp:867)[0m
+[37m[INFO ] [Platform ] GLFW initialized: 3.4.0 Win32 WGL Null EGL OSMesa VisualC (Window.cpp:93)[0m
+[37m[INFO ] [Platform ] Window created: 800x600 (fb: 800x600) (Window.cpp:161)[0m
+[37m[INFO ] [Platform ] GLFW terminated (Window.cpp:187)[0m
+[36m[DEBUG] [Platform ] Window destroyed (Window.cpp:197)[0m
+[37m[INFO ] [Platform ] Initializing platform subsystems... (Platform.cpp:32)[0m
+[36m[DEBUG] [Platform ] Timer initialized (frequency: 10000000 Hz) (Platform.cpp:37)[0m
+[37m[INFO ] [Platform ] GLFW initialized: 3.4.0 Win32 WGL Null EGL OSMesa VisualC (Window.cpp:93)[0m
+[37m[INFO ] [Platform ] Window created: 1280x720 (fb: 1280x720) (Window.cpp:161)[0m
+[37m[INFO ] [Platform ] Platform initialized successfully (Platform.cpp:53)[0m
+[37m[INFO ] [Platform ] Shutting down platform subsystems... (Platform.cpp:66)[0m
+[37m[INFO ] [Platform ] GLFW terminated (Window.cpp:187)[0m
+[36m[DEBUG] [Platform ] Window destroyed (Window.cpp:197)[0m
+[37m[INFO ] [Platform ] Platform shut down (Platform.cpp:76)[0m

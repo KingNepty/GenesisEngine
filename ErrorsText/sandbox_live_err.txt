@@ -1,0 +1,71 @@
+[37m[INFO ] [Core     ] Log system test: integer=42, float=3.14 (Main.cpp:863)[0m
+[33m[WARN ] [Renderer ] Warning test: all clear (Main.cpp:864)[0m
+[31m[ERROR] [Physics  ] Error test: code=404 (Main.cpp:865)[0m
+[33m[WARN ] [Core     ] This warning SHOULD appear (at threshold) (Main.cpp:870)[0m
+[37m[INFO ] [Platform ] GLFW initialized: 3.4.0 Win32 WGL Null EGL OSMesa VisualC (Window.cpp:93)[0m
+[37m[INFO ] [Platform ] Window created: 800x600 (fb: 800x600) (Window.cpp:161)[0m
+[37m[INFO ] [Platform ] GLFW terminated (Window.cpp:187)[0m
+[36m[DEBUG] [Platform ] Window destroyed (Window.cpp:197)[0m
+[37m[INFO ] [Platform ] Initializing platform subsystems... (Platform.cpp:32)[0m
+[36m[DEBUG] [Platform ] Timer initialized (frequency: 10000000 Hz) (Platform.cpp:37)[0m
+[37m[INFO ] [Platform ] GLFW initialized: 3.4.0 Win32 WGL Null EGL OSMesa VisualC (Window.cpp:93)[0m
+[37m[INFO ] [Platform ] Window created: 1280x720 (fb: 1280x720) (Window.cpp:161)[0m
+[37m[INFO ] [Platform ] Platform initialized successfully (Platform.cpp:53)[0m
+[37m[INFO ] [Platform ] Shutting down platform subsystems... (Platform.cpp:66)[0m
+[37m[INFO ] [Platform ] GLFW terminated (Window.cpp:187)[0m
+[36m[DEBUG] [Platform ] Window destroyed (Window.cpp:197)[0m
+[37m[INFO ] [Platform ] Platform shut down (Platform.cpp:76)[0m
+[37m[INFO ] [Core     ] Config file 'engine.cfg' not found - using defaults (EngineConfig.cpp:54)[0m
+[37m[INFO ] [Core     ] =================================================== (ModuleManager.cpp:40)[0m
+[37m[INFO ] [Core     ]   Genesis Engine - Module Initialization (ModuleManager.cpp:41)[0m
+[37m[INFO ] [Core     ] =================================================== (ModuleManager.cpp:42)[0m
+[37m[INFO ] [Core     ] [1/7] SystemAllocator ready (ModuleManager.cpp:51)[0m
+[37m[INFO ] [Core     ] [2/7] FrameAllocator ready (2 x 16 MB) (ModuleManager.cpp:65)[0m
+[37m[INFO ] [Platform ] Initializing platform subsystems... (Platform.cpp:32)[0m
+[36m[DEBUG] [Platform ] Timer initialized (frequency: 10000000 Hz) (Platform.cpp:37)[0m
+[37m[INFO ] [Platform ] GLFW initialized: 3.4.0 Win32 WGL Null EGL OSMesa VisualC (Window.cpp:93)[0m
+[37m[INFO ] [Platform ] Window created: 1280x720 (fb: 1280x720) (Window.cpp:161)[0m
+[37m[INFO ] [Platform ] Platform initialized successfully (Platform.cpp:53)[0m
+[37m[INFO ] [Core     ] [3/7] Platform ready (window 1280x720) (ModuleManager.cpp:80)[0m
+[37m[INFO ] [Core     ] [4/7] JobSystem ready (10 workers) (ModuleManager.cpp:98)[0m
+[37m[INFO ] [Renderer ] Vulkan validation layers enabled (VulkanDevice.cpp:213)[0m
+[37m[INFO ] [Renderer ] Vulkan device initialized: NVIDIA GeForce RTX 3060 Laptop GPU (VulkanDevice.cpp:121)[0m
+[37m[INFO ] [Renderer ] VMA allocator initialized (VulkanMemory.cpp:46)[0m
+[37m[INFO ] [Renderer ] Shader system initialized (VulkanShader.cpp:169)[0m
+[37m[INFO ] [Renderer ] Pipeline system initialized (VulkanPipeline.cpp:119)[0m
+[37m[INFO ] [Renderer ] Bindless descriptor set layouts created (VulkanBindless.cpp:146)[0m
+[37m[INFO ] [Renderer ] Bindless pipeline layout created (VulkanBindless.cpp:174)[0m
+[37m[INFO ] [Renderer ] Descriptor pool created (maxSets=1, updateAfterBind=true) (VulkanDescriptors.cpp:67)[0m
+[37m[INFO ] [Renderer ] Descriptor pool created (maxSets=3, updateAfterBind=false) (VulkanDescriptors.cpp:67)[0m
+[37m[INFO ] [Renderer ] Bindless descriptor sets allocated (VulkanBindless.cpp:231)[0m
+[37m[INFO ] [Renderer ] SSBO buffers created (transforms=262144 B, materials=16384 B per frame) (VulkanBindless.cpp:303)[0m
+[37m[INFO ] [Renderer ] Default bindless sampler created (VulkanBindless.cpp:335)[0m
+[37m[INFO ] [Renderer ] Bindless system initialized (maxTextures=1024, maxTransforms=4096, maxMaterials=512) (VulkanBindless.cpp:40)[0m
+[37m[INFO ] [Renderer ] FrameGraph: initialized (FrameGraph.cpp:423)[0m
+[37m[INFO ] [Renderer ] Loaded shader: Shaders/Triangle.vert.spv (1052 bytes) (VulkanShader.cpp:244)[0m
+[37m[INFO ] [Renderer ] Loaded shader: Shaders/Triangle.frag.spv (572 bytes) (VulkanShader.cpp:244)[0m
+[37m[INFO ] [Renderer ] Graphics pipeline created successfully (VulkanPipeline.cpp:457)[0m
+[37m[INFO ] [Renderer ] Triangle setup complete (Phase 7) (Renderer.cpp:444)[0m
+[37m[INFO ] [Renderer ] Loaded shader: Shaders/Bindless.vert.spv (1920 bytes) (VulkanShader.cpp:244)[0m
+[37m[INFO ] [Renderer ] Loaded shader: Shaders/Bindless.frag.spv (2132 bytes) (VulkanShader.cpp:244)[0m
+[37m[INFO ] [Renderer ] Graphics pipeline created successfully (VulkanPipeline.cpp:457)[0m
+[37m[INFO ] [Renderer ] Texture registered at bindless slot 0 (VulkanBindless.cpp:391)[0m
+[37m[INFO ] [Renderer ] Bindless demo setup complete (Phase 8). Textured quad ready. (Renderer.cpp:666)[0m
+[37m[INFO ] [Renderer ] Renderer initialized successfully (1280x720) (Renderer.cpp:171)[0m
+[37m[INFO ] [Core     ] [5/8] Renderer ready (Vulkan) (ModuleManager.cpp:109)[0m
+[37m[INFO ] [Renderer ] ImGui initialized (Phase 11.7) (Renderer.cpp:851)[0m
+[37m[INFO ] [Core     ] [5b/8] ImGui backend ready (ModuleManager.cpp:119)[0m
+[37m[INFO ] [Core     ] [6/8] ECS Registry ready (ModuleManager.cpp:125)[0m
+[37m[INFO ] [Core     ] [7/8] SystemScheduler ready (ModuleManager.cpp:130)[0m
+[37m[INFO ] [Core     ] [DebugOverlay] Initialized (DebugOverlay.cpp:45)[0m
+[37m[INFO ] [Core     ] [8/10] DebugOverlay ready (ModuleManager.cpp:135)[0m
+[37m[INFO ] [Core     ] [FlyCamera] Initialized (pos=0.0,1.0,5.0 speed=5.0) (FlyCamera.cpp:48)[0m
+[37m[INFO ] [Core     ] [9/10] FlyCamera ready (ModuleManager.cpp:140)[0m
+[37m[INFO ] [Core     ] [CameraSystem] Initialized (CameraSystem.cpp:30)[0m
+[37m[INFO ] [Core     ] [10/10] CameraSystem ready (ModuleManager.cpp:145)[0m
+[37m[INFO ] [Core     ] =================================================== (ModuleManager.cpp:150)[0m
+[37m[INFO ] [Core     ]   All modules initialized successfully (ModuleManager.cpp:151)[0m
+[37m[INFO ] [Core     ] =================================================== (ModuleManager.cpp:152)[0m
+[37m[INFO ] [Core     ] [MainLoop] Initialized (fixed dt=0.0167s, max steps=5) (MainLoop.cpp:45)[0m
+[37m[INFO ] [Core     ] [MainLoop] Entering main loop (MainLoop.cpp:55)[0m
+[33m[WARN ] [Core     ] [MainLoop] Fixed update falling behind (accumulator=0.1667s) (MainLoop.cpp:111)[0m

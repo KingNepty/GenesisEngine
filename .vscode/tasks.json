@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build-sandbox",
+      "type": "shell",
+      "command": "cmake --build build --config Debug --target Sandbox",
+      "group": { "kind": "build", "isDefault": false },
+      "presentation": { "reveal": "always", "panel": "shared" },
+      "problemMatcher": []
+    },
+    {
+      "label": "build-genesiseditor",
+      "type": "shell",
+      "command": "cmake --build build --config Debug --target GenesisEditor",
+      "group": { "kind": "build", "isDefault": false },
+      "presentation": { "reveal": "always", "panel": "shared" },
+      "problemMatcher": []
+    },
+    {
+      "type": "cmake",
+      "label": "CMake: configure",
+      "command": "configure",
+      "problemMatcher": [],
+      "detail": "CMake template configure task",
+      "group": { "kind": "build", "isDefault": true }
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+#pragma once
+
+/// @file AssetBrowserPanel.h
+/// @brief ImGui-based asset browser panel — directory tree, thumbnails, drag-drop.
+/// @details Displays the project's asset directory as a navigable tree with
+///          file icons, type indicators, and ImGui drag-drop source support
+///          for assigning assets to entities in the viewport or inspector.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/Core/String/StringView.h>
+#include <Genesis/Asset/GenaFormat.h>
+#include <Genesis/Asset/AssetID.h>
+
+namespace Genesis::Runtime { struct EngineContext; }
+namespace Genesis::Asset { class AssetImporter; }
+namespace Genesis::Asset { class AssetDatabase; }
+namespace Genesis::Platform { class FileWatcher; }
+
+namespace Genesis::Editor
+{
+
+struct EditorState;
+
+/// @brief A cached directory entry for the asset browser.
+struct AssetBrowserEntry
+{
+    char     name[128]      = {};    ///< File or directory name.
+    char     relativePath[512] = {}; ///< Path relative to the asset root.
+    char     runtimePath[512] = {};  ///< Runtime .gena path from descriptor.
+    char     extension[16]  = {};    ///< File extension (lowercase, with dot).
+    Asset::AssetID assetId  = {};    ///< Stable asset identity from AssetDatabase.
+    bool     isDirectory    = false;
+    bool     isInternalArtifact = false; ///< True if this is an engine-generated artifact.
+    bool     isGenaAsset    = false; ///< True if this is a .gena file.
+    bool     isSourceAsset  = false; ///< True if this is an importable source file.
+    Asset::GenaAssetType assetType = Asset::GenaAssetType::Unknown;
+};
+
+/// @brief ImGui panel for browsing and managing project assets.
+///
+/// Features:
+/// - Directory tree navigation (left pane)
+/// - File grid/list with icons (right pane)
+/// - ImGui drag-drop source for .gena assets
+/// - Double-click to navigate into directories
+/// - Breadcrumb path display
+/// - File type detection and icon display
+/// - Refresh on file watcher notification
+class AssetBrowserPanel
+{
+public:
+    AssetBrowserPanel() = default;
+    ~AssetBrowserPanel() = default;
+
+    /// @brief Initializes the panel with the project asset root path.
+    /// @param assetRoot Relative or absolute path to the asset directory.
+    /// @param database  Logical asset database used for browser listing.
+    void Initialize(StringView assetRoot, Asset::AssetDatabase* database);
+
+    /// @brief Draws the full asset browser panel.
+    /// @param state    Editor state.
+    /// @param ctx      Engine context for asset registry access.
+    /// @param importer Asset importer for triggering reimports.
+    /// @param watcher  File watcher for detecting changes.
+    void Draw(EditorState& state,
+              Runtime::EngineContext& ctx,
+              Asset::AssetImporter* importer,
+              Platform::FileWatcher* watcher,
+              bool* pOpen = nullptr);
+
+    /// @brief Forces a refresh of the current directory listing.
+    void Refresh();
+
+    /// @brief Returns the currently selected asset path (relative), or empty.
+    [[nodiscard]] StringView GetSelectedAssetPath() const;
+
+    /// @brief Returns true if an asset is currently being dragged.
+    [[nodiscard]] bool IsDragging() const { return m_isDragging; }
+
+    /// @brief Returns the drag payload path if dragging, or empty.
+    [[nodiscard]] StringView GetDragPayloadPath() const;
+
+    /// @brief Consumes pending request to open the Material Editor panel.
+    [[nodiscard]] bool ConsumeOpenMaterialEditorRequest();
+
+private:
+    /// @brief Scans the current directory and populates m_entries.
+    void ScanDirectory(StringView path);
+
+    /// @brief Draws the directory tree in the left pane.
+    void DrawDirectoryTree(StringView rootPath);
+
+    /// @brief Recursively draws a directory tree node.
+    void DrawDirectoryTreeNode(StringView dirPath, StringView displayName);
+
+    /// @brief Draws the content grid/list in the right pane.
+    void DrawContentArea(EditorState& state,
+                         Runtime::EngineContext& ctx,
+                         Asset::AssetImporter* importer);
+
+    /// @brief Draws a single asset entry (icon + label).
+    void DrawAssetEntry(const AssetBrowserEntry& entry,
+                        EditorState& state,
+                        Runtime::EngineContext& ctx,
+                        Asset::AssetImporter* importer);
+
+    /// @brief Draws the breadcrumb path navigation bar.
+    void DrawBreadcrumbs();
+
+    /// @brief Draws the right-click context menu for the content area.
+    void DrawContextMenu(Asset::AssetImporter* importer);
+
+    /// @brief Draws rename popup for file/folder entries.
+    void DrawRenamePopup();
+
+    /// @brief Returns a display character/icon for an asset type.
+    [[nodiscard]] static const char* GetAssetTypeIcon(Asset::GenaAssetType type);
+
+    /// @brief Returns a display color for an asset type.
+    [[nodiscard]] static u32 GetAssetTypeColor(Asset::GenaAssetType type);
+
+    // ── State ────────────────────────────────────────────────────────────
+    char m_assetRoot[512]    = {};
+    char m_currentDir[512]   = {};
+    char m_selectedPath[512] = {};
+    char m_dragPath[512]     = {};
+    bool m_isDragging        = false;
+    bool m_needsRefresh      = true;
+    bool m_initialized       = false;
+    bool m_requestOpenMaterialEditor = false;
+    bool m_showListView      = false;   ///< false = grid, true = list.
+    f32  m_thumbnailSize     = 80.0f;
+    Asset::AssetDatabase* m_assetDatabase = nullptr;
+
+    // ── Cached directory entries ─────────────────────────────────────────
+    static constexpr u32 kMaxEntries = 512;
+    AssetBrowserEntry    m_entries[kMaxEntries] = {};
+    u32                  m_entryCount = 0;
+
+    // ── Search/filter ────────────────────────────────────────────────────
+    char m_searchFilter[128] = {};
+
+    // ── Rename state ─────────────────────────────────────────────────────
+    char m_renameSourcePath[512] = {};
+    char m_renameNewName[128] = {};
+    bool m_openRenamePopup = false;
+};
+
+} // namespace Genesis::Editor

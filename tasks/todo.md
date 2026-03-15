@@ -1,0 +1,689 @@
+# TODO - Deferred Lighting Brightness Regression (2026-03-15)
+
+## Plan
+- [x] Trace why scene appears dimmer after deferred + SSAO integration.
+- [x] Reduce SSAO composite darkening strength so direct-light brightness is preserved.
+- [x] Build `GenesisEditor` and verify compile/shader integration.
+- [x] Update review + lessons with regression-prevention rule.
+
+## Review
+- Root cause: SSAO composite is currently a fullscreen black overlay blended over the already-lit framebuffer. With direct-use intensity, this can over-attenuate perceived brightness even when AO itself is correct.
+- Fix: tuned `SSAOComposite.frag.glsl` to use a conservative effective intensity (`intensity * 0.35`), a mild perceptual curve (`pow(ao, 0.85)`), and a capped alpha (`<= 0.65`) to avoid crushing highlights.
+- Result: AO detail remains visible while preserving much more of the baseline lit scene brightness.
+- Verification: CMake build succeeded (`Build_CMakeTools`, result code `0`) with SSAO shader recompilation, and `GenesisEditor.exe` startup/loop/shutdown smoke test completed.
+
+# TODO - Deferred Direct/Local Lights Too Weak (Non-SSAO) (2026-03-15)
+
+## Plan
+- [x] Compare deferred direct/local light energy with legacy bindless lighting path.
+- [x] Restore intensity compatibility so directional/point/spot at intensity=1.0 match expected scene brightness.
+- [x] Build `GenesisEditor` and verify shader integration.
+- [x] Update review + lessons with corrected root cause.
+
+## Review
+- User correction confirmed: scene dimness persists independent of SSAO toggles; root cause is deferred direct/local light energy calibration, not SSAO.
+- Root cause: deferred BRDF uses energy-conserving `diffuse = kD * albedo / PI`, while legacy bindless shading used non-PBR diffuse without `/PI`. This made directional/point/spot authored intensities read significantly weaker after deferred migration.
+- Fix: added a deferred compatibility scale (`kLegacyLightUnitScale = PI`) in `EvaluateBRDF(...)` so direct/local light response matches existing authored light-unit expectations.
+- Verification: `Build_CMakeTools` succeeded (result code `0`) with `DeferredLighting.frag.glsl` recompilation and editor link.
+
+# TODO - Forensic Analysis: Deferred/SSAO/Skybox Path Overwritten (2026-03-15)
+
+## Plan
+- [x] Compare currently active renderer code path with deferred/SSAO/debug-view implementation assumptions.
+- [x] Identify concrete overwrite points that explain multi-feature regression (debug views + SSAO + skybox/deferred behavior).
+- [ ] Restore a single coherent deferred pipeline path in `Renderer.cpp` and remove stale fallback mappings. (Blocked: missing recoverable baseline in workspace)
+- [ ] Rebuild and verify editor debug views (Depth/GBuffer/SSAO) and skybox behavior in runtime. (Blocked by above)
+
+## Review
+- Root-cause class: implementation drift/overwrite. Current `Renderer.cpp` active path is a bindless forward-style `LightingPass.frag.spv` route and no longer wires the deferred/SSAO debug targets expected by editor UI.
+- Evidence 1: active fragment shader load is `Shaders/LightingPass.frag.spv` (`Renderer.cpp:1293`). No active load/use path was found for `DeferredLighting.frag.spv`, `SSAOComposite.frag.spv`, or `DepthDebug.frag.spv` in the current renderer implementation.
+- Evidence 2: editor debug-view API exists, but renderer maps almost all viewport debug modes back to scene color (`GetViewportTextureId(EditorViewportDebugView)`), and `SelectionEdge` maps to selection mask (`Renderer.cpp:5087-5097`).
+- Evidence 3: offscreen viewport allocates only color/depth/selection resources (`InitializeOffscreenViewport`), with no GBuffer/SSAO/depth-debug image allocation in the current file (`Renderer.cpp:4734+`).
+- Evidence 4: `SetSSAO(...)` only stores parameters (`Renderer.cpp:1013-1019`), but no SSAO gather/blur/composite pass exists in the active render flow.
+- Evidence 5: scene data still writes deferred/post-process fields (e.g., `postProcessParamsA*`), showing partial merge state where data schema advanced but active render path did not (`Renderer.cpp:3203+`).
+- Mitigation applied: fixed obviously incorrect viewport debug routing in current renderer path:
+	- `SelectionEdge` now maps to edge texture descriptor, not selection mask.
+	- `Depth` now maps to a dedicated depth descriptor.
+	- unavailable deferred debug targets return `nullptr` so viewport panel falls back predictably.
+	- View menu now marks deferred-only debug entries as unavailable to prevent misleading diagnostics.
+- Validation status: modified files are error-free; full `GenesisEditor` target rebuild is currently blocked by an unrelated pre-existing `GenaReader.cpp` compile error (`ownedSubMeshData` missing in `GenaMeshView`).
+- Blocker detail: current workspace has no `.git` history and no compatible backup containing `Engine/Renderer/Private/Vulkan/Renderer.cpp` deferred implementation to restore from; only unrelated sibling project copies were found.
+
+# TODO - Reimplement Missing Renderer Features (2026-03-15)
+
+## Plan
+- [x] Reintroduce runtime skybox draw path in offscreen viewport (fullscreen pass before scene geometry).
+- [x] Reintroduce SSAO runtime passes (raw + blur + composite) with viewport-depth sampling and safe layout transitions.
+- [x] Reintroduce readable depth debug pass output and route debug views to real textures.
+- [x] Audit and repair viewport debug texture routing to avoid stale/fallback mappings.
+- [ ] Build and smoke test editor startup and viewport debug menu behavior. (Partially verified: build/startup pass; blocked by RT-shadow validation/layout regression during runtime)
+
+## Review
+- Reintroduced fullscreen skybox draw at the start of the offscreen scene pass using `Skybox.frag` + `FullscreenTri.vert`.
+- Reintroduced SSAO post stack in the active renderer path:
+	- half-resolution `R8` raw AO pass (`SSAO.frag`)
+	- half-resolution `R8` blur pass (`SSAOBlur.frag`)
+	- fullscreen composite pass (`SSAOComposite.frag`) blended over scene color
+- Reintroduced dedicated depth debug render target (`R8`) and pass (`DepthDebug.frag`) so `Depth` debug view is readable instead of raw depth sampling.
+- Restored debug routing:
+	- `Depth` now maps to depth-debug texture
+	- `SSAO Raw/Blur` now map to their real debug textures
+	- `Selection Edge` maps to edge texture
+	- GBuffer views remain unavailable in this renderer path (explicitly surfaced in menu)
+- Resource lifecycle added for new images/descriptors/bindless registrations in offscreen init/shutdown.
+- Validation delta (2026-03-15, later pass):
+	- `GenesisEditor` now rebuilds successfully after removing allocator-dependent ownership from `GenaMeshView` and restoring non-owning submesh spans in `ParseGenaMesh(...)`.
+	- Root cause of the build-output failure: `Array<u8>` has no default constructor, so embedding it in `GenaMeshView` broke `GenaMeshView view{}` with MSVC `C2512`.
+	- Editor startup/loop/shutdown smoke run succeeds, but Vulkan validation reports a runtime layout issue in the RT-shadow path (`expected VK_IMAGE_LAYOUT_GENERAL`, saw `VK_IMAGE_LAYOUT_UNDEFINED`).
+	- Phase remains open until that runtime layout regression is resolved.
+
+# TODO - SSAO Not Visible In Viewport (2026-03-15)
+
+# TODO - Debug Views Showing Full Red (2026-03-15)
+
+# TODO - Finish GBuffer + Deferred Lighting Pass (2026-03-15)
+
+## Plan
+- [ ] Add missing deferred runtime resources in offscreen viewport (GBuffer attachments + bindless registrations + debug descriptors).
+- [ ] Create and wire deferred pipelines (`GBuffer.frag` geometry pass + `DeferredLighting.frag` fullscreen pass).
+- [ ] Replace current single forward lighting draw in offscreen path with explicit two-pass deferred flow (GBuffer fill -> deferred lighting compose).
+- [ ] Route viewport debug views for GBuffer channels to real textures.
+- [ ] Build `GenesisEditor` and smoke-test editor startup with viewport rendering.
+
+## Review
+- In progress.
+
+## Plan
+- [x] Trace editor debug-view texture routing for Depth and SSAO outputs.
+- [x] Fix renderer debug texture presentation so single-channel/depth outputs display as grayscale in ImGui.
+- [x] Build GenesisEditor and smoke-test editor startup.
+- [x] Update lessons with the regression-prevention rule.
+
+## Review
+- Root cause: several debug buffers (`R8_UNORM` and sampled depth) were presented directly via ImGui descriptor sets. ImGui displayed these as red-channel-only, which looked like a broken full-red output.
+- Fix: extended Vulkan image-view creation to support component swizzles and created grayscale debug views (`R->RGB, A=1`) for Depth, SSAO raw/blur, metallic, roughness, and selection mask/edge debug outputs.
+- Safety: swizzled views are used only for ImGui debug descriptors; original views are preserved for render passes and bindless sampling.
+- Lifecycle: added explicit destruction of debug swizzle views during offscreen viewport shutdown to avoid leaks.
+- Verification: `GenesisEditor` build succeeded and runtime startup reached editor loop with offscreen viewport initialization.
+
+# TODO - SSAO White Output + Shadow Regression (2026-03-15)
+
+## Plan
+- [x] Trace SSAO white output root cause beyond debug visualization.
+- [x] Fix SSAO shader SceneDataBuffer layout alignment with renderer GPU scene payload.
+- [x] Rebuild `GenesisEditor` and verify shader compilation/integration.
+
+## Review
+- Root cause: `SSAO.frag.glsl` and `SSAOComposite.frag.glsl` used an outdated/truncated `SceneDataBuffer` layout while renderer uploads a larger struct (with local-light/tile/skybox/IBL/deferred fields before `ssaoParams`).
+- Effect: `ssaoParams` was read from wrong offsets, so SSAO gather/composite behaved as always-disabled/flat white despite editor toggles.
+- Fix: updated both SSAO shaders to match the renderer's full SceneDataBuffer field ordering so `ssaoParams` and neighboring data read correctly.
+- Kept existing half-resolution SSAO sampling path and restored explicit AO-to-depth UV remap in SSAO gather.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded, including SSAO shader recompilation and editor link.
+
+## Follow-up (Shadows Disabled When SSAO Enabled)
+- Root cause: SSAO pass leaves `viewportDepth` in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. RT shadow dispatch incorrectly required `VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL` and forced `rtShadowValid=false` otherwise, which disabled directional shadows.
+- Fix: RT dispatch now accepts depth in either `DEPTH_ATTACHMENT_OPTIMAL` or `SHADER_READ_ONLY_OPTIMAL`, and only performs the depth->shader-read transition when needed.
+- Verification: `GenesisEditor` rebuild succeeded after renderer change.
+
+## Follow-up (Depth Debug White Screen)
+- Root cause: end-of-frame offscreen transitions only moved viewport color to shader-read for ImGui sampling; depth often stayed in `VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL`, so depth debug sampling produced a white/invalid preview.
+- Fix: added a conditional depth transition in the post barrier block to move depth to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` before debug/UI sampling.
+- Verification: `GenesisEditor` rebuild succeeded and renderer compiles cleanly.
+
+## Follow-up (Depth View Still White In Practice)
+- Root cause: raw depth visualization is not perceptually usable in scene-scale ranges (non-linear depth near 1.0 dominates, so the image appears almost fully white even when sampling is valid).
+- Fix: added a dedicated fullscreen `DepthDebug` pass that samples viewport depth and writes a remapped grayscale visualization (linearized + exponential tone curve) into a dedicated `R8` debug target.
+- Integration: added `DepthDebug.frag.glsl`, compiled via Sandbox shader target, created `depthDebugPipeline`, allocated `depthDebug` offscreen image, and routed `View -> Depth` to this visualized texture.
+- Verification: `GenesisEditor` builds successfully after shader + renderer integration.
+
+## Plan
+- [x] Trace SSAO gather/composite math to identify why pass timing is present but visual AO contribution is near-zero.
+- [x] Patch SSAO shader depth sampling logic to produce stable, visible occlusion in editor viewport while keeping cost low.
+- [x] Build `GenesisEditor` and verify shader compilation and renderer integration.
+- [x] Update review/lessons notes with root cause and prevention rule.
+
+## Review
+- Root cause: SSAO gather was evaluating occlusion from non-linear depth buffer deltas (`centerDepth - sampleDepth`) with a tiny fixed threshold, which often collapsed AO contribution toward white in real scene depth ranges.
+- Fix: `SSAO.frag.glsl` now linearizes depth using the active projection matrix and computes occlusion/range weighting in linear depth space.
+- Kept performance characteristics: same 8-tap kernel and half-resolution SSAO targets; only math changed inside existing shader pass.
+- Verification: CMake build succeeded (`Build_CMakeTools`, result code `0`) and SSAO shader recompiled (`SSAO.frag.glsl -> SSAO.frag.spv`).
+- Manual runtime confirmation still required in editor viewport to validate visual intensity in your content.
+
+# TODO - Skybox Missing In Empty Scene (2026-03-15)
+
+## Plan
+- [x] Reproduce/analyze why adding Skybox in an empty scene still shows dark-grey viewport.
+- [x] Trace skybox draw path against RT prepass and main lighting pass.
+- [x] Decouple skybox background rendering from RT-shadow prepass gating.
+- [x] Build `GenesisEditor` and verify compile stability.
+
+## Review
+- Root cause: skybox draw was effectively tied to the RT prepass path. That prepass runs only when RT dispatch is requested/ready; in empty or non-RT paths, skybox was not drawn.
+- Additional issue: main lighting pass used `LOAD` when skybox was "expected", which preserved undefined/previous color if no prepass skybox draw happened.
+- Fix in `Renderer.cpp`:
+	- Main lighting pass now always starts from `VK_ATTACHMENT_LOAD_OP_CLEAR`.
+	- Skybox is now explicitly drawn at the start of the main lighting pass whenever enabled, independent of RT prepass execution.
+- Hardening in `EditorApp.cpp`: explicitly sets `SkyboxData.enabled = true` when submitting an existing `SkyboxComponent`.
+- Validation: `Build_CMakeTools` completed successfully (result code `0`) and `GenesisEditor` linked.
+
+# TODO - Prevent Feature Disappearance On Build/Startup (2026-03-15)
+
+## Plan
+- [x] Find why startup/build cycle rewrites or degrades `default.gscene`.
+- [x] Fix scene version compatibility so saved startup scenes always load.
+- [x] Stop mutating existing startup scene files on load failure.
+- [x] Ensure default fallback scene includes dedicated Skybox + Skylight entities.
+- [x] Build and run editor; verify startup scene loads without runtime feature injection warnings.
+
+## Review
+- Root cause 1: `SceneSerializer::SaveWorld` writes `GENESIS_SCENE 13`, but `LoadWorld` rejected version 13, causing startup load failure and fallback path activation.
+- Root cause 2: fallback path rewrote startup scene file even when the file existed but failed to load, allowing features to be replaced by fallback defaults.
+- `SceneSerializer` now accepts v13 on load (`sceneVersion != 13u` added to accepted list).
+- `ModuleManager` startup fallback now writes a default scene only when the startup file is missing; if file exists but load fails, engine uses in-memory defaults and leaves file untouched.
+- Added `AddDefaultSkylight` and included it in `PopulateDefaultScene` so fallback defaults include explicit skylight entity.
+- Updated `default.gscene` to include both dedicated skylight and dedicated skybox entity rows (`COUNT 5`).
+- Validation:
+	- `Build_CMakeTools` succeeded (result code 0).
+	- Editor startup logs now show `Loaded startup scene: default.gscene` with no "had no skybox" injection warning.
+	- File immutability check confirmed `default.gscene` hash is unchanged across editor startup (`unchanged=True`).
+
+# TODO - Default Skylight Tuning + Scene Persistence Fix (2026-03-15)
+
+## Plan
+- [x] Tune Skylight defaults for safer baseline performance and balanced ambient contribution.
+- [x] Fix scene save/snapshot persistence path so SkylightComponent survives registry copy before serialization.
+- [x] Upgrade `default.gscene` to `GENESIS_SCENE 12` so extended Skylight fields are persisted in the shipped default scene.
+- [x] Build `GenesisEditor` and validate scene load path has no serializer format errors.
+
+## Review
+- Tuned `SkylightComponent` defaults in `LightComponent.h`:
+	- `realTimeRecapture = false`
+	- `intensity = 0.35f`
+- Root-cause fix for "Skylight values not saved": `CopyRegistryToRegistry(...)` did not copy `SkylightComponent`, so `SaveSceneToPath(...)` serialized worlds with Skylight removed.
+- Added Skylight copy in both editor clone paths:
+	- `CopyRegistryToRegistry(...)` (used by open/save/snapshot/restore)
+	- `DuplicateEntity(...)` (keeps duplication behavior consistent)
+- Migrated `default.gscene` from v10 to `GENESIS_SCENE 12` and wrote full skylight payload fields (source/realtime/revision/specified cubemap indices) so the tuned defaults persist in-file.
+- Validation:
+	- Edited files compile clean (`EditorApp.cpp`, `LightComponent.h`).
+	- Editor startup completed and no scene serializer format/load errors were detected for the migrated default scene.
+	- Note: workspace currently has an unrelated existing renderer build error in `Renderer.cpp` (`DstColor` symbol), outside this persistence fix.
+
+# TODO - Unreal-Style Skylight IBL Integration (2026-03-15)
+
+# TODO - Editor SSAO Post Process (2026-03-15)
+
+## Plan
+- [x] Add renderer SSAO settings API and wire scene post-process settings (runtime + editor) into renderer each frame.
+- [x] Add SSAO GPU resources (half-resolution AO + blur textures), bindless registrations, and shader modules/pipelines.
+- [x] Add fullscreen SSAO gather, blur, and composite passes in the offscreen editor viewport path with correct Vulkan layout transitions.
+- [x] Consume SSAO settings in shaders via scene data and apply AO in composite pass to preserve low frame-time impact.
+- [x] Build `GenesisEditor` and verify shader compilation, runtime stability, and no major frame-time regression.
+
+## Review
+- Added `Renderer::SetSSAO(bool enabled, f32 radius, f32 bias, f32 intensity)` and wired it from both runtime (`MainLoop`) and editor (`EditorApp`) using `PostProcessSettingsComponent`.
+- Added offscreen SSAO resources in renderer:
+	- half-resolution `R8` raw AO target
+	- half-resolution `R8` blurred AO target
+	- bindless registrations for viewport depth, SSAO raw, and SSAO blur textures
+- Added fullscreen SSAO shader passes:
+	- `SSAO.frag.glsl` (depth-based AO gather)
+	- `SSAOBlur.frag.glsl` (depth-aware blur)
+	- `SSAOComposite.frag.glsl` (multiplicative blend composite)
+- Integrated Vulkan render flow with explicit image layout transitions for depth/SSAO targets and one additional fullscreen composite pass.
+- Updated shader build list (`Editor/Games/Sandbox/CMakeLists.txt`) and feature documentation (`Docs/FEATURE_LOCATIONS.md`).
+- Build verification: `GenesisEditor` target compiles and links successfully; new SSAO shaders compile to SPIR-V.
+- Added explicit SSAO profiling timers in renderer so profiler can prove runtime execution:
+	- GPU: `SSAO`, `SSAO Gather`, `SSAO Blur`, `SSAO Composite`
+	- CPU: `SSAO`
+- Profiler panel now displays SSAO stage cost lines under Post Processing.
+- Remaining manual verification: profile editor viewport frame-time delta with SSAO on/off in representative scenes (cannot be proven from compile-only validation).
+
+## Plan
+- [x] Extend Skylight component/payload with source mode (Capture Scene vs Specified Cubemap), recapture controls, and cubemap face indices.
+- [x] Implement renderer-side skylight capture state and manual/real-time recapture behavior.
+- [x] Add BRDF LUT generation/upload and bindless registration for PBR specular IBL.
+- [x] Add IBL data channels to scene GPU payload and consume them in lighting shaders (diffuse irradiance + prefiltered specular + BRDF LUT).
+- [x] Extend Skylight inspector UI and scene serialization compatibility for new fields.
+- [x] Build GenesisEditor and validate shader compilation + C++ integration.
+
+## Review
+- Added `SkylightComponent::SourceType`, recapture controls, and specified cubemap face slots in scene component data.
+- Added `Render::SkylightData` source/cubemap/recapture fields and renderer capture logic:
+	- `Capture Scene` uses skybox cubemap faces.
+	- `Real-time Recapture` updates continuously.
+	- Manual recapture is revision-driven when real-time is disabled.
+- Generated a BRDF integration LUT during renderer startup (`R32G32` texture), registered as bindless, and exposed to shaders.
+- Extended `GpuSceneData` with IBL face indices, tint/intensity, and BRDF LUT index.
+- Updated `LightingPass.frag.glsl` and `Bindless.frag.glsl` to apply skylight IBL as:
+	- Diffuse ambient from environment sampling (irradiance approximation).
+	- Specular reflections using roughness-dependent LOD prefilter approximation + BRDF LUT.
+- Inspector Skylight panel now exposes source mode, recapture controls, and specified cubemap face indices.
+- Scene serialization bumped to `GENESIS_SCENE 12` with backward-compatible loading from v10/v11 skylight records.
+- Build verification: full CMake build succeeded (including shader compilation and GenesisEditor link).
+
+# TODO - Skybox Deletion Persistence + Unreal Skylight Research (2026-03-15)
+
+## Plan
+- [x] Fix skybox lifecycle so renderer can disable skybox when no SkyboxComponent exists.
+- [x] Ensure all skybox draw sites honor the disable state (offscreen and backbuffer paths).
+- [x] Build GenesisEditor and verify no regressions.
+- [x] Research Unreal Engine Skylight behavior from official docs and summarize practical takeaways.
+
+## Review
+- Root cause: when no SkyboxComponent existed, MainLoop still submitted a default SkyboxData, which kept the renderer skybox pass active.
+- Fix: added explicit `SkyboxData.enabled` and renderer-side `skyboxEnabled` state; MainLoop now sends `enabled=false` when no SkyboxComponent is present.
+- Draw-path coverage: both offscreen and backbuffer skybox draw calls now require `skyboxEnabled` in addition to pipeline availability.
+- Clear-path alignment: offscreen lighting fallback clear now prefers current skylight contribution when skybox is disabled, avoiding stale skybox colors.
+- Correction pass: editor viewport submission path (`EditorApp`) also had a no-skybox fallback that sent `Render::SkyboxData{}` (enabled by default); this now explicitly sends `enabled=false` to prevent skybox persistence across scene switches and empty scenes.
+- Verification: CMake build completed successfully with result code `0` and GenesisEditor linked.
+
+# TODO - Skybox Visibility + Hierarchy Name Hotfix (2026-03-15)
+
+## Plan
+- [x] Confirm skybox pass compatibility with active dynamic rendering attachments and patch if mismatched.
+- [x] Ensure entities with `SkyboxComponent` resolve to a `Skybox` default display name in hierarchy when unnamed.
+- [x] Build `GenesisEditor` and verify no regressions.
+- [ ] Re-check viewport skybox visibility in editor runtime.
+
+## Review
+- Root cause for invisible skybox: the skybox fullscreen pipeline was created with `depthFormat = VK_FORMAT_UNDEFINED` but executed inside passes that include a D32 depth attachment; this can make the draw invalid/incompatible under dynamic rendering.
+- Fix applied: skybox pipeline now uses `VK_FORMAT_D32_SFLOAT` depth format (depth test/write remain disabled), and fullscreen pipelines that truly run without depth were kept at `VK_FORMAT_UNDEFINED`.
+- Hierarchy naming fix: unnamed entities with `SkyboxComponent` now default to the display name `Skybox` instead of generic `Entity`.
+- Follow-up fix: removed hardcoded offscreen dark-grey clear (`0.12, 0.12, 0.15`) in the main lighting pass; the pass now preserves pre-rendered skybox color (`LOAD`) and only uses a skybox-derived fallback clear when skybox rendering is unavailable.
+- Verification: CMake build succeeded (`Build_CMakeTools`, result code `0`) and `GenesisEditor.exe` linked successfully.
+
+# TODO - Skybox Gradient + Cubemap Mode (2026-03-15)
+
+## Plan
+- [x] Add a dedicated `SkyboxComponent` with `Gradient` and `Cubemap` modes and performant defaults.
+- [x] Integrate skybox component across editor/runtime ECS flows (create, inspect, duplicate/copy, module transfer, serialization).
+- [x] Add a single-pass fullscreen sky render path (gradient + cubemap sampling) with minimal frame-time impact.
+- [x] Keep skylight coherent: explicit Skylight overrides, otherwise derive a cheap ambient fallback from skybox.
+- [x] Set default startup scene behavior to include a gradient skybox when none exists.
+- [x] Build `GenesisEditor` and validate shader compile/render path integration.
+
+## Review
+- Added `Scene::SkyboxComponent` in `LightComponent.h` with Unity-style mode selection (`Gradient` or `Cubemap`) and ambient fallback settings.
+- Editor integration completed:
+	- Create menu now includes `Skybox` entity.
+	- Inspector supports mode switching and editing gradient/cubemap fields.
+	- Undo/Redo add/remove commands added for `SkyboxComponent`.
+- Runtime/editor submission path now calls `renderer.SetSkybox(...)` every frame from ECS.
+- Skylight fallback behavior now uses skybox ambient values only when no explicit `SkylightComponent` exists.
+- Renderer changes are one fullscreen triangle sky pass before geometry (both offscreen/editor and non-offscreen/runtime paths), reusing bindless descriptors/pipeline layout.
+- Scene serialization upgraded to `GENESIS_SCENE 11` with backward-compatible loading (`v1..v11`) and skybox persistence.
+- Startup scene robustness: when loading a scene with no skybox, `ModuleManager` injects a default gradient skybox so `default.gscene` immediately shows skybox visuals.
+- Build verification: full CMake build succeeded (`Build_CMakeTools` result code `0`), including `Skybox.frag.glsl -> Skybox.frag.spv` compilation.
+
+# TODO - RT Shadow Runtime Diagnostics (2026-03-15)
+
+## Plan
+- [x] Identify RT shadow decision gates that can disable casting (visibility toggles, light flags, TLAS/depth readiness, scene upload flags).
+- [x] Add low-noise diagnostics in renderer frame flow (state change + periodic heartbeat) to trace why RT is disabled.
+- [x] Build `GenesisEditor` and verify instrumentation compiles and logs in runtime.
+- [x] Run editor and capture RT diagnostic log lines to confirm shadow-state transitions.
+
+## Review
+- Added `[RTShadowDiag]` logs in `Renderer.cpp` for:
+	- RT gate decision (`doRTShadows` and contributing conditions)
+	- RT dispatch request gating (`ready/doRT/csmDebug/offscreen/depthImage`)
+	- TLAS build and depth-layout readiness failures
+	- Final scene RT enable state (`sceneData.rtShadowParams[1]`) with TLAS/ray counts
+- Logging policy is intentionally low-noise: emitted on state changes plus periodic heartbeat every 120 frames.
+- Validation run output includes repeated `[RTShadowDiag]` lines showing `doRT=yes`, `dispatchRequested=yes`, `SceneRT=yes`, `rtValid=yes`, `tlasBuilt=yes`, and non-zero rays (`~821k`) in the simple test scene.
+- Since RT was active but viewport shadows still appeared missing/faint, adjusted visual defaults:
+	- `RTShadowFeatureToggles::enableIntensityRemap` default is now `false`.
+	- Optional remap floor reduced from `0.3` to `0.1` when enabled.
+- Removed temporary RT diagnostics (`[RTShadowDiag]`) from `Renderer.cpp` after root-cause confirmation.
+- Removed per-BLAS build spam log in `VulkanAccelStructure.cpp` and downgraded non-fatal RT queue/budget warnings to debug level to keep console output clean.
+
+# TODO - RT Shadow Routing + Validity Investigation (2026-03-15)
+
+## Plan
+- [x] Audit editor RT shadow path end-to-end: shader selection, scene data upload, RT validity gating, and CSM fallback behavior.
+- [x] Verify whether editor is actually using RT or accidentally falling into CSM code when RT validity drops.
+- [x] Compare current self-intersection strategy against external RT guidance for robust origin offsetting.
+- [x] Patch unintended non-debug CSM fallback and stale denoiser output selection.
+- [x] Rebuild `GenesisEditor` and validate compile after routing fix.
+
+## Review
+- Confirmed editor default path is RT, not CSM debug; `LightingPass.frag.glsl` is the active fragment shader in the editor pipeline.
+- Fixed an unintended fallback where the fragment shader sampled CSM whenever RT became invalid, even though CSM debug mode was not enabled.
+- Fixed stale denoiser output selection when spatial filtering is disabled.
+- Deeper runtime diagnosis exposed a Vulkan descriptor-lifetime bug: the per-frame bindless set was updating the TLAS descriptor after the set had already been bound in the same command buffer.
+- Fix: enabled `UPDATE_AFTER_BIND` on the TLAS descriptor binding/pool in `VulkanBindless.cpp`, which stopped command-buffer invalidation and restored live RT TLAS population.
+- Runtime validation after the fix showed the editor building a TLAS with 2 instances and dispatching ~821k RT shadow rays in the simple test scene.
+
+# TODO - RT Shadow Large-Scale Artifact Fix (2026-03-14)
+
+## Plan
+- [x] Make TLAS light-distance culling bounds-aware so large meshes are not culled by pivot distance alone.
+- [x] Wire renderer instance submission to pass per-instance world-space radius into TLAS culling.
+- [x] Build `GenesisEditor` and verify compile/link.
+- [ ] Validate artifact behavior with large-scale meshes and far camera.
+
+# TODO - Unity-Style Frustum Culling (2026-03-12)
+
+## Plan
+- [x] Audit runtime scene submission and existing frustum math to identify where culling should run.
+- [x] Fix frustum extraction correctness for Vulkan near-plane behavior.
+- [x] Implement conservative per-submesh frustum culling in runtime mesh submission (authored bounds first, reconstructed bounds fallback).
+- [x] Ensure Preferences > Debug Stats Overlay draw-call telemetry is explicit and usable for runtime verification.
+- [x] Build `GenesisEditor` and verify integration.
+- [x] Document feature locations and capture lesson.
+
+## Review
+
+# TODO - Deferred Rendering Migration (2026-03-15)
+
+## Plan
+- [x] Add dedicated deferred shaders/pipelines: G-Buffer geometry pass + fullscreen deferred lighting pass.
+- [x] Add offscreen viewport G-Buffer resources (albedo+ao, normal, metallic, roughness, emissive, depth) with bindless registrations and lifecycle handling.
+- [x] Replace offscreen forward scene draw with a deferred sequence (geometry pass -> G-Buffer sampling lighting pass) while preserving skybox, selection, and SSAO integration.
+- [x] Replace runtime/backbuffer framegraph forward scene pass with deferred geometry + deferred lighting passes.
+- [x] Build `GenesisEditor` and verify shader compilation + C++ integration.
+
+## Review
+- Added `GBuffer.frag.glsl` and `DeferredLighting.frag.glsl`, compiled through `CompileShaders` in Sandbox CMake.
+- Extended pipeline creation to support multiple color attachments for Vulkan dynamic rendering MRT.
+- Added offscreen G-Buffer resources: albedo+AO, normal, metallic, roughness, emissive, with depth kept separate.
+- Offscreen renderer path now executes deferred sequence: G-Buffer geometry pass, transitions to sampled, then fullscreen deferred lighting pass into viewport color.
+- Deferred fullscreen lighting now computes PBR contributions for directional, point, and spot lights using G-Buffer material data and reconstructed world-space position.
+- Added deferred shadowing path parity with forward lighting: RT shadow mask sampling when active and cascaded shadow-map PCF fallback when CSM data is present.
+- Added skylight/IBL evaluation in deferred pass (diffuse irradiance + roughness-aware specular prefilter + BRDF LUT) with skylight ambient fallback when IBL is unavailable.
+- Offscreen deferred lighting target is now HDR (`VK_FORMAT_R16G16B16A16_SFLOAT`) so lighting accumulation is no longer constrained to LDR UNORM range.
+- Runtime/backbuffer path now declares FrameGraph transient G-Buffer textures and runs two passes: deferred geometry pass then fullscreen deferred lighting pass to backbuffer.
+
+# TODO - Deferred Finalization: Editor Compatibility + G-Buffer Efficiency (2026-03-15)
+
+## Plan
+- [x] Ensure editor viewport deferred ordering preserves skybox, gizmo/bounds overlays, debug overlays, and selection highlighting behavior.
+- [x] Reduce G-buffer bandwidth by switching non-critical channels to compact formats while keeping deferred shader decode stable.
+- [x] Keep Vulkan-friendly formats and avoid layout/path assumptions that would block future RT integration.
+- [x] Build `GenesisEditor` and verify compile/link stability.
+
+## Review
+- Editor compatibility path remains intact in deferred mode:
+	- Skybox is drawn as fullscreen background before deferred lighting in the offscreen editor pass.
+	- Editor bounds/gizmo wire overlay and selection-highlight edge/composite passes are still rendered on top of lit HDR viewport color.
+	- Debug overlays remain available through the editor/runtime UI overlay path.
+- G-buffer bandwidth reduction implemented by compacting normal and emissive MRTs from `RGBA16F` to `RGBA8_UNORM` in both offscreen and runtime deferred paths:
+	- Pipeline MRT formats updated for geometry pass.
+	- Offscreen G-buffer image creation/view formats updated.
+	- Runtime framegraph G-buffer formats updated to match pipeline expectations.
+- Vulkan/RT-forward compatibility kept: deferred depth, bindless indexing, and fullscreen deferred-lighting architecture are unchanged.
+- Build verification: `cmake --build build --config Debug --target GenesisEditor` completed and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Deferred Post-Processing Stage (2026-03-15)
+
+## Plan
+- [x] Formalize post-processing stage placement after deferred lighting with SSAO as the active effect in the HDR viewport path.
+- [x] Add renderer-side post-process control payload (fog/exposure/tone/gamma/saturation) for staged follow-up implementations.
+- [x] Wire runtime and editor post-process settings into renderer each frame.
+- [x] Extend post-process settings UI data model with future controls (fog/exposure/tone/gamma/color grading).
+- [x] Build `GenesisEditor` and verify integration compiles cleanly.
+
+## Review
+- SSAO remains an explicit post-lighting effect and now executes under a dedicated `Post Process Stage` profiling scope in the offscreen HDR path.
+- Added `Renderer::SetPostProcessSettings(...)` and `PostProcessStageSettings` so fog/exposure/tone/gamma/saturation are routed from scene settings to renderer state each frame.
+- Extended `PostProcessSettingsComponent` and editor panel with future controls for:
+	- Fog (density/color)
+	- Exposure
+	- Tone mapping toggle
+	- Gamma correction (toggle + gamma)
+	- Color grading saturation (toggle + value)
+- Added GPU scene payload channels (`postProcessParamsA/B/C`) to keep shader-side post-process integration forward-compatible.
+- Current behavior intentionally leaves fog/exposure/tone/gamma/saturation as no-op placeholders in renderer with TODO hooks, matching the staged implementation requirement.
+
+# TODO - Texture Mipmapping Optimization (2026-03-12)
+
+## Plan
+- [x] Audit runtime texture upload and sampler state to confirm current mip usage gaps.
+- [x] Implement GPU mip generation in Vulkan texture upload path with safe capability fallback.
+- [x] Update bindless default sampler to allow full LOD range and anisotropic filtering.
+- [x] Build `GenesisEditor` and verify renderer/runtime compilation after integration.
+- [x] Document feature locations and results.
+
+## Review
+- Upload path now generates mip chains on GPU in `VulkanMemory::CreateImageWithData` using per-mip blit + barriers when format features support filtered blits.
+- Fallback behavior: if hardware format capabilities do not support mip blits, upload remains valid as single-mip without breaking sampling.
+- Bindless default sampler now uses anisotropic filtering and unclamped max LOD (`VK_LOD_CLAMP_NONE`) so generated mips are actually sampled.
+- Build verification: `cmake --build build --config Debug --target GenesisEditor` completes successfully after mipmapping changes (one intermediate retry was needed due transient `LNK1168` file lock on `GenesisEditor.exe`).
+
+# TODO - UV Mapping Fix (2026-03-12)
+
+## Plan
+- [x] Locate mesh UV import path and runtime UV sampling convention.
+- [x] Implement importer-side V flip for legacy mesh formats (`.fbx`, `.obj`, `.dae`).
+- [x] Build `GenesisEditor` target to validate compile.
+- [x] Run `GenesisImporter` on a representative FBX to validate import flow/logging.
+- [x] Document outcome and residual risk.
+
+## Review
+- Build: `cmake --build build --config Debug --target GenesisEditor` completed successfully.
+- Import verification: rebuilt `GenesisImporter` target and imported `ProjectAssets\\Tree01.fbx`; output logs show `UV V flip: enabled (extension: .fbx)`.
+- Correction pass #1 (user-reported): previous UV fix relied on Assimp postprocess only and remained inconsistent; switched to deterministic per-vertex `v = 1.0f - v` when `flipUvV` is enabled.
+- GLB verification: imported `ProjectAssets\\Maps\\Sponza\\scene.glb`; output logs show `UV V flip: enabled (extension: .glb)`.
+- Correction pass #2 (user-reported): fixed two remaining gaps.
+- UV robustness: importer no longer hardcodes UV channel 0 and now uses the first available UV set per mesh before applying V flip, covering FBX files authored with non-zero UV channels.
+- Auto-material robustness: Inspector imported-slot discovery now resolves relative paths via `std::filesystem::relative` and slash-tolerant lookup, improving `.gmat` AssetID binding for GLB and other mesh formats.
+- Format coverage: UV flip gate now includes `.gltf` and `.glb` alongside `.fbx/.obj/.dae`.
+
+# TODO - Multi-Light System (2026-03-12)
+
+## Plan
+- [x] Audit current light path end-to-end (editor/runtime -> renderer API -> GPU scene data -> shaders) and define stable limits for multi-light processing.
+- [x] Extend renderer public API and GPU scene data to support batched point/spot lights with fixed-size caps for predictable performance.
+- [x] Implement runtime/editor light collection and CPU-side prioritization so only highest-impact local lights are submitted each frame.
+- [x] Update deferred/bindless lighting shaders to evaluate directional + point + spot lights using bounded loops and cheap attenuation math.
+- [x] Extend Inspector add/remove/edit support for Point Light and Spot Light components (including undo/redo commands).
+- [x] Build `GenesisEditor` and validate no regressions in compile and scene interaction paths.
+- [x] Document implementation locations and results in `Docs/FEATURE_LOCATIONS.md` and this review section.
+
+## Review
+- Performance constraints implemented: local lights are fixed-cap (`32` point + `32` spot) in renderer GPU scene data, with no per-frame heap allocation in renderer path.
+- Submission strategy: runtime/editor now collect point/spot lights from ECS, score by camera influence (`intensity * range^2 / (distance^2 + 1)`), and submit only top-ranked lights each frame.
+- Shader path: both `LightingPass.frag.glsl` and `Bindless.frag.glsl` now add bounded local-light loops with early-out on range and spotlight cone test using precomputed cosine parameters.
+- Editor UX: Inspector now supports add/remove/edit for Directional, Point, and Spot lights; Undo/Redo gained point/spot add/remove commands.
+- Build verification: `cmake --build build --config Debug --target GenesisEditor` completed successfully after renderer/shader/editor integration changes.
+- Documentation updated: added multi-light renderer and inspector/undo feature rows in `Docs/FEATURE_LOCATIONS.md`.
+
+# TODO - Editor Overlay Real Draw Calls (2026-03-12)
+
+## Plan
+- [x] Locate editor overlay stats path and identify where to source draw-call data.
+- [x] Add renderer-side per-frame draw-call accounting using actual Vulkan draw command recording sites.
+- [x] Expose last-frame draw-call count via renderer public API.
+- [x] Show the value in Preferences > Debug Stats Overlay when Stats are enabled.
+- [x] Build `GenesisEditor` to verify compile and linkage.
+- [x] Update feature-location docs and record this review.
+
+## Review
+- Renderer instrumentation now tracks real draw calls by incrementing a counter at every explicit `vkCmdDraw*` call path used by scene, selection, bounds overlay, and fallback passes.
+- Counter lifecycle: reset in `BeginFrame()`, latched to `lastFrameDrawCallCount` in `EndFrame()`.
+- API surface: `Render::Renderer::GetLastFrameDrawCallCount()` added in renderer header/source.
+- Editor overlay now displays `Draw Calls: <count>` in the stats section (`showStats`) using renderer-provided value.
+- Build verification: `cmake --build build --config Debug --target GenesisEditor` completed successfully.
+
+# TODO - Draw Calls Overlay Runtime Update Fix (2026-03-12)
+
+## Plan
+- [x] Re-audit editor draw submission to verify frustum-culling integration and its impact on draw-call telemetry.
+- [x] Implement settings-driven conservative frustum culling in editor scene submission to avoid constant draw submissions.
+- [x] Keep culling robust near camera by using scale-aware sphere expansion (anti-pop conservative test).
+- [x] Rebuild the project and verify no compile regressions.
+
+## Review
+- Root cause: Editor mesh submission path did not apply frustum culling, so submitted scene draws stayed effectively constant and made Draw Calls appear non-updating while moving the camera.
+- Fix: `EditorApp` now reads `RenderSettingsComponent::enableFrustumCulling`, builds a camera frustum once per frame, and skips submesh submission when conservative frustum testing reports `Outside`.
+- Robustness: uses expanded sphere test (`extents length * max world scale + 0.05`) to avoid near-plane/front-edge false negatives and popping.
+- Validation: CMake full build (`Build_CMakeTools`) completed with result code `0` after this patch.
+
+# TODO - GPU Batching + Overlay Batches Metric (2026-03-12)
+
+## Plan
+- [x] Add explicit static/dynamic batch tracking in renderer execution path with minimal overhead.
+- [x] Compute reusable per-frame instance runs once and reuse across scene/shadow draw passes.
+- [x] Expose renderer batch counters through public API for editor telemetry.
+- [x] Add `Batches` metric in Preferences > Debug Stats Overlay.
+- [x] Build `GenesisEditor` and verify compile.
+
+## Review
+- Renderer now tracks per-frame batch metrics:
+	- `Static batches`: geometry-identical instance runs (`instanceCount > 1`).
+	- `Dynamic batches`: state buckets traversed per sorted run stream (alpha/stride grouped).
+	- `Total batches = static + dynamic`.
+- Batching execution path uses precomputed `SceneInstanceRun` ranges built once after 64-bit sorting and reused in shadow + scene raster passes to reduce CPU per-pass regroup cost.
+- Public renderer API now exposes:
+	- `GetLastFrameBatchCount()`
+	- `GetLastFrameStaticBatchCount()`
+	- `GetLastFrameDynamicBatchCount()`
+- Editor overlay now shows:
+	- `Batches (Last Frame)`
+	- `Batch Split (Static/Dynamic)`
+- Validation: full CMake build completed successfully (`Build_CMakeTools` result code `0`).
+
+# TODO - Tiled Light Culling (2026-03-12)
+
+## Plan
+- [x] Add tiled light-culling data channels to GPU scene-data layout.
+- [x] Build per-frame tile masks for point and spot lights in renderer upload path.
+- [x] Consume tile masks in both lighting fragment shaders to evaluate only tile-local lights.
+- [x] Build `GenesisEditor` and validate compile/shader generation.
+
+## Review
+- Added fixed-grid tiled light-culling constants (`tile size = 16`, `max tiles = 160x90`) and per-tile bitmask arrays in scene SSBO layout.
+- Renderer now projects each point/spot light influence sphere to screen UV bounds and rasterizes bitmasks per tile (`tilePointMasks`, `tileSpotMasks`) every frame.
+- Shader-side light loops were converted from full-list iteration to bitmask-driven set-bit traversal (`findLSB`) per fragment tile.
+- This reduces local-light ALU work in dense scenes by skipping non-overlapping lights on a per-tile basis, similar to modern tiled light-culling pipelines.
+- Validation: full CMake build completed successfully (`Build_CMakeTools` result code `0`) and both updated shaders recompiled.
+
+# TODO - Step 7 Ray Shadow Culling (2026-03-12)
+
+## Plan
+- [x] Extend RT shadow feature toggles/config to represent step-7 culling controls.
+- [x] Implement CPU-side ray-shadow culling gates in RT execution path (light flags, light distance/shadow distance, screen-space + small-object filtering, shadow LOD control).
+- [x] Implement shader-side ray culling behaviors (N.L backface culling via ray flags, fully-lit ray skipping, distance/LOD-aware early skip).
+- [x] Expose culling controls in Debug Overlay RT shadow panel for runtime validation.
+- [x] Build `GenesisEditor` and verify compile/shader integration.
+
+## Review
+- `RTShadowFeatureToggles` now includes step-7 controls for: light distance culling, N.L backface culling, screen-space light culling, shadow distance culling, light shadow flags, small object/light culling, shadow LOD, and fully-lit ray skipping.
+- RT dispatch config now carries culling flags and LOD tuning through `RTShadowConfig`/push constants (`VulkanRTShadows.h/.cpp`) into `RTShadow.comp.glsl`.
+- CPU-side ray-shadow culling now filters TLAS instances by:
+	- screen-space overlap (`ComputeSphereScreenUvBounds`),
+	- projected object size threshold,
+	- optional camera-distance cull via `VulkanAccelStructure::AddInstance(cameraPos, shadowDistance)`.
+- RT activation now honors light shadow flags/intensity/luminance gates when configured.
+- Shader-side ray culling now adds:
+	- backface culling with `gl_RayFlagsCullBackFacingTrianglesEXT`,
+	- LOD depth-based skip pattern,
+	- fully-lit history-based skip pattern,
+	- checkerboard controlled by explicit culling flag.
+- Debug Overlay shadow panel now exposes all step-7 culling toggles for runtime debugging.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded after resolving one helper-order compile issue in `Renderer.cpp`.
+
+# TODO - Step 8 GPU-Driven Rendering (Low/Mid-End Friendly) (2026-03-12)
+
+## Plan
+- [x] Add an incremental GPU-driven draw execution path using indexed-indirect commands with CPU fallback.
+- [x] Build per-frame indirect command streams from existing instance runs to avoid duplicating culling/sorting logic.
+- [x] Use conservative enable heuristics (minimum run threshold) so low/mid GPUs avoid overhead on tiny scenes.
+- [x] Integrate indirect execution in both editor offscreen viewport lighting pass and non-offscreen scene pass.
+- [x] Build `GenesisEditor` and verify no regressions.
+
+## Review
+- Added GPU-driven indirect execution path in `Renderer.cpp` using per-frame `VkDrawIndexedIndirectCommand` streams built from existing `sceneInstanceRuns`.
+- Added per-frame indirect buffers (`sceneIndirectBuffers`) and lifecycle management (frame reset + shutdown cleanup).
+- Low/mid-end friendly behavior:
+	- feature is incremental with automatic CPU fallback,
+	- enabled only when run count reaches `kGpuDrivenIndirectMinRuns` (12) to avoid overhead on small scenes.
+- Integrated indirect drawing in both:
+	- editor offscreen lighting pass,
+	- non-offscreen framegraph scene pass.
+- Existing culling/sorting/batching logic is preserved; indirect commands reuse run data (`indexCount`, `instanceCount`, `firstIndex`, `firstInstance`).
+- Validation: `Build_CMakeTools` result code `0` (GenesisEditor + Sandbox built successfully).
+
+# TODO - Debug Overlay CPU/GPU Frame Time Details (2026-03-12)
+
+## Plan
+- [x] Locate Preferences > Debug Stats Overlay timing block and identify existing FPS/frame source.
+- [x] Add CPU and GPU frame-time details in the FPS section with stable smoothing.
+- [x] Build `GenesisEditor` and verify compile/link.
+
+## Review
+- Overlay `showFps` block now keeps existing `FPS` and `Frame` lines and adds:
+	- `CPU Time` from `ProfilerManager::GetLatestFrameData().frameTimeMs`.
+	- `GPU Time` from summed latest-frame GPU timestamp samples (shows `n/a` until GPU samples become available).
+- Added `ProfilerManager` include in `EditorApp.cpp` to source frame profiling data directly in the overlay path.
+- Validation: repeated `cmake --build build --config Debug --target GenesisEditor` task runs completed successfully after integration.
+
+# TODO - Preferences Persistence + Non-Blocking Fence Pacing (2026-03-13)
+
+## Plan
+- [x] Persist Preferences values to project-local editor settings file and load them at startup.
+- [x] Persist Render Settings and Post Process Settings panel values to the same file and restore them on startup.
+- [x] Replace indefinite-style fence waiting path with poll-first bounded wait in `BeginFrame`.
+- [x] Build `GenesisEditor` and verify compile/link.
+
+## Review
+- Added editor settings persistence file `.editor_settings.cfg` under project root and wired `LoadEditorSettings()` / `SaveEditorSettings()` in `EditorApp` init/shutdown paths.
+- Preferences edits now save immediately when modified in the Preferences panel.
+- Render Settings and Post Process panels now return `changed` and trigger immediate settings save when user edits values.
+- `VulkanSync::WaitForFence` now uses poll-first (`vkGetFenceStatus`) with optional bounded budget; `Renderer::BeginFrame` uses a small wait budget (`250us`) and skips render frame when fence is not ready instead of blocking the CPU for long waits.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` completed successfully after integration (previous intermittent renderer compile issue in log was pre-existing and passed on rerun).
+
+# TODO - Overlay Timing Correctness (Presented FPS + Real CPU/GPU/Frame) (2026-03-13)
+
+## Plan
+- [x] Re-audit overlay metric sources for FPS/Frame/CPU/GPU to remove loop-rate artifacts.
+- [x] Route FPS/Frame to renderer presented-frame pacing stats instead of raw app-loop delta.
+- [x] Add explicit top-level GPU frame sample and use it preferentially in overlay.
+- [x] Build `GenesisEditor` and verify compile/link.
+
+## Review
+- Overlay FPS now reads renderer presented FPS (`Renderer::GetFrameStats().presentedFps`) and frame time reads presented interval average (`presentIntervalAvgMs`) when available.
+- Overlay CPU time now reflects profiler frame time (full CPU frame duration from renderer `BeginFrame` to `EndFrame`).
+- Overlay GPU time now prefers a dedicated top-level GPU sample (`"Frame"`), with fallback to max GPU sample duration (avoids overcounting nested GPU events by summing them).
+- Renderer now computes and caches frame pacing stats (presented FPS, average FPS, P95/P99/jitter, begin-frame skip percent) and feeds the same snapshot into profiler frame data each frame.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` completed successfully after these changes.
+
+# TODO - Preferences VSync Toggle (2026-03-13)
+
+## Plan
+- [x] Add VSync option in Preferences panel.
+- [x] Persist VSync setting in editor settings file.
+- [x] Wire renderer/swapchain present mode selection to VSync setting and apply instantly.
+- [x] Build `GenesisEditor` and verify compile/link.
+
+## Review
+- Preferences now expose `VSync` toggle in the Display section.
+- Setting persists via `.editor_settings.cfg` (`VSyncEnabled=`) and is applied at startup.
+- Renderer now exposes `SetVSyncEnabled` / `IsVSyncEnabled`; swapchain present mode selection now honors the setting:
+	- VSync ON: prefer `FIFO`.
+	- VSync OFF: prefer `MAILBOX`, then `IMMEDIATE`, fallback `FIFO`.
+- Toggling VSync recreates the swapchain and resets present-interval history to avoid stale pacing stats.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` completed successfully.
+
+# TODO - View Menu Debug Buffer Tree (2026-03-15)
+
+## Plan
+- [x] Add a collapsible `Debug Views` tree under the `View` main-menu section.
+- [x] Expose offscreen viewport debug previews for key buffers (scene color, depth, G-Buffer, SSAO, selection buffers).
+- [x] Keep selection debug behavior compatible with existing pick/mask debug flow.
+- [x] Build `GenesisEditor` and verify compile/link stability.
+
+## Review
+- Added a collapsible `Debug Views` tree under `View` in the main menu bar.
+- Added viewport buffer preview options for:
+	- Scene color
+	- Depth
+	- G-Buffer: albedo+AO, normal, metallic, roughness, emissive
+	- SSAO raw and SSAO blur
+	- Selection edge
+- Kept selection debug integration intact:
+	- Existing selection ID/mask preview routing remains active and is now exposed in the same tree.
+	- Existing `F9`/`F10` shortcuts continue to work.
+- Renderer now registers ImGui texture descriptors for offscreen debug buffers and exposes a typed debug-view texture API.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` completed and linked `build/bin/Debug/GenesisEditor.exe`.

@@ -1,0 +1,77 @@
+Genesis Engine - Sandbox
+Phase 1: Core Types & Memory
+
+Running Phase 1 validation tests...
+  [Types] sizeof(u8)=1, sizeof(u32)=4, sizeof(u64)=8
+  [Types] sizeof(f32)=4, sizeof(f64)=8
+  [Types] sizeof(usize)=8, sizeof(isize)=8
+  [Types] kInvalidIndex=0xFFFFFFFF
+  [Types] PASSED
+  [MathCommon] PASSED
+  [Result] PASSED
+  [LinearAllocator] PASSED
+  [StackAllocator] PASSED
+  [PoolAllocator] PASSED
+  [FrameAllocator] PASSED
+  [SystemAllocator] PASSED
+All Phase 1 tests PASSED.
+
+Phase 2: Core Containers & Utilities
+
+Running Phase 2 validation tests...
+  [Span] PASSED
+  [FixedArray] PASSED
+  [Array] PASSED
+  [HashMap] PASSED
+  [SparseSet] PASSED
+  [RingBuffer] PASSED
+  [StringView] PASSED
+  [StringId] PASSED
+  [String] PASSED
+All Phase 2 tests PASSED.
+
+Phase 3: Logging & Math
+
+Running Phase 3 validation tests...
+  [Log] PASSED
+  [MathCommon Extended] PASSED
+  [Vec2] PASSED
+  [Vec3] PASSED
+  [Vec4] PASSED
+  [Mat4x4] PASSED
+  [Quat] PASSED
+  [Geometric Primitives] PASSED
+  [Frustum] PASSED
+  [TRS Matrix] PASSED
+All Phase 3 tests PASSED.
+
+Phase 4: Platform Abstraction
+
+Running Phase 4 validation tests...
+  [Timer] PASSED (freq=10000000 Hz)
+  [Threading] Hardware threads: 12
+  [Threading] PASSED
+  [FileSystem] CMakeLists.txt exists: yes
+  [FileSystem] PASSED
+  [Input] Mouse pos: (959.0, 606.0)
+  [Window & Input] PASSED
+  [Platform Facade] PASSED (10 frames, 105.738 ms total)
+All Phase 4 tests PASSED.
+
+Phase 9: Frame Graph
+
+  [FrameGraph] FrameGraphBuilder compiles to topological order.
+  [FrameGraph] Barriers auto-inserted between passes.
+  [FrameGraph] Transient resources allocated from pooled VkImages (aliasing).
+  [FrameGraph] Phase 8 bindless quad + Phase 7 triangle migrated to frame graph.
+  [FrameGraph] NOTED (visual validation requires interactive window - see RunInteractiveSandbox).
+
+Phase 10: ECS Core
+
+  [Entity] PASSED
+  [ComponentInfo] PASSED
+  [Archetype] PASSED
+  [Registry] PASSED
+  [Query] PASSED (matched 100 moving, 50 static)
+  [CommandBuffer] PASSED
+  [System] PASSED

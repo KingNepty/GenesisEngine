@@ -1,0 +1,1625 @@
+/// @file InspectorPanel.cpp
+/// @brief Component inspector panel -- edit transforms, materials, lights, etc.
+
+#include <Genesis/Editor/Panels/InspectorPanel.h>
+#include <Genesis/Editor/Panels/MaterialEditorPanel.h>
+#include <Genesis/Editor/AssetDragDropPayload.h>
+#include <Genesis/Editor/MaterialFile.h>
+#include <Genesis/Editor/EntityNaming.h>
+#include <Genesis/Editor/EditorState.h>
+#include <Genesis/Editor/UndoRedo.h>
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Platform/FileSystem.h>
+#include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/Core/Math/Quat.h>
+#include <Genesis/Core/Log/Log.h>
+#include <imgui.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace Genesis::Editor
+{
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+static const char* kGeometryNames[] =
+{
+    "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Grid"
+};
+static constexpr u32 kGeometryCount = static_cast<u32>(sizeof(kGeometryNames) / sizeof(kGeometryNames[0]));
+
+struct ImportedMaterialSlot
+{
+    u32 slotIndex = 0;
+    std::string fileName;
+    std::string absolutePath;
+    std::string relativePath;
+    Asset::AssetID assetId{};
+    std::filesystem::file_time_type lastWriteTime{};
+};
+
+[[nodiscard]] const char* GetFileNameFromPath(const char* path)
+{
+    if (path == nullptr)
+    {
+        return nullptr;
+    }
+
+    const char* lastSlash = std::strrchr(path, '/');
+    const char* lastBackslash = std::strrchr(path, '\\');
+    const char* lastSeparator = lastSlash;
+    if (lastSeparator == nullptr || (lastBackslash != nullptr && lastBackslash > lastSeparator))
+    {
+        lastSeparator = lastBackslash;
+    }
+
+    return (lastSeparator != nullptr) ? (lastSeparator + 1) : path;
+}
+
+[[nodiscard]] bool ResolveAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
+                                           Asset::AssetID id,
+                                           char* outName,
+                                           usize outNameSize)
+{
+    if (outName == nullptr || outNameSize == 0)
+    {
+        return false;
+    }
+
+    outName[0] = '\0';
+
+    if (assetDatabase == nullptr || !id.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* desc = assetDatabase->FindByID(id);
+    if (desc == nullptr)
+    {
+        return false;
+    }
+
+    const char* fileName = GetFileNameFromPath(desc->sourcePath);
+    if (fileName == nullptr || fileName[0] == '\0')
+    {
+        return false;
+    }
+
+    std::snprintf(outName, outNameSize, "%s", fileName);
+    return true;
+}
+
+[[nodiscard]] bool AcceptsPayloadType(const Asset::AssetDatabase* assetDatabase,
+                                      const AssetDragDropPayload& payload,
+                                      Asset::GenaAssetType expected)
+{
+    if (!payload.assetId.IsValid())
+    {
+        return false;
+    }
+
+    if (payload.assetType == expected)
+    {
+        return true;
+    }
+
+    if (assetDatabase != nullptr)
+    {
+        if (const Asset::AssetDescriptor* desc = assetDatabase->FindByID(payload.assetId))
+        {
+            return desc->assetType == expected;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool EqualsIgnoreCaseAscii(const char* a, const char* b)
+{
+    if (a == nullptr || b == nullptr)
+    {
+        return false;
+    }
+
+    while (*a != '\0' && *b != '\0')
+    {
+        char ca = *a;
+        char cb = *b;
+        if (ca >= 'A' && ca <= 'Z') { ca = static_cast<char>(ca + 32); }
+        if (cb >= 'A' && cb <= 'Z') { cb = static_cast<char>(cb + 32); }
+        if (ca != cb)
+        {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+
+    return (*a == '\0' && *b == '\0');
+}
+
+[[nodiscard]] bool ContainsIgnoreCaseAscii(const char* text, const char* needle)
+{
+    if (text == nullptr || needle == nullptr)
+    {
+        return false;
+    }
+
+    const usize textLen = std::strlen(text);
+    const usize needleLen = std::strlen(needle);
+    if (needleLen == 0)
+    {
+        return true;
+    }
+    if (needleLen > textLen)
+    {
+        return false;
+    }
+
+    for (usize i = 0; i <= textLen - needleLen; ++i)
+    {
+        bool match = true;
+        for (usize j = 0; j < needleLen; ++j)
+        {
+            char a = text[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') { a = static_cast<char>(a + 32); }
+            if (b >= 'A' && b <= 'Z') { b = static_cast<char>(b + 32); }
+            if (a != b)
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool AssetIdEquals(Asset::AssetID a, Asset::AssetID b)
+{
+    return a.high == b.high && a.low == b.low;
+}
+
+[[nodiscard]] bool DrawAssetPickerDialogButton(const char* buttonLabel,
+                                               const char* popupId,
+                                               const Asset::AssetDatabase* assetDatabase,
+                                               Asset::GenaAssetType expectedType,
+                                               Asset::AssetID& ioSelectedAssetId)
+{
+    if (ImGui::Button(buttonLabel))
+    {
+        ImGui::OpenPopup(popupId);
+    }
+
+    bool changed = false;
+    if (!ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return false;
+    }
+
+    static char meshFilter[128] = {};
+    static char materialFilter[128] = {};
+    char* filter = EqualsIgnoreCaseAscii(popupId, "PickMeshAssetPopup") ? meshFilter : materialFilter;
+
+    ImGui::InputTextWithHint("##AssetFilter", "Filter assets...", filter, 128);
+    ImGui::Separator();
+
+    const Asset::AssetDescriptor* descriptors[2048] = {};
+    u32 count = 0;
+    if (assetDatabase != nullptr)
+    {
+        count = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 2048);
+    }
+
+    ImGui::BeginChild("AssetPickerList", ImVec2(520.0f, 300.0f), true);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const Asset::AssetDescriptor* desc = descriptors[i];
+        if (desc == nullptr || desc->assetType != expectedType)
+        {
+            continue;
+        }
+
+        if (filter[0] != '\0' && !ContainsIgnoreCaseAscii(desc->sourcePath, filter))
+        {
+            continue;
+        }
+
+        const bool selected = AssetIdEquals(ioSelectedAssetId, desc->assetId);
+        if (ImGui::Selectable(desc->sourcePath, selected))
+        {
+            ioSelectedAssetId = desc->assetId;
+            changed = true;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+
+    if (ImGui::Button("Close"))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+    return changed;
+}
+
+[[nodiscard]] bool IsAbsolutePath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    if ((path[0] == '/' || path[0] == '\\'))
+    {
+        return true;
+    }
+
+    if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+        path[1] == ':')
+    {
+        return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool TryLoadDroppedMaterial(const Asset::AssetDatabase* assetDatabase,
+                                          const char* projectRoot,
+                                          Asset::AssetID materialAssetId,
+                                          Scene::MaterialComponent& outMaterial)
+{
+    if (assetDatabase == nullptr || !materialAssetId.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(materialAssetId);
+    if (descriptor == nullptr || descriptor->sourcePath[0] == '\0')
+    {
+        return false;
+    }
+
+    if (IsAbsolutePath(descriptor->sourcePath) &&
+        Platform::FileExists(StringView(descriptor->sourcePath)))
+    {
+        const bool loaded = LoadMaterialFromGmat(descriptor->sourcePath, outMaterial);
+        if (!loaded)
+        {
+            return false;
+        }
+        static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+            descriptor->sourcePath,
+            assetDatabase,
+            projectRoot,
+            outMaterial));
+        return true;
+    }
+
+    if (projectRoot == nullptr || projectRoot[0] == '\0')
+    {
+        return false;
+    }
+
+    char materialPath[1024] = {};
+    std::snprintf(materialPath, sizeof(materialPath), "%s/%s", projectRoot, descriptor->sourcePath);
+    if (!Platform::FileExists(StringView(materialPath)))
+    {
+        return false;
+    }
+
+    const bool loaded = LoadMaterialFromGmat(materialPath, outMaterial);
+    if (!loaded)
+    {
+        return false;
+    }
+
+    static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+        materialPath,
+        assetDatabase,
+        projectRoot,
+        outMaterial));
+    return true;
+}
+
+[[nodiscard]] bool TryResolveAbsoluteRuntimePath(const Asset::AssetDatabase* assetDatabase,
+                                                 const char* projectRoot,
+                                                 Asset::AssetID meshAssetId,
+                                                 std::filesystem::path& outRuntimePath)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !meshAssetId.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(meshAssetId);
+    if (descriptor == nullptr || descriptor->runtimePath[0] == '\0')
+    {
+        return false;
+    }
+
+    std::filesystem::path runtimePath(descriptor->runtimePath);
+    if (runtimePath.is_absolute())
+    {
+        outRuntimePath = runtimePath;
+        return true;
+    }
+
+    outRuntimePath = std::filesystem::path(projectRoot) / runtimePath;
+    return true;
+}
+
+[[nodiscard]] bool ParseSlotIndexFromFileName(const std::string& fileName,
+                                              const std::string& prefix,
+                                              u32& outSlotIndex)
+{
+    if (fileName.size() <= prefix.size())
+    {
+        return false;
+    }
+
+    if (fileName.compare(0, prefix.size(), prefix) != 0)
+    {
+        return false;
+    }
+
+    usize pos = prefix.size();
+    if (pos >= fileName.size() || fileName[pos] < '0' || fileName[pos] > '9')
+    {
+        return false;
+    }
+
+    u32 value = 0;
+    while (pos < fileName.size() && fileName[pos] >= '0' && fileName[pos] <= '9')
+    {
+        value = static_cast<u32>(value * 10u + static_cast<u32>(fileName[pos] - '0'));
+        ++pos;
+    }
+
+    outSlotIndex = value;
+    return true;
+}
+
+[[nodiscard]] std::string SanitizeToken(const std::string& value)
+{
+    std::string sanitized;
+    sanitized.reserve(value.size());
+    for (char c : value)
+    {
+        const bool alphaNum = (c >= 'a' && c <= 'z')
+                            || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9');
+        if (alphaNum || c == '_' || c == '-')
+        {
+            sanitized.push_back(c);
+        }
+        else
+        {
+            sanitized.push_back('_');
+        }
+    }
+
+    if (sanitized.empty())
+    {
+        return std::string("asset");
+    }
+
+    return sanitized;
+}
+
+[[nodiscard]] std::vector<ImportedMaterialSlot> GatherImportedMaterialSlots(const Asset::AssetDatabase* assetDatabase,
+                                                                            const char* projectRoot,
+                                                                            Asset::AssetID meshAssetId)
+{
+    std::vector<ImportedMaterialSlot> slots;
+
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !meshAssetId.IsValid())
+    {
+        return slots;
+    }
+
+    const Asset::AssetDescriptor* meshDesc = assetDatabase->FindByID(meshAssetId);
+    if (meshDesc == nullptr || meshDesc->sourcePath[0] == '\0')
+    {
+        return slots;
+    }
+
+    std::filesystem::path sourcePath(meshDesc->sourcePath);
+    if (!sourcePath.is_absolute())
+    {
+        sourcePath = std::filesystem::path(projectRoot) / sourcePath;
+    }
+
+    const std::string meshStem = SanitizeToken(sourcePath.stem().string());
+    const std::filesystem::path extractedDir = sourcePath.parent_path() / (meshStem + "_extracted");
+    if (meshStem.empty() || extractedDir.empty())
+    {
+        return slots;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(extractedDir, ec) || ec)
+    {
+        return slots;
+    }
+
+    const std::string prefix = meshStem + "_mat";
+    const std::filesystem::path projectRootPath(projectRoot);
+    const auto tryFindBySourcePathAnySlash =
+        [&](const std::string& relPath) -> const Asset::AssetDescriptor*
+    {
+        if (relPath.empty())
+        {
+            return nullptr;
+        }
+
+        if (const Asset::AssetDescriptor* desc =
+                assetDatabase->FindBySourcePath(StringView(relPath.c_str(), relPath.size())))
+        {
+            return desc;
+        }
+
+        std::string alternate = relPath;
+        for (char& c : alternate)
+        {
+            if (c == '/')
+            {
+                c = '\\';
+            }
+            else if (c == '\\')
+            {
+                c = '/';
+            }
+        }
+
+        if (alternate != relPath)
+        {
+            if (const Asset::AssetDescriptor* desc =
+                    assetDatabase->FindBySourcePath(StringView(alternate.c_str(), alternate.size())))
+            {
+                return desc;
+            }
+        }
+
+        return nullptr;
+    };
+
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(extractedDir, ec))
+    {
+        if (ec || !entry.is_regular_file())
+        {
+            continue;
+        }
+
+        const std::filesystem::path filePath = entry.path();
+        if (!EqualsIgnoreCaseAscii(filePath.extension().string().c_str(), ".gmat"))
+        {
+            continue;
+        }
+
+        const std::string fileName = filePath.filename().string();
+        u32 slotIndex = 0;
+        if (!ParseSlotIndexFromFileName(fileName, prefix, slotIndex))
+        {
+            continue;
+        }
+
+        ImportedMaterialSlot slot{};
+        slot.slotIndex = slotIndex;
+        slot.fileName = fileName;
+        slot.absolutePath = filePath.string();
+        slot.lastWriteTime = entry.last_write_time(ec);
+        if (ec)
+        {
+            ec.clear();
+            slot.lastWriteTime = std::filesystem::file_time_type::min();
+        }
+
+        std::string rel;
+        std::error_code relEc;
+        std::filesystem::path relPathFs = std::filesystem::relative(filePath, projectRootPath, relEc);
+        if (!relEc)
+        {
+            const std::string relGeneric = relPathFs.generic_string();
+            const bool escapesRoot = (relGeneric == "..") || (relGeneric.rfind("../", 0) == 0);
+            if (!relGeneric.empty() && !escapesRoot)
+            {
+                rel = relGeneric;
+            }
+        }
+
+        if (!rel.empty())
+        {
+            slot.relativePath = rel;
+            if (const Asset::AssetDescriptor* matDesc = tryFindBySourcePathAnySlash(rel))
+            {
+                slot.assetId = matDesc->assetId;
+            }
+        }
+        slots.push_back(static_cast<ImportedMaterialSlot&&>(slot));
+    }
+
+    std::sort(slots.begin(), slots.end(), [](const ImportedMaterialSlot& a, const ImportedMaterialSlot& b)
+    {
+        if (a.slotIndex != b.slotIndex)
+        {
+            return a.slotIndex < b.slotIndex;
+        }
+        return a.lastWriteTime > b.lastWriteTime;
+    });
+
+    std::vector<ImportedMaterialSlot> deduped{};
+    deduped.reserve(slots.size());
+    for (const ImportedMaterialSlot& candidate : slots)
+    {
+        if (!deduped.empty() && deduped.back().slotIndex == candidate.slotIndex)
+        {
+            const bool bestHasAsset = deduped.back().assetId.IsValid();
+            const bool candidateHasAsset = candidate.assetId.IsValid();
+            if (!bestHasAsset && candidateHasAsset)
+            {
+                deduped.back() = candidate;
+            }
+            continue;
+        }
+        deduped.push_back(candidate);
+    }
+
+    slots = static_cast<std::vector<ImportedMaterialSlot>&&>(deduped);
+
+    return slots;
+}
+
+// ── InspectorPanel::Draw ────────────────────────────────────────────────────
+
+void InspectorPanel::Draw(EditorState& state,
+                           ECS::Registry& registry,
+                           UndoRedoSystem& undoRedo,
+                           const Asset::AssetDatabase* assetDatabase,
+                           const char* projectRoot,
+                           MaterialEditorPanel* pMaterialEditorPanel,
+                           bool* pShowMaterialEditor,
+                           bool* pOpen)
+{
+    ImGui::Begin("Inspector", pOpen);
+
+    if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
+    {
+        ImGui::TextDisabled("No entity selected");
+        ImGui::End();
+        return;
+    }
+
+    ECS::Entity entity = state.selectedEntity;
+
+    char header[128] = {};
+    BuildEntityDisplayName(entity, registry, header, sizeof(header));
+    ImGui::Text("%s  (id %u, gen %u)", header, entity.index, entity.generation);
+
+    static ECS::Entity s_nameEditEntity = ECS::Entity::Invalid();
+    static char s_nameEditBuffer[Scene::NameComponent::kMaxNameLength + 1] = {};
+
+    if (s_nameEditEntity != entity)
+    {
+        BuildEntityDisplayName(entity, registry, s_nameEditBuffer, sizeof(s_nameEditBuffer));
+        s_nameEditEntity = entity;
+    }
+
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::InputText("Name", s_nameEditBuffer, sizeof(s_nameEditBuffer));
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        AssignUniqueEntityName(entity, registry, s_nameEditBuffer);
+        BuildEntityDisplayName(entity, registry, s_nameEditBuffer, sizeof(s_nameEditBuffer));
+    }
+
+    ImGui::Separator();
+
+    DrawAddComponentUI(entity, registry, undoRedo);
+    ImGui::Spacing();
+
+    DrawTransformComponent(entity, registry, undoRedo);
+    DrawMeshComponent(entity,
+                      state,
+                      registry,
+                      undoRedo,
+                      assetDatabase,
+                      projectRoot,
+                      pMaterialEditorPanel,
+                      pShowMaterialEditor);
+    DrawLightComponent(entity, registry, undoRedo);
+    DrawCameraComponent(entity, registry, undoRedo);
+
+    ImGui::End();
+}
+
+// ── Add Component UI ───────────────────────────────────────────────────────
+
+void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
+                                        ECS::Registry& registry,
+                                        UndoRedoSystem& undoRedo)
+{
+    if (ImGui::Button("Add Component"))
+    {
+        ImGui::OpenPopup("AddComponentPopup");
+    }
+
+    if (!ImGui::BeginPopup("AddComponentPopup"))
+    {
+        return;
+    }
+
+    const bool hasMesh = registry.HasComponent<Scene::MeshComponent>(entity);
+    const bool hasDirectionalLight = registry.HasComponent<Scene::DirectionalLightComponent>(entity);
+    const bool hasPointLight = registry.HasComponent<Scene::PointLightComponent>(entity);
+    const bool hasSpotLight = registry.HasComponent<Scene::SpotLightComponent>(entity);
+    const bool hasSkylight = registry.HasComponent<Scene::SkylightComponent>(entity);
+    const bool hasSkybox = registry.HasComponent<Scene::SkyboxComponent>(entity);
+    const bool hasCamera = registry.HasComponent<Scene::CameraComponent>(entity);
+    const bool hasMaterial = registry.HasComponent<Scene::MaterialComponent>(entity);
+
+    if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
+    {
+        auto* cmd = new AddDirectionalLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasPointLight && ImGui::MenuItem("Point Light"))
+    {
+        auto* cmd = new AddPointLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasSpotLight && ImGui::MenuItem("Spot Light"))
+    {
+        auto* cmd = new AddSpotLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasSkylight && ImGui::MenuItem("Skylight"))
+    {
+        auto* cmd = new AddSkylightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasSkybox && ImGui::MenuItem("Skybox"))
+    {
+        auto* cmd = new AddSkyboxComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasCamera && ImGui::MenuItem("Camera"))
+    {
+        auto* cmd = new AddCameraComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasMaterial && ImGui::MenuItem("Material"))
+    {
+        auto* cmd = new AddMaterialComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasMesh && ImGui::MenuItem("Mesh"))
+    {
+        auto* cmd = new AddMeshComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox && hasCamera && hasMaterial)
+    {
+        ImGui::TextDisabled("All available components already added");
+    }
+
+    ImGui::EndPopup();
+}
+
+// ── Transform ───────────────────────────────────────────────────────────────
+
+void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
+                                             ECS::Registry& registry,
+                                             UndoRedoSystem& undoRedo)
+{
+    auto* xform = registry.TryGetComponent<Scene::TransformComponent>(entity);
+    if (xform == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("(required)");
+
+    // Statics for tracking drag start values (only one entity inspected at a time).
+    static Vec3 dragStartPos  = Vec3::Zero();
+    static Quat dragStartRot  = Quat::Identity();
+    static Vec3 dragStartScl  = Vec3::One();
+
+    // ── Position ────────────────────────────────────────────────────────
+    Vec3 pos = xform->localPosition;
+    if (ImGui::DragFloat3("Position", &pos.x, 0.1f))
+    {
+        xform->localPosition = pos;
+        xform->dirty = true;
+    }
+    if (ImGui::IsItemActivated())
+    {
+        dragStartPos = xform->localPosition;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        auto* cmd = new SetPositionCommand();
+        cmd->registry = &registry;
+        cmd->entity   = entity;
+        cmd->oldValue = dragStartPos;
+        cmd->newValue = xform->localPosition;
+        undoRedo.Execute(cmd);
+    }
+
+    // ── Rotation (euler degrees) ────────────────────────────────────────
+    f32 pitch = 0.0f;
+    f32 yaw   = 0.0f;
+    f32 roll  = 0.0f;
+    xform->localRotation.ToEuler(pitch, yaw, roll);
+
+    Vec3 eulerDeg(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+    if (ImGui::DragFloat3("Rotation", &eulerDeg.x, 0.5f))
+    {
+        Quat newRot = Quat::FromEuler(
+            DegToRad(eulerDeg.x), DegToRad(eulerDeg.y), DegToRad(eulerDeg.z));
+        xform->localRotation = newRot;
+        xform->dirty = true;
+    }
+    if (ImGui::IsItemActivated())
+    {
+        dragStartRot = xform->localRotation;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        auto* cmd = new SetRotationCommand();
+        cmd->registry = &registry;
+        cmd->entity   = entity;
+        cmd->oldValue = dragStartRot;
+        cmd->newValue = xform->localRotation;
+        undoRedo.Execute(cmd);
+    }
+
+    // ── Scale ───────────────────────────────────────────────────────────
+    Vec3 scl = xform->localScale;
+    if (ImGui::DragFloat3("Scale", &scl.x, 0.05f, 0.001f, 1000.0f))
+    {
+        xform->localScale = scl;
+        xform->dirty = true;
+    }
+    if (ImGui::IsItemActivated())
+    {
+        dragStartScl = xform->localScale;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        auto* cmd = new SetScaleCommand();
+        cmd->registry = &registry;
+        cmd->entity   = entity;
+        cmd->oldValue = dragStartScl;
+        cmd->newValue = xform->localScale;
+        undoRedo.Execute(cmd);
+    }
+}
+
+// ── Mesh ────────────────────────────────────────────────────────────────────
+
+void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
+                                       EditorState& state,
+                                       ECS::Registry& registry,
+                                       UndoRedoSystem& undoRedo,
+                                       const Asset::AssetDatabase* assetDatabase,
+                                       const char* projectRoot,
+                                       MaterialEditorPanel* pMaterialEditorPanel,
+                                       bool* pShowMaterialEditor)
+{
+    auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+    if (mesh == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    i32 geometryType = static_cast<i32>(mesh->geometryType);
+    if (ImGui::Combo("Geometry", &geometryType, kGeometryNames, static_cast<i32>(kGeometryCount)))
+    {
+        mesh->geometryType = static_cast<Scene::MeshGeometryType>(geometryType);
+    }
+
+    ImGui::Checkbox("Visible", &mesh->visible);
+
+    auto resetAllMaterialSlots = [&]()
+    {
+        for (u32 i = 0; i < Scene::MeshComponent::kMaxMaterialSlots; ++i)
+        {
+            mesh->materialSlots[i] = Asset::AssetID::Invalid();
+        }
+        mesh->materialSlotCount = 0;
+        mesh->materialAssetId = Asset::AssetID::Invalid();
+
+        if (registry.HasComponent<Scene::MaterialComponent>(entity))
+        {
+            registry.RemoveComponent<Scene::MaterialComponent>(entity);
+        }
+    };
+
+    char meshSlotLabel[256] = {};
+    if (ResolveAssetDisplayName(assetDatabase, mesh->meshAssetId, meshSlotLabel, sizeof(meshSlotLabel)))
+    {
+    }
+    else
+    {
+        std::snprintf(meshSlotLabel, sizeof(meshSlotLabel), "Drop Mesh Here");
+    }
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("Drag a Mesh Asset here to assign:");
+    ImGui::Button(meshSlotLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+        {
+            if (payload->DataSize == sizeof(AssetDragDropPayload))
+            {
+                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Mesh))
+                {
+                    if (mesh->meshAssetId != dropped->assetId)
+                    {
+                        resetAllMaterialSlots();
+                    }
+                    mesh->meshAssetId = dropped->assetId;
+                    GEN_LOG_INFO(Core::Log::Category::Editor,
+                                 "[Inspector] Assigned mesh AssetID to mesh component");
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    if (mesh->meshAssetId.IsValid())
+    {
+        if (ImGui::Button("Clear Mesh"))
+        {
+            mesh->meshAssetId = Asset::AssetID::Invalid();
+        }
+    }
+
+    ImGui::SameLine();
+    const Asset::AssetID previousMeshAssetId = mesh->meshAssetId;
+    if (DrawAssetPickerDialogButton(
+            "Browse Mesh...",
+            "PickMeshAssetPopup",
+            assetDatabase,
+            Asset::GenaAssetType::Mesh,
+            mesh->meshAssetId))
+    {
+        const Asset::AssetID selectedMeshAssetId = mesh->meshAssetId;
+        if (!AssetIdEquals(previousMeshAssetId, selectedMeshAssetId))
+        {
+            resetAllMaterialSlots();
+            mesh->meshAssetId = selectedMeshAssetId;
+        }
+        GEN_LOG_INFO(Core::Log::Category::Editor,
+                     "[Inspector] Assigned mesh AssetID via built-in asset dialog");
+    }
+
+    auto syncLegacyMaterial = [&]()
+    {
+        if (mesh->materialSlotCount > 0)
+        {
+            mesh->materialAssetId = mesh->materialSlots[0];
+        }
+        else
+        {
+            mesh->materialAssetId = Asset::AssetID::Invalid();
+        }
+    };
+
+    auto trimTrailingEmptySlots = [&]()
+    {
+        while (mesh->materialSlotCount > 0)
+        {
+            const u32 lastIndex = mesh->materialSlotCount - 1;
+            if (mesh->materialSlots[lastIndex].IsValid())
+            {
+                break;
+            }
+            --mesh->materialSlotCount;
+        }
+    };
+
+    auto assignSlotMaterial = [&](u32 slotIndex, Asset::AssetID materialAssetId)
+    {
+        if (slotIndex >= Scene::MeshComponent::kMaxMaterialSlots)
+        {
+            return;
+        }
+
+        if (mesh->materialSlotCount <= slotIndex)
+        {
+            for (u32 i = mesh->materialSlotCount; i <= slotIndex; ++i)
+            {
+                mesh->materialSlots[i] = Asset::AssetID::Invalid();
+            }
+            mesh->materialSlotCount = slotIndex + 1;
+        }
+
+        mesh->materialSlots[slotIndex] = materialAssetId;
+        trimTrailingEmptySlots();
+        syncLegacyMaterial();
+
+        if (slotIndex == 0)
+        {
+            if (!materialAssetId.IsValid())
+            {
+                if (registry.HasComponent<Scene::MaterialComponent>(entity))
+                {
+                    registry.RemoveComponent<Scene::MaterialComponent>(entity);
+                }
+                return;
+            }
+
+            if (!registry.HasComponent<Scene::MaterialComponent>(entity))
+            {
+                registry.AddComponent<Scene::MaterialComponent>(entity);
+            }
+
+            if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
+            {
+                if (!TryLoadDroppedMaterial(assetDatabase, projectRoot, materialAssetId, *material))
+                {
+                    GEN_LOG_WARN(Core::Log::Category::Editor,
+                                 "[Inspector] Assigned material slot 0 but failed to load .gmat data");
+                }
+            }
+        }
+    };
+
+    auto removeSlot = [&](u32 slotIndex)
+    {
+        if (slotIndex >= mesh->materialSlotCount)
+        {
+            return;
+        }
+
+        for (u32 i = slotIndex; i + 1 < mesh->materialSlotCount; ++i)
+        {
+            mesh->materialSlots[i] = mesh->materialSlots[i + 1];
+        }
+
+        if (mesh->materialSlotCount > 0)
+        {
+            mesh->materialSlots[mesh->materialSlotCount - 1] = Asset::AssetID::Invalid();
+            --mesh->materialSlotCount;
+        }
+
+        trimTrailingEmptySlots();
+        syncLegacyMaterial();
+
+        const Asset::AssetID slot0Material =
+            (mesh->materialSlotCount > 0) ? mesh->materialSlots[0] : Asset::AssetID::Invalid();
+
+        if (!slot0Material.IsValid())
+        {
+            if (registry.HasComponent<Scene::MaterialComponent>(entity))
+            {
+                registry.RemoveComponent<Scene::MaterialComponent>(entity);
+            }
+            return;
+        }
+
+        if (!registry.HasComponent<Scene::MaterialComponent>(entity))
+        {
+            registry.AddComponent<Scene::MaterialComponent>(entity);
+        }
+
+        if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
+        {
+            static_cast<void>(TryLoadDroppedMaterial(assetDatabase, projectRoot, slot0Material, *material));
+        }
+    };
+
+    if (mesh->materialSlotCount == 0 && mesh->materialAssetId.IsValid())
+    {
+        mesh->materialSlots[0] = mesh->materialAssetId;
+        mesh->materialSlotCount = 1;
+    }
+
+    const std::vector<ImportedMaterialSlot> importedSlots =
+        GatherImportedMaterialSlots(assetDatabase, projectRoot, mesh->meshAssetId);
+
+    for (const ImportedMaterialSlot& importedSlot : importedSlots)
+    {
+        if (!importedSlot.assetId.IsValid())
+        {
+            continue;
+        }
+
+        const u32 slotIndex = importedSlot.slotIndex;
+        if (slotIndex >= Scene::MeshComponent::kMaxMaterialSlots)
+        {
+            continue;
+        }
+
+        bool needsAssign = false;
+        if (slotIndex >= mesh->materialSlotCount)
+        {
+            needsAssign = true;
+        }
+        else if (!mesh->materialSlots[slotIndex].IsValid())
+        {
+            needsAssign = true;
+        }
+        else if (mesh->materialSlots[slotIndex] != importedSlot.assetId)
+        {
+            needsAssign = true;
+        }
+
+        if (needsAssign)
+        {
+            assignSlotMaterial(slotIndex, importedSlot.assetId);
+        }
+    }
+
+    u32 importedSlotCount = 0;
+    for (const ImportedMaterialSlot& slot : importedSlots)
+    {
+        const u32 candidate = slot.slotIndex + 1;
+        if (candidate > importedSlotCount)
+        {
+            importedSlotCount = candidate;
+        }
+    }
+
+    u32 slotCountToShow = mesh->materialSlotCount;
+    if (importedSlotCount > slotCountToShow)
+    {
+        slotCountToShow = importedSlotCount;
+    }
+    if (slotCountToShow == 0 && mesh->meshAssetId.IsValid())
+    {
+        slotCountToShow = 1;
+    }
+    if (slotCountToShow > Scene::MeshComponent::kMaxMaterialSlots)
+    {
+        slotCountToShow = Scene::MeshComponent::kMaxMaterialSlots;
+    }
+
+    const bool hasSelectedSubMesh =
+        (state.selectedEntity == entity) &&
+        (state.selectedSubMeshIndex != EditorState::kInvalidSubMeshIndex);
+    const u32 selectedSubMeshIndex = hasSelectedSubMesh ? state.selectedSubMeshIndex : 0u;
+    const u32 focusedSlotIndex =
+        (slotCountToShow > 0)
+            ? ((selectedSubMeshIndex < slotCountToShow) ? selectedSubMeshIndex : (slotCountToShow - 1))
+            : 0u;
+    static ECS::Entity s_lastFocusedEntity = ECS::Entity::Invalid();
+    static u32 s_lastFocusedSubMesh = EditorState::kInvalidSubMeshIndex;
+    const bool focusChanged =
+        hasSelectedSubMesh &&
+        ((s_lastFocusedEntity != entity) || (s_lastFocusedSubMesh != selectedSubMeshIndex));
+    if (focusChanged)
+    {
+        s_lastFocusedEntity = entity;
+        s_lastFocusedSubMesh = selectedSubMeshIndex;
+    }
+
+    if (ImGui::TreeNodeEx("Materials", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (hasSelectedSubMesh)
+        {
+            ImGui::TextDisabled("Selected SubMesh: %u", selectedSubMeshIndex);
+        }
+
+        if (mesh->materialSlotCount < Scene::MeshComponent::kMaxMaterialSlots)
+        {
+            if (ImGui::Button("Add Slot"))
+            {
+                mesh->materialSlots[mesh->materialSlotCount] = Asset::AssetID::Invalid();
+                ++mesh->materialSlotCount;
+                syncLegacyMaterial();
+                slotCountToShow = mesh->materialSlotCount;
+            }
+            ImGui::SameLine();
+        }
+
+        if (mesh->materialSlotCount > 0)
+        {
+            if (ImGui::Button("Remove Last Slot"))
+            {
+                removeSlot(mesh->materialSlotCount - 1);
+                slotCountToShow = mesh->materialSlotCount;
+            }
+        }
+
+        if (slotCountToShow == 0)
+        {
+            ImGui::TextDisabled("No material slots. Click 'Add Slot' to create one.");
+        }
+        else
+        {
+            for (u32 slotIndex = 0; slotIndex < slotCountToShow; ++slotIndex)
+            {
+                const ImportedMaterialSlot* importedSlotInfo = nullptr;
+                for (const ImportedMaterialSlot& candidate : importedSlots)
+                {
+                    if (candidate.slotIndex == slotIndex)
+                    {
+                        importedSlotInfo = &candidate;
+                        break;
+                    }
+                }
+
+                char nodeLabel[256] = {};
+                std::snprintf(nodeLabel,
+                              sizeof(nodeLabel),
+                              "Slot %u##MaterialSlot_%u",
+                              slotIndex,
+                              slotIndex);
+
+                ImGuiTreeNodeFlags slotNodeFlags = 0;
+                if (hasSelectedSubMesh && slotIndex == focusedSlotIndex)
+                {
+                    slotNodeFlags |= ImGuiTreeNodeFlags_Selected;
+                    if (focusChanged)
+                    {
+                        ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                    }
+                }
+
+                if (ImGui::TreeNodeEx(nodeLabel, slotNodeFlags))
+                {
+                    if (importedSlotInfo != nullptr)
+                    {
+                        ImGui::TextUnformatted(importedSlotInfo->fileName.c_str());
+                    }
+
+                    Asset::AssetID assignedId = Asset::AssetID::Invalid();
+                    if (slotIndex < mesh->materialSlotCount)
+                    {
+                        assignedId = mesh->materialSlots[slotIndex];
+                    }
+
+                    char assignedLabel[256] = {};
+                    if (!ResolveAssetDisplayName(assetDatabase, assignedId, assignedLabel, sizeof(assignedLabel)))
+                    {
+                        std::snprintf(assignedLabel, sizeof(assignedLabel), "Drop Material Here");
+                    }
+
+                    char dropButtonId[64] = {};
+                    std::snprintf(dropButtonId, sizeof(dropButtonId), "%s##DropSlot%u", assignedLabel, slotIndex);
+                    ImGui::Button(dropButtonId, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+                    if (ImGui::BeginDragDropTarget())
+                    {
+                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+                        {
+                            if (payload->DataSize == sizeof(AssetDragDropPayload))
+                            {
+                                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                                if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Material))
+                                {
+                                    assignSlotMaterial(slotIndex, dropped->assetId);
+                                }
+                            }
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+
+                    char popupId[64] = {};
+                    std::snprintf(popupId, sizeof(popupId), "PickMaterialSlotAssetPopup_%u", slotIndex);
+                    char browseLabel[64] = {};
+                    std::snprintf(browseLabel, sizeof(browseLabel), "Browse##MaterialSlot%u", slotIndex);
+                    Asset::AssetID browseSelection = assignedId;
+                    if (DrawAssetPickerDialogButton(
+                            browseLabel,
+                            popupId,
+                            assetDatabase,
+                            Asset::GenaAssetType::Material,
+                            browseSelection))
+                    {
+                        assignSlotMaterial(slotIndex, browseSelection);
+                    }
+
+                    ImGui::SameLine();
+                    char clearLabel[64] = {};
+                    std::snprintf(clearLabel, sizeof(clearLabel), "Clear##MaterialSlot%u", slotIndex);
+                    if (ImGui::Button(clearLabel))
+                    {
+                        assignSlotMaterial(slotIndex, Asset::AssetID::Invalid());
+                    }
+
+                    ImGui::SameLine();
+                    char deleteLabel[64] = {};
+                    std::snprintf(deleteLabel, sizeof(deleteLabel), "Delete Slot##MaterialSlot%u", slotIndex);
+                    if (ImGui::Button(deleteLabel))
+                    {
+                        removeSlot(slotIndex);
+                        ImGui::TreePop();
+                        break;
+                    }
+
+                    ImGui::SameLine();
+                    char editLabel[64] = {};
+                    std::snprintf(editLabel, sizeof(editLabel), "Edit##MaterialSlot%u", slotIndex);
+                    if (ImGui::Button(editLabel))
+                    {
+                        if (pMaterialEditorPanel != nullptr)
+                        {
+                            bool openedStandalone = false;
+
+                            if (assignedId.IsValid() && assetDatabase != nullptr)
+                            {
+                                char materialPath[1024] = {};
+                                if (ResolveMaterialSourcePath(
+                                        assetDatabase,
+                                        projectRoot,
+                                        assignedId,
+                                        materialPath,
+                                        sizeof(materialPath)))
+                                {
+                                    openedStandalone = pMaterialEditorPanel->OpenMaterialAssetFromPath(
+                                        materialPath,
+                                        projectRoot);
+                                }
+                            }
+
+                            if (!openedStandalone)
+                            {
+                                pMaterialEditorPanel->UseSelectedEntityMaterial();
+                            }
+                        }
+
+                        if (!registry.HasComponent<Scene::MaterialComponent>(entity))
+                        {
+                            registry.AddComponent<Scene::MaterialComponent>(entity);
+                        }
+
+                        if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
+                        {
+                            if (assignedId.IsValid())
+                            {
+                                static_cast<void>(TryLoadDroppedMaterial(assetDatabase,
+                                                                         projectRoot,
+                                                                         assignedId,
+                                                                         *material));
+                            }
+                        }
+
+                        if (pShowMaterialEditor != nullptr)
+                        {
+                            *pShowMaterialEditor = true;
+                        }
+                    }
+
+                    ImGui::TreePop();
+                }
+            }
+        }
+
+        ImGui::TreePop();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Mesh"))
+    {
+        auto* cmd = new RemoveMeshComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        return;
+    }
+}
+
+// ── DirectionalLight ────────────────────────────────────────────────────────
+
+void InspectorPanel::DrawLightComponent(ECS::Entity entity,
+                                         ECS::Registry& registry,
+                                         UndoRedoSystem& undoRedo)
+{
+    auto* directional = registry.TryGetComponent<Scene::DirectionalLightComponent>(entity);
+    auto* point = registry.TryGetComponent<Scene::PointLightComponent>(entity);
+    auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(entity);
+    auto* skylight = registry.TryGetComponent<Scene::SkylightComponent>(entity);
+    auto* skybox = registry.TryGetComponent<Scene::SkyboxComponent>(entity);
+    if (directional == nullptr && point == nullptr && spot == nullptr && skylight == nullptr && skybox == nullptr)
+    {
+        return;
+    }
+
+    if (directional != nullptr && ImGui::CollapsingHeader("Directional Light", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::DragFloat3("Direction", &directional->direction.x, 0.01f, -1.0f, 1.0f))
+        {
+            f32 len = directional->direction.Length();
+            if (len > 0.0001f)
+            {
+                directional->direction = directional->direction / len;
+            }
+            else
+            {
+                directional->direction = Vec3(0.0f, -1.0f, 0.0f);
+            }
+        }
+        ImGui::ColorEdit3("Color", &directional->color.x);
+        ImGui::DragFloat("Intensity", &directional->intensity, 0.05f, 0.0f, 100.0f);
+        ImGui::Checkbox("Cast Shadows", &directional->castShadows);
+
+        if (directional->castShadows)
+        {
+            ImGui::DragFloat("Shadow Bias", &directional->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+            ImGui::DragFloat("Normal Bias", &directional->shadowNormalBias, 0.001f, 0.0f, 0.1f, "%.3f");
+            ImGui::DragFloat("Cascade Lambda", &directional->cascadeSplitLambda, 0.01f, 0.0f, 1.0f);
+            ImGui::DragFloat("Shadow Distance", &directional->shadowDistance, 0.5f, 1.0f, 500.0f);
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Remove Component##DirectionalLight"))
+        {
+            auto* cmd = new RemoveDirectionalLightComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+            return;
+        }
+    }
+
+    if (point != nullptr && ImGui::CollapsingHeader("Point Light", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::ColorEdit3("Point Color", &point->color.x);
+        ImGui::DragFloat("Point Intensity", &point->intensity, 0.05f, 0.0f, 200.0f);
+        ImGui::DragFloat("Radius", &point->radius, 0.1f, 0.01f, 500.0f);
+        ImGui::Checkbox("Point Cast Shadows", &point->castShadows);
+        if (point->castShadows)
+        {
+            ImGui::DragFloat("Point Shadow Bias", &point->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+            ImGui::TextDisabled("Point-light shadows are reserved for a future pass.");
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Remove Component##PointLight"))
+        {
+            auto* cmd = new RemovePointLightComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+            return;
+        }
+    }
+
+    if (spot != nullptr && ImGui::CollapsingHeader("Spot Light", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::DragFloat3("Spot Direction", &spot->direction.x, 0.01f, -1.0f, 1.0f))
+        {
+            const f32 len = spot->direction.Length();
+            if (len > 0.0001f)
+            {
+                spot->direction = spot->direction / len;
+            }
+            else
+            {
+                spot->direction = Vec3(0.0f, -1.0f, 0.0f);
+            }
+        }
+        ImGui::ColorEdit3("Spot Color", &spot->color.x);
+        ImGui::DragFloat("Spot Intensity", &spot->intensity, 0.05f, 0.0f, 200.0f);
+        ImGui::DragFloat("Spot Range", &spot->range, 0.1f, 0.01f, 500.0f);
+
+        f32 innerDeg = RadToDeg(spot->innerAngle);
+        f32 outerDeg = RadToDeg(spot->outerAngle);
+        if (ImGui::DragFloat("Inner Angle (deg)", &innerDeg, 0.5f, 0.5f, 89.0f))
+        {
+            spot->innerAngle = DegToRad(innerDeg);
+        }
+        if (ImGui::DragFloat("Outer Angle (deg)", &outerDeg, 0.5f, 1.0f, 89.5f))
+        {
+            spot->outerAngle = DegToRad(outerDeg);
+        }
+        if (spot->outerAngle <= spot->innerAngle)
+        {
+            spot->outerAngle = spot->innerAngle + DegToRad(0.5f);
+        }
+
+        ImGui::Checkbox("Spot Cast Shadows", &spot->castShadows);
+        if (spot->castShadows)
+        {
+            ImGui::DragFloat("Spot Shadow Bias", &spot->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+            ImGui::TextDisabled("Spot-light shadows are reserved for a future pass.");
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Remove Component##SpotLight"))
+        {
+            auto* cmd = new RemoveSpotLightComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+            return;
+        }
+    }
+
+    if (skylight != nullptr && ImGui::CollapsingHeader("Skylight", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const char* sourceItems[] = { "Capture Scene", "Specified Cubemap" };
+        i32 sourceMode = static_cast<i32>(static_cast<u32>(skylight->sourceType));
+        sourceMode = std::clamp(sourceMode, 0, 1);
+        if (ImGui::Combo("Source", &sourceMode, sourceItems, 2))
+        {
+            skylight->sourceType = static_cast<Scene::SkylightComponent::SourceType>(static_cast<u32>(sourceMode));
+        }
+
+        ImGui::Checkbox("Real-time Recapture", &skylight->realTimeRecapture);
+        if (!skylight->realTimeRecapture)
+        {
+            if (ImGui::Button("Recapture Now"))
+            {
+                ++skylight->captureRevision;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("Revision: %u", skylight->captureRevision);
+        }
+
+        if (skylight->sourceType == Scene::SkylightComponent::SourceType::SpecifiedCubemap)
+        {
+            ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+            ImGui::InputScalar("Skylight +X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[0]);
+            ImGui::InputScalar("Skylight -X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[1]);
+            ImGui::InputScalar("Skylight +Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[2]);
+            ImGui::InputScalar("Skylight -Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[3]);
+            ImGui::InputScalar("Skylight +Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[4]);
+            ImGui::InputScalar("Skylight -Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[5]);
+        }
+
+        ImGui::ColorEdit3("Skylight Color", &skylight->color.x);
+        ImGui::DragFloat("Skylight Intensity", &skylight->intensity, 0.01f, 0.0f, 10.0f);
+
+        ImGui::Spacing();
+        if (ImGui::Button("Remove Component##Skylight"))
+        {
+            auto* cmd = new RemoveSkylightComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+            return;
+        }
+    }
+
+    if (skybox != nullptr && ImGui::CollapsingHeader("Skybox", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const char* modeItems[] = { "Gradient", "Cubemap" };
+        i32 mode = static_cast<i32>(static_cast<u32>(skybox->mode));
+        mode = std::clamp(mode, 0, 1);
+        if (ImGui::Combo("Mode", &mode, modeItems, 2))
+        {
+            skybox->mode = static_cast<Scene::SkyboxMode>(static_cast<u32>(mode));
+        }
+
+        if (skybox->mode == Scene::SkyboxMode::Gradient)
+        {
+            ImGui::ColorEdit3("Top Color", &skybox->gradientTopColor.x);
+            ImGui::ColorEdit3("Horizon Color", &skybox->gradientHorizonColor.x);
+            ImGui::ColorEdit3("Bottom Color", &skybox->gradientBottomColor.x);
+            ImGui::DragFloat("Gradient Exponent", &skybox->gradientExponent, 0.01f, 0.01f, 8.0f, "%.2f");
+        }
+        else
+        {
+            ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+            ImGui::InputScalar("+X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[0]);
+            ImGui::InputScalar("-X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[1]);
+            ImGui::InputScalar("+Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[2]);
+            ImGui::InputScalar("-Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[3]);
+            ImGui::InputScalar("+Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[4]);
+            ImGui::InputScalar("-Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[5]);
+            ImGui::ColorEdit3("Cubemap Tint", &skybox->cubemapTint.x);
+            ImGui::DragFloat("Cubemap Exposure", &skybox->cubemapExposure, 0.01f, 0.0f, 16.0f, "%.2f");
+        }
+
+        ImGui::Separator();
+        ImGui::ColorEdit3("Ambient Fallback Color", &skybox->ambientColor.x);
+        ImGui::DragFloat("Ambient Fallback Intensity", &skybox->ambientIntensity, 0.01f, 0.0f, 8.0f, "%.2f");
+
+        ImGui::Spacing();
+        if (ImGui::Button("Remove Component##Skybox"))
+        {
+            auto* cmd = new RemoveSkyboxComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+            return;
+        }
+    }
+}
+
+// ── Camera ──────────────────────────────────────────────────────────────────
+
+void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
+                                          ECS::Registry& registry,
+                                          UndoRedoSystem& undoRedo)
+{
+    auto* cam = registry.TryGetComponent<Scene::CameraComponent>(entity);
+    if (cam == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    f32 fovDeg = RadToDeg(cam->camera.fovY);
+    if (ImGui::DragFloat("FOV (degrees)", &fovDeg, 0.5f, 1.0f, 179.0f))
+    {
+        cam->camera.fovY = DegToRad(fovDeg);
+    }
+
+    ImGui::DragFloat("Near Plane", &cam->camera.nearPlane, 0.01f, 0.001f, 100.0f);
+    ImGui::DragFloat("Far Plane", &cam->camera.farPlane, 1.0f, 1.0f, 100000.0f);
+    ImGui::Checkbox("Active", &cam->isActive);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Camera"))
+    {
+        auto* cmd = new RemoveCameraComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        return;
+    }
+}
+
+} // namespace Genesis::Editor

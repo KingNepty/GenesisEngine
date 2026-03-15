@@ -1,0 +1,11 @@
+GENESIS_GMAT 1
+materialType=0
+alphaType=0
+roughness=1
+specular=0.5
+metallic=1
+alphaCutoff=0.5
+baseColor=0.588 0.588 0.588 1
+textureIndex=0
+albedoTexture=scene_mat13_embedded37_albedo.png
+normalTexture=scene_mat13_embedded39_normal.png

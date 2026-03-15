@@ -1,0 +1,553 @@
+#pragma once
+
+/// @file Renderer.h
+/// @brief Public renderer interface — Init, BeginFrame, EndFrame, Present.
+/// @details The Renderer is the sole public API for GPU rendering. No Vulkan
+///          types are exposed. All GPU resources are accessed through opaque
+///          handles (GPUBufferHandle, TextureHandle, PipelineHandle, etc.).
+///
+///          Internally backed by the Vulkan backend. Triple-buffered (3 frames
+///          in flight). Zero allocations during per-frame rendering.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Mat4x4.h>
+#include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/Core/Math/Vec4.h>
+#include <Genesis/Core/Containers/Span.h>
+#include <Genesis/Renderer/RHI.h>
+#include <Genesis/Renderer/ShadowTypes.h>
+
+struct GLFWwindow;
+
+namespace Genesis::Render
+{
+
+enum class EditorSelectionDebugView : u8
+{
+    None = 0,
+    IdBuffer,
+    Mask,
+};
+
+enum class EditorViewportDebugView : u8
+{
+    SceneColor = 0,
+    Depth,
+    GBufferAlbedoAo,
+    GBufferNormal,
+    GBufferMetallic,
+    GBufferRoughness,
+    GBufferEmissive,
+    SSAORaw,
+    SSAOBlur,
+    SelectionEdge,
+};
+
+struct EditorSelectionRenderConfig
+{
+    bool                     enabled = false;
+    Vec3                     outlineColor = Vec3(0.95f, 0.65f, 0.15f);
+    f32                      outlineThickness = 2.0f;
+    EditorSelectionDebugView debugView = EditorSelectionDebugView::None;
+    bool                     useSelectionRect = false;
+    u32                      selectionRectX = 0;
+    u32                      selectionRectY = 0;
+    u32                      selectionRectWidth = 0;
+    u32                      selectionRectHeight = 0;
+};
+
+struct EditorWireCubeMeshDesc
+{
+    Span<const Vec3> vertices{};
+    Span<const u16>  indices{};
+};
+
+struct EditorBoundsDrawDesc
+{
+    Mat4x4 transform = Mat4x4::Identity();
+    Vec3   color = Vec3(1.0f, 0.7f, 0.2f);
+};
+
+/// @brief Renderer configuration passed at initialization.
+struct RendererDesc
+{
+    GLFWwindow* window = nullptr;   ///< GLFW window for surface creation.
+    u32         width  = 1280;      ///< Initial framebuffer width.
+    u32         height = 720;       ///< Initial framebuffer height.
+};
+
+/// @brief CPU-side draw packet for bindless scene mesh submission.
+struct BindlessMeshDrawDesc
+{
+    enum class MaterialType : u32
+    {
+        Lit = 0,
+        Unlit = 1,
+    };
+
+    enum class AlphaType : u32
+    {
+        Opaque = 0,
+        Masked = 1,
+        Transparent = 2,
+    };
+
+    u64             meshKey = 0;
+    Span<const u8>  vertexData;
+    Span<const u8>  indexData;
+    u32             vertexStride = 0;
+    u32             indexElementSize = 0;
+    u32             indexOffset = 0;
+    u32             indexCount = 0;
+    Mat4x4          model = Mat4x4::Identity();
+    Mat4x4          rayTracingModel = Mat4x4::Identity();
+    bool            hasRayTracingModelOverride = false;
+    u32             textureIndex = 0;
+    Vec4            baseColor = Vec4::One();
+    MaterialType    materialType = MaterialType::Lit;
+    f32             roughness = 0.5f;
+    f32             specular = 0.5f;
+    f32             metallic = 0.0f;
+    AlphaType       alphaType = AlphaType::Opaque;
+    f32             alphaCutoff = 0.5f;
+    u32             editorSelectionObjectId = 0;
+    u32             editorSelectionFlags = 0;
+};
+
+/// @brief Runtime renderer frame pacing statistics.
+/// @details These values reflect renderer submission/presentation behavior,
+///          not just app loop tick rate.
+struct RendererFrameStats
+{
+    f32 presentedFps = 0.0f;             ///< Short-window FPS based on successful presents.
+    f32 averagePresentedFps = 0.0f;      ///< Average FPS since renderer initialization.
+    f32 presentIntervalAvgMs = 0.0f;     ///< Average present-to-present interval over recent frames.
+    f32 presentIntervalP95Ms = 0.0f;     ///< 95th percentile present interval over recent frames.
+    f32 presentIntervalP99Ms = 0.0f;     ///< 99th percentile present interval over recent frames.
+    f32 presentJitterMs = 0.0f;          ///< Std-dev of recent present intervals.
+    f32 skippedBeginFramePercent = 0.0f; ///< Percentage of BeginFrame calls skipped.
+    u64 beginFrameAttempts = 0;          ///< Total BeginFrame calls.
+    u64 beginFrameAccepted = 0;          ///< BeginFrame calls that proceeded.
+    u64 presentedFrames = 0;             ///< Total successful presents.
+};
+
+struct RTShadowFeatureToggles
+{
+    bool enableVisibility = true;
+    bool enableTemporalAccumulation = true;
+    bool enableSpatialFilter = true;
+    bool enableIntensityRemap = false;
+    bool enableLightDistanceCulling = true;
+    bool enableBackfaceCulling = true;
+    bool enableScreenSpaceLightCulling = false;
+    bool enableShadowDistanceCulling = true;
+    bool enableLightShadowFlags = true;
+    bool enableSmallObjectLightCulling = false;
+    bool enableShadowLod = false;
+    bool enableSkipRaysFullyLit = false;
+};
+
+/// @brief CPU-side point light payload submitted to the renderer.
+struct PointLightData
+{
+    Vec3 position = Vec3::Zero();
+    Vec3 color = Vec3::One();
+    f32  intensity = 1.0f;
+    f32  radius = 10.0f;
+};
+
+/// @brief CPU-side spot light payload submitted to the renderer.
+struct SpotLightData
+{
+    Vec3 position = Vec3::Zero();
+    Vec3 direction = Vec3(0.0f, -1.0f, 0.0f);
+    Vec3 color = Vec3::One();
+    f32  intensity = 1.0f;
+    f32  range = 20.0f;
+    f32  innerAngle = 0.3490f;
+    f32  outerAngle = 0.5236f;
+};
+
+enum class SkylightSourceType : u32
+{
+    CaptureScene = 0,
+    SpecifiedCubemap = 1,
+};
+
+/// @brief CPU-side skylight payload submitted to the renderer.
+struct SkylightData
+{
+    static constexpr u32 kInvalidTextureIndex = 0xFFFFFFFFu;
+
+    SkylightSourceType sourceType = SkylightSourceType::CaptureScene;
+    bool realTimeRecapture = true;
+    u32 captureRevision = 0;
+    u32 cubemapTextureIndices[6] =
+    {
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+    };
+
+    Vec3 color = Vec3::One();
+    f32  intensity = 0.15f;
+};
+
+enum class SkyboxMode : u32
+{
+    Gradient = 0,
+    Cubemap = 1,
+};
+
+/// @brief CPU-side skybox payload submitted to the renderer.
+struct SkyboxData
+{
+    static constexpr u32 kInvalidTextureIndex = 0xFFFFFFFFu;
+    bool enabled = true;
+
+    SkyboxMode mode = SkyboxMode::Gradient;
+
+    Vec3 gradientTopColor = Vec3(0.17f, 0.36f, 0.82f);
+    Vec3 gradientHorizonColor = Vec3(0.68f, 0.78f, 0.93f);
+    Vec3 gradientBottomColor = Vec3(0.93f, 0.96f, 0.99f);
+    f32  gradientExponent = 1.0f;
+
+    u32 cubemapTextureIndices[6] =
+    {
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+        kInvalidTextureIndex,
+    };
+    Vec3 cubemapTint = Vec3::One();
+    f32  cubemapExposure = 1.0f;
+
+    Vec3 ambientColor = Vec3(0.70f, 0.78f, 0.90f);
+    f32  ambientIntensity = 0.18f;
+};
+
+/// @brief CPU-side post-processing controls submitted to the renderer.
+struct PostProcessStageSettings
+{
+    bool enableFog = false;
+    Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
+    f32  fogDensity = 0.02f;
+
+    bool enableExposure = false;
+    f32  exposure = 1.0f;
+
+    bool enableToneMapping = false;
+
+    bool enableGammaCorrection = false;
+    f32  gamma = 2.2f;
+
+    bool enableColorGrading = false;
+    f32  saturation = 1.0f;
+};
+
+/// @brief Top-level renderer — manages the entire GPU rendering pipeline.
+///
+/// Usage:
+///   1. Initialize(desc) — creates device, swapchain, sync, commands, memory.
+///   2. Each frame: BeginFrame() → record draws → EndFrame().
+///   3. Shutdown() — destroys everything in reverse order.
+///
+/// The Renderer owns all Vulkan subsystems. External code only interacts
+/// through this public API and opaque RHI handles.
+class Renderer
+{
+public:
+    Renderer() = default;
+    ~Renderer();
+
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    /// @brief Initializes the entire rendering backend.
+    /// @param desc Configuration including window handle and framebuffer size.
+    /// @return true on success, false on failure (logged).
+    [[nodiscard]] bool Initialize(const RendererDesc& desc);
+
+    /// @brief Shuts down the rendering backend in reverse init order.
+    void Shutdown();
+
+    /// @brief Begins a new frame — acquires swapchain image, resets commands.
+    /// @return true if frame is valid (false if swapchain needs recreate and window is minimized).
+    [[nodiscard]] bool BeginFrame();
+
+    /// @brief Ends the current frame — submits commands, presents.
+    void EndFrame();
+
+    /// @brief Notifies the renderer that the window was resized.
+    /// @param width New framebuffer width.
+    /// @param height New framebuffer height.
+    void OnResize(u32 width, u32 height);
+
+    /// @brief Returns true if the renderer is initialized and ready.
+    [[nodiscard]] bool IsInitialized() const { return m_isInitialized; }
+
+    /// @brief Returns renderer-side frame pacing statistics.
+    [[nodiscard]] RendererFrameStats GetFrameStats() const;
+
+    /// @brief Enables/disables VSync (swapchain present mode preference).
+    void SetVSyncEnabled(bool enabled);
+
+    /// @brief Returns whether VSync is currently enabled.
+    [[nodiscard]] bool IsVSyncEnabled() const;
+
+    /// @brief Returns the number of Vulkan draw calls recorded in the previous frame.
+    [[nodiscard]] u32 GetLastFrameDrawCallCount() const;
+
+    /// @brief Returns total batches recorded in the previous frame.
+    [[nodiscard]] u32 GetLastFrameBatchCount() const;
+
+    /// @brief Returns static-batch count recorded in the previous frame.
+    [[nodiscard]] u32 GetLastFrameStaticBatchCount() const;
+
+    /// @brief Returns dynamic-batch count recorded in the previous frame.
+    [[nodiscard]] u32 GetLastFrameDynamicBatchCount() const;
+
+    /// @brief Returns the current frame index (0 to kMaxFramesInFlight-1).
+    [[nodiscard]] u32 CurrentFrame() const { return m_currentFrame; }
+
+    // ── Draw Commands (Phase 7) ────────────────────────────────────────────
+
+    /// @brief Draws the built-in hardcoded triangle. Call between BeginFrame/EndFrame.
+    void DrawTriangle();
+
+    // ── Draw Commands (Phase 8: Bindless) ────────────────────────────────────
+
+    /// @brief Draws the built-in bindless textured quad (Phase 8 demo).
+    ///
+    /// Submits a draw with the bindless descriptor system bound.
+    /// The quad uses transform index 0 and material index 0 from the
+    /// pre-populated SSBO data. Call between BeginFrame/EndFrame.
+    void DrawBindlessQuad();
+
+    /// @brief Queues a bindless scene mesh draw for the current frame.
+    /// @details Uploads mesh buffers on first use and appends one draw item.
+    ///          Call between BeginFrame/EndFrame.
+    void SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw);
+
+    /// @brief Emits a single bindless scene pass for queued mesh draws.
+    /// @details No-op when nothing has been submitted this frame.
+    void DrawSubmittedBindlessMeshes();
+
+    /// @brief Registers an RGBA8 texture in the bindless texture array.
+    /// @param rgbaPixels RGBA8 pixel data (width*height*4 bytes).
+    /// @param width      Texture width in pixels.
+    /// @param height     Texture height in pixels.
+    /// @param outTextureIndex Receives bindless texture slot on success.
+    /// @return true if uploaded and registered, false otherwise.
+    [[nodiscard]] bool RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
+                                                   u32 width,
+                                                   u32 height,
+                                                   u32& outTextureIndex);
+
+    // ── Camera Integration (Phase 11.5d) ────────────────────────────────────
+
+    /// @brief Sets the view-projection matrix for the current frame.
+    /// @param viewProj Combined view * projection matrix.
+    void SetViewProjection(const Mat4x4& viewProj);
+
+    /// @brief Sets the camera matrices for shadow cascade computation.
+    /// @param view    Camera view matrix.
+    /// @param proj    Camera projection matrix.
+    /// @param nearZ   Camera near plane distance.
+    /// @param farZ    Camera far plane distance.
+    /// @param position Camera world position.
+    void SetCameraData(const Mat4x4& view, const Mat4x4& proj,
+                       f32 nearZ, f32 farZ, const Vec3& position);
+
+    // ── Lighting & Shadows (Phase 15) ────────────────────────────────────────
+
+    /// @brief Sets directional light parameters for the current frame.
+    /// @param direction   Normalized light direction (world space, toward light).
+    /// @param color       Light color (linear RGB).
+    /// @param intensity   Light intensity multiplier.
+    /// @param castShadows Whether this light casts shadows.
+    /// @param shadowBias  Depth bias for shadow acne prevention.
+    /// @param normalBias  Normal-based bias for shadow acne prevention.
+    /// @param cascadeLambda PSSM cascade split factor (0=uniform, 1=logarithmic).
+    /// @param shadowDistance Maximum shadow distance from camera.
+    void SetDirectionalLight(const Vec3& direction, const Vec3& color,
+                             f32 intensity, bool castShadows,
+                             f32 shadowBias, f32 normalBias,
+                             f32 cascadeLambda, f32 shadowDistance);
+
+    /// @brief Sets local point lights for the current frame.
+    /// @details Renderer applies an internal fixed upper bound for predictable cost.
+    void SetPointLights(Span<const PointLightData> lights);
+
+    /// @brief Sets local spot lights for the current frame.
+    /// @details Renderer applies an internal fixed upper bound for predictable cost.
+    void SetSpotLights(Span<const SpotLightData> lights);
+
+    /// @brief Sets skylight ambient contribution for the current frame.
+    void SetSkylight(const SkylightData& skylight);
+
+    /// @brief Sets skybox background parameters for the current frame.
+    void SetSkybox(const SkyboxData& skybox);
+
+    /// @brief Sets SSAO post-process controls for the current frame.
+    /// @details SSAO is evaluated in the offscreen viewport path using a
+    ///          half-resolution gather + blur pipeline.
+    void SetSSAO(bool enabled, f32 radius, f32 bias, f32 intensity = 1.0f);
+
+    /// @brief Sets post-processing stage controls for the current frame.
+    /// @details SSAO is currently implemented; fog/exposure/tone/gamma/color
+    ///          grading controls are plumbed for staged follow-up implementations.
+    void SetPostProcessSettings(const PostProcessStageSettings& settings);
+
+    // ── Shadow Mode (Phase 15-RT) ───────────────────────────────────────────
+
+    /// @brief Sets the active shadow rendering mode.
+    /// @details Defaults to ShadowMode::RayTraced.  CSMDebug is intended for
+    ///          development/debug only and is never used in production.
+    /// @param mode The desired shadow mode.
+    void SetShadowMode(ShadowMode mode);
+
+    /// @brief Returns the currently active shadow mode.
+    [[nodiscard]] ShadowMode GetShadowMode() const;
+
+    /// @brief Returns true when ray-traced shadows are active (the default).
+    [[nodiscard]] bool IsRTShadowActive() const;
+
+    /// @brief Enables/disables individual RT shadow features for diagnosis.
+    void SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles);
+
+    /// @brief Returns the current RT shadow feature toggles.
+    [[nodiscard]] RTShadowFeatureToggles GetRTShadowFeatureToggles() const;
+
+    // ── GPU Resource API (Phase 7+) ─────────────────────────────────────────
+
+    /// @brief Creates a GPU buffer.
+    [[nodiscard]] GPUBufferHandle CreateBuffer(
+        usize size,
+        BufferUsage usage,
+        MemoryLocation location);
+
+    /// @brief Destroys a GPU buffer.
+    void DestroyBuffer(GPUBufferHandle handle);
+
+    // ── ImGui Integration (Phase 11.7) ──────────────────────────────────────
+
+    /// @brief Initializes the ImGui Vulkan/GLFW backend.
+    /// @details Must be called after Initialize(). Sets up the ImGui descriptor pool,
+    ///          Vulkan backend, and GLFW input backend.
+    /// @return true on success.
+    [[nodiscard]] bool InitializeImGui();
+
+    /// @brief Shuts down the ImGui backends, must be called before Shutdown().
+    void ShutdownImGui();
+
+    /// @brief Begins a new ImGui frame. Call once per frame before any ImGui:: calls.
+    void ImGuiNewFrame();
+
+    /// @brief Renders ImGui draw data via a frame graph pass.
+    /// @details Call after all ImGui::Render() calls. Adds a frame graph pass
+    ///          that draws ImGui's rendered data to the backbuffer.
+    void ImGuiRenderPass();
+
+    // ── Offscreen Viewport (Phase 16.5) ─────────────────────────────────────
+
+    /// @brief Creates an offscreen render target for the editor viewport.
+    /// @param width  Viewport width in pixels.
+    /// @param height Viewport height in pixels.
+    /// @return true on success.
+    [[nodiscard]] bool InitializeOffscreenViewport(u32 width, u32 height);
+
+    /// @brief Destroys the offscreen viewport resources.
+    void ShutdownOffscreenViewport();
+
+    /// @brief Resizes the offscreen viewport render target.
+    /// @param width  New width in pixels.
+    /// @param height New height in pixels.
+    void ResizeOffscreenViewport(u32 width, u32 height);
+
+    /// @brief Returns the ImGui texture ID for the viewport render target.
+    /// @return Opaque texture ID suitable for ImGui::Image(), or nullptr.
+    [[nodiscard]] void* GetViewportTextureId() const;
+
+    /// @brief Returns the ImGui texture ID for an editor selection debug view.
+    [[nodiscard]] void* GetViewportTextureId(EditorSelectionDebugView debugView) const;
+
+    /// @brief Returns the ImGui texture ID for a specific offscreen viewport debug buffer.
+    [[nodiscard]] void* GetViewportTextureId(EditorViewportDebugView debugView) const;
+
+    /// @brief Returns the current offscreen viewport width.
+    [[nodiscard]] u32 GetViewportWidth() const;
+
+    /// @brief Returns the current offscreen viewport height.
+    [[nodiscard]] u32 GetViewportHeight() const;
+
+    /// @brief Returns true if the offscreen viewport is active.
+    [[nodiscard]] bool IsOffscreenViewportEnabled() const;
+
+    /// @brief Uploads the reusable unit wire cube mesh used by editor bounds visualization.
+    [[nodiscard]] bool InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh);
+
+    /// @brief Queues one editor bounds box draw for the current frame.
+    void SubmitEditorBoundsDraw(const EditorBoundsDrawDesc& draw);
+
+    /// @brief Enables or configures editor-only selection rendering passes.
+    void SetEditorSelectionRenderConfig(const EditorSelectionRenderConfig& config);
+
+    /// @brief Queues an editor selection pick for the current viewport frame.
+    void RequestViewportSelectionPick(u32 viewportPixelX, u32 viewportPixelY);
+
+    /// @brief Consumes the latest completed editor selection pick result.
+    [[nodiscard]] bool ConsumeViewportSelectionPickResult(u32& outSelectionObjectId);
+
+private:
+    [[nodiscard]] bool EnsureBindlessStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureGBufferStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureShadowStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureSelectionIdStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureSelectionMaskStridePipeline(u32 vertexStride);
+
+    /// @brief Creates the hardcoded triangle vertex buffer and pipeline.
+    bool SetupTriangle();
+
+    /// @brief Destroys the triangle resources.
+    void TeardownTriangle();
+
+    /// @brief Creates the bindless textured quad resources for Phase 8 demo.
+    bool SetupBindlessDemo();
+
+    /// @brief Destroys all bindless demo resources.
+    void TeardownBindlessDemo();
+
+    /// @brief Creates shadow map atlas, shadow pipeline, and shadow sampler.
+    bool SetupShadowMapping();
+
+    /// @brief Destroys shadow mapping resources.
+    void TeardownShadowMapping();
+
+    /// @brief Initializes RT shadow subsystems (capability probe, accel structures, pipeline, denoiser).
+    void SetupRTShadows();
+
+    /// @brief Destroys all RT shadow resources.
+    void TeardownRTShadows();
+
+    /// @brief Records the shadow depth pass on the current command buffer.
+    void RecordShadowPass();
+
+    /// @brief Computes CSM cascade split distances and view-projection matrices.
+    void ComputeCascadeData();
+
+    struct Impl;
+    Impl* m_impl          = nullptr;
+    bool  m_isInitialized = false;
+    u32   m_currentFrame  = 0;
+    u32   m_width         = 0;
+    u32   m_height        = 0;
+    bool  m_framebufferResized = false;
+};
+
+} // namespace Genesis::Render

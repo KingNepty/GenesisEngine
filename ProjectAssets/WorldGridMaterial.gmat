@@ -1,0 +1,12 @@
+GENESIS_GMAT 1
+materialType=0
+alphaType=0
+roughness=0.5
+specular=0.409999996
+metallic=0
+alphaCutoff=0.5
+baseColor=1 1 1 1
+textureIndex=0
+albedoTextureAsset=5056722137648071236 654497578770708341
+normalTextureAsset=0 0
+normalMapIntensity=1

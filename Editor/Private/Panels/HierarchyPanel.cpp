@@ -1,0 +1,568 @@
+/// @file HierarchyPanel.cpp
+/// @brief Scene hierarchy tree panel -- entity tree, create/delete/reparent.
+
+#include <Genesis/Editor/Panels/HierarchyPanel.h>
+#include <Genesis/Editor/EditorState.h>
+#include <Genesis/Editor/UndoRedo.h>
+#include <Genesis/Editor/EntityNaming.h>
+#include <Genesis/Runtime/EngineContext.h>
+#include <Genesis/Asset/AssetDescriptor.h>
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/AssetRegistry.h>
+#include <Genesis/Asset/GenaReader.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Core/String/StringId.h>
+#include <imgui.h>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace Genesis::Editor
+{
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+static void BuildBaseEntityLabel(char* buffer, usize bufferSize,
+                                 ECS::Entity entity, ECS::Registry& registry)
+{
+    BuildEntityDisplayName(entity, registry, buffer, bufferSize);
+}
+
+static void BuildEntityLabel(char* buffer, usize bufferSize,
+                             ECS::Entity entity, ECS::Registry& registry)
+{
+    BuildBaseEntityLabel(buffer, bufferSize, entity, registry);
+}
+
+struct ResolvedSubMeshHierarchy
+{
+    u32                      count = 0;
+    std::vector<std::string> names{};
+};
+
+struct AssetIdKey
+{
+    u64 high = 0;
+    u64 low = 0;
+
+    [[nodiscard]] bool operator==(const AssetIdKey& rhs) const
+    {
+        return high == rhs.high && low == rhs.low;
+    }
+};
+
+struct AssetIdKeyHash
+{
+    [[nodiscard]] usize operator()(const AssetIdKey& key) const
+    {
+        const u64 mixed = key.high ^ (key.low + 0x9E3779B97F4A7C15ull + (key.high << 6ull) + (key.high >> 2ull));
+        return static_cast<usize>(mixed);
+    }
+};
+
+struct HierarchyFrameCache
+{
+    std::vector<ECS::Entity> roots{};
+    std::unordered_map<u64, std::vector<ECS::Entity>> childrenByParent{};
+};
+
+[[nodiscard]] static u64 BuildEntityKey(ECS::Entity entity)
+{
+    return static_cast<u64>(entity.index) | (static_cast<u64>(entity.generation) << 32ull);
+}
+
+static HierarchyFrameCache g_hierarchyFrameCache{};
+static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> g_subMeshHierarchyCache{};
+
+[[nodiscard]] static std::filesystem::path ResolveRuntimePath(const char* runtimePathStr)
+{
+    std::filesystem::path runtimePath(runtimePathStr);
+    if (runtimePathStr == nullptr || runtimePathStr[0] == '\0')
+    {
+        return runtimePath;
+    }
+
+    if (runtimePath.is_absolute() && std::filesystem::exists(runtimePath))
+    {
+        return runtimePath;
+    }
+
+    if (std::filesystem::exists(runtimePath))
+    {
+        return runtimePath;
+    }
+
+    std::filesystem::path probe = std::filesystem::current_path();
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const std::filesystem::path candidate = probe / runtimePath;
+        if (std::filesystem::exists(candidate))
+        {
+            return candidate;
+        }
+
+        if (!probe.has_parent_path())
+        {
+            break;
+        }
+        probe = probe.parent_path();
+    }
+
+    return runtimePath;
+}
+
+[[nodiscard]] static ResolvedSubMeshHierarchy ResolveSubMeshHierarchy(
+    const Scene::MeshComponent& mesh,
+    Runtime::EngineContext& ctx)
+{
+    ResolvedSubMeshHierarchy out{};
+
+    out.count = mesh.materialSlotCount;
+    if (out.count == 0 && mesh.meshAssetId.IsValid())
+    {
+        out.count = 1;
+    }
+    if (out.count > Scene::MeshComponent::kMaxMaterialSlots)
+    {
+        out.count = Scene::MeshComponent::kMaxMaterialSlots;
+    }
+
+    out.names.resize(out.count);
+
+    for (u32 i = 0; i < out.count; ++i)
+    {
+        char defaultName[64] = {};
+        std::snprintf(defaultName, sizeof(defaultName), "SubMesh %u", i);
+        out.names[i] = defaultName;
+    }
+
+    if (!mesh.meshAssetId.IsValid() || ctx.assetDatabase == nullptr || ctx.assetRegistry == nullptr)
+    {
+        return out;
+    }
+
+    const AssetIdKey meshKey{ mesh.meshAssetId.high, mesh.meshAssetId.low };
+    const auto cached = g_subMeshHierarchyCache.find(meshKey);
+    if (cached != g_subMeshHierarchyCache.end())
+    {
+        return cached->second;
+    }
+
+    const Asset::AssetDescriptor* desc = ctx.assetDatabase->FindByID(mesh.meshAssetId);
+    if (desc == nullptr || desc->runtimePath[0] == '\0')
+    {
+        return out;
+    }
+
+    const usize runtimePathLen = std::strlen(desc->runtimePath);
+    const Asset::AssetHandleBase handle =
+        ctx.assetRegistry->FindHandleByPath(StringView(desc->runtimePath, runtimePathLen));
+    if (handle.IsValid())
+    {
+        const auto stateResult = ctx.assetRegistry->GetState(handle);
+        if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+        {
+            const auto dataResult = ctx.assetRegistry->GetBinaryData(handle);
+            if (dataResult.IsOk())
+            {
+                const Span<const u8> data = dataResult.Value();
+                if (data.Data() != nullptr && data.Size() > 0)
+                {
+                    std::vector<u8> bytes(data.Data(), data.Data() + data.Size());
+                    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+                    if (docResult.IsOk())
+                    {
+                        const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+                        if (meshResult.IsOk())
+                        {
+                            const Asset::GenaMeshView view = meshResult.Value();
+                            if (view.subMeshCount > 0)
+                            {
+                                out.count = view.subMeshCount;
+                                out.names.resize(out.count);
+
+                                for (u32 i = 0; i < out.count; ++i)
+                                {
+                                    char nameBuffer[64] = {};
+                                    const bool hasName = view.TryGetSubMeshName(i, nameBuffer, sizeof(nameBuffer));
+                                    if (hasName)
+                                    {
+                                        out.names[i] = nameBuffer;
+                                    }
+                                    else
+                                    {
+                                        char defaultName[64] = {};
+                                        std::snprintf(defaultName, sizeof(defaultName), "SubMesh %u", i);
+                                        out.names[i] = defaultName;
+                                    }
+                                }
+
+                                g_subMeshHierarchyCache[meshKey] = out;
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const std::filesystem::path runtimePath = ResolveRuntimePath(desc->runtimePath);
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        g_subMeshHierarchyCache[meshKey] = out;
+        return out;
+    }
+
+    const std::streamsize fileSize = file.tellg();
+    if (fileSize <= 0)
+    {
+        g_subMeshHierarchyCache[meshKey] = out;
+        return out;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(fileSize));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), fileSize))
+    {
+        g_subMeshHierarchyCache[meshKey] = out;
+        return out;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        g_subMeshHierarchyCache[meshKey] = out;
+        return out;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        g_subMeshHierarchyCache[meshKey] = out;
+        return out;
+    }
+
+    const Asset::GenaMeshView view = meshResult.Value();
+    if (view.subMeshCount == 0)
+    {
+        return out;
+    }
+
+    out.count = view.subMeshCount;
+    out.names.resize(out.count);
+    for (u32 i = 0; i < out.count; ++i)
+    {
+        char nameBuffer[64] = {};
+        const bool hasName = view.TryGetSubMeshName(i, nameBuffer, sizeof(nameBuffer));
+        if (hasName)
+        {
+            out.names[i] = nameBuffer;
+        }
+        else
+        {
+            char defaultName[64] = {};
+            std::snprintf(defaultName, sizeof(defaultName), "SubMesh %u", i);
+            out.names[i] = defaultName;
+        }
+    }
+
+    g_subMeshHierarchyCache[meshKey] = out;
+    return out;
+}
+
+/// @brief Creates a built-in mesh entity with TransformComponent + MeshComponent.
+static ECS::Entity CreatePrimitive(ECS::Registry& registry, Scene::MeshGeometryType type)
+{
+    ECS::Entity e = registry.CreateEntity();
+    registry.AddComponent<Scene::TransformComponent>(e);
+    auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
+    mesh.geometryType = type;
+    char baseName[64] = {};
+    BuildDefaultEntityBaseName(e, registry, baseName, sizeof(baseName));
+    AssignUniqueEntityName(e, registry, baseName);
+    return e;
+}
+
+// ── HierarchyPanel::Draw ────────────────────────────────────────────────────
+
+void HierarchyPanel::Draw(EditorState& state,
+                           Runtime::EngineContext& ctx,
+                           UndoRedoSystem& undoRedo,
+                           bool* pOpen)
+{
+    ImGui::Begin("Hierarchy", pOpen);
+
+    ECS::Registry& registry = *ctx.registry;
+    const auto& archetypes = registry.GetArchetypes();
+
+    g_hierarchyFrameCache.roots.clear();
+    g_hierarchyFrameCache.childrenByParent.clear();
+
+    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        ECS::Archetype* archetype = archetypes[ai];
+        u32 chunkCount = archetype->GetChunkCount();
+
+        for (u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+            const ECS::Entity* entities = archetype->GetEntityArray(ci);
+
+            for (u32 row = 0; row < chunk.count; ++row)
+            {
+                ECS::Entity entity = entities[row];
+                auto* transform = registry.TryGetComponent<Scene::TransformComponent>(entity);
+                const bool hasValidParent =
+                    (transform != nullptr) && transform->parent.IsValid() && registry.IsAlive(transform->parent);
+
+                if (hasValidParent)
+                {
+                    g_hierarchyFrameCache.childrenByParent[BuildEntityKey(transform->parent)].push_back(entity);
+                }
+                else
+                {
+                    g_hierarchyFrameCache.roots.push_back(entity);
+                }
+            }
+        }
+    }
+
+    // Pass 2: render root entities as tree nodes.
+    for (usize i = 0; i < g_hierarchyFrameCache.roots.size(); ++i)
+    {
+        DrawEntityNode(g_hierarchyFrameCache.roots[i], state, registry, ctx);
+    }
+
+    // Click on empty space to deselect.
+    if (ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered())
+    {
+        state.ClearSelection();
+    }
+
+    // Background right-click context menu.
+    if (ImGui::BeginPopupContextWindow("HierarchyCtx",
+            ImGuiPopupFlags_NoOpenOverItems | ImGuiPopupFlags_MouseButtonRight))
+    {
+        DrawContextMenu(state, ctx, undoRedo);
+        ImGui::EndPopup();
+    }
+
+    // Process deferred delete.
+    if (m_requestDelete && state.HasSelection())
+    {
+        registry.DestroyEntity(state.selectedEntity);
+        state.ClearSelection();
+        m_requestDelete = false;
+    }
+
+    ImGui::End();
+}
+
+// ── HierarchyPanel::DrawEntityNode ──────────────────────────────────────────
+
+void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
+                                     EditorState& state,
+                                     ECS::Registry& registry,
+                                     Runtime::EngineContext& ctx)
+{
+    char label[128];
+    BuildEntityLabel(label, sizeof(label), entity, registry);
+
+    const auto entityChildrenIt = g_hierarchyFrameCache.childrenByParent.find(BuildEntityKey(entity));
+    const bool hasEntityChildren =
+        (entityChildrenIt != g_hierarchyFrameCache.childrenByParent.end())
+        && !entityChildrenIt->second.empty();
+    const Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+    ResolvedSubMeshHierarchy subMeshHierarchy{};
+    if (mesh != nullptr)
+    {
+        subMeshHierarchy = ResolveSubMeshHierarchy(*mesh, ctx);
+    }
+
+    const u32 virtualSubMeshCount = subMeshHierarchy.count;
+    const bool hasSubMeshChildren = virtualSubMeshCount > 0;
+    const bool children = hasEntityChildren || hasSubMeshChildren;
+
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow
+                             | ImGuiTreeNodeFlags_SpanAvailWidth;
+
+    if (!children)
+    {
+        flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    }
+    if (state.selectedEntity == entity)
+    {
+        flags |= ImGuiTreeNodeFlags_Selected;
+    }
+
+    bool opened = ImGui::TreeNodeEx(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(entity.index)),
+        flags, "%s", label);
+
+    // Click to select.
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+    {
+        state.selectedEntity = entity;
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+
+    // Per-entity right-click popup.
+    if (ImGui::BeginPopupContextItem())
+    {
+        state.selectedEntity = entity;
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        if (ImGui::MenuItem("Delete"))
+        {
+            m_requestDelete = true;
+        }
+        ImGui::EndPopup();
+    }
+
+    // Drag-drop source for reparenting.
+    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
+    {
+        ImGui::SetDragDropPayload("ENTITY_DND", &entity, sizeof(ECS::Entity));
+        ImGui::Text("%s", label);
+        m_dragSource = entity;
+        ImGui::EndDragDropSource();
+    }
+
+    // Drag-drop target for reparenting.
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ENTITY_DND"))
+        {
+            ECS::Entity dropped = *static_cast<const ECS::Entity*>(payload->Data);
+            if (dropped != entity)
+            {
+                auto* childXform =
+                    registry.TryGetComponent<Scene::TransformComponent>(dropped);
+                if (childXform != nullptr)
+                {
+                    childXform->parent = entity;
+                    childXform->dirty = true;
+                }
+                else
+                {
+                    auto& newXform =
+                        registry.AddComponent<Scene::TransformComponent>(dropped);
+                    newXform.parent = entity;
+                    newXform.dirty = true;
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    // Recurse into children.
+    if (opened && children)
+    {
+        if (hasEntityChildren)
+        {
+            for (usize i = 0; i < entityChildrenIt->second.size(); ++i)
+            {
+                DrawEntityNode(entityChildrenIt->second[i], state, registry, ctx);
+            }
+        }
+
+        if (hasSubMeshChildren)
+        {
+            for (u32 subMeshIndex = 0; subMeshIndex < virtualSubMeshCount; ++subMeshIndex)
+            {
+                ImGuiTreeNodeFlags subFlags = ImGuiTreeNodeFlags_Leaf
+                                            | ImGuiTreeNodeFlags_NoTreePushOnOpen
+                                            | ImGuiTreeNodeFlags_SpanAvailWidth;
+                if (state.selectedEntity == entity && state.selectedSubMeshIndex == subMeshIndex)
+                {
+                    subFlags |= ImGuiTreeNodeFlags_Selected;
+                }
+                const u64 subMeshNodeId =
+                    (static_cast<u64>(entity.index) << 32ull)
+                    | (0x80000000ull + static_cast<u64>(subMeshIndex));
+
+                ImGui::TreeNodeEx(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(subMeshNodeId)),
+                    subFlags,
+                    "%s",
+                    subMeshHierarchy.names[subMeshIndex].c_str());
+
+                if (ImGui::IsItemClicked())
+                {
+                    state.selectedEntity = entity;
+                    state.selectedSubMeshIndex = subMeshIndex;
+                }
+            }
+        }
+
+        ImGui::TreePop();
+    }
+}
+
+// ── HierarchyPanel::DrawContextMenu ─────────────────────────────────────────
+
+void HierarchyPanel::DrawContextMenu(EditorState& state,
+                                      Runtime::EngineContext& ctx,
+                                      UndoRedoSystem& /*undoRedo*/)
+{
+    ECS::Registry& registry = *ctx.registry;
+
+    if (ImGui::MenuItem("Create Empty"))
+    {
+        ECS::Entity e = registry.CreateEntity();
+        registry.AddComponent<Scene::TransformComponent>(e);
+        AssignUniqueEntityName(e, registry, "Entity");
+        state.selectedEntity = e;
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+
+    ImGui::Separator();
+
+    if (ImGui::MenuItem("Create Cube"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cube);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+    if (ImGui::MenuItem("Create Plane"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Plane);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+    if (ImGui::MenuItem("Create Sphere"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Sphere);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+    if (ImGui::MenuItem("Create Cylinder"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cylinder);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+    if (ImGui::MenuItem("Create Cone"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cone);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+
+    if (state.HasSelection())
+    {
+        ImGui::Separator();
+        if (ImGui::MenuItem("Delete"))
+        {
+            m_requestDelete = true;
+        }
+    }
+}
+
+} // namespace Genesis::Editor

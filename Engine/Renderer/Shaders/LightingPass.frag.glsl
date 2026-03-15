@@ -1,0 +1,551 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_ray_query : require
+
+/// @brief Lighting pass fragment shader for bindless scene rendering.
+///
+/// Performs directional lighting with cascaded shadow mapping and PCF filtering.
+/// Includes optional compile-time debug visualization modes to inspect lighting
+/// inputs directly in the editor viewport.
+
+// ── Debug modes ─────────────────────────────────────────────────────────────
+// 0 = final lit color
+// 1 = world normal
+// 2 = shadow factor
+// 3 = cascade index
+// 4 = force full shadow (pipeline integration test)
+#ifndef LIGHTING_DEBUG_MODE
+#define LIGHTING_DEBUG_MODE 0
+#endif
+
+#define MAX_POINT_LIGHTS 32
+#define MAX_SPOT_LIGHTS 32
+#define TILE_MAX_X 160
+#define TILE_MAX_Y 90
+#define TILE_MAX_COUNT (TILE_MAX_X * TILE_MAX_Y)
+
+// ── Bindless texture array (set 0, binding 0) ────────────────────────────────
+
+layout(set = 0, binding = 0) uniform sampler2D textures[1024];
+
+// ── Material SSBO (set 1, binding 1) ─────────────────────────────────────────
+
+struct GpuMaterial
+{
+    uint textureIndex;
+    uint materialType;
+    uint alphaType;
+    uint pad0;
+    vec4 baseColor;
+    float roughness;
+    float specular;
+    float metallic;
+    float alphaCutoff;
+};
+
+layout(set = 1, binding = 1) readonly buffer MaterialBuffer
+{
+    GpuMaterial materials[];
+};
+
+// ── Scene Data SSBO (set 1, binding 2) ───────────────────────────────────────
+
+layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
+{
+    mat4 viewMatrix;
+    mat4 projMatrix;
+    mat4 viewProjMatrix;
+    vec4 cameraPosition;
+
+    vec4 lightDirection;
+    vec4 lightColor;
+    vec4 skylightColorIntensity;
+
+    mat4 cascadeViewProj[4];
+    vec4 cascadeSplits;
+    vec4 shadowParams;
+    vec4 shadowCascadeCount;
+    vec4 rtShadowParams;    // x = RT shadow tex index, y = RT enabled (0/1), z = RT range, w = unused
+    mat4 rtShadowViewProj;  // VP matrix corresponding to the RT shadow mask frame
+    vec4 editorSelectionColor;
+    vec4 editorSelectionParams;
+    vec4 localLightCounts;
+    vec4 pointPosRadius[MAX_POINT_LIGHTS];
+    vec4 pointColorIntensity[MAX_POINT_LIGHTS];
+    vec4 spotPosRange[MAX_SPOT_LIGHTS];
+    vec4 spotDirCosOuter[MAX_SPOT_LIGHTS];
+    vec4 spotColorIntensity[MAX_SPOT_LIGHTS];
+    vec4 spotConeParams[MAX_SPOT_LIGHTS];
+    uvec4 tileConfig;
+    uint tilePointMasks[TILE_MAX_COUNT];
+    uint tileSpotMasks[TILE_MAX_COUNT];
+
+    vec4 skyboxGradientTop;
+    vec4 skyboxGradientHorizon;
+    vec4 skyboxGradientBottom;
+    vec4 skyboxParams;
+    uvec4 skyboxCubemapFacesA;
+    uvec4 skyboxCubemapFacesB;
+    vec4 skyboxCubemapTintAmbient;
+    vec4 skyboxAmbientColor;
+
+    uvec4 iblDiffuseFacesA;
+    uvec4 iblDiffuseFacesB;
+    uvec4 iblSpecularFacesA;
+    uvec4 iblSpecularFacesB;
+    vec4 iblTintIntensity;
+    uvec4 iblParams;
+} scene;
+
+layout(set = 1, binding = 3) uniform accelerationStructureEXT sceneTLAS;
+
+// ── Push constants ────────────────────────────────────────────────────────────
+
+layout(push_constant) uniform PC
+{
+    uint transformIndex;
+    uint materialIndex;
+} pc;
+
+// ── Fragment inputs ───────────────────────────────────────────────────────────
+
+layout(location = 0) in vec2      fragTexCoord;
+layout(location = 1) in flat uint fragMaterialIndex;
+layout(location = 2) in vec3      fragWorldPos;
+layout(location = 3) in vec3      fragWorldNormal;
+
+// ── Fragment output ───────────────────────────────────────────────────────────
+
+layout(location = 0) out vec4 outColor;
+
+// ── Shadow Sampling ───────────────────────────────────────────────────────────
+
+int SelectCascade(float viewDepth)
+{
+    int cascadeCount = int(scene.shadowCascadeCount.x);
+    for (int i = 0; i < cascadeCount; ++i)
+    {
+        if (viewDepth < scene.cascadeSplits[i])
+        {
+            return i;
+        }
+    }
+    return cascadeCount - 1;
+}
+
+vec2 CascadeOffset(int cascade)
+{
+    return vec2(float(cascade & 1), float((cascade >> 1) & 1)) * 0.5;
+}
+
+float SampleShadowPCF(vec3 shadowCoord, int cascade)
+{
+    uint shadowTexIdx = uint(scene.shadowParams.x);
+    float atlasSize = scene.shadowParams.z;
+
+    vec2 cascadeOff = CascadeOffset(cascade);
+    vec2 uvInCascade = shadowCoord.xy * 0.5 + cascadeOff;
+
+    float currentDepth = shadowCoord.z;   // bias already applied by ComputeShadow caller
+    float texelSize = 1.0 / atlasSize;
+
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            vec2 sampleUV = uvInCascade + vec2(float(x), float(y)) * texelSize;
+            float closestDepth = texture(textures[nonuniformEXT(shadowTexIdx)], sampleUV).r;
+            shadow += (currentDepth > closestDepth) ? 0.0 : 1.0;
+        }
+    }
+    return shadow / 9.0;
+}
+
+float SampleRTShadow(vec3 worldPos)
+{
+    if (scene.rtShadowParams.y < 0.5)
+    {
+        return 1.0;
+    }
+
+    uint rtShadowTexIdx = uint(scene.rtShadowParams.x);
+
+    // RT mask is generated in compute using the viewport camera/depth.
+    // Reproject world-space point into that same VP to sample the mask.
+    vec4 clip = scene.rtShadowViewProj * vec4(worldPos, 1.0);
+    if (abs(clip.w) <= 1e-5)
+    {
+        return 1.0;
+    }
+
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+    {
+        return 1.0;
+    }
+
+    float visibility = texture(textures[nonuniformEXT(rtShadowTexIdx)], uv).r;
+    float remapMin = clamp(scene.rtShadowParams.w, 0.0, 0.9);
+    return mix(remapMin, 1.0, visibility);
+}
+
+bool HasDebugCSMShadowData()
+{
+    return scene.shadowCascadeCount.x > 0.5 && scene.shadowParams.x >= 0.0 && scene.shadowParams.z > 0.0;
+}
+
+float ComputeShadow(vec3 worldPos)
+{
+    bool castShadows = scene.lightColor.a > 0.5;
+    if (!castShadows)
+    {
+        return 1.0;
+    }
+
+    if (scene.rtShadowParams.y > 0.5)
+    {
+        return SampleRTShadow(worldPos);
+    }
+
+    // Never fall through into CSM unless the CPU explicitly populated debug CSM data.
+    if (!HasDebugCSMShadowData())
+    {
+        return 1.0;
+    }
+
+    vec4 viewPos = scene.viewMatrix * vec4(worldPos, 1.0);
+    float viewDepth = -viewPos.z;
+
+    int cascade = SelectCascade(viewDepth);
+
+    vec4 shadowPos = scene.cascadeViewProj[cascade] * vec4(worldPos, 1.0);
+    vec3 projCoords = shadowPos.xyz / shadowPos.w;
+    projCoords.xy = projCoords.xy * 0.5 + 0.5;
+
+    if (projCoords.x < 0.0 || projCoords.x > 1.0 ||
+        projCoords.y < 0.0 || projCoords.y > 1.0 ||
+        projCoords.z > 1.0)
+    {
+        return 1.0;
+    }
+
+    float normalBias = scene.shadowParams.w;
+    vec3 lightDir = normalize(scene.lightDirection.xyz);
+    vec3 normal = normalize(fragWorldNormal);
+    float biasScale = max(normalBias * (1.0 - dot(normal, -lightDir)), scene.shadowParams.y);
+
+    vec3 biasedCoords = projCoords;
+    biasedCoords.z -= biasScale;
+
+    return SampleShadowPCF(biasedCoords, cascade);
+}
+
+vec3 CascadeDebugColor(int cascade)
+{
+    if (cascade == 0) return vec3(1.0, 0.2, 0.2);
+    if (cascade == 1) return vec3(0.2, 1.0, 0.2);
+    if (cascade == 2) return vec3(0.2, 0.4, 1.0);
+    return vec3(1.0, 1.0, 0.2);
+}
+
+float ComputeDistanceAttenuation(float distanceSq, float invRangeSq)
+{
+    float rangeAtten = clamp(1.0 - (distanceSq * invRangeSq), 0.0, 1.0);
+    return (rangeAtten * rangeAtten) / (1.0 + distanceSq);
+}
+
+uint BuildLightMask(int lightCount)
+{
+    if (lightCount >= 32)
+    {
+        return 0xFFFFFFFFu;
+    }
+    if (lightCount <= 0)
+    {
+        return 0u;
+    }
+    return (1u << uint(lightCount)) - 1u;
+}
+
+uint GetCubemapFaceTextureIndex(uint face, uvec4 facesA, uvec4 facesB)
+{
+    if (face < 4u)
+    {
+        return facesA[face];
+    }
+
+    if (face == 4u)
+    {
+        return facesB.x;
+    }
+
+    if (face == 5u)
+    {
+        return facesB.y;
+    }
+
+    return 0xFFFFFFFFu;
+}
+
+void CubemapDirectionToFaceUv(vec3 dir, out uint face, out vec2 uv)
+{
+    vec3 a = abs(dir);
+    if (a.x >= a.y && a.x >= a.z)
+    {
+        if (dir.x >= 0.0)
+        {
+            face = 0u;
+            uv = vec2(-dir.z, -dir.y) / a.x;
+        }
+        else
+        {
+            face = 1u;
+            uv = vec2(dir.z, -dir.y) / a.x;
+        }
+    }
+    else if (a.y >= a.x && a.y >= a.z)
+    {
+        if (dir.y >= 0.0)
+        {
+            face = 2u;
+            uv = vec2(dir.x, dir.z) / a.y;
+        }
+        else
+        {
+            face = 3u;
+            uv = vec2(dir.x, -dir.z) / a.y;
+        }
+    }
+    else
+    {
+        if (dir.z >= 0.0)
+        {
+            face = 4u;
+            uv = vec2(dir.x, -dir.y) / a.z;
+        }
+        else
+        {
+            face = 5u;
+            uv = vec2(-dir.x, -dir.y) / a.z;
+        }
+    }
+
+    uv = uv * 0.5 + 0.5;
+}
+
+vec3 SampleEnvironmentFaces(vec3 dir, float lod, uvec4 facesA, uvec4 facesB)
+{
+    uint face = 0u;
+    vec2 uv = vec2(0.5);
+    CubemapDirectionToFaceUv(normalize(dir), face, uv);
+    uint texIndex = GetCubemapFaceTextureIndex(face, facesA, facesB);
+    if (texIndex == 0xFFFFFFFFu)
+    {
+        float upT = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+        float exponent = max(scene.skyboxParams.y, 0.001);
+        float shaped = pow(upT, exponent);
+        vec3 horizonBlend = mix(scene.skyboxGradientBottom.rgb, scene.skyboxGradientHorizon.rgb, smoothstep(0.0, 0.5, shaped));
+        return mix(horizonBlend, scene.skyboxGradientTop.rgb, smoothstep(0.45, 1.0, shaped));
+    }
+
+    return textureLod(textures[nonuniformEXT(texIndex)], uv, max(lod, 0.0)).rgb;
+}
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
+void main()
+{
+    GpuMaterial mat = materials[fragMaterialIndex];
+    vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+    vec4 albedo     = texColor * mat.baseColor;
+
+    if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
+    {
+        discard;
+    }
+
+    if (mat.materialType == 1u)
+    {
+        outColor = albedo;
+        return;
+    }
+
+    vec3 normal   = normalize(fragWorldNormal);
+    vec3 rawLightDir = scene.lightDirection.xyz;
+    float lightLen = length(rawLightDir);
+    vec3 lightDir = (lightLen > 0.001) ? normalize(-rawLightDir) : vec3(0.0, 1.0, 0.0);
+    float intensity = scene.lightDirection.w;
+    vec3 lightCol = scene.lightColor.rgb;
+
+    float NdotL = max(dot(normal, lightDir), 0.0);
+    vec3 viewDir = normalize(scene.cameraPosition.xyz - fragWorldPos);
+    vec3 halfDir = normalize(lightDir + viewDir);
+    float roughness = clamp(mat.roughness, 0.02, 1.0);
+    float shininess = mix(128.0, 4.0, roughness);
+    float specularN = pow(max(dot(normal, halfDir), 0.0), shininess);
+    float specularStrength = clamp(mat.specular, 0.0, 1.0);
+    float metallic = clamp(mat.metallic, 0.0, 1.0);
+    vec3 ambient = scene.skylightColorIntensity.rgb * scene.skylightColorIntensity.w * albedo.rgb;
+    float shadow = ComputeShadow(fragWorldPos);
+
+#if LIGHTING_DEBUG_MODE == 4
+    shadow = 0.0;
+#endif
+
+    vec3 diffuse = NdotL * lightCol * intensity * shadow * albedo.rgb;
+    vec3 specularColor = mix(vec3(specularStrength), albedo.rgb, metallic);
+    vec3 specular = specularN * specularColor * lightCol * intensity * shadow;
+
+    vec3 localDiffuse = vec3(0.0);
+    vec3 localSpecular = vec3(0.0);
+
+    int pointCount = clamp(int(scene.localLightCounts.x), 0, MAX_POINT_LIGHTS);
+    int spotCount = clamp(int(scene.localLightCounts.y), 0, MAX_SPOT_LIGHTS);
+
+    uint pointMask = BuildLightMask(pointCount);
+    uint spotMask = BuildLightMask(spotCount);
+    if (scene.tileConfig.w != 0u)
+    {
+        uint tilesX = max(scene.tileConfig.x, 1u);
+        uint tilesY = max(scene.tileConfig.y, 1u);
+        uint tileSize = max(scene.tileConfig.z, 1u);
+        uvec2 tile = uvec2(gl_FragCoord.xy) / tileSize;
+        if (tile.x < tilesX && tile.y < tilesY)
+        {
+            uint tileIndex = tile.y * tilesX + tile.x;
+            pointMask &= scene.tilePointMasks[tileIndex];
+            spotMask &= scene.tileSpotMasks[tileIndex];
+        }
+        else
+        {
+            pointMask = 0u;
+            spotMask = 0u;
+        }
+    }
+
+    while (pointMask != 0u)
+    {
+        uint bit = uint(findLSB(pointMask));
+        pointMask &= (pointMask - 1u);
+        int i = int(bit);
+
+        vec3 toLight = scene.pointPosRadius[i].xyz - fragWorldPos;
+        float distSq = dot(toLight, toLight);
+        float radius = max(scene.pointPosRadius[i].w, 0.001);
+        float radiusSq = radius * radius;
+        if (distSq >= radiusSq)
+        {
+            continue;
+        }
+
+        float invDist = inversesqrt(max(distSq, 1e-4));
+        vec3 localLightDir = toLight * invDist;
+        float atten = ComputeDistanceAttenuation(distSq, 1.0 / radiusSq);
+        float localNdotL = max(dot(normal, localLightDir), 0.0);
+        if (localNdotL <= 0.0)
+        {
+            continue;
+        }
+
+        vec3 localHalfDir = normalize(localLightDir + viewDir);
+        float localSpecN = pow(max(dot(normal, localHalfDir), 0.0), shininess);
+        vec3 localColor = scene.pointColorIntensity[i].rgb;
+        float localIntensity = scene.pointColorIntensity[i].w;
+
+        localDiffuse += localNdotL * localColor * localIntensity * atten * albedo.rgb;
+        localSpecular += localSpecN * specularColor * localColor * localIntensity * atten;
+    }
+
+    while (spotMask != 0u)
+    {
+        uint bit = uint(findLSB(spotMask));
+        spotMask &= (spotMask - 1u);
+        int i = int(bit);
+
+        vec3 toLight = scene.spotPosRange[i].xyz - fragWorldPos;
+        float distSq = dot(toLight, toLight);
+        float range = max(scene.spotPosRange[i].w, 0.001);
+        float rangeSq = range * range;
+        if (distSq >= rangeSq)
+        {
+            continue;
+        }
+
+        float invDist = inversesqrt(max(distSq, 1e-4));
+        vec3 localLightDir = toLight * invDist;
+        float atten = ComputeDistanceAttenuation(distSq, 1.0 / rangeSq);
+
+        vec3 spotDir = normalize(scene.spotDirCosOuter[i].xyz);
+        float cosOuter = scene.spotDirCosOuter[i].w;
+        float coneWeight = clamp((dot(spotDir, -localLightDir) - cosOuter) * scene.spotConeParams[i].x, 0.0, 1.0);
+        if (coneWeight <= 0.0)
+        {
+            continue;
+        }
+
+        float localNdotL = max(dot(normal, localLightDir), 0.0);
+        if (localNdotL <= 0.0)
+        {
+            continue;
+        }
+
+        float shapedCone = coneWeight * coneWeight;
+        float totalAtten = atten * shapedCone;
+        vec3 localHalfDir = normalize(localLightDir + viewDir);
+        float localSpecN = pow(max(dot(normal, localHalfDir), 0.0), shininess);
+        vec3 localColor = scene.spotColorIntensity[i].rgb;
+        float localIntensity = scene.spotColorIntensity[i].w;
+
+        localDiffuse += localNdotL * localColor * localIntensity * totalAtten * albedo.rgb;
+        localSpecular += localSpecN * specularColor * localColor * localIntensity * totalAtten;
+    }
+
+    vec3 iblDiffuse = vec3(0.0);
+    vec3 iblSpecular = vec3(0.0);
+    if (scene.iblParams.x != 0u && scene.iblParams.z != 0xFFFFFFFFu)
+    {
+        vec3 iblTint = scene.iblTintIntensity.rgb * scene.iblTintIntensity.a;
+
+        vec3 irradiance = SampleEnvironmentFaces(normal, 5.0, scene.iblDiffuseFacesA, scene.iblDiffuseFacesB);
+        iblDiffuse = irradiance * albedo.rgb * (1.0 / 3.14159265) * iblTint;
+
+        vec3 reflectionDir = reflect(-viewDir, normal);
+        float specularLod = roughness * 6.0;
+        vec3 prefiltered = SampleEnvironmentFaces(reflectionDir, specularLod, scene.iblSpecularFacesA, scene.iblSpecularFacesB);
+
+        float NoV = clamp(dot(normal, viewDir), 0.001, 1.0);
+        uint brdfTexIndex = scene.iblParams.z;
+        vec2 brdf = texture(textures[nonuniformEXT(brdfTexIndex)], vec2(NoV, roughness)).rg;
+        iblSpecular = prefiltered * (specularColor * brdf.x + brdf.y) * iblTint;
+
+        ambient = vec3(0.0);
+    }
+
+    vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular;
+
+    if (LIGHTING_DEBUG_MODE == 1)
+    {
+        outColor = vec4(normal * 0.5 + 0.5, 1.0);
+        return;
+    }
+
+    if (LIGHTING_DEBUG_MODE == 2)
+    {
+        outColor = vec4(vec3(shadow), 1.0);
+        return;
+    }
+
+    if (LIGHTING_DEBUG_MODE == 3)
+    {
+        vec4 viewPos = scene.viewMatrix * vec4(fragWorldPos, 1.0);
+        float viewDepth = -viewPos.z;
+        int cascade = SelectCascade(viewDepth);
+        outColor = vec4(CascadeDebugColor(cascade), 1.0);
+        return;
+    }
+
+    outColor = vec4(finalColor, albedo.a);
+}

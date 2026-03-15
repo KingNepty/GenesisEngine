@@ -1,0 +1,37 @@
+# ============================================================================
+# Genesis::Scene — Scene Management
+# ============================================================================
+# World, transform hierarchy, prefabs, scene serialization.
+# Dependency: Genesis::Core, Genesis::ECS, Genesis::Asset
+# ============================================================================
+
+genesis_add_module(
+    NAME Scene
+    SOURCES
+        Private/Camera.cpp
+        Private/CameraSystem.cpp
+        Private/World.cpp
+        Private/TransformSystem.cpp
+        Private/Prefab.cpp
+        Private/SceneSerializer.cpp
+        Private/SceneManager.cpp
+    HEADERS
+        Include/Genesis/Scene/Camera.h
+        Include/Genesis/Scene/CameraComponent.h
+        Include/Genesis/Scene/CameraSystem.h
+        Include/Genesis/Scene/World.h
+        Include/Genesis/Scene/TransformSystem.h
+        Include/Genesis/Scene/MeshComponent.h
+        Include/Genesis/Scene/MaterialComponent.h
+        Include/Genesis/Scene/RenderSettingsComponent.h
+        Include/Genesis/Scene/PostProcessSettingsComponent.h
+        Include/Genesis/Scene/LightComponent.h
+        Include/Genesis/Scene/Prefab.h
+        Include/Genesis/Scene/SceneSerializer.h
+        Include/Genesis/Scene/SceneManager.h
+    PUBLIC_DEPS
+        Genesis::Core
+        Genesis::ECS
+    PRIVATE_DEPS
+        Genesis::Asset
+)

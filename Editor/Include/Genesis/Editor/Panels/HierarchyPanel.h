@@ -1,0 +1,55 @@
+#pragma once
+
+/// @file HierarchyPanel.h
+/// @brief Scene hierarchy tree panel — entity tree, create/delete/reparent.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/ECS/Entity.h>
+
+namespace Genesis::ECS { class Registry; }
+namespace Genesis::Runtime { struct EngineContext; }
+
+namespace Genesis::Editor
+{
+
+struct EditorState;
+class UndoRedoSystem;
+
+/// @brief ImGui panel displaying the entity hierarchy as a tree.
+///
+/// Supports:
+/// - TreeNode per entity with expand/collapse
+/// - Click to select, right-click context menu
+/// - Create/delete entities
+/// - Drag-drop for reparenting
+/// - Create primitives (Cube, Sphere, etc.)
+class HierarchyPanel
+{
+public:
+    HierarchyPanel() = default;
+    ~HierarchyPanel() = default;
+
+    /// @brief Draws the hierarchy panel.
+    /// @param state    Editor state for selection tracking.
+    /// @param ctx      Engine context for registry access.
+    /// @param undoRedo Undo/redo system for recording changes.
+    void Draw(EditorState& state,
+              Runtime::EngineContext& ctx,
+              UndoRedoSystem& undoRedo,
+              bool* pOpen = nullptr);
+
+private:
+    void DrawEntityNode(ECS::Entity entity,
+                        EditorState& state,
+                        ECS::Registry& registry,
+                        Runtime::EngineContext& ctx);
+
+    void DrawContextMenu(EditorState& state,
+                         Runtime::EngineContext& ctx,
+                         UndoRedoSystem& undoRedo);
+
+    bool m_requestDelete = false;
+    ECS::Entity m_dragSource = ECS::Entity::Invalid();
+};
+
+} // namespace Genesis::Editor

@@ -1,0 +1,408 @@
+/// @file MaterialEditorPanel.cpp
+/// @brief Implementation of Material Editor panel.
+
+#include <Genesis/Editor/Panels/MaterialEditorPanel.h>
+
+#include <Genesis/Editor/EditorState.h>
+#include <Genesis/Editor/UndoRedo.h>
+#include <Genesis/Editor/MaterialFile.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/MaterialComponent.h>
+
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Core/Log/Log.h>
+#include <Genesis/Platform/FileSystem.h>
+
+#include <imgui.h>
+
+#include <cstring>
+#include <cstdio>
+
+namespace Genesis::Editor
+{
+
+namespace
+{
+const char* kMaterialTypeNames[] = { "Lit", "Unlit" };
+const char* kAlphaTypeNames[] = { "Opaque", "Masked", "Transparent" };
+static constexpr auto kLogCategory = Core::Log::Category::Editor;
+
+[[nodiscard]] const char* GetFileNameFromPath(const char* path)
+{
+    if (path == nullptr)
+    {
+        return nullptr;
+    }
+
+    const char* lastSlash = std::strrchr(path, '/');
+    const char* lastBackslash = std::strrchr(path, '\\');
+    const char* lastSeparator = lastSlash;
+    if (lastSeparator == nullptr || (lastBackslash != nullptr && lastBackslash > lastSeparator))
+    {
+        lastSeparator = lastBackslash;
+    }
+
+    return (lastSeparator != nullptr) ? (lastSeparator + 1) : path;
+}
+
+[[nodiscard]] bool ResolveAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
+                                           Asset::AssetID id,
+                                           char* outName,
+                                           usize outNameSize)
+{
+    if (outName == nullptr || outNameSize == 0)
+    {
+        return false;
+    }
+
+    outName[0] = '\0';
+    if (assetDatabase == nullptr || !id.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(id);
+    if (descriptor == nullptr)
+    {
+        return false;
+    }
+
+    const char* fileName = GetFileNameFromPath(descriptor->sourcePath);
+    if (fileName == nullptr || fileName[0] == '\0')
+    {
+        return false;
+    }
+
+    std::snprintf(outName, outNameSize, "%s", fileName);
+    return true;
+}
+
+[[nodiscard]] bool DrawTextureAssetPicker(const char* buttonLabel,
+                                          const char* popupId,
+                                          const Asset::AssetDatabase* assetDatabase,
+                                          Asset::AssetID& ioTextureAssetId)
+{
+    if (ImGui::Button(buttonLabel))
+    {
+        ImGui::OpenPopup(popupId);
+    }
+
+    bool changed = false;
+    if (!ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptors[2048] = {};
+    u32 count = 0;
+    if (assetDatabase != nullptr)
+    {
+        count = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 2048);
+    }
+
+    ImGui::BeginChild("TexturePickerList", ImVec2(520.0f, 300.0f), true);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const Asset::AssetDescriptor* desc = descriptors[i];
+        if (desc == nullptr || desc->assetType != Asset::GenaAssetType::Texture)
+        {
+            continue;
+        }
+
+        const bool selected = ioTextureAssetId.high == desc->assetId.high
+                           && ioTextureAssetId.low == desc->assetId.low;
+        if (ImGui::Selectable(desc->sourcePath, selected))
+        {
+            ioTextureAssetId = desc->assetId;
+            changed = true;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+
+    if (ImGui::Button("Close"))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+    return changed;
+}
+
+[[nodiscard]] bool IsAbsolutePath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    if (path[0] == '/' || path[0] == '\\')
+    {
+        return true;
+    }
+
+    return (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+            path[1] == ':');
+}
+
+void DrawMaterialFields(Scene::MaterialComponent& material,
+                        const Asset::AssetDatabase* assetDatabase)
+{
+    i32 materialType = static_cast<i32>(material.materialType);
+    if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 2))
+    {
+        material.materialType = static_cast<Scene::MaterialType>(materialType);
+    }
+
+    ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
+    ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
+    ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
+
+    i32 alphaType = static_cast<i32>(material.alphaType);
+    if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
+    {
+        material.alphaType = static_cast<Scene::AlphaType>(alphaType);
+    }
+
+    if (material.alphaType == Scene::AlphaType::Masked)
+    {
+        ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
+    }
+
+    ImGui::ColorEdit4("Base Color", &material.baseColor.x);
+
+    i32 textureIndex = static_cast<i32>(material.textureIndex);
+    if (ImGui::InputInt("Texture Index", &textureIndex))
+    {
+        if (textureIndex < 0)
+        {
+            textureIndex = 0;
+        }
+        material.textureIndex = static_cast<u32>(textureIndex);
+    }
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Texture Maps");
+
+    char albedoLabel[256] = {};
+    if (!ResolveAssetDisplayName(assetDatabase, material.albedoTextureAssetId, albedoLabel, sizeof(albedoLabel)))
+    {
+        std::snprintf(albedoLabel, sizeof(albedoLabel), "Select Albedo Texture");
+    }
+    ImGui::TextDisabled("Albedo");
+    ImGui::Button(albedoLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+    if (DrawTextureAssetPicker("Browse Albedo...", "PickAlbedoTextureAssetPopup", assetDatabase, material.albedoTextureAssetId))
+    {
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear##AlbedoTexture"))
+    {
+        material.albedoTextureAssetId = Asset::AssetID::Invalid();
+    }
+
+    char normalLabel[256] = {};
+    if (!ResolveAssetDisplayName(assetDatabase, material.normalTextureAssetId, normalLabel, sizeof(normalLabel)))
+    {
+        std::snprintf(normalLabel, sizeof(normalLabel), "Select Normal Texture");
+    }
+    ImGui::TextDisabled("Normal Map");
+    ImGui::Button(normalLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+    if (DrawTextureAssetPicker("Browse Normal...", "PickNormalTextureAssetPopup", assetDatabase, material.normalTextureAssetId))
+    {
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear##NormalTexture"))
+    {
+        material.normalTextureAssetId = Asset::AssetID::Invalid();
+    }
+
+    ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+}
+} // anonymous namespace
+
+bool MaterialEditorPanel::OpenMaterialAssetFromPath(const char* assetPath,
+                                                    const char* projectRoot)
+{
+    m_hasStandaloneMaterial = false;
+    m_standaloneMaterialPath[0] = '\0';
+
+    if (assetPath == nullptr || assetPath[0] == '\0')
+    {
+        return false;
+    }
+
+    char resolvedPath[1024] = {};
+    if (IsAbsolutePath(assetPath))
+    {
+        std::snprintf(resolvedPath, sizeof(resolvedPath), "%s", assetPath);
+    }
+    else if (projectRoot != nullptr && projectRoot[0] != '\0')
+    {
+        std::snprintf(resolvedPath, sizeof(resolvedPath), "%s/%s", projectRoot, assetPath);
+    }
+    else
+    {
+        return false;
+    }
+
+    if (!Platform::FileExists(StringView(resolvedPath)))
+    {
+        return false;
+    }
+
+    Scene::MaterialComponent loaded = {};
+    if (!LoadMaterialFromGmat(resolvedPath, loaded))
+    {
+        return false;
+    }
+
+    m_standaloneMaterial = loaded;
+    std::snprintf(m_standaloneMaterialPath, sizeof(m_standaloneMaterialPath), "%s", resolvedPath);
+    m_hasStandaloneMaterial = true;
+    return true;
+}
+
+void MaterialEditorPanel::UseSelectedEntityMaterial()
+{
+    m_hasStandaloneMaterial = false;
+    m_standaloneMaterialPath[0] = '\0';
+}
+
+void MaterialEditorPanel::Draw(EditorState& state,
+                               ECS::Registry& registry,
+                               UndoRedoSystem& undoRedo,
+                               const Asset::AssetDatabase* assetDatabase,
+                               const char* projectRoot,
+                               bool* pOpen)
+{
+    ImGui::Begin("Material Editor", pOpen);
+
+    if (m_hasStandaloneMaterial)
+    {
+        if (assetDatabase != nullptr && projectRoot != nullptr && projectRoot[0] != '\0')
+        {
+            static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+                m_standaloneMaterialPath,
+                assetDatabase,
+                projectRoot,
+                m_standaloneMaterial));
+        }
+
+        ImGui::TextDisabled("Editing .gmat from Asset Browser");
+        ImGui::TextWrapped("%s", m_standaloneMaterialPath);
+        ImGui::Separator();
+
+        DrawMaterialFields(m_standaloneMaterial, assetDatabase);
+
+        // Mirror standalone material changes to the selected entity's MaterialComponent
+        // each frame so viewport updates in real-time even in standalone mode.
+        if (state.HasSelection() && registry.IsAlive(state.selectedEntity))
+        {
+            if (auto* entityMaterial = registry.TryGetComponent<Scene::MaterialComponent>(state.selectedEntity))
+            {
+                entityMaterial->materialType       = m_standaloneMaterial.materialType;
+                entityMaterial->roughness          = m_standaloneMaterial.roughness;
+                entityMaterial->specular           = m_standaloneMaterial.specular;
+                entityMaterial->metallic           = m_standaloneMaterial.metallic;
+                entityMaterial->alphaType          = m_standaloneMaterial.alphaType;
+                entityMaterial->alphaCutoff        = m_standaloneMaterial.alphaCutoff;
+                entityMaterial->baseColor          = m_standaloneMaterial.baseColor;
+                entityMaterial->normalMapIntensity = m_standaloneMaterial.normalMapIntensity;
+            }
+        }
+
+        if (ImGui::Button("Save .gmat"))
+        {
+            if (SaveMaterialToGmat(m_standaloneMaterialPath, m_standaloneMaterial))
+            {
+                GEN_LOG_INFO(kLogCategory, "[MaterialEditor] Saved material file: %s", m_standaloneMaterialPath);
+            }
+            else
+            {
+                GEN_LOG_WARN(kLogCategory, "[MaterialEditor] Failed to save material file: %s", m_standaloneMaterialPath);
+            }
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Use Selected Entity Material"))
+        {
+            m_hasStandaloneMaterial = false;
+            m_standaloneMaterialPath[0] = '\0';
+        }
+
+        ImGui::End();
+        return;
+    }
+
+    if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
+    {
+        ImGui::TextDisabled("No entity selected");
+        ImGui::End();
+        return;
+    }
+
+    ECS::Entity entity = state.selectedEntity;
+    Scene::MaterialComponent* material = registry.TryGetComponent<Scene::MaterialComponent>(entity);
+
+    if (material == nullptr)
+    {
+        ImGui::TextDisabled("Selected entity has no Material component");
+        if (ImGui::Button("Add Material Component"))
+        {
+            auto* cmd = new AddMaterialComponentCommand();
+            cmd->registry = &registry;
+            cmd->entity = entity;
+            undoRedo.Execute(cmd);
+        }
+
+        ImGui::End();
+        return;
+    }
+
+    DrawMaterialFields(*material, assetDatabase);
+
+    char materialPath[1024] = {};
+    bool hasLinkedMaterialAsset = false;
+    if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity))
+    {
+        hasLinkedMaterialAsset = ResolveMaterialSourcePath(
+            assetDatabase,
+            projectRoot,
+            mesh->materialAssetId,
+            materialPath,
+            sizeof(materialPath));
+    }
+
+    if (hasLinkedMaterialAsset)
+    {
+        if (ImGui::Button("Save .gmat"))
+        {
+            if (SaveMaterialToGmat(materialPath, *material))
+            {
+                GEN_LOG_INFO(kLogCategory, "[MaterialEditor] Saved material file: %s", materialPath);
+            }
+            else
+            {
+                GEN_LOG_WARN(kLogCategory, "[MaterialEditor] Failed to save material file: %s", materialPath);
+            }
+        }
+    }
+    else
+    {
+        ImGui::TextDisabled("Assign a .gmat material in Mesh component to enable Save.");
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Material Component"))
+    {
+        auto* cmd = new RemoveMaterialComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+    }
+
+    ImGui::End();
+}
+
+} // namespace Genesis::Editor

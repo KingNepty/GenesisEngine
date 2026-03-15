@@ -1,0 +1,6498 @@
+/// @file Renderer.cpp
+/// @brief Public renderer implementation — Vulkan backend.
+
+#include <Genesis/Renderer/Renderer.h>
+#include <Genesis/Renderer/FrameGraph.h>
+#include <Genesis/Core/Assert.h>
+#include <Genesis/Core/Log/Log.h>
+#include <Genesis/Core/Math/Vec3.h>
+#include "../../../Runtime/Include/Genesis/Runtime/Profiling/CPUTimer.h"
+#include "../../../Runtime/Include/Genesis/Runtime/Profiling/GPUTimer.h"
+#include "../../../Runtime/Include/Genesis/Runtime/Profiling/ProfilerManager.h"
+
+#include "VulkanDevice.h"
+#include "VulkanSwapchain.h"
+#include "VulkanSync.h"
+#include "VulkanCommands.h"
+#include "VulkanMemory.h"
+#include "VulkanShader.h"
+#include "VulkanPipeline.h"
+#include "VulkanBindless.h"
+#include "VulkanRTCapability.h"
+#include "VulkanAccelStructure.h"
+#include "VulkanRTShadows.h"
+#include "VulkanShadowDenoiser.h"
+
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+#include <Genesis/Renderer/ImGuiStyle.h>
+
+#include <tracy/Tracy.hpp>
+#include <tracy/TracyVulkan.hpp>
+
+#include <GLFW/glfw3.h>
+
+#include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <chrono>
+#include <unordered_map>
+
+namespace Genesis::Render
+{
+
+namespace
+{
+static constexpr u32 kMaxCachedSceneMeshes = 256;
+static constexpr u32 kMaxSceneDrawsPerFrame = 4096;
+static constexpr u32 kMaxEditorBoundsDraws = 2048;
+static constexpr u32 kBindlessVertexStride = 48;
+static constexpr u32 kMaxStridePipelineVariants = 16;
+static constexpr u32 kMaxRuntimeTextures = 512;
+static constexpr bool kEnableSubmeshDebugLogs = false;
+static constexpr u32 kRTHeavySceneDrawThreshold = 80;
+static constexpr f32 kRTHeavySceneShadowDistanceScale = 0.75f;
+static constexpr f32 kRTRayShadowStressEnableMs = 6.5f;
+static constexpr f32 kRTRayShadowStressDisableMs = 4.5f;
+static constexpr f32 kRTStressShadowDistanceScale = 0.55f;
+static constexpr f32 kRTShadowHistoryResetMotion = 0.015f;
+
+[[nodiscard]] f32 FindGpuSampleMs(const Runtime::FrameProfileData& frame, const char* name)
+{
+    for (const Runtime::ProfileSample& sample : frame.gpuSamples)
+    {
+        if (sample.name == name)
+        {
+            return sample.durationMs;
+        }
+    }
+
+    return 0.0f;
+}
+
+[[nodiscard]] u64 BuildSubMeshBlasKey(u64 meshKey, u32 indexOffset, u32 indexCount)
+{
+    // 64-bit mix (splitmix64-inspired) over mesh key + submesh range.
+    u64 x = meshKey ^ (static_cast<u64>(indexOffset) << 32ull) ^ static_cast<u64>(indexCount);
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30ull)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27ull)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31ull);
+}
+
+[[nodiscard]] f32 ComputeMatrixL1Delta(const Mat4x4& a, const Mat4x4& b)
+{
+    const f32* pa = a.Data();
+    const f32* pb = b.Data();
+    f32 sum = 0.0f;
+    for (u32 i = 0; i < 16; ++i)
+    {
+        sum += std::fabs(pa[i] - pb[i]);
+    }
+    return sum * (1.0f / 16.0f);
+}
+}
+
+// ── PIMPL Implementation ────────────────────────────────────────────────────
+
+struct Renderer::Impl
+{
+    struct StridePipelineEntry
+    {
+        u32            vertexStride = 0;
+        CachedPipeline pipeline{};
+        bool           valid = false;
+    };
+
+    struct SceneMeshCacheEntry
+    {
+        u64          meshKey = 0;
+        VulkanBuffer vertexBuffer{};
+        VulkanBuffer indexBuffer{};
+        u32          vertexCount = 0;
+        u32          vertexStride = 0;
+        u32          indexCount = 0;
+        bool         valid = false;
+    };
+
+    struct SceneDrawItem
+    {
+        u32   meshCacheIndex = 0;
+        u32   indexOffset = 0;
+        u32   indexCount = 0;
+        Mat4x4 model = Mat4x4::Identity();
+        Mat4x4 rayTracingModel = Mat4x4::Identity();
+        bool  hasRayTracingModelOverride = false;
+        u32   textureIndex = 0;
+        Vec4  baseColor = Vec4::One();
+        u32   materialType = 0;
+        f32   roughness = 0.5f;
+        f32   specular = 0.5f;
+        f32   metallic = 0.0f;
+        u32   alphaType = 0;
+        f32   alphaCutoff = 0.5f;
+        u32   editorSelectionObjectId = 0;
+        u32   editorSelectionFlags = 0;
+    };
+
+    struct PickReadbackSlot
+    {
+        VulkanBuffer buffer{};
+        bool         pending = false;
+    };
+
+    struct EditorBoundsDrawItem
+    {
+        Mat4x4 transform = Mat4x4::Identity();
+        Vec4   color = Vec4(1.0f, 0.7f, 0.2f, 1.0f);
+    };
+
+    struct RuntimeTextureEntry
+    {
+        VulkanImage image{};
+        u32         textureIndex = kInvalidIndex;
+        bool        valid = false;
+    };
+
+    VulkanDevice    device;
+    VulkanSwapchain swapchain;
+    VulkanSync      sync;
+    VulkanCommands  commands;
+    VkCommandPool   uploadCommandPool = VK_NULL_HANDLE;
+    VulkanMemory    memory;
+    VulkanShader    shader;
+    VulkanPipeline  pipeline;
+    VulkanBindless  bindless;
+    FrameGraphBuilder frameGraph;   ///< Phase 9: declarative render pass management.
+
+    u32 imageIndex = 0;
+    GLFWwindow* window = nullptr;   ///< Stored for ImGui GLFW backend init.
+
+    // ── Triangle resources (Phase 7) ───────────────────────────────────────
+    ShaderModule    triangleVert{};
+    ShaderModule    triangleFrag{};
+    CachedPipeline  trianglePipeline{};
+    VulkanBuffer    triangleVertexBuffer{};
+    bool            triangleReady = false;
+
+    // ── Bindless quad resources (Phase 8) ─────────────────────────────────
+    ShaderModule    bindlessVert{};
+    ShaderModule    bindlessFrag{};
+    CachedPipeline  bindlessPipeline{};
+    ShaderModule    gbufferFrag{};
+    CachedPipeline  gbufferPipeline{};
+    ShaderModule    deferredLightingFrag{};
+    CachedPipeline  deferredLightingPipeline{};
+    ShaderModule    selectionIdFrag{};
+    CachedPipeline  selectionIdPipeline{};
+    ShaderModule    selectionMaskFrag{};
+    CachedPipeline  selectionMaskPipeline{};
+    ShaderModule    fullscreenTriVert{};
+    ShaderModule    selectionEdgeFrag{};
+    CachedPipeline  selectionEdgePipeline{};
+    ShaderModule    selectionCompositeFrag{};
+    CachedPipeline  selectionCompositePipeline{};
+    ShaderModule    skyboxFrag{};
+    CachedPipeline  skyboxPipeline{};
+    ShaderModule    depthDebugFrag{};
+    CachedPipeline  depthDebugPipeline{};
+    ShaderModule    ssaoFrag{};
+    CachedPipeline  ssaoPipeline{};
+    ShaderModule    ssaoBlurFrag{};
+    CachedPipeline  ssaoBlurPipeline{};
+    ShaderModule    ssaoCompositeFrag{};
+    CachedPipeline  ssaoCompositePipeline{};
+    ShaderModule    editorBoundsVert{};
+    ShaderModule    editorBoundsFrag{};
+    CachedPipeline  editorBoundsPipeline{};
+    VulkanBuffer    quadVertexBuffer{};
+    VulkanBuffer    quadIndexBuffer{};
+    VulkanBuffer    editorWireCubeVertexBuffer{};
+    VulkanBuffer    editorWireCubeIndexBuffer{};
+    VulkanImage     testTexture{};
+    bool            bindlessReady = false;
+    bool            editorWireCubeReady = false;
+    u32             editorWireCubeIndexCount = 0;
+
+    // ── ImGui resources (Phase 11.7) ────────────────────────────────────
+    VkDescriptorPool imguiDescriptorPool = VK_NULL_HANDLE;
+    bool             imguiInitialized    = false;
+
+    // ── Camera (Phase 11.5d) ────────────────────────────────────────────
+    Mat4x4 viewProjection;   ///< Current frame view-projection matrix.
+    Mat4x4 viewMatrix;
+    Mat4x4 projMatrix;
+    Vec3   cameraPosition;
+    f32    cameraNearZ = 0.1f;
+    f32    cameraFarZ  = 100.0f;
+
+    // ── Scene bindless mesh submission (Phase 14) ───────────────────────
+    SceneMeshCacheEntry sceneMeshCache[kMaxCachedSceneMeshes]{};
+    u32                 sceneMeshCacheCount = 0;
+    std::unordered_map<u64, u32> sceneMeshCacheMap; ///< meshKey -> cache index for O(1) lookup.
+    u64                 lastSubmittedMeshKey = 0;
+    u32                 lastSubmittedMeshCacheIndex = kInvalidIndex;
+    bool                sceneMeshCacheOverflowWarned = false;
+    SceneDrawItem       sceneDrawQueue[kMaxSceneDrawsPerFrame]{};
+    u32                 sceneDrawCount = 0;
+    u32                 selectedSceneDrawIndices[kMaxSceneDrawsPerFrame]{};
+    u32                 selectedSceneDrawCount = 0;
+    EditorBoundsDrawItem editorBoundsDrawQueue[kMaxEditorBoundsDraws]{};
+    u32                 editorBoundsDrawCount = 0;
+    bool                sceneDrawQueueOverflowWarned = false;
+    GpuTransform        sceneGpuTransforms[kMaxSceneDrawsPerFrame]{};
+    GpuMaterial         sceneGpuMaterials[kMaxSceneDrawsPerFrame]{};
+    GpuSelectionMetadata sceneGpuSelection[kMaxSceneDrawsPerFrame]{};
+    StridePipelineEntry bindlessStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 bindlessStridePipelineCount = 0;
+    StridePipelineEntry gbufferStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 gbufferStridePipelineCount = 0;
+    StridePipelineEntry selectionIdStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 selectionIdStridePipelineCount = 0;
+    StridePipelineEntry selectionMaskStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 selectionMaskStridePipelineCount = 0;
+    RuntimeTextureEntry runtimeTextures[kMaxRuntimeTextures]{};
+    u32                 runtimeTextureCount = 0;
+
+    // ── Shadow Mapping (Phase 15) ────────────────────────────────────────
+    static constexpr u32 kShadowCascadeCount = 4;
+    static constexpr u32 kShadowCascadeRes   = 2048;
+    static constexpr u32 kShadowAtlasSize    = kShadowCascadeRes * 2;
+
+    VulkanImage     shadowAtlas{};
+    VkSampler       shadowSampler = VK_NULL_HANDLE;
+    u32             shadowAtlasTexIndex = kInvalidIndex;
+    ShaderModule    shadowVert{};
+    ShaderModule    shadowFrag{};
+    CachedPipeline  shadowPipeline{};
+    bool            shadowReady = false;
+    VkImageLayout   shadowAtlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    StridePipelineEntry shadowStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 shadowStridePipelineCount = 0;
+
+    // Directional light params (set per frame)
+    Vec3 lightDirection  = Vec3(0.3f, -1.0f, 0.2f).NormalizedSafe();
+    Vec3 lightColor      = Vec3::One();
+    f32  lightIntensity  = 1.0f;
+    bool lightCastShadows = false;
+    f32  shadowBias       = 0.002f;
+    f32  shadowNormalBias = 0.02f;
+    f32  cascadeSplitLambda = 0.85f;
+    f32  shadowDistance   = 50.0f;
+
+    // Computed CSM data
+    Mat4x4 cascadeViewProj[4]{};
+    f32    cascadeSplitDistances[4]{};
+
+    // Local/ambient lighting payloads (submitted each frame by runtime/editor).
+    PointLightData pointLights[kMaxPointLights]{};
+    SpotLightData  spotLights[kMaxSpotLights]{};
+    u32            pointLightCount = 0;
+    u32            spotLightCount = 0;
+    SkylightData   skylight{};
+    SkyboxData     skybox{};
+    bool           ssaoEnabled = false;
+    f32            ssaoRadius = 0.75f;
+    f32            ssaoBias = 0.025f;
+    f32            ssaoIntensity = 1.0f;
+    PostProcessStageSettings postProcessSettings{};
+
+    // Per-frame draw/batch counters used by editor overlay APIs.
+    u32 lastFrameDrawCallCount = 0;
+    u32 lastFrameBatchCount = 0;
+    u32 lastFrameStaticBatchCount = 0;
+    u32 lastFrameDynamicBatchCount = 0;
+
+    // Renderer pacing statistics used by GetFrameStats().
+    u64 beginFrameAttempts = 0;
+    u64 beginFrameAccepted = 0;
+    u64 presentedFrames = 0;
+    std::chrono::steady_clock::time_point statsStartTime{};
+    std::chrono::steady_clock::time_point lastPresentTime{};
+    bool hasLastPresentTime = false;
+    static constexpr u32 kPresentIntervalHistory = 120;
+    f32 presentIntervalsMs[kPresentIntervalHistory]{};
+    u32 presentIntervalCount = 0;
+    u32 presentIntervalCursor = 0;
+    f32 presentedFpsEwma = 0.0f;
+
+    // ── Ray-Traced Shadows (Phase 15-RT) ─────────────────────────────────
+    VulkanRTCapability    rtCapability;
+    VulkanAccelStructure  accelStructure;
+    VulkanRTShadows       rtShadows;
+    VulkanShadowDenoiser  shadowDenoiser;
+    bool                  rtShadowReady = false;
+    bool                  rtShadowValid = false;
+    u32                   rtShadowTexIndex = kInvalidIndex;
+    VkSampler             rtShadowSampler = VK_NULL_HANDLE;
+    Mat4x4                rtShadowSampleViewProj = Mat4x4::Identity();
+    Mat4x4                rtShadowPrevSampleViewProj = Mat4x4::Identity();
+    bool                  csmDebugEnabled = false;  ///< When true, use debug CSM path instead of RT.
+    bool                  rtShadowStressMode = false;
+    RTShadowFeatureToggles rtShadowFeatureToggles{};
+
+    // ── Offscreen Viewport (Phase 16.5) ──────────────────────────────────
+    VulkanImage     viewportColor{};
+    VulkanImage     viewportDepth{};
+    VulkanImage     gbufferAlbedoAo{};
+    VulkanImage     gbufferNormal{};
+    VulkanImage     gbufferMetallic{};
+    VulkanImage     gbufferRoughness{};
+    VulkanImage     gbufferEmissive{};
+    VulkanImage     depthDebug{};
+    VulkanImage     ssaoRaw{};
+    VulkanImage     ssaoBlur{};
+    VulkanImage     selectionPickColor{};
+    VulkanImage     selectionPickDepth{};
+    VulkanImage     selectionMask{};
+    VulkanImage     selectionEdge{};
+    VkSampler       viewportSampler   = VK_NULL_HANDLE;
+    VkDescriptorSet viewportImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet viewportDepthImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet gbufferAlbedoAoImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet gbufferNormalImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet gbufferMetallicImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet gbufferRoughnessImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet gbufferEmissiveImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet depthDebugImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet ssaoRawImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet ssaoBlurImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet selectionPickImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet selectionMaskImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet selectionEdgeImGuiDesc = VK_NULL_HANDLE;
+    VkImageLayout   viewportColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   viewportDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   gbufferNormalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   gbufferMetallicLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   gbufferRoughnessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   gbufferEmissiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   selectionPickColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   selectionPickDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   selectionMaskLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    u32             viewportWidth     = 0;
+    u32             viewportHeight    = 0;
+    u32             ssaoWidth         = 0;
+    u32             ssaoHeight        = 0;
+    u32             selectionPickWidth = 0;
+    u32             selectionPickHeight = 0;
+    u32             viewportDepthTexIndex = kInvalidIndex;
+    u32             gbufferAlbedoAoTexIndex = kInvalidIndex;
+    u32             gbufferNormalTexIndex = kInvalidIndex;
+    u32             gbufferMetallicTexIndex = kInvalidIndex;
+    u32             gbufferRoughnessTexIndex = kInvalidIndex;
+    u32             gbufferEmissiveTexIndex = kInvalidIndex;
+    u32             depthDebugTexIndex = kInvalidIndex;
+    u32             ssaoRawTexIndex = kInvalidIndex;
+    u32             ssaoBlurTexIndex = kInvalidIndex;
+    u32             selectionMaskTexIndex = kInvalidIndex;
+    u32             selectionEdgeTexIndex = kInvalidIndex;
+    bool            offscreenEnabled  = false;
+    EditorSelectionRenderConfig editorSelectionConfig{};
+    PickReadbackSlot selectionPickReadback[kMaxFramesInFlight]{};
+    bool            selectionPickRequestPending = false;
+    u32             selectionPickRequestX = 0;
+    u32             selectionPickRequestY = 0;
+    bool            selectionPickResultAvailable = false;
+    u32             selectionPickResultObjectId = 0;
+    TracyVkCtx      tracyVkCtx        = nullptr;
+};
+
+// ── Renderer Lifecycle ──────────────────────────────────────────────────────
+
+Renderer::~Renderer()
+{
+    Shutdown();
+}
+
+bool Renderer::Initialize(const RendererDesc& desc)
+{
+    GEN_ASSERT(desc.window != nullptr, "Renderer requires a valid window");
+    GEN_ASSERT(!m_isInitialized, "Renderer already initialized");
+    ZoneScoped;
+
+    m_width  = desc.width;
+    m_height = desc.height;
+
+    m_impl = new Impl(); // System-level RAII at init — allowed per R-MEM-07
+    m_impl->window = desc.window;
+
+    // Initialize subsystems in dependency order
+    if (!m_impl->device.Initialize(desc.window))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize Vulkan device");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->swapchain.Initialize(&m_impl->device, desc.width, desc.height))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize swapchain");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->sync.Initialize(&m_impl->device))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize sync objects");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->commands.Initialize(&m_impl->device))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize command system");
+        Shutdown();
+        return false;
+    }
+
+    {
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.queueFamilyIndex = m_impl->device.QueueFamilies().graphicsFamily;
+        poolInfo.flags            =
+            VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
+            VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+
+        if (vkCreateCommandPool(
+                m_impl->device.Device(),
+                &poolInfo,
+                nullptr,
+                &m_impl->uploadCommandPool) != VK_SUCCESS)
+        {
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to create upload command pool");
+            Shutdown();
+            return false;
+        }
+    }
+
+    if (!m_impl->memory.Initialize(&m_impl->device))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize memory system");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->shader.Initialize(&m_impl->device))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize shader system");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->pipeline.Initialize(&m_impl->device, &m_impl->shader))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize pipeline system");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->bindless.Initialize(&m_impl->device, &m_impl->memory))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize bindless system");
+        Shutdown();
+        return false;
+    }
+
+    if (!m_impl->frameGraph.Initialize(
+            static_cast<void*>(&m_impl->device),
+            static_cast<void*>(&m_impl->memory),
+            static_cast<void*>(&m_impl->swapchain)))
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize frame graph");
+        Shutdown();
+        return false;
+    }
+
+    {
+        vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+        VkCommandBufferAllocateInfo allocInfo{};
+        allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocInfo.commandPool        = m_impl->uploadCommandPool;
+        allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+
+        VkCommandBuffer tracyInitCmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &tracyInitCmd) == VK_SUCCESS)
+        {
+            m_impl->tracyVkCtx = TracyVkContext(
+                m_impl->device.PhysicalDevice(),
+                m_impl->device.Device(),
+                m_impl->device.GraphicsQueue(),
+                tracyInitCmd);
+
+            vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+
+            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &tracyInitCmd);
+        }
+    }
+
+    m_isInitialized = true;
+    m_currentFrame  = 0;
+    m_impl->statsStartTime = std::chrono::steady_clock::now();
+
+    {
+        const f32 timestampPeriodNs = m_impl->device.DeviceProperties().limits.timestampPeriod;
+        if (!Runtime::ProfilerManager::Get().InitializeGPU(
+                m_impl->device.Device(),
+                kMaxFramesInFlight,
+                timestampPeriodNs,
+                128))
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "Profiler GPU timestamps unavailable; CPU profiling remains active");
+        }
+    }
+
+    // Set up the hardcoded triangle for Phase 7 demonstration
+    if (!SetupTriangle())
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to set up triangle — will render clear screen only");
+    }
+
+    // Set up the bindless textured quad for Phase 8 demonstration
+    if (!SetupBindlessDemo())
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to set up bindless quad — Phase 7 triangle will still render");
+    }
+
+    // Set up shadow mapping (Phase 15 — CSM debug/fallback only, not active by default)
+    if (!SetupShadowMapping())
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to set up shadow mapping — CSM debug fallback unavailable");
+    }
+
+    // Set up ray-traced shadows (Phase 15-RT — PRIMARY shadow system)
+    SetupRTShadows();
+
+    GEN_LOG_INFO(Core::Log::Category::Renderer,
+        "Renderer initialized successfully (%ux%u)", desc.width, desc.height);
+
+    return true;
+}
+
+void Renderer::Shutdown()
+{
+    if (m_impl != nullptr)
+    {
+        m_impl->device.WaitIdle();
+        Runtime::ProfilerManager::Get().ShutdownGPU();
+
+        if (m_impl->tracyVkCtx != nullptr)
+        {
+            TracyVkDestroy(m_impl->tracyVkCtx);
+            m_impl->tracyVkCtx = nullptr;
+        }
+
+        ShutdownOffscreenViewport();
+
+        // Teardown ImGui before Vulkan subsystems
+        ShutdownImGui();
+
+        // Teardown triangle resources before subsystems
+        TeardownTriangle();
+
+        // Teardown bindless resources before subsystems
+        TeardownBindlessDemo();
+
+        // Teardown ray-traced shadow resources (PRIMARY shadow system)
+        TeardownRTShadows();
+
+        // Teardown shadow mapping resources (CSM debug/fallback)
+        TeardownShadowMapping();
+
+        // Teardown scene mesh cache resources before memory shutdown.
+        for (u32 i = 0; i < m_impl->sceneMeshCacheCount; ++i)
+        {
+            auto& entry = m_impl->sceneMeshCache[i];
+            if (!entry.valid)
+            {
+                continue;
+            }
+            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.indexBuffer);
+            }
+            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
+            }
+            entry.valid = false;
+        }
+        m_impl->sceneMeshCacheCount = 0;
+        m_impl->sceneDrawCount = 0;
+
+        // Shutdown in reverse init order
+        m_impl->frameGraph.Shutdown();
+        m_impl->bindless.Shutdown();
+        m_impl->pipeline.Shutdown();
+        m_impl->shader.Shutdown();
+        m_impl->memory.Shutdown();
+
+        if (m_impl->uploadCommandPool != VK_NULL_HANDLE)
+        {
+            vkDestroyCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, nullptr);
+            m_impl->uploadCommandPool = VK_NULL_HANDLE;
+        }
+
+        m_impl->commands.Shutdown();
+        m_impl->sync.Shutdown();
+        m_impl->swapchain.Shutdown();
+        m_impl->device.Shutdown();
+
+        delete m_impl;
+        m_impl = nullptr;
+    }
+
+    m_isInitialized = false;
+}
+
+// ── Frame Rendering ─────────────────────────────────────────────────────────
+
+bool Renderer::BeginFrame()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    ZoneScoped;
+
+    using Clock = std::chrono::high_resolution_clock;
+
+    auto durationMs = [](const Clock::time_point& start, const Clock::time_point& end) -> double
+    {
+        return std::chrono::duration<double, std::milli>(end - start).count();
+    };
+
+    auto& sync      = m_impl->sync;
+    auto& swapchain = m_impl->swapchain;
+    auto& commands  = m_impl->commands;
+
+    ++m_impl->beginFrameAttempts;
+
+    double waitFenceMs      = 0.0;
+    double acquireImageMs   = 0.0;
+    double resetPoolMs      = 0.0;
+    double beginCmdMs       = 0.0;
+    double frameGraphResetMs = 0.0;
+
+    auto pushBeginFrameTimingToTracy = [&]()
+    {
+        TracyPlot("Renderer/BeginFrame/WaitFenceMs", waitFenceMs);
+        TracyPlot("Renderer/BeginFrame/AcquireImageMs", acquireImageMs);
+        TracyPlot("Renderer/BeginFrame/ResetPoolMs", resetPoolMs);
+        TracyPlot("Renderer/BeginFrame/BeginCmdMs", beginCmdMs);
+        TracyPlot("Renderer/BeginFrame/FrameGraphResetMs", frameGraphResetMs);
+    };
+
+    // Wait for this frame's previous GPU work to complete.
+    // On timeout/failure, skip the frame instead of hard-freezing the app.
+    auto t0 = Clock::now();
+    if (!sync.WaitForFence(m_currentFrame))
+    {
+        auto t1 = Clock::now();
+        waitFenceMs = durationMs(t0, t1);
+        pushBeginFrameTimingToTracy();
+        return false;
+    }
+    auto t1 = Clock::now();
+    waitFenceMs = durationMs(t0, t1);
+
+    auto& pickReadback = m_impl->selectionPickReadback[m_currentFrame];
+    if (pickReadback.pending && pickReadback.buffer.mappedData != nullptr)
+    {
+        const u8* pixel = static_cast<const u8*>(pickReadback.buffer.mappedData);
+        m_impl->selectionPickResultObjectId =
+            static_cast<u32>(pixel[0]) |
+            (static_cast<u32>(pixel[1]) << 8u) |
+            (static_cast<u32>(pixel[2]) << 16u) |
+            (static_cast<u32>(pixel[3]) << 24u);
+        m_impl->selectionPickResultAvailable = true;
+        pickReadback.pending = false;
+    }
+
+    // Acquire the next swapchain image
+    auto t2 = Clock::now();
+    VkResult result = swapchain.AcquireNextImage(
+        sync.ImageAvailableSemaphore(m_currentFrame),
+        m_impl->imageIndex);
+    auto t3 = Clock::now();
+    acquireImageMs = durationMs(t2, t3);
+
+    if (result == VK_ERROR_OUT_OF_DATE_KHR)
+    {
+        pushBeginFrameTimingToTracy();
+        (void)swapchain.Recreate(m_width, m_height);
+        return false; // Skip this frame
+    }
+
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to acquire swapchain image (VkResult=%d)", static_cast<i32>(result));
+        pushBeginFrameTimingToTracy();
+        return false;
+    }
+
+    sync.ResetFence(m_currentFrame);
+
+    auto t4 = Clock::now();
+    commands.ResetPool(m_currentFrame);
+    auto t5 = Clock::now();
+    resetPoolMs = durationMs(t4, t5);
+
+    Runtime::ProfilerManager::Get().BeginFrame(m_currentFrame);
+
+    // Begin command buffer recording
+    auto t6 = Clock::now();
+    VkCommandBuffer cmd = commands.BeginFrame(m_currentFrame);
+    auto t7 = Clock::now();
+    beginCmdMs = durationMs(t6, t7);
+
+    Runtime::ProfilerManager::Get().BeginGPUFrame(cmd, m_currentFrame);
+
+    // Phase 9: Reset the frame graph for this frame.
+    // All swapchain image transitions, dynamic rendering begin/end, and barriers
+    // are now managed by FrameGraphBuilder::Execute(), not here.
+    auto t8 = Clock::now();
+    m_impl->frameGraph.Reset(m_currentFrame,
+                             static_cast<void*>(cmd),
+                             m_impl->imageIndex);
+    auto t9 = Clock::now();
+    frameGraphResetMs = durationMs(t8, t9);
+
+    pushBeginFrameTimingToTracy();
+
+    m_impl->sceneDrawCount = 0;
+    m_impl->selectedSceneDrawCount = 0;
+    m_impl->editorBoundsDrawCount = 0;
+    m_impl->sceneDrawQueueOverflowWarned = false;
+    ++m_impl->beginFrameAccepted;
+
+    return true;
+}
+
+void Renderer::EndFrame()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    ZoneScoped;
+
+    using Clock = std::chrono::high_resolution_clock;
+
+    auto durationMs = [](const Clock::time_point& start, const Clock::time_point& end) -> double
+    {
+        return std::chrono::duration<double, std::milli>(end - start).count();
+    };
+
+    auto& sync      = m_impl->sync;
+    auto& swapchain = m_impl->swapchain;
+    auto& commands  = m_impl->commands;
+    auto& device    = m_impl->device;
+
+    double frameGraphCompileMs = 0.0;
+    double frameGraphExecuteMs = 0.0;
+    double endCmdMs            = 0.0;
+    double queueSubmitMs       = 0.0;
+    double presentMs           = 0.0;
+
+    auto pushEndFrameTimingToTracy = [&]()
+    {
+        TracyPlot("Renderer/EndFrame/FrameGraphCompileMs", frameGraphCompileMs);
+        TracyPlot("Renderer/EndFrame/FrameGraphExecuteMs", frameGraphExecuteMs);
+        TracyPlot("Renderer/EndFrame/EndCmdMs", endCmdMs);
+        TracyPlot("Renderer/EndFrame/QueueSubmitMs", queueSubmitMs);
+        TracyPlot("Renderer/EndFrame/PresentMs", presentMs);
+    };
+
+    // Phase 9: Compile and execute the frame graph.
+    // This inserts all barriers, begins/ends dynamic rendering per pass,
+    // and transitions the backbuffer to PRESENT_SRC_KHR at the end.
+    auto t0 = Clock::now();
+    m_impl->frameGraph.Compile();
+    auto t1 = Clock::now();
+    frameGraphCompileMs = durationMs(t0, t1);
+
+    auto t2 = Clock::now();
+    m_impl->frameGraph.Execute();
+    auto t3 = Clock::now();
+    frameGraphExecuteMs = durationMs(t2, t3);
+
+    TracyVkCollect(m_impl->tracyVkCtx, commands.PrimaryCommandBuffer(m_currentFrame));
+
+    // End command buffer
+    auto t4 = Clock::now();
+    commands.EndFrame(m_currentFrame);
+    auto t5 = Clock::now();
+    endCmdMs = durationMs(t4, t5);
+
+    // Submit command buffer
+    VkCommandBuffer cmd            = commands.PrimaryCommandBuffer(m_currentFrame);
+    VkSemaphore waitSemaphores[]   = { sync.ImageAvailableSemaphore(m_currentFrame) };
+    VkSemaphore signalSemaphores[] = { sync.RenderFinishedSemaphoreForImage(m_impl->imageIndex) };
+    VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.waitSemaphoreCount   = 1;
+    submitInfo.pWaitSemaphores      = waitSemaphores;
+    submitInfo.pWaitDstStageMask    = waitStages;
+    submitInfo.commandBufferCount   = 1;
+    submitInfo.pCommandBuffers      = &cmd;
+    submitInfo.signalSemaphoreCount = 1;
+    submitInfo.pSignalSemaphores    = signalSemaphores;
+
+    auto t6 = Clock::now();
+    VkResult result = vkQueueSubmit(
+        device.GraphicsQueue(), 1, &submitInfo,
+        sync.InFlightFence(m_currentFrame));
+    auto t7 = Clock::now();
+    queueSubmitMs = durationMs(t6, t7);
+
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to submit draw command buffer (VkResult=%d)", static_cast<i32>(result));
+    }
+
+    // Present
+    auto t8 = Clock::now();
+    VkResult presentResult = swapchain.Present(
+        sync.RenderFinishedSemaphoreForImage(m_impl->imageIndex),
+        m_impl->imageIndex);
+    auto t9 = Clock::now();
+    presentMs = durationMs(t8, t9);
+
+    pushEndFrameTimingToTracy();
+
+    if (presentResult == VK_ERROR_OUT_OF_DATE_KHR ||
+        presentResult == VK_SUBOPTIMAL_KHR ||
+        m_framebufferResized)
+    {
+        m_framebufferResized = false;
+        (void)swapchain.Recreate(m_width, m_height);
+    }
+
+    Runtime::ProfilerManager::Get().EndFrame();
+
+    m_impl->lastFrameDrawCallCount = m_impl->sceneDrawCount;
+    m_impl->lastFrameBatchCount = m_impl->sceneDrawCount;
+    m_impl->lastFrameStaticBatchCount = m_impl->sceneDrawCount;
+    m_impl->lastFrameDynamicBatchCount = 0;
+
+    if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (m_impl->hasLastPresentTime)
+        {
+            const f32 dtMs = static_cast<f32>(std::chrono::duration<double, std::milli>(
+                now - m_impl->lastPresentTime).count());
+            if (dtMs > 0.0f)
+            {
+                const f32 instFps = 1000.0f / dtMs;
+                if (m_impl->presentedFpsEwma <= 0.0f)
+                {
+                    m_impl->presentedFpsEwma = instFps;
+                }
+                else
+                {
+                    m_impl->presentedFpsEwma = m_impl->presentedFpsEwma * 0.90f + instFps * 0.10f;
+                }
+
+                m_impl->presentIntervalsMs[m_impl->presentIntervalCursor] = dtMs;
+                m_impl->presentIntervalCursor =
+                    (m_impl->presentIntervalCursor + 1u) % Impl::kPresentIntervalHistory;
+                if (m_impl->presentIntervalCount < Impl::kPresentIntervalHistory)
+                {
+                    ++m_impl->presentIntervalCount;
+                }
+            }
+        }
+
+        m_impl->lastPresentTime = now;
+        m_impl->hasLastPresentTime = true;
+        ++m_impl->presentedFrames;
+    }
+
+    // Advance to next frame
+    m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight;
+}
+
+void Renderer::OnResize(u32 width, u32 height)
+{
+    m_width  = width;
+    m_height = height;
+    m_framebufferResized = true;
+}
+
+RendererFrameStats Renderer::GetFrameStats() const
+{
+    RendererFrameStats stats{};
+    if (m_impl == nullptr)
+    {
+        return stats;
+    }
+
+    stats.presentedFps = m_impl->presentedFpsEwma;
+    stats.beginFrameAttempts = m_impl->beginFrameAttempts;
+    stats.beginFrameAccepted = m_impl->beginFrameAccepted;
+    stats.presentedFrames = m_impl->presentedFrames;
+
+    if (m_impl->beginFrameAttempts > 0)
+    {
+        const double skipped =
+            static_cast<double>(m_impl->beginFrameAttempts - m_impl->beginFrameAccepted);
+        stats.skippedBeginFramePercent =
+            static_cast<f32>((skipped * 100.0) / static_cast<double>(m_impl->beginFrameAttempts));
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsedSeconds = std::chrono::duration<double>(now - m_impl->statsStartTime).count();
+    if (elapsedSeconds > 0.0)
+    {
+        stats.averagePresentedFps = static_cast<f32>(
+            static_cast<double>(m_impl->presentedFrames) / elapsedSeconds);
+    }
+
+    const u32 n = m_impl->presentIntervalCount;
+    if (n > 0)
+    {
+        f32 sorted[Impl::kPresentIntervalHistory]{};
+        f32 sum = 0.0f;
+        for (u32 i = 0; i < n; ++i)
+        {
+            sorted[i] = m_impl->presentIntervalsMs[i];
+            sum += sorted[i];
+        }
+
+        stats.presentIntervalAvgMs = sum / static_cast<f32>(n);
+
+        std::sort(sorted, sorted + n);
+        const u32 p95Index = static_cast<u32>(std::floor((static_cast<f32>(n - 1u)) * 0.95f));
+        const u32 p99Index = static_cast<u32>(std::floor((static_cast<f32>(n - 1u)) * 0.99f));
+        stats.presentIntervalP95Ms = sorted[p95Index];
+        stats.presentIntervalP99Ms = sorted[p99Index];
+
+        f32 variance = 0.0f;
+        for (u32 i = 0; i < n; ++i)
+        {
+            const f32 d = m_impl->presentIntervalsMs[i] - stats.presentIntervalAvgMs;
+            variance += d * d;
+        }
+        stats.presentJitterMs = std::sqrt(variance / static_cast<f32>(n));
+    }
+
+    return stats;
+}
+
+void Renderer::SetVSyncEnabled(bool enabled)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    if (m_impl->swapchain.IsVSyncEnabled() == enabled)
+    {
+        return;
+    }
+
+    m_impl->swapchain.SetVSyncEnabled(enabled);
+    (void)m_impl->swapchain.Recreate(m_width, m_height);
+}
+
+bool Renderer::IsVSyncEnabled() const
+{
+    return (m_impl != nullptr) ? m_impl->swapchain.IsVSyncEnabled() : true;
+}
+
+u32 Renderer::GetLastFrameDrawCallCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameDrawCallCount : 0u;
+}
+
+u32 Renderer::GetLastFrameBatchCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameBatchCount : 0u;
+}
+
+u32 Renderer::GetLastFrameStaticBatchCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameStaticBatchCount : 0u;
+}
+
+u32 Renderer::GetLastFrameDynamicBatchCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameDynamicBatchCount : 0u;
+}
+
+void Renderer::SetPointLights(Span<const PointLightData> lights)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    const u32 count = std::min(static_cast<u32>(lights.Size()), kMaxPointLights);
+    m_impl->pointLightCount = count;
+    for (u32 i = 0; i < count; ++i)
+    {
+        m_impl->pointLights[i] = lights[i];
+    }
+}
+
+void Renderer::SetSpotLights(Span<const SpotLightData> lights)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    const u32 count = std::min(static_cast<u32>(lights.Size()), kMaxSpotLights);
+    m_impl->spotLightCount = count;
+    for (u32 i = 0; i < count; ++i)
+    {
+        m_impl->spotLights[i] = lights[i];
+    }
+}
+
+void Renderer::SetSkylight(const SkylightData& skylight)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->skylight = skylight;
+}
+
+void Renderer::SetSkybox(const SkyboxData& skybox)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->skybox = skybox;
+}
+
+void Renderer::SetSSAO(bool enabled, f32 radius, f32 bias, f32 intensity)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->ssaoEnabled = enabled;
+    m_impl->ssaoRadius = std::max(radius, 0.0f);
+    m_impl->ssaoBias = std::max(bias, 0.0f);
+    m_impl->ssaoIntensity = std::max(intensity, 0.0f);
+}
+
+void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->postProcessSettings = settings;
+}
+
+// ── GPU Resource API (Phase 7+ stubs) ───────────────────────────────────────
+
+GPUBufferHandle Renderer::CreateBuffer(usize /*size*/, BufferUsage /*usage*/, MemoryLocation /*location*/)
+{
+    // TODO(renderer): Implement buffer handle pool
+    return {};
+}
+
+void Renderer::DestroyBuffer(GPUBufferHandle /*handle*/)
+{
+    // TODO(renderer): Implement buffer destruction
+}
+
+// ── Triangle Setup / Teardown / Draw (Phase 7) ─────────────────────────────
+
+/// @brief Hardcoded triangle vertex data — interleaved position (vec3) + color (vec3).
+struct TriangleVertex
+{
+    f32 position[3];
+    f32 color[3];
+};
+
+struct EditorBoundsVertex
+{
+    f32 position[3];
+};
+
+struct EditorBoundsPushConstants
+{
+    f32 mvp[16];
+    f32 color[4];
+};
+
+static constexpr TriangleVertex kTriangleVertices[] =
+{
+    //  position               color
+    {{ 0.0f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},  // Top    — Red
+    {{ 0.5f,  0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}},  // Right  — Green
+    {{-0.5f,  0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}},  // Left   — Blue
+};
+
+bool Renderer::SetupTriangle()
+{
+    GEN_ASSERT(m_impl != nullptr, "Renderer not initialized");
+
+    auto& shader   = m_impl->shader;
+    auto& pipeline = m_impl->pipeline;
+    auto& memory   = m_impl->memory;
+    auto& device   = m_impl->device;
+
+    // Load shaders
+    m_impl->triangleVert = shader.LoadShader("Shaders/Triangle.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    if (m_impl->triangleVert.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load triangle vertex shader");
+        return false;
+    }
+
+    m_impl->triangleFrag = shader.LoadShader("Shaders/Triangle.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->triangleFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load triangle fragment shader");
+        return false;
+    }
+
+    // Create graphics pipeline
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader   = &m_impl->triangleVert;
+    pipeDesc.fragmentShader = &m_impl->triangleFrag;
+    pipeDesc.topology       = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode  = CullMode::None;             // No culling for the demo triangle
+    pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable  = false;
+    pipeDesc.depthStencil.depthWriteEnable = false;
+    pipeDesc.blend.blendEnable = false;
+    pipeDesc.colorFormat = m_impl->swapchain.ImageFormat();
+
+    m_impl->trianglePipeline = pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (m_impl->trianglePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create triangle pipeline");
+        return false;
+    }
+
+    // Create vertex buffer via immediate-submit pattern
+    // Allocate a one-shot command buffer from the dedicated upload pool
+    vkResetCommandPool(device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to allocate triangle upload command buffer");
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to begin triangle upload command buffer");
+        return false;
+    }
+
+    constexpr usize vertexDataSize = sizeof(kTriangleVertices);
+
+    m_impl->triangleVertexBuffer = memory.CreateBufferWithData(
+        kTriangleVertices,
+        vertexDataSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (m_impl->triangleVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->triangleVertexBuffer);
+            m_impl->triangleVertexBuffer = {};
+        }
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to end triangle upload command buffer");
+        return false;
+    }
+
+    // Submit and wait for completion
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+
+    if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (m_impl->triangleVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->triangleVertexBuffer);
+            m_impl->triangleVertexBuffer = {};
+        }
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to submit triangle upload command buffer");
+        return false;
+    }
+    vkQueueWaitIdle(device.GraphicsQueue());
+    memory.FlushDeferredBufferDestroys();
+
+    // Free the temporary command buffer
+    vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (m_impl->triangleVertexBuffer.buffer == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create triangle vertex buffer");
+        return false;
+    }
+
+    m_impl->triangleReady = true;
+    GEN_LOG_INFO(Core::Log::Category::Renderer, "Triangle setup complete (Phase 7)");
+    return true;
+}
+
+void Renderer::TeardownTriangle()
+{
+    if (m_impl == nullptr) { return; }
+
+    m_impl->triangleReady = false;
+
+    if (m_impl->triangleVertexBuffer.buffer != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyBuffer(m_impl->triangleVertexBuffer);
+    }
+
+    m_impl->pipeline.DestroyPipeline(m_impl->trianglePipeline);
+    m_impl->shader.DestroyShader(m_impl->triangleVert);
+    m_impl->shader.DestroyShader(m_impl->triangleFrag);
+}
+
+void Renderer::DrawTriangle()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->triangleReady) { return; }
+
+    // Phase 9: Register a frame graph pass that draws the hardcoded triangle.
+    // The frame graph calls the execute lambda after inserting barriers and
+    // beginning dynamic rendering for the backbuffer.
+    m_impl->frameGraph.AddPass("TrianglePass",
+        [this](PassResources& res) -> FrameGraphBuilder::ExecuteFn
+        {
+            res.WriteColor(0, res.GetBackbuffer());
+            return [this](CommandList& cmd)
+            {
+                VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(
+                    cmd.GetNativeCommandBuffer());
+
+                VulkanPipeline::BindPipeline(vkCmd, m_impl->trianglePipeline);
+
+                VkBuffer     buffers[] = { m_impl->triangleVertexBuffer.buffer };
+                VkDeviceSize offsets[] = { 0 };
+                vkCmdBindVertexBuffers(vkCmd, 0, 1, buffers, offsets);
+
+                vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            };
+        });
+}
+
+// ── Bindless Demo Setup / Teardown / Draw (Phase 8) ────────────────────────
+
+/// @brief Textured quad vertex — position (vec3) + UV (vec2).
+struct QuadVertex
+{
+    f32 position[3];
+    f32 normal[3];
+    f32 uv[2];
+    f32 tangent[4];
+};
+
+/// @brief A centered 1×1 unit quad (two triangles, CCW winding).
+static constexpr QuadVertex kQuadVertices[] =
+{
+    //  position              normal              uv             tangent
+    {{-0.5f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}}, // bottom-left
+    {{ 0.5f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}}, // bottom-right
+    {{ 0.5f,  0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}}, // top-right
+    {{-0.5f,  0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}}, // top-left
+};
+
+static constexpr u32 kQuadIndices[] = { 0, 1, 2, 2, 3, 0 };
+
+/// @brief A 4×4 RGBA (8-bit) checkerboard texture — neutral white/gray tiles.
+static constexpr u8 kCheckerboardPixels[4 * 4 * 4] =
+{
+    // Row 0: white, white, gray, gray
+    255,255,255,255,  255,255,255,255,  168,168,168,255,  168,168,168,255,
+    // Row 1: white, white, gray, gray
+    255,255,255,255,  255,255,255,255,  168,168,168,255,  168,168,168,255,
+    // Row 2: gray, gray, white, white
+    168,168,168,255,  168,168,168,255,  255,255,255,255,  255,255,255,255,
+    // Row 3: gray, gray, white, white
+    168,168,168,255,  168,168,168,255,  255,255,255,255,  255,255,255,255,
+};
+
+bool Renderer::SetupBindlessDemo()
+{
+    GEN_ASSERT(m_impl != nullptr, "Renderer not initialized");
+
+    auto& shader   = m_impl->shader;
+    auto& pipeline = m_impl->pipeline;
+    auto& memory   = m_impl->memory;
+    auto& device   = m_impl->device;
+    auto& bindless = m_impl->bindless;
+
+    // ── Load bindless shaders ────────────────────────────────────────────────
+
+    m_impl->bindlessVert = shader.LoadShader("Shaders/Bindless.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    if (m_impl->bindlessVert.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load Bindless vertex shader");
+        return false;
+    }
+
+    m_impl->bindlessFrag = shader.LoadShader("Shaders/LightingPass.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->bindlessFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load LightingPass fragment shader");
+        return false;
+    }
+
+    m_impl->gbufferFrag = shader.LoadShader("Shaders/GBuffer.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->gbufferFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load GBuffer fragment shader");
+        return false;
+    }
+
+    m_impl->deferredLightingFrag = shader.LoadShader("Shaders/DeferredLighting.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->deferredLightingFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load DeferredLighting fragment shader");
+        return false;
+    }
+
+    // ── Create bindless pipeline ─────────────────────────────────────────────
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader          = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader        = &m_impl->bindlessFrag;
+    pipeDesc.topology              = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode       = CullMode::None;
+    pipeDesc.raster.frontFace      = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable  = true;
+    pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.blend.blendEnable     = false;
+    pipeDesc.colorFormat           = m_impl->swapchain.ImageFormat();
+    pipeDesc.depthFormat           = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride   = kBindlessVertexStride;
+    pipeDesc.overridePipelineLayout = bindless.PipelineLayout();  // Bindless owns the layout
+
+    m_impl->bindlessPipeline = pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (m_impl->bindlessPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create bindless pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc gbufferPipeDesc = pipeDesc;
+    gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
+    gbufferPipeDesc.colorAttachmentCount = 5;
+    gbufferPipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.colorFormats[1] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.colorFormats[2] = VK_FORMAT_R8_UNORM;
+    gbufferPipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
+    gbufferPipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    m_impl->gbufferPipeline = pipeline.CreateGraphicsPipeline(gbufferPipeDesc);
+    if (m_impl->gbufferPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create GBuffer pipeline");
+        return false;
+    }
+
+    m_impl->selectionIdFrag = shader.LoadShader("Shaders/EditorSelectionId.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->selectionMaskFrag = shader.LoadShader("Shaders/EditorSelectionMask.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->fullscreenTriVert = shader.LoadShader("Shaders/FullscreenTri.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    m_impl->selectionEdgeFrag = shader.LoadShader("Shaders/EditorSelectionEdge.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->selectionCompositeFrag = shader.LoadShader("Shaders/EditorSelectionComposite.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->skyboxFrag = shader.LoadShader("Shaders/Skybox.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->depthDebugFrag = shader.LoadShader("Shaders/DepthDebug.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->ssaoFrag = shader.LoadShader("Shaders/SSAO.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->ssaoBlurFrag = shader.LoadShader("Shaders/SSAOBlur.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->ssaoCompositeFrag = shader.LoadShader("Shaders/SSAOComposite.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->editorBoundsVert = shader.LoadShader("Shaders/EditorBounds.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    m_impl->editorBoundsFrag = shader.LoadShader("Shaders/EditorBounds.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+
+    if (m_impl->selectionIdFrag.module == VK_NULL_HANDLE ||
+        m_impl->selectionMaskFrag.module == VK_NULL_HANDLE ||
+        m_impl->fullscreenTriVert.module == VK_NULL_HANDLE ||
+        m_impl->selectionEdgeFrag.module == VK_NULL_HANDLE ||
+        m_impl->selectionCompositeFrag.module == VK_NULL_HANDLE ||
+        m_impl->skyboxFrag.module == VK_NULL_HANDLE ||
+        m_impl->depthDebugFrag.module == VK_NULL_HANDLE ||
+        m_impl->ssaoFrag.module == VK_NULL_HANDLE ||
+        m_impl->ssaoBlurFrag.module == VK_NULL_HANDLE ||
+        m_impl->ssaoCompositeFrag.module == VK_NULL_HANDLE ||
+        m_impl->editorBoundsVert.module == VK_NULL_HANDLE ||
+        m_impl->editorBoundsFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load editor selection shaders");
+        return false;
+    }
+
+    GraphicsPipelineDesc selectionIdPipeDesc = pipeDesc;
+    selectionIdPipeDesc.fragmentShader = &m_impl->selectionIdFrag;
+    selectionIdPipeDesc.colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    selectionIdPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    m_impl->selectionIdPipeline = pipeline.CreateGraphicsPipeline(selectionIdPipeDesc);
+    if (m_impl->selectionIdPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor selection ID pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc selectionMaskPipeDesc = pipeDesc;
+    selectionMaskPipeDesc.fragmentShader = &m_impl->selectionMaskFrag;
+    selectionMaskPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
+    selectionMaskPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    selectionMaskPipeDesc.depthStencil.depthWriteEnable = false;
+    selectionMaskPipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    m_impl->selectionMaskPipeline = pipeline.CreateGraphicsPipeline(selectionMaskPipeDesc);
+    if (m_impl->selectionMaskPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor selection mask pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc fullscreenPipeDesc{};
+    fullscreenPipeDesc.vertexShader = &m_impl->fullscreenTriVert;
+    fullscreenPipeDesc.fragmentShader = &m_impl->selectionEdgeFrag;
+    fullscreenPipeDesc.topology = PrimitiveTopology::TriangleList;
+    fullscreenPipeDesc.raster.cullMode = CullMode::None;
+    fullscreenPipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    fullscreenPipeDesc.depthStencil.depthTestEnable = false;
+    fullscreenPipeDesc.depthStencil.depthWriteEnable = false;
+    fullscreenPipeDesc.blend.blendEnable = false;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.vertexBindingStride = 0;
+    fullscreenPipeDesc.overridePipelineLayout = bindless.PipelineLayout();
+
+    m_impl->selectionEdgePipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->selectionEdgePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor selection edge pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->selectionCompositeFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    fullscreenPipeDesc.blend.blendEnable = true;
+    fullscreenPipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    fullscreenPipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.colorBlendOp = BlendOp::Add;
+    fullscreenPipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    fullscreenPipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    m_impl->selectionCompositePipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->selectionCompositePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor selection composite pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->deferredLightingFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.blend.blendEnable = true;
+    fullscreenPipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    fullscreenPipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.colorBlendOp = BlendOp::Add;
+    fullscreenPipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    fullscreenPipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    m_impl->deferredLightingPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->deferredLightingPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create deferred lighting pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->skyboxFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    fullscreenPipeDesc.blend.blendEnable = false;
+    m_impl->skyboxPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->skyboxPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skybox pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->depthDebugFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.blend.blendEnable = false;
+    m_impl->depthDebugPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->depthDebugPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create depth debug pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->ssaoFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.blend.blendEnable = false;
+    m_impl->ssaoPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->ssaoPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create SSAO gather pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->ssaoBlurFrag;
+    m_impl->ssaoBlurPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->ssaoBlurPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create SSAO blur pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->ssaoCompositeFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.blend.blendEnable = true;
+    fullscreenPipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    fullscreenPipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.colorBlendOp = BlendOp::Add;
+    fullscreenPipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    fullscreenPipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    fullscreenPipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    m_impl->ssaoCompositePipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->ssaoCompositePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create SSAO composite pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc editorBoundsPipeDesc{};
+    editorBoundsPipeDesc.vertexShader = &m_impl->editorBoundsVert;
+    editorBoundsPipeDesc.fragmentShader = &m_impl->editorBoundsFrag;
+    editorBoundsPipeDesc.topology = PrimitiveTopology::LineList;
+    editorBoundsPipeDesc.raster.cullMode = CullMode::None;
+    editorBoundsPipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    editorBoundsPipeDesc.raster.lineWidth = 1.0f;
+    editorBoundsPipeDesc.depthStencil.depthTestEnable = true;
+    editorBoundsPipeDesc.depthStencil.depthWriteEnable = false;
+    editorBoundsPipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    editorBoundsPipeDesc.blend.blendEnable = false;
+    editorBoundsPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    editorBoundsPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    editorBoundsPipeDesc.vertexBindingStride = sizeof(EditorBoundsVertex);
+    m_impl->editorBoundsPipeline = pipeline.CreateGraphicsPipeline(editorBoundsPipeDesc);
+    if (m_impl->editorBoundsPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor bounds pipeline");
+        return false;
+    }
+
+    // ── Upload quad geometry and test texture via immediate submit ────────────
+
+    vkResetCommandPool(device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to allocate bindless upload command buffer");
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to begin bindless upload command buffer");
+        return false;
+    }
+
+    // Quad vertex buffer
+    m_impl->quadVertexBuffer = memory.CreateBufferWithData(
+        kQuadVertices, sizeof(kQuadVertices),
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        uploadCmd);
+
+    // Quad index buffer
+    m_impl->quadIndexBuffer = memory.CreateBufferWithData(
+        kQuadIndices, sizeof(kQuadIndices),
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        uploadCmd);
+
+    // Test checkerboard texture (4×4 RGBA)
+    m_impl->testTexture = memory.CreateImageWithData(
+        kCheckerboardPixels, sizeof(kCheckerboardPixels),
+        {4, 4, 1},
+        VK_FORMAT_R8G8B8A8_SRGB,
+        0, // usage flags — CreateImageWithData adds SAMPLED + TRANSFER_DST
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (m_impl->quadVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->quadVertexBuffer);
+            m_impl->quadVertexBuffer = {};
+        }
+        if (m_impl->quadIndexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->quadIndexBuffer);
+            m_impl->quadIndexBuffer = {};
+        }
+        if (m_impl->testTexture.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(m_impl->testTexture);
+            m_impl->testTexture = {};
+        }
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to end bindless upload command buffer");
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (m_impl->quadVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->quadVertexBuffer);
+            m_impl->quadVertexBuffer = {};
+        }
+        if (m_impl->quadIndexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->quadIndexBuffer);
+            m_impl->quadIndexBuffer = {};
+        }
+        if (m_impl->testTexture.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(m_impl->testTexture);
+            m_impl->testTexture = {};
+        }
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to submit bindless upload command buffer");
+        return false;
+    }
+    vkQueueWaitIdle(device.GraphicsQueue());
+    memory.FlushDeferredBufferDestroys();
+
+    vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (m_impl->quadVertexBuffer.buffer == VK_NULL_HANDLE ||
+        m_impl->quadIndexBuffer.buffer  == VK_NULL_HANDLE ||
+        m_impl->testTexture.image       == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to upload bindless demo resources");
+        return false;
+    }
+
+    // ── Register test texture in bindless system ─────────────────────────────
+
+    const u32 texSlot = bindless.RegisterTexture(
+        m_impl->testTexture.view,
+        VK_NULL_HANDLE,   // uses bindless default linear sampler
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (texSlot == kInvalidIndex)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to register test texture");
+        return false;
+    }
+
+    // ── Populate per-frame SSBO data ──────────────────────────────────────────
+
+    // Identity MVP + identity model at slot 0
+    GpuTransform identity{};
+    identity.mvp[0]  = 1.0f; identity.mvp[5]  = 1.0f;
+    identity.mvp[10] = 1.0f; identity.mvp[15] = 1.0f;
+    identity.model[0]  = 1.0f; identity.model[5]  = 1.0f;
+    identity.model[10] = 1.0f; identity.model[15] = 1.0f;
+
+    // White material pointing at the test texture (slot 0)
+    GpuMaterial mat{};
+    mat.textureIndex  = texSlot;
+    mat.baseColor[0]  = 1.0f;
+    mat.baseColor[1]  = 1.0f;
+    mat.baseColor[2]  = 1.0f;
+    mat.baseColor[3]  = 1.0f;
+    mat.materialType  = 0;
+    mat.roughness     = 0.5f;
+    mat.specular      = 0.5f;
+    mat.metallic      = 0.0f;
+    mat.alphaType     = 0;
+    mat.alphaCutoff   = 0.5f;
+
+    for (u32 i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        bindless.UpdateTransforms(i, &identity, 1);
+        bindless.UpdateMaterials(i, &mat, 1);
+    }
+
+    m_impl->bindlessReady = true;
+    GEN_LOG_INFO(Core::Log::Category::Renderer, "Bindless demo setup complete (Phase 8). Textured quad ready.");
+    return true;
+}
+
+void Renderer::TeardownBindlessDemo()
+{
+    if (m_impl == nullptr) { return; }
+
+    m_impl->bindlessReady = false;
+
+    for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->bindlessStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->bindlessStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->gbufferStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->gbufferStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->selectionIdStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->selectionIdStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->selectionIdStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->selectionMaskStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->selectionMaskStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->selectionMaskStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->runtimeTextureCount; ++i)
+    {
+        auto& entry = m_impl->runtimeTextures[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        if (entry.textureIndex != kInvalidIndex)
+        {
+            m_impl->bindless.UnregisterTexture(entry.textureIndex);
+        }
+        if (entry.image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(entry.image);
+        }
+        entry = {};
+    }
+    m_impl->runtimeTextureCount = 0;
+
+    if (m_impl->testTexture.image != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyImage(m_impl->testTexture);
+    }
+    if (m_impl->quadIndexBuffer.buffer != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyBuffer(m_impl->quadIndexBuffer);
+    }
+    if (m_impl->quadVertexBuffer.buffer != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyBuffer(m_impl->quadVertexBuffer);
+    }
+    if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
+    }
+    if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
+    }
+    m_impl->editorWireCubeIndexBuffer = {};
+    m_impl->editorWireCubeVertexBuffer = {};
+    m_impl->editorWireCubeIndexCount = 0;
+    m_impl->editorWireCubeReady = false;
+
+    // bindlessPipeline.layout is VK_NULL_HANDLE (externally owned by VulkanBindless).
+    // DestroyPipeline checks the layout field before destroying, so it is safe to call:
+    // it destroys the VkPipeline, removes it from the cached list, and skips the layout.
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->deferredLightingPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionIdPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionMaskPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionEdgePipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionCompositePipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->skyboxPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->depthDebugPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->ssaoPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->ssaoBlurPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->ssaoCompositePipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->editorBoundsPipeline);
+
+    m_impl->shader.DestroyShader(m_impl->editorBoundsFrag);
+    m_impl->shader.DestroyShader(m_impl->editorBoundsVert);
+    m_impl->shader.DestroyShader(m_impl->selectionCompositeFrag);
+    m_impl->shader.DestroyShader(m_impl->selectionEdgeFrag);
+    m_impl->shader.DestroyShader(m_impl->ssaoCompositeFrag);
+    m_impl->shader.DestroyShader(m_impl->ssaoBlurFrag);
+    m_impl->shader.DestroyShader(m_impl->ssaoFrag);
+    m_impl->shader.DestroyShader(m_impl->depthDebugFrag);
+    m_impl->shader.DestroyShader(m_impl->skyboxFrag);
+    m_impl->shader.DestroyShader(m_impl->fullscreenTriVert);
+    m_impl->shader.DestroyShader(m_impl->selectionMaskFrag);
+    m_impl->shader.DestroyShader(m_impl->selectionIdFrag);
+    m_impl->shader.DestroyShader(m_impl->deferredLightingFrag);
+    m_impl->shader.DestroyShader(m_impl->gbufferFrag);
+    m_impl->shader.DestroyShader(m_impl->bindlessFrag);
+    m_impl->shader.DestroyShader(m_impl->bindlessVert);
+}
+
+bool Renderer::RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
+                                           u32 width,
+                                           u32 height,
+                                           u32& outTextureIndex)
+{
+    outTextureIndex = 0;
+
+    if (m_impl == nullptr || !m_impl->bindlessReady || width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    const usize requiredBytes = static_cast<usize>(width) * static_cast<usize>(height) * 4u;
+    if (rgbaPixels.Size() < requiredBytes)
+    {
+        return false;
+    }
+
+    if (m_impl->runtimeTextureCount >= kMaxRuntimeTextures)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Runtime texture limit reached (%u)",
+                     kMaxRuntimeTextures);
+        return false;
+    }
+
+    vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        return false;
+    }
+
+    VulkanImage image = m_impl->memory.CreateImageWithData(
+        rgbaPixels.Data(),
+        requiredBytes,
+        { width, height, 1 },
+        VK_FORMAT_R8G8B8A8_SRGB,
+        0,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+    m_impl->memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (image.image == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    const u32 textureSlot = m_impl->bindless.RegisterTexture(
+        image.view,
+        VK_NULL_HANDLE,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (textureSlot == kInvalidIndex)
+    {
+        m_impl->memory.DestroyImage(image);
+        return false;
+    }
+
+    auto& entry = m_impl->runtimeTextures[m_impl->runtimeTextureCount++];
+    entry.image = image;
+    entry.textureIndex = textureSlot;
+    entry.valid = true;
+
+    outTextureIndex = textureSlot;
+    return true;
+}
+
+// ── Shadow Mapping (Phase 15) ──────────────────────────────────────────────
+
+bool Renderer::SetupShadowMapping()
+{
+    auto& impl = *m_impl;
+
+    const VkExtent3D atlasExtent = { impl.kShadowAtlasSize, impl.kShadowAtlasSize, 1 };
+    impl.shadowAtlas = impl.memory.CreateImage(
+        atlasExtent,
+        VK_FORMAT_D32_SFLOAT,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+
+    if (impl.shadowAtlas.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create shadow atlas image");
+        return false;
+    }
+
+    impl.shadowAtlas.view = impl.memory.CreateImageView(
+        impl.shadowAtlas.image, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (impl.shadowAtlas.view == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create shadow atlas image view");
+        TeardownShadowMapping();
+        return false;
+    }
+
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType         = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter     = VK_FILTER_NEAREST;
+    samplerInfo.minFilter     = VK_FILTER_NEAREST;
+    samplerInfo.mipmapMode    = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.addressModeU  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.addressModeV  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.addressModeW  = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.borderColor   = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    samplerInfo.compareEnable = VK_FALSE;
+    samplerInfo.maxLod        = 1.0f;
+
+    if (vkCreateSampler(impl.device.Device(), &samplerInfo, nullptr,
+                         &impl.shadowSampler) != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create shadow sampler");
+        TeardownShadowMapping();
+        return false;
+    }
+
+    impl.shadowVert = impl.shader.LoadShader("Shaders/Shadow.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    impl.shadowFrag = impl.shader.LoadShader("Shaders/Shadow.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+
+    if (impl.shadowVert.module == VK_NULL_HANDLE ||
+        impl.shadowFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Shadow shaders not found — shadows disabled");
+        TeardownShadowMapping();
+        return false;
+    }
+
+    GraphicsPipelineDesc shadowDesc{};
+    shadowDesc.vertexShader   = &impl.shadowVert;
+    shadowDesc.fragmentShader = &impl.shadowFrag;
+    shadowDesc.colorFormat    = VK_FORMAT_UNDEFINED;
+    shadowDesc.depthFormat    = VK_FORMAT_D32_SFLOAT;
+    shadowDesc.raster.cullMode   = CullMode::Front;
+    shadowDesc.raster.depthBias  = true;
+    shadowDesc.depthStencil.depthTestEnable  = true;
+    shadowDesc.depthStencil.depthWriteEnable = true;
+    shadowDesc.depthStencil.depthCompareOp   = CompareOp::LessOrEqual;
+    shadowDesc.vertexBindingStride           = kBindlessVertexStride;
+    shadowDesc.overridePipelineLayout = impl.bindless.PipelineLayout();
+
+    impl.shadowPipeline = impl.pipeline.CreateGraphicsPipeline(shadowDesc);
+    if (impl.shadowPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create shadow pipeline");
+        TeardownShadowMapping();
+        return false;
+    }
+
+    impl.shadowReady = true;
+    impl.shadowAtlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    GEN_LOG_INFO(Core::Log::Category::Renderer,
+        "Shadow mapping initialized (%ux%u atlas, %u cascades)",
+        impl.kShadowAtlasSize, impl.kShadowAtlasSize, impl.kShadowCascadeCount);
+    return true;
+}
+
+void Renderer::TeardownShadowMapping()
+{
+    auto& impl = *m_impl;
+
+    for (u32 i = 0; i < impl.shadowStridePipelineCount; ++i)
+    {
+        auto& entry = impl.shadowStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        impl.pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    impl.shadowStridePipelineCount = 0;
+
+    if (impl.shadowPipeline.pipeline != VK_NULL_HANDLE)
+    {
+        impl.pipeline.DestroyPipeline(impl.shadowPipeline);
+    }
+
+    if (impl.shadowFrag.module != VK_NULL_HANDLE)
+    {
+        impl.shader.DestroyShader(impl.shadowFrag);
+    }
+    if (impl.shadowVert.module != VK_NULL_HANDLE)
+    {
+        impl.shader.DestroyShader(impl.shadowVert);
+    }
+
+    if (impl.shadowSampler != VK_NULL_HANDLE)
+    {
+        vkDestroySampler(impl.device.Device(), impl.shadowSampler, nullptr);
+        impl.shadowSampler = VK_NULL_HANDLE;
+    }
+
+    if (impl.shadowAtlasTexIndex != kInvalidIndex)
+    {
+        impl.bindless.UnregisterTexture(impl.shadowAtlasTexIndex);
+        impl.shadowAtlasTexIndex = kInvalidIndex;
+    }
+
+    if (impl.shadowAtlas.image != VK_NULL_HANDLE)
+    {
+        impl.memory.DestroyImage(impl.shadowAtlas);
+    }
+
+    impl.shadowReady = false;
+}
+
+// ── Ray-Traced Shadows Setup/Teardown (Phase 15-RT) ─────────────────────────
+
+void Renderer::SetupRTShadows()
+{
+    auto& impl = *m_impl;
+
+    // Probe RT capabilities (determines quality scaling, NOT shadow technique)
+    impl.rtCapability.Probe(impl.device);
+    const auto& info = impl.rtCapability.Info();
+
+    if (!impl.rtCapability.IsRTAvailable())
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[RT Shadow] GPU lacks RT extensions — RT dispatch will be skipped. "
+            "CSM debug fallback available via debug flag.");
+        return;
+    }
+
+    GEN_LOG_INFO(Core::Log::Category::Renderer,
+        "[RT Shadow] PerfTier: %s | HW RT: %s | VRAM: %llu MB",
+        info.perfTier == RTPerformanceTier::HardwareRT ? "HardwareRT" : "SoftwareRT",
+        info.hasHardwareRTCores ? "yes" : "no",
+        info.deviceLocalMemoryMB);
+
+    // Initialize acceleration structure manager
+    if (!impl.accelStructure.Initialize(&impl.device, &impl.memory))
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[RT Shadow] Failed to initialize acceleration structures");
+        return;
+    }
+
+    // Determine shadow resolution from capability quality preset.
+    // Clamp only to valid bounds; do not force half-resolution on capable GPUs.
+    const f32 rtResolutionScale = std::clamp(impl.rtCapability.ShadowResolutionScale(), 0.25f, 1.0f);
+    u32 shadowW = static_cast<u32>(m_width  * rtResolutionScale);
+    u32 shadowH = static_cast<u32>(m_height * rtResolutionScale);
+    shadowW = std::max(shadowW, 1u);
+    shadowH = std::max(shadowH, 1u);
+
+    // Initialize RT shadow compute pipeline
+    if (!impl.rtShadows.Initialize(
+            &impl.device, &impl.memory, &impl.shader, m_width, m_height))
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[RT Shadow] Failed to initialize RT shadow pipeline");
+        impl.accelStructure.Shutdown();
+        return;
+    }
+
+    // Configure RT shadows from capability tier
+    const f32 rtMaxDistance = std::min(impl.shadowDistance, info.maxShadowDistance);
+
+    RTShadowConfig rtConfig{};
+    rtConfig.resolutionScale = rtResolutionScale;
+    rtConfig.checkerboard    = impl.rtCapability.IsCheckerboardEnabled();
+    rtConfig.shadowBias      = impl.shadowBias;
+    rtConfig.normalBias      = impl.shadowNormalBias;
+    rtConfig.shadowDistance   = rtMaxDistance;
+    rtConfig.maxRayDistance   = rtMaxDistance;
+    impl.rtShadows.SetConfig(rtConfig);
+
+    // Initialize denoiser
+    if (!impl.shadowDenoiser.Initialize(
+            &impl.device, &impl.memory, &impl.shader, shadowW, shadowH))
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[RT Shadow] Failed to initialize shadow denoiser");
+        impl.rtShadows.Shutdown();
+        impl.accelStructure.Shutdown();
+        return;
+    }
+
+    ShadowDenoiserConfig denoiseConfig{};
+    denoiseConfig.spatialPasses = impl.rtCapability.SpatialDenoisePassCount();
+    denoiseConfig.temporalAlpha = 0.10f;
+    denoiseConfig.depthThreshold = 0.01f;
+    denoiseConfig.spatialSigma = 0.75f;
+    denoiseConfig.depthSigma = 0.75f;
+    impl.shadowDenoiser.SetConfig(denoiseConfig);
+
+    // Use linear filtering for the denoised RT shadow mask to reduce
+    // half-resolution stepping artifacts during camera motion.
+    if (impl.rtShadowSampler == VK_NULL_HANDLE)
+    {
+        VkSamplerCreateInfo rtSamplerInfo{};
+        rtSamplerInfo.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        rtSamplerInfo.magFilter    = VK_FILTER_LINEAR;
+        rtSamplerInfo.minFilter    = VK_FILTER_LINEAR;
+        rtSamplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        rtSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        rtSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        rtSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+
+        if (vkCreateSampler(impl.device.Device(), &rtSamplerInfo, nullptr, &impl.rtShadowSampler) != VK_SUCCESS)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "[RT Shadow] Failed to create RT shadow linear sampler; falling back to shadow sampler");
+            impl.rtShadowSampler = impl.shadowSampler;
+        }
+    }
+
+    VkImageView rtShadowView = impl.shadowDenoiser.IsReady()
+        ? impl.shadowDenoiser.DenoisedView()
+        : impl.rtShadows.ShadowMaskView();
+
+    impl.rtShadowTexIndex = impl.bindless.RegisterTexture(
+        rtShadowView,
+        impl.rtShadowSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (impl.rtShadowTexIndex == kInvalidIndex)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[RT Shadow] Failed to register RT shadow texture; disabling RT shadows");
+        impl.shadowDenoiser.Shutdown();
+        impl.rtShadows.Shutdown();
+        impl.accelStructure.Shutdown();
+        return;
+    }
+
+    impl.rtShadowValid = false;
+    impl.rtShadowReady = true;
+
+    GEN_LOG_INFO(Core::Log::Category::Renderer,
+        "[RT Shadow] PRIMARY shadow system initialized — %s, %ux%u shadow mask, %u denoise passes",
+        info.perfTier == RTPerformanceTier::HardwareRT ? "HardwareRT" : "SoftwareRT",
+        shadowW, shadowH,
+        denoiseConfig.spatialPasses);
+}
+
+void Renderer::TeardownRTShadows()
+{
+    if (m_impl == nullptr) { return; }
+
+    auto& impl = *m_impl;
+
+    if (impl.rtShadowTexIndex != kInvalidIndex)
+    {
+        impl.bindless.UnregisterTexture(impl.rtShadowTexIndex);
+        impl.rtShadowTexIndex = kInvalidIndex;
+    }
+
+    if (impl.rtShadowSampler != VK_NULL_HANDLE && impl.rtShadowSampler != impl.shadowSampler)
+    {
+        vkDestroySampler(impl.device.Device(), impl.rtShadowSampler, nullptr);
+    }
+    impl.rtShadowSampler = VK_NULL_HANDLE;
+
+    impl.shadowDenoiser.Shutdown();
+    impl.rtShadows.Shutdown();
+    impl.accelStructure.Shutdown();
+    impl.rtShadowReady = false;
+    impl.rtShadowValid = false;
+}
+
+void Renderer::ComputeCascadeData()
+{
+    auto& impl = *m_impl;
+
+    const f32 nearClip  = impl.cameraNearZ;
+    const f32 farClip   = std::min(impl.cameraFarZ, impl.shadowDistance);
+    const f32 lambda    = impl.cascadeSplitLambda;
+
+    f32 splits[Impl::kShadowCascadeCount];
+    for (u32 i = 0; i < Impl::kShadowCascadeCount; ++i)
+    {
+        f32 p = static_cast<f32>(i + 1) / static_cast<f32>(Impl::kShadowCascadeCount);
+        f32 logSplit = nearClip * std::pow(farClip / nearClip, p);
+        f32 uniformSplit = nearClip + (farClip - nearClip) * p;
+        splits[i] = lambda * logSplit + (1.0f - lambda) * uniformSplit;
+        impl.cascadeSplitDistances[i] = splits[i];
+    }
+
+    const Mat4x4 invVP = impl.viewProjection.Inverse();
+    const Vec3 lightDir = impl.lightDirection.NormalizedSafe();
+
+    // Full camera frustum corners in NDC (Vulkan: z in [0,1])
+    Vec3 ndcCorners[8] =
+    {
+        Vec3(-1.0f,  1.0f, 0.0f),
+        Vec3( 1.0f,  1.0f, 0.0f),
+        Vec3( 1.0f, -1.0f, 0.0f),
+        Vec3(-1.0f, -1.0f, 0.0f),
+        Vec3(-1.0f,  1.0f, 1.0f),
+        Vec3( 1.0f,  1.0f, 1.0f),
+        Vec3( 1.0f, -1.0f, 1.0f),
+        Vec3(-1.0f, -1.0f, 1.0f),
+    };
+
+    // Unproject to world space
+    Vec3 worldCorners[8];
+    for (u32 i = 0; i < 8; ++i)
+    {
+        glm::vec4 wc = invVP.Glm() * glm::vec4(ndcCorners[i].Glm(), 1.0f);
+        worldCorners[i] = Vec3(wc.x / wc.w, wc.y / wc.w, wc.z / wc.w);
+    }
+
+    for (u32 cascade = 0; cascade < Impl::kShadowCascadeCount; ++cascade)
+    {
+        f32 tNear = (cascade == 0) ? 0.0f
+            : (splits[cascade - 1] - nearClip) / (farClip - nearClip);
+        f32 tFar  = (splits[cascade] - nearClip) / (farClip - nearClip);
+
+        // Interpolate near/far corners along the frustum rays
+        Vec3 cascadeCorners[8];
+        for (u32 i = 0; i < 4; ++i)
+        {
+            Vec3 ray = worldCorners[i + 4] - worldCorners[i];
+            cascadeCorners[i]     = worldCorners[i] + ray * tNear;
+            cascadeCorners[i + 4] = worldCorners[i] + ray * tFar;
+        }
+
+        Vec3 center = Vec3::Zero();
+        for (u32 i = 0; i < 8; ++i)
+        {
+            center = center + cascadeCorners[i];
+        }
+        center = center * (1.0f / 8.0f);
+
+        f32 radius = 0.0f;
+        for (u32 i = 0; i < 8; ++i)
+        {
+            f32 dist = cascadeCorners[i].Distance(center);
+            radius = std::max(radius, dist);
+        }
+        radius = std::ceil(radius * 16.0f) / 16.0f;
+
+        Vec3 maxExtents(radius);
+        Vec3 minExtents = Vec3::Zero() - maxExtents;
+
+        Mat4x4 lightView = Mat4x4::LookAt(
+            center - lightDir * (-minExtents.z + 10.0f),
+            center,
+            Vec3::Up());
+        Mat4x4 lightProj = Mat4x4::Ortho(
+            minExtents.x, maxExtents.x,
+            minExtents.y, maxExtents.y,
+            0.0f, maxExtents.z - minExtents.z + 20.0f);
+
+        impl.cascadeViewProj[cascade] = lightProj * lightView;
+    }
+}
+
+void Renderer::RecordShadowPass()
+{
+    auto& impl = *m_impl;
+    VkCommandBuffer cmd = impl.commands.PrimaryCommandBuffer(m_currentFrame);
+
+    VkPipelineStageFlags2 srcStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    VkAccessFlags2        srcAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    if (impl.shadowAtlasLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+    {
+        srcStage  = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        srcAccess = VK_ACCESS_2_NONE;
+    }
+
+    VulkanMemory::TransitionImageLayout(
+        cmd, impl.shadowAtlas.image,
+        impl.shadowAtlasLayout,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        srcStage, srcAccess,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_ASPECT_DEPTH_BIT);
+
+    impl.bindless.Bind(cmd, m_currentFrame);
+
+    vkCmdSetDepthBias(cmd, 1.75f, 0.0f, 1.75f);
+
+    VkPipeline currentShadowPipeline = VK_NULL_HANDLE;
+
+    for (u32 cascade = 0; cascade < Impl::kShadowCascadeCount; ++cascade)
+    {
+        u32 offsetX = (cascade % 2) * Impl::kShadowCascadeRes;
+        u32 offsetY = (cascade / 2) * Impl::kShadowCascadeRes;
+
+        VkRenderingAttachmentInfo depthAttachment{};
+        depthAttachment.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        depthAttachment.imageView   = impl.shadowAtlas.view;
+        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthAttachment.loadOp      = (cascade == 0) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                     : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depthAttachment.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+        depthAttachment.clearValue.depthStencil = {1.0f, 0};
+
+        VkRenderingInfo renderInfo{};
+        renderInfo.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        renderInfo.renderArea.offset    = {
+            static_cast<i32>(offsetX), static_cast<i32>(offsetY) };
+        renderInfo.renderArea.extent    = {
+            Impl::kShadowCascadeRes, Impl::kShadowCascadeRes };
+        renderInfo.layerCount           = 1;
+        renderInfo.pDepthAttachment     = &depthAttachment;
+
+        vkCmdBeginRendering(cmd, &renderInfo);
+
+        VkViewport viewport{};
+        viewport.x        = static_cast<f32>(offsetX);
+        viewport.y        = static_cast<f32>(offsetY);
+        viewport.width    = static_cast<f32>(Impl::kShadowCascadeRes);
+        viewport.height   = static_cast<f32>(Impl::kShadowCascadeRes);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+
+        VkRect2D scissor{};
+        scissor.offset = {
+            static_cast<i32>(offsetX), static_cast<i32>(offsetY) };
+        scissor.extent = { Impl::kShadowCascadeRes, Impl::kShadowCascadeRes };
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+        for (u32 drawIndex = 0; drawIndex < impl.sceneDrawCount; ++drawIndex)
+        {
+            const auto& draw = impl.sceneDrawQueue[drawIndex];
+            const auto& mesh = impl.sceneMeshCache[draw.meshCacheIndex];
+            if (!mesh.valid) { continue; }
+
+            const CachedPipeline* selectedPipeline = &impl.shadowPipeline;
+            if (mesh.vertexStride != kBindlessVertexStride)
+            {
+                for (u32 i = 0; i < impl.shadowStridePipelineCount; ++i)
+                {
+                    const auto& variant = impl.shadowStridePipelines[i];
+                    if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                    {
+                        selectedPipeline = &variant.pipeline;
+                        break;
+                    }
+                }
+            }
+
+            if (selectedPipeline->pipeline != currentShadowPipeline)
+            {
+                vkCmdBindPipeline(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    selectedPipeline->pipeline);
+                currentShadowPipeline = selectedPipeline->pipeline;
+            }
+
+            BindlessPushConstants pc{ drawIndex, cascade };
+            vkCmdPushConstants(
+                cmd, impl.bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(BindlessPushConstants), &pc);
+
+            VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+            VkDeviceSize vertOffset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vertBuffer, &vertOffset);
+            vkCmdBindIndexBuffer(cmd, mesh.indexBuffer.buffer,
+                0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, mesh.indexCount, 1, 0, 0, 0);
+        }
+
+        vkCmdEndRendering(cmd);
+    }
+
+    VulkanMemory::TransitionImageLayout(
+        cmd, impl.shadowAtlas.image,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_ASPECT_DEPTH_BIT);
+
+    impl.shadowAtlasLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+void Renderer::SetViewProjection(const Mat4x4& viewProj)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->viewProjection = viewProj;
+}
+
+void Renderer::SetCameraData(const Mat4x4& view, const Mat4x4& proj,
+                             f32 nearZ, f32 farZ, const Vec3& position)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->viewMatrix     = view;
+    m_impl->projMatrix     = proj;
+    m_impl->cameraNearZ    = nearZ;
+    m_impl->cameraFarZ     = farZ;
+    m_impl->cameraPosition = position;
+}
+
+void Renderer::SetDirectionalLight(const Vec3& direction, const Vec3& color,
+                                   f32 intensity, bool castShadows,
+                                   f32 shadowBias, f32 normalBias,
+                                   f32 cascadeLambda, f32 shadowDistance)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    const f32 capabilityShadowMax = m_impl->rtCapability.Info().maxShadowDistance;
+    const f32 clampedShadowDistance =
+        (capabilityShadowMax > 0.0f)
+            ? std::min(shadowDistance, capabilityShadowMax)
+            : shadowDistance;
+
+    m_impl->lightDirection     = direction;
+    m_impl->lightColor         = color;
+    m_impl->lightIntensity     = intensity;
+    m_impl->lightCastShadows   = castShadows;
+    m_impl->shadowBias         = shadowBias;
+    m_impl->shadowNormalBias   = normalBias;
+    m_impl->cascadeSplitLambda = cascadeLambda;
+    m_impl->shadowDistance     = clampedShadowDistance;
+
+    if (m_impl->rtShadowReady)
+    {
+        RTShadowConfig rtConfig{};
+        rtConfig.resolutionScale = std::clamp(m_impl->rtCapability.ShadowResolutionScale(), 0.25f, 1.0f);
+        rtConfig.checkerboard    = m_impl->rtCapability.IsCheckerboardEnabled();
+        rtConfig.shadowBias      = m_impl->shadowBias;
+        rtConfig.normalBias      = m_impl->shadowNormalBias;
+        rtConfig.shadowDistance  = m_impl->shadowDistance;
+        rtConfig.maxRayDistance  = m_impl->shadowDistance;
+        m_impl->rtShadows.SetConfig(rtConfig);
+    }
+}
+
+// ── Shadow Mode (Phase 15-RT) ─────────────────────────────────────────────
+
+void Renderer::SetShadowMode(ShadowMode mode)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    m_impl->csmDebugEnabled = (mode == ShadowMode::CSMDebug);
+    m_impl->rtCapability.SetShadowMode(
+        m_impl->csmDebugEnabled
+            ? ShadowMode::CSMDebug
+            : ShadowMode::RayTraced);
+}
+
+ShadowMode Renderer::GetShadowMode() const
+{
+    return m_impl->csmDebugEnabled ? ShadowMode::CSMDebug : ShadowMode::RayTraced;
+}
+
+bool Renderer::IsRTShadowActive() const
+{
+    return !m_impl->csmDebugEnabled;
+}
+
+void Renderer::SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    m_impl->rtShadowFeatureToggles = toggles;
+
+    if (m_impl->rtShadowReady && m_impl->shadowDenoiser.IsReady())
+    {
+        ShadowDenoiserConfig config{};
+        config.spatialPasses = toggles.enableSpatialFilter
+            ? m_impl->rtCapability.SpatialDenoisePassCount()
+            : 0u;
+        config.temporalAlpha = toggles.enableTemporalAccumulation ? 0.10f : 1.0f;
+        config.depthThreshold = 0.01f;
+        config.spatialSigma = 0.75f;
+        config.depthSigma = 0.75f;
+        config.enabled = true;
+        m_impl->shadowDenoiser.SetConfig(config);
+    }
+}
+
+RTShadowFeatureToggles Renderer::GetRTShadowFeatureToggles() const
+{
+    return m_impl->rtShadowFeatureToggles;
+}
+
+void Renderer::DrawBindlessQuad()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->bindlessReady) { return; }
+
+    // Phase 11.5d: Update the transform SSBO with viewProj * model.
+    // The demo uses a single identity model matrix at slot 0.
+    // Pre-multiplying viewProj * identity = viewProj gives us the combined MVP.
+    GpuTransform mvpTransform{};
+    const f32* vpData = m_impl->viewProjection.Data();
+    for (u32 i = 0; i < 16; ++i)
+    {
+        mvpTransform.mvp[i] = vpData[i];
+    }
+    const Mat4x4 identity = Mat4x4::Identity();
+    const f32* idData = identity.Data();
+    for (u32 i = 0; i < 16; ++i)
+    {
+        mvpTransform.model[i] = idData[i];
+    }
+    m_impl->bindless.UpdateTransforms(m_currentFrame, &mvpTransform, 1);
+
+    // Phase 9: Register a frame graph pass that draws the bindless textured quad.
+    const FGTextureId depthTex = m_impl->frameGraph.CreateTexture(
+        FGTextureDesc{
+            .width = 0,
+            .height = 0,
+            .format = Format::D32_Sfloat,
+            .debugName = "BindlessQuadDepth"
+        });
+
+    m_impl->frameGraph.AddPass("BindlessQuadPass",
+        [this, depthTex](PassResources& res) -> FrameGraphBuilder::ExecuteFn
+        {
+            res.WriteColor(0, res.GetBackbuffer());
+            res.WriteDepth(depthTex);
+            return [this](CommandList& cmd)
+            {
+                VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(
+                    cmd.GetNativeCommandBuffer());
+
+                // Bind the bindless pipeline
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    m_impl->bindlessPipeline.pipeline);
+
+                // Bind global bindless descriptor sets (textures + SSBOs)
+                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+                // Push per-draw constants: transformIndex=0, materialIndex=0
+                BindlessPushConstants pc{0, 0};
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &pc);
+
+                // Bind quad vertex + index buffers
+                VkBuffer     vertBufs[] = { m_impl->quadVertexBuffer.buffer };
+                VkDeviceSize offsets[]  = { 0 };
+                vkCmdBindVertexBuffers(vkCmd, 0, 1, vertBufs, offsets);
+                vkCmdBindIndexBuffer(vkCmd, m_impl->quadIndexBuffer.buffer,
+                    0, VK_INDEX_TYPE_UINT32);
+
+                // 6 indices = 2 triangles = 1 quad
+                vkCmdDrawIndexed(vkCmd, 6, 1, 0, 0, 0);
+            };
+        });
+}
+
+bool Renderer::EnsureBindlessStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->bindlessStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->bindlessStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Bindless stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader          = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader        = &m_impl->bindlessFrag;
+    pipeDesc.topology              = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode       = CullMode::None;
+    pipeDesc.raster.frontFace      = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable  = true;
+    pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.blend.blendEnable     = false;
+    pipeDesc.colorFormat           = m_impl->swapchain.ImageFormat();
+    pipeDesc.depthFormat           = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride   = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create bindless pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->bindlessStridePipelines[m_impl->bindlessStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline     = pipeline;
+    slot.valid        = true;
+    return true;
+}
+
+bool Renderer::EnsureGBufferStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->gbufferStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->gbufferStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "GBuffer stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader = &m_impl->gbufferFrag;
+    pipeDesc.topology = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode = CullMode::None;
+    pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable = true;
+    pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.blend.blendEnable = false;
+    pipeDesc.colorAttachmentCount = 5;
+    pipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+    pipeDesc.colorFormats[1] = VK_FORMAT_R8G8B8A8_UNORM;
+    pipeDesc.colorFormats[2] = VK_FORMAT_R8_UNORM;
+    pipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
+    pipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
+    pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create GBuffer pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->gbufferStridePipelines[m_impl->gbufferStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline = pipeline;
+    slot.valid = true;
+    return true;
+}
+
+bool Renderer::EnsureShadowStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->shadowReady)
+    {
+        return true;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->shadowStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->shadowStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->shadowStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Shadow stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc shadowDesc{};
+    shadowDesc.vertexShader   = &m_impl->shadowVert;
+    shadowDesc.fragmentShader = &m_impl->shadowFrag;
+    shadowDesc.colorFormat    = VK_FORMAT_UNDEFINED;
+    shadowDesc.depthFormat    = VK_FORMAT_D32_SFLOAT;
+    shadowDesc.raster.cullMode   = CullMode::Front;
+    shadowDesc.raster.depthBias  = true;
+    shadowDesc.depthStencil.depthTestEnable  = true;
+    shadowDesc.depthStencil.depthWriteEnable = true;
+    shadowDesc.depthStencil.depthCompareOp   = CompareOp::LessOrEqual;
+    shadowDesc.vertexBindingStride           = vertexStride;
+    shadowDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(shadowDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create shadow pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->shadowStridePipelines[m_impl->shadowStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline     = pipeline;
+    slot.valid        = true;
+    return true;
+}
+
+bool Renderer::EnsureSelectionIdStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->selectionIdStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->selectionIdStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->selectionIdStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Selection ID stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader = &m_impl->selectionIdFrag;
+    pipeDesc.topology = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode = CullMode::None;
+    pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable = true;
+    pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.blend.blendEnable = false;
+    pipeDesc.colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create selection ID pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->selectionIdStridePipelines[m_impl->selectionIdStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline = pipeline;
+    slot.valid = true;
+    return true;
+}
+
+bool Renderer::EnsureSelectionMaskStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->selectionMaskStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->selectionMaskStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->selectionMaskStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Selection mask stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader = &m_impl->selectionMaskFrag;
+    pipeDesc.topology = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode = CullMode::None;
+    pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable = true;
+    pipeDesc.depthStencil.depthWriteEnable = false;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    pipeDesc.blend.blendEnable = false;
+    pipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
+    pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create selection mask pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->selectionMaskStridePipelines[m_impl->selectionMaskStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline = pipeline;
+    slot.valid = true;
+    return true;
+}
+
+void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->bindlessReady)
+    {
+        return;
+    }
+
+    if (draw.meshKey == 0 ||
+        draw.vertexData.IsEmpty() ||
+        draw.indexData.IsEmpty() ||
+        draw.vertexStride == 0 ||
+        (draw.vertexData.SizeBytes() % draw.vertexStride) != 0 ||
+        draw.indexCount == 0 ||
+        draw.indexElementSize != sizeof(u32))
+    {
+        return;
+    }
+
+    u32 cacheIndex = kInvalidIndex;
+
+    // Fast path: check if this is the same mesh as the last submission (very common
+    // for submeshes of the same model that are submitted consecutively).
+    if (m_impl->lastSubmittedMeshCacheIndex < m_impl->sceneMeshCacheCount &&
+        m_impl->lastSubmittedMeshKey == draw.meshKey)
+    {
+        cacheIndex = m_impl->lastSubmittedMeshCacheIndex;
+    }
+
+    // O(1) hash map lookup replaces the O(n) linear scan.
+    if (cacheIndex == kInvalidIndex)
+    {
+        const auto it = m_impl->sceneMeshCacheMap.find(draw.meshKey);
+        if (it != m_impl->sceneMeshCacheMap.end())
+        {
+            cacheIndex = it->second;
+        }
+    }
+
+    if (cacheIndex == kInvalidIndex)
+    {
+        if (m_impl->sceneMeshCacheCount >= kMaxCachedSceneMeshes)
+        {
+            if (!m_impl->sceneMeshCacheOverflowWarned)
+            {
+                m_impl->sceneMeshCacheOverflowWarned = true;
+                GEN_LOG_WARN(Core::Log::Category::Renderer,
+                    "Scene mesh cache full (%u entries)", kMaxCachedSceneMeshes);
+            }
+            return;
+        }
+
+        cacheIndex = m_impl->sceneMeshCacheCount++;
+        auto& entry = m_impl->sceneMeshCache[cacheIndex];
+
+        vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+        VkCommandBufferAllocateInfo allocInfo{};
+        allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocInfo.commandPool        = m_impl->uploadCommandPool;
+        allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+
+        VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to allocate scene mesh upload command buffer");
+            entry = {};
+            --m_impl->sceneMeshCacheCount;
+            return;
+        }
+
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to begin scene mesh upload command buffer");
+            entry = {};
+            --m_impl->sceneMeshCacheCount;
+            return;
+        }
+
+        entry.vertexBuffer = m_impl->memory.CreateBufferWithData(
+            draw.vertexData.Data(),
+            draw.vertexData.SizeBytes(),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+            uploadCmd);
+
+        entry.indexBuffer = m_impl->memory.CreateBufferWithData(
+            draw.indexData.Data(),
+            draw.indexData.SizeBytes(),
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+            uploadCmd);
+
+        if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
+            }
+            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.indexBuffer);
+            }
+            entry = {};
+            --m_impl->sceneMeshCacheCount;
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to end scene mesh upload command buffer");
+            return;
+        }
+
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers    = &uploadCmd;
+        if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
+            }
+            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.indexBuffer);
+            }
+            entry = {};
+            --m_impl->sceneMeshCacheCount;
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to submit scene mesh upload command buffer");
+            return;
+        }
+        vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+        m_impl->memory.FlushDeferredBufferDestroys();
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+        if (entry.vertexBuffer.buffer == VK_NULL_HANDLE || entry.indexBuffer.buffer == VK_NULL_HANDLE)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to upload scene mesh");
+            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
+            }
+            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(entry.indexBuffer);
+            }
+            entry = {};
+            --m_impl->sceneMeshCacheCount;
+            return;
+        }
+
+        entry.meshKey = draw.meshKey;
+        entry.vertexStride = draw.vertexStride;
+        entry.vertexCount = static_cast<u32>(draw.vertexData.SizeBytes() / draw.vertexStride);
+        entry.indexCount = static_cast<u32>(draw.indexData.SizeBytes() / draw.indexElementSize);
+        entry.valid = true;
+
+        // Register in hash map for O(1) future lookups.
+        m_impl->sceneMeshCacheMap[draw.meshKey] = cacheIndex;
+    }
+
+    m_impl->lastSubmittedMeshKey = draw.meshKey;
+    m_impl->lastSubmittedMeshCacheIndex = cacheIndex;
+
+    {
+        const auto& entry = m_impl->sceneMeshCache[cacheIndex];
+        if (!entry.valid || draw.indexOffset > entry.indexCount ||
+            draw.indexCount > (entry.indexCount - draw.indexOffset))
+        {
+            return;
+        }
+
+        if (entry.valid && entry.vertexStride != kBindlessVertexStride)
+        {
+            static_cast<void>(EnsureBindlessStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureGBufferStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureShadowStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureSelectionIdStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureSelectionMaskStridePipeline(entry.vertexStride));
+        }
+    }
+
+    if (m_impl->sceneDrawCount >= kMaxSceneDrawsPerFrame)
+    {
+        if (!m_impl->sceneDrawQueueOverflowWarned)
+        {
+            m_impl->sceneDrawQueueOverflowWarned = true;
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "Scene draw queue full (%u draws/frame)", kMaxSceneDrawsPerFrame);
+        }
+        return;
+    }
+
+    const u32 queuedIndex = m_impl->sceneDrawCount++;
+    auto& queued = m_impl->sceneDrawQueue[queuedIndex];
+    queued.meshCacheIndex = cacheIndex;
+    queued.indexOffset = draw.indexOffset;
+    queued.indexCount = draw.indexCount;
+    queued.model = draw.model;
+    queued.rayTracingModel = draw.rayTracingModel;
+    queued.hasRayTracingModelOverride = draw.hasRayTracingModelOverride;
+    queued.textureIndex = draw.textureIndex;
+    queued.baseColor = draw.baseColor;
+    queued.materialType = static_cast<u32>(draw.materialType);
+    queued.roughness = draw.roughness;
+    queued.specular = draw.specular;
+    queued.metallic = draw.metallic;
+    queued.alphaType = static_cast<u32>(draw.alphaType);
+    queued.alphaCutoff = draw.alphaCutoff;
+    queued.editorSelectionObjectId = draw.editorSelectionObjectId;
+    queued.editorSelectionFlags = draw.editorSelectionFlags;
+
+    if (kEnableSubmeshDebugLogs)
+    {
+        static u64 s_lastMeshKey = 0;
+        static u32 s_lastIndexOffset = 0;
+        static u32 s_lastIndexCount = 0;
+        static u32 s_lastMaterialType = 0;
+
+        const bool isNewTuple = (s_lastMeshKey != draw.meshKey)
+            || (s_lastIndexOffset != draw.indexOffset)
+            || (s_lastIndexCount != draw.indexCount)
+            || (s_lastMaterialType != static_cast<u32>(draw.materialType));
+        if (isNewTuple)
+        {
+            s_lastMeshKey = draw.meshKey;
+            s_lastIndexOffset = draw.indexOffset;
+            s_lastIndexCount = draw.indexCount;
+            s_lastMaterialType = static_cast<u32>(draw.materialType);
+
+         //   GEN_LOG_INFO(
+           //     Core::Log::Category::Renderer,
+          //      "[SubmeshDebug] submit meshKey=%llu firstIndex=%u indexCount=%u tex=%u matType=%u",
+           //     static_cast<unsigned long long>(draw.meshKey),
+           //     draw.indexOffset,
+           //     draw.indexCount,
+           //     draw.textureIndex,
+           //     static_cast<u32>(draw.materialType));
+        }
+    }
+}
+
+void Renderer::DrawSubmittedBindlessMeshes()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    ZoneScoped;
+    CPU_SCOPED_TIMER("DrawSubmittedBindlessMeshes");
+
+    if (!m_impl->bindlessReady)
+    {
+        return;
+    }
+
+    // ── Sort draws by meshCacheIndex to batch VB/IB binds ────────────────
+    // For Sponza-class scenes, submeshes of the same model are submitted
+    // consecutively, so this sort is nearly free (already partially ordered)
+    // but guarantees optimal batching even when draw order is scrambled.
+    if (m_impl->sceneDrawCount > 1)
+    {
+        std::sort(
+            m_impl->sceneDrawQueue,
+            m_impl->sceneDrawQueue + m_impl->sceneDrawCount,
+            [](const Impl::SceneDrawItem& a, const Impl::SceneDrawItem& b)
+            {
+                return a.meshCacheIndex < b.meshCacheIndex;
+            });
+    }
+
+    m_impl->selectedSceneDrawCount = 0;
+
+    // ── Upload transforms (MVP + model) ──────────────────────────────────
+    // PERF: Use memcpy instead of per-element copy.  For a dense scene with
+    // thousands of draws this eliminates a significant inner-loop overhead.
+
+    for (u32 i = 0; i < m_impl->sceneDrawCount; ++i)
+    {
+        const auto& draw = m_impl->sceneDrawQueue[i];
+        const Mat4x4 mvp = Mat4x4(m_impl->viewProjection * draw.model);
+
+        if ((draw.editorSelectionFlags & 1u) != 0u)
+        {
+            m_impl->selectedSceneDrawIndices[m_impl->selectedSceneDrawCount++] = i;
+        }
+
+        std::memcpy(m_impl->sceneGpuTransforms[i].mvp,   mvp.Data(),        64);
+        std::memcpy(m_impl->sceneGpuTransforms[i].model, draw.model.Data(), 64);
+
+        auto& mat = m_impl->sceneGpuMaterials[i];
+        mat.textureIndex = draw.textureIndex;
+        mat.baseColor[0] = draw.baseColor.x;
+        mat.baseColor[1] = draw.baseColor.y;
+        mat.baseColor[2] = draw.baseColor.z;
+        mat.baseColor[3] = draw.baseColor.w;
+        mat.materialType = draw.materialType;
+        mat.roughness = draw.roughness;
+        mat.specular = draw.specular;
+        mat.metallic = draw.metallic;
+        mat.alphaType = draw.alphaType;
+        mat.alphaCutoff = draw.alphaCutoff;
+
+        auto& selection = m_impl->sceneGpuSelection[i];
+        selection.objectId = draw.editorSelectionObjectId;
+        selection.flags = draw.editorSelectionFlags;
+        selection.pad0 = 0;
+        selection.pad1 = 0;
+    }
+
+    m_impl->bindless.UpdateTransforms(
+        m_currentFrame, m_impl->sceneGpuTransforms, m_impl->sceneDrawCount);
+    m_impl->bindless.UpdateMaterials(
+        m_currentFrame, m_impl->sceneGpuMaterials, m_impl->sceneDrawCount);
+    m_impl->bindless.UpdateSelectionMetadata(
+        m_currentFrame, m_impl->sceneGpuSelection, m_impl->sceneDrawCount);
+
+    // ── Build & upload scene data (camera, lighting, shadows) ────────────
+
+    // CSM is debug-only: only compute cascade data when debug CSM is explicitly enabled.
+    const bool doCsmDebug = m_impl->csmDebugEnabled && m_impl->shadowReady &&
+                            m_impl->lightCastShadows;
+    // RT shadows are always the primary system when available.
+    const bool doRTShadows =
+        m_impl->rtShadowFeatureToggles.enableVisibility &&
+        m_impl->rtShadowReady &&
+        m_impl->lightCastShadows;
+    const bool doShadows = doRTShadows || doCsmDebug;
+
+    u32 rtTlasInstances = 0;
+    u32 rtRayQueriesPerFrame = 0;
+    u32 rtShadowRaysPerFrame = 0;
+    bool usedCurrentDepthPrepassForRT = false;
+
+    if (doCsmDebug)
+    {
+        ComputeCascadeData();
+
+        if (m_impl->shadowAtlasTexIndex == kInvalidIndex)
+        {
+            m_impl->shadowAtlasTexIndex = m_impl->bindless.RegisterTexture(
+                m_impl->shadowAtlas.view,
+                m_impl->shadowSampler,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+
+    GpuSceneData sceneData{};
+    std::memcpy(sceneData.viewMatrix,     m_impl->viewMatrix.Data(),     64);
+    std::memcpy(sceneData.projMatrix,     m_impl->projMatrix.Data(),     64);
+    std::memcpy(sceneData.viewProjMatrix, m_impl->viewProjection.Data(), 64);
+
+    sceneData.cameraPosition[0] = m_impl->cameraPosition.x;
+    sceneData.cameraPosition[1] = m_impl->cameraPosition.y;
+    sceneData.cameraPosition[2] = m_impl->cameraPosition.z;
+    sceneData.cameraPosition[3] = 0.0f;
+
+    sceneData.lightDirection[0] = m_impl->lightDirection.x;
+    sceneData.lightDirection[1] = m_impl->lightDirection.y;
+    sceneData.lightDirection[2] = m_impl->lightDirection.z;
+    sceneData.lightDirection[3] = m_impl->lightIntensity;
+
+    sceneData.lightColor[0] = m_impl->lightColor.x;
+    sceneData.lightColor[1] = m_impl->lightColor.y;
+    sceneData.lightColor[2] = m_impl->lightColor.z;
+    sceneData.lightColor[3] = doShadows ? 1.0f : 0.0f;
+
+    sceneData.skylightColorIntensity[0] = m_impl->skylight.color.x;
+    sceneData.skylightColorIntensity[1] = m_impl->skylight.color.y;
+    sceneData.skylightColorIntensity[2] = m_impl->skylight.color.z;
+    sceneData.skylightColorIntensity[3] = m_impl->skylight.intensity;
+
+    sceneData.localLightCounts[0] = static_cast<f32>(m_impl->pointLightCount);
+    sceneData.localLightCounts[1] = static_cast<f32>(m_impl->spotLightCount);
+    sceneData.localLightCounts[2] = 0.0f;
+    sceneData.localLightCounts[3] = 0.0f;
+
+    for (u32 i = 0; i < kMaxPointLights; ++i)
+    {
+        const PointLightData& light = (i < m_impl->pointLightCount)
+            ? m_impl->pointLights[i]
+            : PointLightData{};
+        sceneData.pointPosRadius[i][0] = light.position.x;
+        sceneData.pointPosRadius[i][1] = light.position.y;
+        sceneData.pointPosRadius[i][2] = light.position.z;
+        sceneData.pointPosRadius[i][3] = std::max(light.radius, 0.0f);
+
+        sceneData.pointColorIntensity[i][0] = light.color.x;
+        sceneData.pointColorIntensity[i][1] = light.color.y;
+        sceneData.pointColorIntensity[i][2] = light.color.z;
+        sceneData.pointColorIntensity[i][3] = std::max(light.intensity, 0.0f);
+    }
+
+    for (u32 i = 0; i < kMaxSpotLights; ++i)
+    {
+        const SpotLightData& light = (i < m_impl->spotLightCount)
+            ? m_impl->spotLights[i]
+            : SpotLightData{};
+        const Vec3 dir = light.direction.NormalizedSafe();
+        const f32 cosInner = std::cos(std::max(light.innerAngle, 0.0f));
+        const f32 cosOuter = std::cos(std::max(light.outerAngle, 0.0f));
+        const f32 coneInv = 1.0f / std::max(cosInner - cosOuter, 1e-4f);
+
+        sceneData.spotPosRange[i][0] = light.position.x;
+        sceneData.spotPosRange[i][1] = light.position.y;
+        sceneData.spotPosRange[i][2] = light.position.z;
+        sceneData.spotPosRange[i][3] = std::max(light.range, 0.0f);
+
+        sceneData.spotDirCosOuter[i][0] = dir.x;
+        sceneData.spotDirCosOuter[i][1] = dir.y;
+        sceneData.spotDirCosOuter[i][2] = dir.z;
+        sceneData.spotDirCosOuter[i][3] = cosOuter;
+
+        sceneData.spotColorIntensity[i][0] = light.color.x;
+        sceneData.spotColorIntensity[i][1] = light.color.y;
+        sceneData.spotColorIntensity[i][2] = light.color.z;
+        sceneData.spotColorIntensity[i][3] = std::max(light.intensity, 0.0f);
+
+        sceneData.spotConeParams[i][0] = coneInv;
+        sceneData.spotConeParams[i][1] = 0.0f;
+        sceneData.spotConeParams[i][2] = 0.0f;
+        sceneData.spotConeParams[i][3] = 0.0f;
+    }
+
+    sceneData.skyboxGradientTop[0] = m_impl->skybox.gradientTopColor.x;
+    sceneData.skyboxGradientTop[1] = m_impl->skybox.gradientTopColor.y;
+    sceneData.skyboxGradientTop[2] = m_impl->skybox.gradientTopColor.z;
+    sceneData.skyboxGradientTop[3] = 0.0f;
+    sceneData.skyboxGradientHorizon[0] = m_impl->skybox.gradientHorizonColor.x;
+    sceneData.skyboxGradientHorizon[1] = m_impl->skybox.gradientHorizonColor.y;
+    sceneData.skyboxGradientHorizon[2] = m_impl->skybox.gradientHorizonColor.z;
+    sceneData.skyboxGradientHorizon[3] = 0.0f;
+    sceneData.skyboxGradientBottom[0] = m_impl->skybox.gradientBottomColor.x;
+    sceneData.skyboxGradientBottom[1] = m_impl->skybox.gradientBottomColor.y;
+    sceneData.skyboxGradientBottom[2] = m_impl->skybox.gradientBottomColor.z;
+    sceneData.skyboxGradientBottom[3] = 0.0f;
+    sceneData.skyboxParams[0] = static_cast<f32>(static_cast<u32>(m_impl->skybox.mode));
+    sceneData.skyboxParams[1] = std::max(m_impl->skybox.gradientExponent, 0.01f);
+    sceneData.skyboxParams[2] = m_impl->skybox.cubemapExposure;
+    sceneData.skyboxParams[3] = m_impl->skybox.ambientIntensity;
+    for (u32 i = 0; i < 4; ++i)
+    {
+        sceneData.skyboxCubemapFacesA[i] = m_impl->skybox.cubemapTextureIndices[i];
+    }
+    sceneData.skyboxCubemapFacesB[0] = m_impl->skybox.cubemapTextureIndices[4];
+    sceneData.skyboxCubemapFacesB[1] = m_impl->skybox.cubemapTextureIndices[5];
+    sceneData.skyboxCubemapFacesB[2] = SkyboxData::kInvalidTextureIndex;
+    sceneData.skyboxCubemapFacesB[3] = SkyboxData::kInvalidTextureIndex;
+    sceneData.skyboxCubemapTintAmbient[0] = m_impl->skybox.cubemapTint.x;
+    sceneData.skyboxCubemapTintAmbient[1] = m_impl->skybox.cubemapTint.y;
+    sceneData.skyboxCubemapTintAmbient[2] = m_impl->skybox.cubemapTint.z;
+    sceneData.skyboxCubemapTintAmbient[3] = 0.0f;
+    sceneData.skyboxAmbientColor[0] = m_impl->skybox.ambientColor.x;
+    sceneData.skyboxAmbientColor[1] = m_impl->skybox.ambientColor.y;
+    sceneData.skyboxAmbientColor[2] = m_impl->skybox.ambientColor.z;
+    sceneData.skyboxAmbientColor[3] = 0.0f;
+
+    for (u32 i = 0; i < 4; ++i)
+    {
+        sceneData.iblDiffuseFacesA[i] = m_impl->skylight.cubemapTextureIndices[i];
+        sceneData.iblSpecularFacesA[i] = m_impl->skylight.cubemapTextureIndices[i];
+    }
+    sceneData.iblDiffuseFacesB[0] = m_impl->skylight.cubemapTextureIndices[4];
+    sceneData.iblDiffuseFacesB[1] = m_impl->skylight.cubemapTextureIndices[5];
+    sceneData.iblSpecularFacesB[0] = m_impl->skylight.cubemapTextureIndices[4];
+    sceneData.iblSpecularFacesB[1] = m_impl->skylight.cubemapTextureIndices[5];
+    sceneData.iblDiffuseFacesB[2] = SkylightData::kInvalidTextureIndex;
+    sceneData.iblDiffuseFacesB[3] = SkylightData::kInvalidTextureIndex;
+    sceneData.iblSpecularFacesB[2] = SkylightData::kInvalidTextureIndex;
+    sceneData.iblSpecularFacesB[3] = SkylightData::kInvalidTextureIndex;
+    sceneData.iblTintIntensity[0] = m_impl->skylight.color.x;
+    sceneData.iblTintIntensity[1] = m_impl->skylight.color.y;
+    sceneData.iblTintIntensity[2] = m_impl->skylight.color.z;
+    sceneData.iblTintIntensity[3] = m_impl->skylight.intensity;
+    sceneData.iblParams[0] = m_impl->skybox.enabled ? 1u : 0u;
+    sceneData.iblParams[1] = static_cast<u32>(m_impl->skylight.sourceType);
+    sceneData.iblParams[2] = SkylightData::kInvalidTextureIndex;
+    sceneData.iblParams[3] = 0u;
+
+    sceneData.ssaoParams[0] = m_impl->ssaoEnabled ? 1.0f : 0.0f;
+    sceneData.ssaoParams[1] = m_impl->ssaoRadius;
+    sceneData.ssaoParams[2] = m_impl->ssaoBias;
+    sceneData.ssaoParams[3] = m_impl->ssaoIntensity;
+    sceneData.postProcessParamsA[0] = m_impl->postProcessSettings.enableFog ? 1.0f : 0.0f;
+    sceneData.postProcessParamsA[1] = m_impl->postProcessSettings.fogDensity;
+    sceneData.postProcessParamsA[2] = m_impl->postProcessSettings.enableExposure ? 1.0f : 0.0f;
+    sceneData.postProcessParamsA[3] = m_impl->postProcessSettings.exposure;
+    sceneData.postProcessParamsB[0] = m_impl->postProcessSettings.enableToneMapping ? 1.0f : 0.0f;
+    sceneData.postProcessParamsB[1] = m_impl->postProcessSettings.enableGammaCorrection ? 1.0f : 0.0f;
+    sceneData.postProcessParamsB[2] = m_impl->postProcessSettings.gamma;
+    sceneData.postProcessParamsB[3] = m_impl->postProcessSettings.saturation;
+    sceneData.postProcessParamsC[0] = m_impl->postProcessSettings.fogColor.x;
+    sceneData.postProcessParamsC[1] = m_impl->postProcessSettings.fogColor.y;
+    sceneData.postProcessParamsC[2] = m_impl->postProcessSettings.fogColor.z;
+    sceneData.postProcessParamsC[3] = m_impl->postProcessSettings.enableColorGrading ? 1.0f : 0.0f;
+
+    // RT shadow params are ALWAYS populated when RT is ready.
+    // RT is the primary/default shadow system.
+    sceneData.rtShadowParams[0] = static_cast<f32>(m_impl->rtShadowTexIndex);
+    sceneData.rtShadowParams[1] =
+        (doRTShadows && m_impl->rtShadowValid &&
+         m_impl->rtShadowTexIndex != kInvalidIndex && !m_impl->csmDebugEnabled)
+            ? 1.0f
+            : 0.0f;
+    sceneData.rtShadowParams[2] = m_impl->shadowDistance;
+    sceneData.rtShadowParams[3] = m_impl->rtShadowFeatureToggles.enableIntensityRemap ? 0.3f : 0.0f;
+    const Mat4x4& rtSampleVP = m_impl->rtShadowSampleViewProj;
+    std::memcpy(sceneData.rtShadowViewProj, rtSampleVP.Data(), 64);
+    sceneData.editorSelectionColor[0] = m_impl->editorSelectionConfig.outlineColor.x;
+    sceneData.editorSelectionColor[1] = m_impl->editorSelectionConfig.outlineColor.y;
+    sceneData.editorSelectionColor[2] = m_impl->editorSelectionConfig.outlineColor.z;
+    sceneData.editorSelectionColor[3] = m_impl->editorSelectionConfig.enabled ? 1.0f : 0.0f;
+    sceneData.editorSelectionParams[0] = m_impl->editorSelectionConfig.outlineThickness;
+    sceneData.editorSelectionParams[1] = 0.0f;
+    sceneData.editorSelectionParams[2] = 0.0f;
+    sceneData.editorSelectionParams[3] = 0.0f;
+
+    static u32 s_rtShadowDiagCounter = 0;
+   // if ((s_rtShadowDiagCounter++ % 120u) == 0u)
+   // {
+   //     GEN_LOG_INFO(Core::Log::Category::Renderer,
+   //         "[RTShadowDiag] cast=%u rtReady=%u rtValid=%u rtTex=%u rtEnable=%.1f csmDebug=%u draws=%u",
+    //        m_impl->lightCastShadows ? 1u : 0u,
+    //        m_impl->rtShadowReady ? 1u : 0u,
+    //        m_impl->rtShadowValid ? 1u : 0u,
+    //        m_impl->rtShadowTexIndex,
+    //        static_cast<f64>(sceneData.rtShadowParams[1]),
+    //        m_impl->csmDebugEnabled ? 1u : 0u,
+    //        m_impl->sceneDrawCount);
+   // }
+
+    // CSM data only populated in debug CSM mode.
+    if (doCsmDebug)
+    {
+        for (u32 c = 0; c < Impl::kShadowCascadeCount; ++c)
+        {
+            std::memcpy(sceneData.cascadeViewProj[c],
+                        m_impl->cascadeViewProj[c].Data(), 64);
+        }
+
+        sceneData.cascadeSplits[0] = m_impl->cascadeSplitDistances[0];
+        sceneData.cascadeSplits[1] = m_impl->cascadeSplitDistances[1];
+        sceneData.cascadeSplits[2] = m_impl->cascadeSplitDistances[2];
+        sceneData.cascadeSplits[3] = m_impl->cascadeSplitDistances[3];
+
+        sceneData.shadowParams[0] = static_cast<f32>(m_impl->shadowAtlasTexIndex);
+        sceneData.shadowParams[1] = m_impl->shadowBias;
+        sceneData.shadowParams[2] = static_cast<f32>(Impl::kShadowAtlasSize);
+        sceneData.shadowParams[3] = m_impl->shadowNormalBias;
+
+        sceneData.shadowCascadeCount[0] =
+            static_cast<f32>(Impl::kShadowCascadeCount);
+
+        // Force RT off in shader when CSM debug is active
+        sceneData.rtShadowParams[1] = 0.0f;
+    }
+
+    // ── CSM shadow pass (DEBUG ONLY — only when explicitly enabled) ─────
+
+    if (doCsmDebug)
+    {
+        RecordShadowPass();
+    }
+
+    // ── RT Shadow dispatch (PRIMARY shadow system) ───────────────────────
+    // RT shadows are always the primary path. Uses the previous frame's
+    // depth buffer for world-position reconstruction.
+    // One frame of latency is imperceptible at interactive framerates.
+
+    if (m_impl->rtShadowReady && m_impl->lightCastShadows && !m_impl->csmDebugEnabled &&
+        m_impl->offscreenEnabled &&
+        m_impl->viewportDepth.image != VK_NULL_HANDLE)
+    {
+        VkCommandBuffer vkCmd = m_impl->commands.PrimaryCommandBuffer(m_currentFrame);
+
+        if (m_impl->viewportWidth > 0 && m_impl->viewportHeight > 0 &&
+            m_impl->viewportColor.image != VK_NULL_HANDLE)
+        {
+            const u32 vpW = m_impl->viewportWidth;
+            const u32 vpH = m_impl->viewportHeight;
+
+            VkImageMemoryBarrier2 colorBarrier{};
+            colorBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            colorBarrier.dstStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            colorBarrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            colorBarrier.oldLayout     = m_impl->viewportColorLayout;
+            colorBarrier.newLayout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            colorBarrier.image         = m_impl->viewportColor.image;
+            colorBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_NONE;
+                colorBarrier.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            {
+                colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                colorBarrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            }
+            else
+            {
+                colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                colorBarrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+
+            VkImageMemoryBarrier2 depthBarrier{};
+            depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            depthBarrier.dstStageMask  = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+            depthBarrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            depthBarrier.oldLayout     = m_impl->viewportDepthLayout;
+            depthBarrier.newLayout     = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depthBarrier.image         = m_impl->viewportDepth.image;
+            depthBarrier.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+            if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_NONE;
+                depthBarrier.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+            {
+                depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                depthBarrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            }
+            else
+            {
+                depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                depthBarrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+
+            VkImageMemoryBarrier2 prepassBarriers[] = { colorBarrier, depthBarrier };
+            VkDependencyInfo prepassDep{};
+            prepassDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            prepassDep.imageMemoryBarrierCount = 2;
+            prepassDep.pImageMemoryBarriers = prepassBarriers;
+            vkCmdPipelineBarrier2(vkCmd, &prepassDep);
+
+            VkRenderingAttachmentInfo prepassColorAtt{};
+            prepassColorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            prepassColorAtt.imageView   = m_impl->viewportColor.view;
+            prepassColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            prepassColorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            prepassColorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo prepassDepthAtt{};
+            prepassDepthAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            prepassDepthAtt.imageView   = m_impl->viewportDepth.view;
+            prepassDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            prepassDepthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            prepassDepthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+            prepassDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+
+            VkRenderingInfo prepassInfo{};
+            prepassInfo.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            prepassInfo.renderArea           = { {0, 0}, {vpW, vpH} };
+            prepassInfo.layerCount           = 1;
+            prepassInfo.colorAttachmentCount = 1;
+            prepassInfo.pColorAttachments    = &prepassColorAtt;
+            prepassInfo.pDepthAttachment     = &prepassDepthAtt;
+
+            vkCmdBeginRendering(vkCmd, &prepassInfo);
+
+            VkViewport viewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+            VkRect2D scissor{ {0, 0}, {vpW, vpH} };
+            vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+            if (m_impl->skybox.enabled && m_impl->skyboxPipeline.pipeline != VK_NULL_HANDLE)
+            {
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->skyboxPipeline.pipeline);
+                const BindlessPushConstants skyPc{ 0u, 0u };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &skyPc);
+                vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            }
+
+            VkPipeline currentScenePipeline = VK_NULL_HANDLE;
+            u32 currentBoundMeshCacheIndex = kInvalidIndex;
+
+            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            {
+                const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
+                    "Invalid mesh cache index");
+                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                if (!mesh.valid) { continue; }
+
+                const CachedPipeline* selectedPipeline = &m_impl->bindlessPipeline;
+                if (mesh.vertexStride != kBindlessVertexStride)
+                {
+                    for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
+                    {
+                        const auto& variant = m_impl->bindlessStridePipelines[i];
+                        if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                        {
+                            selectedPipeline = &variant.pipeline;
+                            break;
+                        }
+                    }
+                }
+
+                if (selectedPipeline->pipeline != currentScenePipeline)
+                {
+                    vkCmdBindPipeline(
+                        vkCmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        selectedPipeline->pipeline);
+                    currentScenePipeline = selectedPipeline->pipeline;
+                }
+
+                BindlessPushConstants pc{ drawIndex, drawIndex };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT |
+                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(BindlessPushConstants), &pc);
+
+                if (draw.meshCacheIndex != currentBoundMeshCacheIndex)
+                {
+                    VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                    VkDeviceSize vertOffset = 0;
+                    vkCmdBindVertexBuffers(
+                        vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                    vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer,
+                        0, VK_INDEX_TYPE_UINT32);
+                    currentBoundMeshCacheIndex = draw.meshCacheIndex;
+                }
+                vkCmdDrawIndexed(
+                    vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+            }
+
+            vkCmdEndRendering(vkCmd);
+            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            usedCurrentDepthPrepassForRT = true;
+        }
+
+        Runtime::ProfilerManager& profiler = Runtime::ProfilerManager::Get();
+        if (profiler.HasFrameData())
+        {
+            const Runtime::FrameProfileData& frame = profiler.GetLatestFrameData();
+            const f32 previousRayShadowMs = FindGpuSampleMs(frame, "Ray shadow pass");
+
+            if (!m_impl->rtShadowStressMode && previousRayShadowMs >= kRTRayShadowStressEnableMs)
+            {
+                m_impl->rtShadowStressMode = true;
+            }
+            else if (m_impl->rtShadowStressMode && previousRayShadowMs <= kRTRayShadowStressDisableMs)
+            {
+                m_impl->rtShadowStressMode = false;
+            }
+        }
+
+        const bool heavyScene = (m_impl->sceneDrawCount >= kRTHeavySceneDrawThreshold);
+        f32 dynamicShadowDistance = m_impl->shadowDistance;
+
+        if (heavyScene)
+        {
+            dynamicShadowDistance *= kRTHeavySceneShadowDistanceScale;
+        }
+
+        if (m_impl->rtShadowStressMode)
+        {
+            dynamicShadowDistance *= kRTStressShadowDistanceScale;
+        }
+
+        dynamicShadowDistance = std::max(dynamicShadowDistance, 5.0f);
+
+        // Checkerboard introduces view-locked stale pixels during camera motion.
+        // Keep it only as an explicit stress-mode fallback.
+        const bool dynamicCheckerboard = m_impl->rtShadowStressMode;
+
+        const RTShadowConfig& currentConfig = m_impl->rtShadows.Config();
+        const bool configNeedsUpdate =
+            (currentConfig.checkerboard != dynamicCheckerboard) ||
+            (std::fabs(currentConfig.shadowDistance - dynamicShadowDistance) > 0.01f) ||
+            (std::fabs(currentConfig.maxRayDistance - dynamicShadowDistance) > 0.01f);
+
+        if (configNeedsUpdate)
+        {
+            RTShadowConfig updatedConfig = currentConfig;
+            updatedConfig.checkerboard   = dynamicCheckerboard;
+            updatedConfig.shadowDistance = dynamicShadowDistance;
+            updatedConfig.maxRayDistance = dynamicShadowDistance;
+            m_impl->rtShadows.SetConfig(updatedConfig);
+        }
+
+        // Feed camera + light data to RT shadow system
+        m_impl->rtShadows.SetLightDirection(m_impl->lightDirection);
+
+        // Use the previous frame's inverse view-projection for world-space
+        // reconstruction.  The depth buffer read by the RT shadow compute shader
+        // was rendered with the *previous* frame's camera, so the inverse VP must
+        // match to avoid reconstructing incorrect world positions when the camera
+        // moves — which was the root cause of angle-dependent shadow inversion.
+        const Mat4x4& rtDispatchViewProj = usedCurrentDepthPrepassForRT
+            ? m_impl->viewProjection
+            : m_impl->rtShadowSampleViewProj;
+        Mat4x4 invViewProj = rtDispatchViewProj.Inverse();
+        m_impl->rtShadows.SetCameraData(invViewProj);
+        // Reproject history to the matrix that produced this frame's RT sample.
+        // This keeps denoiser history aligned when the editor path uses a
+        // current-frame depth prepass for RT dispatch.
+        Mat4x4 temporalReprojection =
+            m_impl->rtShadowPrevSampleViewProj * rtDispatchViewProj.Inverse();
+        m_impl->shadowDenoiser.SetReprojectionMatrix(temporalReprojection.Data());
+
+        {
+            CPU_SCOPED_TIMER("TLAS Build");
+            GPU_SCOPED_TIMER(vkCmd, "TLAS build");
+            TracyVkZone(m_impl->tracyVkCtx, vkCmd, "TLAS build");
+
+            // Build TLAS from submitted scene draws
+            m_impl->accelStructure.BeginFrame(m_currentFrame);
+            u32 newBlasBuiltThisFrame = 0;
+            bool warnedBlasBuildBudget = false;
+            constexpr u32 kMaxNewBlasBuildsPerFrame = 32;
+            for (u32 i = 0; i < m_impl->sceneDrawCount; ++i)
+            {
+                const auto& draw = m_impl->sceneDrawQueue[i];
+                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                if (!mesh.valid || mesh.meshKey == 0) { continue; }
+
+                const u64 subMeshBlasKey = BuildSubMeshBlasKey(
+                    mesh.meshKey,
+                    draw.indexOffset,
+                    draw.indexCount);
+
+                if (m_impl->accelStructure.FindBLAS(subMeshBlasKey) == nullptr)
+                {
+                    if (newBlasBuiltThisFrame >= kMaxNewBlasBuildsPerFrame)
+                    {
+                        if (!warnedBlasBuildBudget)
+                        {
+                            warnedBlasBuildBudget = true;
+                            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                                "[RTShadow] BLAS build budget reached (%u/frame); deferring remaining BLAS builds",
+                                kMaxNewBlasBuildsPerFrame);
+                        }
+                        continue;
+                    }
+
+                    const bool blasBuilt = m_impl->accelStructure.BuildBLAS(
+                        vkCmd,
+                        subMeshBlasKey,
+                        mesh.vertexBuffer.buffer,
+                        mesh.vertexStride,
+                        mesh.vertexCount,
+                        mesh.indexBuffer.buffer,
+                        draw.indexOffset,
+                        draw.indexCount,
+                        false);
+
+                    if (!blasBuilt)
+                    {
+                        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                            "[RTShadow] Failed to build BLAS for meshKey=%llu indexOffset=%u indexCount=%u",
+                            mesh.meshKey,
+                            draw.indexOffset,
+                            draw.indexCount);
+                        continue;
+                    }
+
+                    ++newBlasBuiltThisFrame;
+                }
+
+                // Add instance to TLAS with the mesh's model transform.
+                // Keep RT shadow visibility camera-independent.
+                TLASInstanceDesc inst{};
+                inst.blasKey = subMeshBlasKey;
+                inst.transform = draw.hasRayTracingModelOverride
+                    ? draw.rayTracingModel
+                    : draw.model;
+                inst.customIndex = i;
+                inst.mask = 0xFF;
+                if (!m_impl->accelStructure.AddInstance(inst))
+                {
+                    GEN_LOG_WARN(Core::Log::Category::Renderer,
+                        "[RTShadow] Failed to queue TLAS instance %u", i);
+                    break;
+                }
+            }
+
+            rtTlasInstances = m_impl->accelStructure.InstanceCount();
+        }
+
+        const bool tlasBuilt = m_impl->accelStructure.BuildTLAS(vkCmd);
+        if (!tlasBuilt)
+        {
+            m_impl->rtShadowValid = false;
+           // GEN_LOG_WARN(Core::Log::Category::Renderer,
+            //    "[RTShadow] TLAS build failed; skipping RT shadow dispatch for this frame");
+        }
+        else
+        {
+            m_impl->bindless.UpdateRTAccelerationStructure(
+                m_currentFrame,
+                m_impl->accelStructure.TLAS());
+
+            if (m_impl->viewportDepthLayout != VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+            {
+                m_impl->rtShadowValid = false;
+            }
+            else
+            {
+                // Transition depth to shader-read for RT shadow sampling
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd, m_impl->viewportDepth.image,
+                    m_impl->viewportDepthLayout,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_IMAGE_ASPECT_DEPTH_BIT);
+                m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+                // Dispatch RT shadow rays
+                {
+                    CPU_SCOPED_TIMER("RayShadows");
+                    GPU_SCOPED_TIMER(vkCmd, "Ray shadow pass");
+                    TracyVkZone(m_impl->tracyVkCtx, vkCmd, "Ray shadow pass");
+                    m_impl->rtShadows.RecordDispatch(
+                        vkCmd, m_impl->accelStructure,
+                        m_impl->viewportDepth.image, m_impl->viewportDepth.view,
+                        m_currentFrame);
+                    rtRayQueriesPerFrame = m_impl->rtShadows.LastRayQueriesPerFrame();
+                    rtShadowRaysPerFrame = m_impl->rtShadows.LastShadowRaysPerFrame();
+                }
+
+                if (m_impl->shadowDenoiser.IsReady())
+                {
+                    const f32 cameraMotion = ComputeMatrixL1Delta(
+                        m_impl->rtShadowSampleViewProj,
+                        m_impl->viewProjection);
+                    const bool highCameraMotion = cameraMotion > kRTShadowHistoryResetMotion;
+
+                    ShadowDenoiserConfig denoiseConfig{};
+                    denoiseConfig.spatialPasses = m_impl->rtShadowFeatureToggles.enableSpatialFilter
+                        ? m_impl->rtCapability.SpatialDenoisePassCount()
+                        : 0u;
+                    denoiseConfig.temporalAlpha =
+                        m_impl->rtShadowFeatureToggles.enableTemporalAccumulation
+                            ? (highCameraMotion ? 0.35f : 0.10f)
+                            : 1.0f;
+                    denoiseConfig.depthThreshold = 0.01f;
+                    denoiseConfig.spatialSigma = 0.75f;
+                    denoiseConfig.depthSigma = 0.75f;
+                    denoiseConfig.enabled = true;
+                    m_impl->shadowDenoiser.SetConfig(denoiseConfig);
+
+                    CPU_SCOPED_TIMER("ShadowDenoise");
+                    GPU_SCOPED_TIMER(vkCmd, "Shadow denoise pass");
+                    TracyVkZone(m_impl->tracyVkCtx, vkCmd, "Shadow denoise pass");
+                    m_impl->shadowDenoiser.RecordDenoise(
+                        vkCmd,
+                        m_impl->rtShadows.ShadowMaskView(),
+                        m_impl->viewportDepth.view,
+                        m_currentFrame);
+                }
+
+                m_impl->rtShadowValid = true;
+
+                // Transition depth back to attachment for the scene pass
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd, m_impl->viewportDepth.image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_IMAGE_ASPECT_DEPTH_BIT);
+                m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            }
+        }
+    }
+
+    // Upload scene data after shadow passes so RT validity and enable flags
+    // reflect the mask that will be sampled by this frame's lighting pass.
+    sceneData.rtShadowParams[1] =
+        (doRTShadows && m_impl->rtShadowValid &&
+         m_impl->rtShadowTexIndex != kInvalidIndex && !m_impl->csmDebugEnabled)
+            ? 1.0f
+            : 0.0f;
+    sceneData.deferredGBufferA[0] = m_impl->gbufferAlbedoAoTexIndex;
+    sceneData.deferredGBufferA[1] = m_impl->gbufferNormalTexIndex;
+    sceneData.deferredGBufferA[2] = m_impl->gbufferMetallicTexIndex;
+    sceneData.deferredGBufferA[3] = m_impl->gbufferRoughnessTexIndex;
+    sceneData.deferredGBufferB[0] = m_impl->gbufferEmissiveTexIndex;
+    sceneData.deferredGBufferB[1] = m_impl->viewportDepthTexIndex;
+    sceneData.deferredGBufferB[2] = kInvalidIndex;
+    sceneData.deferredGBufferB[3] = kInvalidIndex;
+    const Mat4x4& rtLightingViewProj = usedCurrentDepthPrepassForRT
+        ? m_impl->viewProjection
+        : m_impl->rtShadowSampleViewProj;
+    std::memcpy(sceneData.rtShadowViewProj, rtLightingViewProj.Data(), 64);
+    m_impl->bindless.UpdateSceneData(m_currentFrame, sceneData);
+
+    // ── Main scene pass ────────────────────────────────────────────────────
+
+    if (m_impl->offscreenEnabled && m_impl->viewportColor.image != VK_NULL_HANDLE)
+    {
+        VkCommandBuffer vkCmd = m_impl->commands.PrimaryCommandBuffer(m_currentFrame);
+        const u32 vpW = m_impl->viewportWidth;
+        const u32 vpH = m_impl->viewportHeight;
+
+        // NOTE: This renderer path is currently a single forward+lighting pass.
+        // Keep Tracy zones non-overlapping to avoid misleading duplicate timings.
+        TracyVkZoneTransient(m_impl->tracyVkCtx, tracyGBufferSetupZone, vkCmd, "GBuffer setup", true);
+
+        if (vpW == 0 || vpH == 0)
+        {
+            m_impl->rtShadowValid = false;
+            return;
+        }
+
+        // Transition viewport color to color attachment
+        VkImageMemoryBarrier2 colorBarrier{};
+        colorBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        colorBarrier.dstStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        colorBarrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        colorBarrier.oldLayout     = m_impl->viewportColorLayout;
+        colorBarrier.newLayout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorBarrier.image         = m_impl->viewportColor.image;
+        colorBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+        if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_NONE;
+            colorBarrier.srcAccessMask = VK_ACCESS_2_NONE;
+        }
+        else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        {
+            colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            colorBarrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        }
+        else
+        {
+            colorBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            colorBarrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        }
+
+        VkImageMemoryBarrier2 depthBarrier{};
+        depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        depthBarrier.dstStageMask  = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+        depthBarrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        depthBarrier.oldLayout     = m_impl->viewportDepthLayout;
+        depthBarrier.newLayout     = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depthBarrier.image         = m_impl->viewportDepth.image;
+        depthBarrier.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+        if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_NONE;
+            depthBarrier.srcAccessMask = VK_ACCESS_2_NONE;
+        }
+        else if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+        {
+            depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                         VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            depthBarrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
+        else
+        {
+            depthBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            depthBarrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        }
+
+        VkImageMemoryBarrier2 preBarriers[] = { colorBarrier, depthBarrier };
+        VkDependencyInfo preDep{};
+        preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        preDep.imageMemoryBarrierCount = 2;
+        preDep.pImageMemoryBarriers    = preBarriers;
+        vkCmdPipelineBarrier2(vkCmd, &preDep);
+        m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+
+        const bool selectionPickPassNeeded =
+            (m_impl->selectionPickRequestPending ||
+             m_impl->editorSelectionConfig.debugView == EditorSelectionDebugView::IdBuffer)
+            && m_impl->selectionPickColor.image != VK_NULL_HANDLE;
+
+        if (selectionPickPassNeeded)
+        {
+            VkImageMemoryBarrier2 selectionPickBarriers[2]{};
+
+            selectionPickBarriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            selectionPickBarriers[0].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            selectionPickBarriers[0].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            selectionPickBarriers[0].oldLayout = m_impl->selectionPickColorLayout;
+            selectionPickBarriers[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            selectionPickBarriers[0].image = m_impl->selectionPickColor.image;
+            selectionPickBarriers[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->selectionPickColorLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                selectionPickBarriers[0].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                selectionPickBarriers[0].srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                selectionPickBarriers[0].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
+                selectionPickBarriers[0].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+            }
+
+            selectionPickBarriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            selectionPickBarriers[1].dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+            selectionPickBarriers[1].dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            selectionPickBarriers[1].oldLayout = m_impl->selectionPickDepthLayout;
+            selectionPickBarriers[1].newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            selectionPickBarriers[1].image = m_impl->selectionPickDepth.image;
+            selectionPickBarriers[1].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+            if (m_impl->selectionPickDepthLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                selectionPickBarriers[1].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                selectionPickBarriers[1].srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                selectionPickBarriers[1].srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                selectionPickBarriers[1].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            }
+
+            VkDependencyInfo selectionPickDep{};
+            selectionPickDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            selectionPickDep.imageMemoryBarrierCount = 2;
+            selectionPickDep.pImageMemoryBarriers = selectionPickBarriers;
+            vkCmdPipelineBarrier2(vkCmd, &selectionPickDep);
+
+            VkRenderingAttachmentInfo selectionPickColorAtt{};
+            selectionPickColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            selectionPickColorAtt.imageView = m_impl->selectionPickColor.view;
+            selectionPickColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            selectionPickColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            selectionPickColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            selectionPickColorAtt.clearValue.color = {{ 0.0f, 0.0f, 0.0f, 0.0f }};
+
+            VkRenderingAttachmentInfo selectionPickDepthAtt{};
+            selectionPickDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            selectionPickDepthAtt.imageView = m_impl->selectionPickDepth.view;
+            selectionPickDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            selectionPickDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            selectionPickDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            selectionPickDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+
+            VkRenderingInfo selectionPickRenderInfo{};
+            selectionPickRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            selectionPickRenderInfo.renderArea = { {0, 0}, {m_impl->selectionPickWidth, m_impl->selectionPickHeight} };
+            selectionPickRenderInfo.layerCount = 1;
+            selectionPickRenderInfo.colorAttachmentCount = 1;
+            selectionPickRenderInfo.pColorAttachments = &selectionPickColorAtt;
+            selectionPickRenderInfo.pDepthAttachment = &selectionPickDepthAtt;
+
+            vkCmdBeginRendering(vkCmd, &selectionPickRenderInfo);
+
+            VkViewport selectionViewport{
+                0.0f,
+                0.0f,
+                static_cast<f32>(m_impl->selectionPickWidth),
+                static_cast<f32>(m_impl->selectionPickHeight),
+                0.0f,
+                1.0f };
+            VkRect2D selectionScissor{ {0, 0}, {m_impl->selectionPickWidth, m_impl->selectionPickHeight} };
+            vkCmdSetViewport(vkCmd, 0, 1, &selectionViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &selectionScissor);
+
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+            VkPipeline currentSelectionPipeline = VK_NULL_HANDLE;
+            u32 currentSelectionMesh = kInvalidIndex;
+
+            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            {
+                const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                if (!mesh.valid || draw.editorSelectionObjectId == 0)
+                {
+                    continue;
+                }
+
+                const CachedPipeline* selectedPipeline = &m_impl->selectionIdPipeline;
+                if (mesh.vertexStride != kBindlessVertexStride)
+                {
+                    for (u32 i = 0; i < m_impl->selectionIdStridePipelineCount; ++i)
+                    {
+                        const auto& variant = m_impl->selectionIdStridePipelines[i];
+                        if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                        {
+                            selectedPipeline = &variant.pipeline;
+                            break;
+                        }
+                    }
+                }
+
+                if (selectedPipeline->pipeline != currentSelectionPipeline)
+                {
+                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
+                    currentSelectionPipeline = selectedPipeline->pipeline;
+                }
+
+                BindlessPushConstants pc{ drawIndex, drawIndex };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &pc);
+
+                if (draw.meshCacheIndex != currentSelectionMesh)
+                {
+                    VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                    VkDeviceSize vertOffset = 0;
+                    vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                    vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    currentSelectionMesh = draw.meshCacheIndex;
+                }
+
+                vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+            }
+
+            vkCmdEndRendering(vkCmd);
+            m_impl->selectionPickColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            m_impl->selectionPickDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        }
+
+        VkViewport viewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+        VkRect2D scissor{ {0, 0}, {vpW, vpH} };
+
+        // Transition GBuffer attachments for geometry writes.
+        VkImageMemoryBarrier2 gbufferBarriers[5]{};
+        VkImageMemoryBarrier2* gbufferBarrierList[5] =
+        {
+            &gbufferBarriers[0],
+            &gbufferBarriers[1],
+            &gbufferBarriers[2],
+            &gbufferBarriers[3],
+            &gbufferBarriers[4],
+        };
+        VkImage images[5] =
+        {
+            m_impl->gbufferAlbedoAo.image,
+            m_impl->gbufferNormal.image,
+            m_impl->gbufferMetallic.image,
+            m_impl->gbufferRoughness.image,
+            m_impl->gbufferEmissive.image,
+        };
+        VkImageLayout* layouts[5] =
+        {
+            &m_impl->gbufferAlbedoAoLayout,
+            &m_impl->gbufferNormalLayout,
+            &m_impl->gbufferMetallicLayout,
+            &m_impl->gbufferRoughnessLayout,
+            &m_impl->gbufferEmissiveLayout,
+        };
+
+        for (u32 i = 0; i < 5; ++i)
+        {
+            VkImageMemoryBarrier2& barrier = *gbufferBarrierList[i];
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            barrier.oldLayout = *layouts[i];
+            barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.image = images[i];
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (*layouts[i] == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                barrier.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+        }
+
+        VkDependencyInfo gbufferPreDep{};
+        gbufferPreDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        gbufferPreDep.imageMemoryBarrierCount = 5;
+        gbufferPreDep.pImageMemoryBarriers = gbufferBarriers;
+        vkCmdPipelineBarrier2(vkCmd, &gbufferPreDep);
+
+        VkRenderingAttachmentInfo gbufferAtt[5]{};
+        gbufferAtt[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        gbufferAtt[0].imageView = m_impl->gbufferAlbedoAo.view;
+        gbufferAtt[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        gbufferAtt[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        gbufferAtt[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        gbufferAtt[0].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
+        gbufferAtt[1] = gbufferAtt[0];
+        gbufferAtt[1].imageView = m_impl->gbufferNormal.view;
+        gbufferAtt[2] = gbufferAtt[0];
+        gbufferAtt[2].imageView = m_impl->gbufferMetallic.view;
+        gbufferAtt[3] = gbufferAtt[0];
+        gbufferAtt[3].imageView = m_impl->gbufferRoughness.view;
+        gbufferAtt[4] = gbufferAtt[0];
+        gbufferAtt[4].imageView = m_impl->gbufferEmissive.view;
+
+        VkRenderingAttachmentInfo gbufferDepthAtt{};
+        gbufferDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        gbufferDepthAtt.imageView = m_impl->viewportDepth.view;
+        gbufferDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        gbufferDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        gbufferDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        gbufferDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+
+        VkRenderingInfo gbufferRenderInfo{};
+        gbufferRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        gbufferRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+        gbufferRenderInfo.layerCount = 1;
+        gbufferRenderInfo.colorAttachmentCount = 5;
+        gbufferRenderInfo.pColorAttachments = gbufferAtt;
+        gbufferRenderInfo.pDepthAttachment = &gbufferDepthAtt;
+
+        TracyVkCollect(m_impl->tracyVkCtx, vkCmd);
+        {
+            TracyVkZoneTransient(m_impl->tracyVkCtx, tracyGBufferPassZone, vkCmd, "GBuffer pass", true);
+            GPU_SCOPED_TIMER(vkCmd, "GBuffer pass");
+
+            vkCmdBeginRendering(vkCmd, &gbufferRenderInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+            VkPipeline currentScenePipeline = VK_NULL_HANDLE;
+            u32 currentBoundMeshCacheIndex = kInvalidIndex;
+
+            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            {
+                const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
+                    "Invalid mesh cache index");
+                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                if (!mesh.valid) { continue; }
+
+                const CachedPipeline* selectedPipeline = &m_impl->gbufferPipeline;
+                if (mesh.vertexStride != kBindlessVertexStride)
+                {
+                    for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
+                    {
+                        const auto& variant = m_impl->gbufferStridePipelines[i];
+                        if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                        {
+                            selectedPipeline = &variant.pipeline;
+                            break;
+                        }
+                    }
+                }
+
+                if (selectedPipeline->pipeline != currentScenePipeline)
+                {
+                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
+                    currentScenePipeline = selectedPipeline->pipeline;
+                }
+
+                BindlessPushConstants pc{ drawIndex, drawIndex };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &pc);
+
+                if (draw.meshCacheIndex != currentBoundMeshCacheIndex)
+                {
+                    VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                    VkDeviceSize vertOffset = 0;
+                    vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                    vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    currentBoundMeshCacheIndex = draw.meshCacheIndex;
+                }
+
+                vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+            }
+
+            vkCmdEndRendering(vkCmd);
+        }
+
+        m_impl->gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        m_impl->gbufferNormalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        m_impl->gbufferMetallicLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+
+        // Transition GBuffer + depth for deferred lighting sampling.
+        VkImageMemoryBarrier2 gbufferToRead[6]{};
+        auto setupToRead = [](VkImageMemoryBarrier2& barrier, VkImage image)
+        {
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.image = image;
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        };
+
+        setupToRead(gbufferToRead[0], m_impl->gbufferAlbedoAo.image);
+        setupToRead(gbufferToRead[1], m_impl->gbufferNormal.image);
+        setupToRead(gbufferToRead[2], m_impl->gbufferMetallic.image);
+        setupToRead(gbufferToRead[3], m_impl->gbufferRoughness.image);
+        setupToRead(gbufferToRead[4], m_impl->gbufferEmissive.image);
+
+        gbufferToRead[5].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        gbufferToRead[5].srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        gbufferToRead[5].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        gbufferToRead[5].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        gbufferToRead[5].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        gbufferToRead[5].oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        gbufferToRead[5].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        gbufferToRead[5].image = m_impl->viewportDepth.image;
+        gbufferToRead[5].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+        VkDependencyInfo gbufferToReadDep{};
+        gbufferToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        gbufferToReadDep.imageMemoryBarrierCount = 6;
+        gbufferToReadDep.pImageMemoryBarriers = gbufferToRead;
+        vkCmdPipelineBarrier2(vkCmd, &gbufferToReadDep);
+
+        m_impl->gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_impl->gbufferNormalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_impl->gbufferMetallicLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VulkanMemory::TransitionImageLayout(
+            vkCmd,
+            m_impl->viewportDepth.image,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+        m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+
+        {
+            // Draw skybox first so deferred lighting can alpha-blend only where geometry exists.
+            VkRenderingAttachmentInfo skyboxColorAtt{};
+            skyboxColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            skyboxColorAtt.imageView = m_impl->viewportColor.view;
+            skyboxColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            skyboxColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            skyboxColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            skyboxColorAtt.clearValue.color = {{ 0.12f, 0.12f, 0.15f, 1.0f }};
+
+            VkRenderingAttachmentInfo skyboxDepthAtt{};
+            skyboxDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            skyboxDepthAtt.imageView = m_impl->viewportDepth.view;
+            skyboxDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            skyboxDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            skyboxDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo skyboxRenderInfo{};
+            skyboxRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            skyboxRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            skyboxRenderInfo.layerCount = 1;
+            skyboxRenderInfo.colorAttachmentCount = 1;
+            skyboxRenderInfo.pColorAttachments = &skyboxColorAtt;
+            skyboxRenderInfo.pDepthAttachment = &skyboxDepthAtt;
+
+            vkCmdBeginRendering(vkCmd, &skyboxRenderInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            if (m_impl->skybox.enabled && m_impl->skyboxPipeline.pipeline != VK_NULL_HANDLE)
+            {
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->skyboxPipeline.pipeline);
+                const BindlessPushConstants skyPc{ 0u, 0u };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &skyPc);
+                vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            }
+            vkCmdEndRendering(vkCmd);
+        }
+
+        VulkanMemory::TransitionImageLayout(
+            vkCmd,
+            m_impl->viewportDepth.image,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+        m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        {
+            TracyVkZoneTransient(m_impl->tracyVkCtx, tracyLightingZone, vkCmd, "Lighting pass", true);
+            GPU_SCOPED_TIMER(vkCmd, "Lighting pass");
+
+            VkRenderingAttachmentInfo lightColorAtt{};
+            lightColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            lightColorAtt.imageView = m_impl->viewportColor.view;
+            lightColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            lightColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            lightColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo lightRenderInfo{};
+            lightRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            lightRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            lightRenderInfo.layerCount = 1;
+            lightRenderInfo.colorAttachmentCount = 1;
+            lightRenderInfo.pColorAttachments = &lightColorAtt;
+
+            vkCmdBeginRendering(vkCmd, &lightRenderInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->deferredLightingPipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants deferredPc{ 0u, 0u };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &deferredPc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+        }
+
+        // Selection overlays expect depth attachment layout.
+        if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        {
+            VulkanMemory::TransitionImageLayout(
+                vkCmd,
+                m_impl->viewportDepth.image,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT);
+            m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        }
+
+            if (m_impl->editorBoundsDrawCount > 0
+                && m_impl->editorWireCubeReady
+                && m_impl->editorWireCubeIndexCount > 0
+                && m_impl->editorBoundsPipeline.pipeline != VK_NULL_HANDLE)
+            {
+                VkRenderingAttachmentInfo overlayColorAtt{};
+                overlayColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                overlayColorAtt.imageView = m_impl->viewportColor.view;
+                overlayColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                overlayColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                overlayColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingAttachmentInfo overlayDepthAtt{};
+                overlayDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                overlayDepthAtt.imageView = m_impl->viewportDepth.view;
+                overlayDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                overlayDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                overlayDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingInfo overlayRenderInfo{};
+                overlayRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                overlayRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+                overlayRenderInfo.layerCount = 1;
+                overlayRenderInfo.colorAttachmentCount = 1;
+                overlayRenderInfo.pColorAttachments = &overlayColorAtt;
+                overlayRenderInfo.pDepthAttachment = &overlayDepthAtt;
+
+                vkCmdBeginRendering(vkCmd, &overlayRenderInfo);
+                vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+                vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->editorBoundsPipeline.pipeline);
+
+                VkBuffer boundsVertexBuffer = m_impl->editorWireCubeVertexBuffer.buffer;
+                VkDeviceSize boundsVertexOffset = 0;
+                vkCmdBindVertexBuffers(vkCmd, 0, 1, &boundsVertexBuffer, &boundsVertexOffset);
+                vkCmdBindIndexBuffer(vkCmd, m_impl->editorWireCubeIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT16);
+
+                for (u32 drawIndex = 0; drawIndex < m_impl->editorBoundsDrawCount; ++drawIndex)
+                {
+                    const Impl::EditorBoundsDrawItem& draw = m_impl->editorBoundsDrawQueue[drawIndex];
+                    const Mat4x4 boundsMvp = Mat4x4(m_impl->viewProjection * draw.transform);
+
+                    EditorBoundsPushConstants pc{};
+                    std::memcpy(pc.mvp, boundsMvp.Data(), sizeof(pc.mvp));
+                    pc.color[0] = draw.color.x;
+                    pc.color[1] = draw.color.y;
+                    pc.color[2] = draw.color.z;
+                    pc.color[3] = draw.color.w;
+
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->editorBoundsPipeline.layout,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(EditorBoundsPushConstants),
+                        &pc);
+                    vkCmdDrawIndexed(vkCmd, m_impl->editorWireCubeIndexCount, 1, 0, 0, 0);
+                }
+
+                vkCmdEndRendering(vkCmd);
+            }
+
+            const bool selectionEnabled = m_impl->editorSelectionConfig.enabled
+                && m_impl->selectionMask.image != VK_NULL_HANDLE
+                && m_impl->selectionEdge.image != VK_NULL_HANDLE;
+            VkRect2D selectionWorkRect{ {0, 0}, {vpW, vpH} };
+            if (selectionEnabled
+                && m_impl->editorSelectionConfig.useSelectionRect
+                && m_impl->editorSelectionConfig.debugView == EditorSelectionDebugView::None
+                && vpW > 0
+                && vpH > 0)
+            {
+                const u32 rectX = std::min(m_impl->editorSelectionConfig.selectionRectX, vpW - 1u);
+                const u32 rectY = std::min(m_impl->editorSelectionConfig.selectionRectY, vpH - 1u);
+                const u32 rectMaxX = static_cast<u32>(std::min<u64>(
+                    static_cast<u64>(vpW),
+                    static_cast<u64>(m_impl->editorSelectionConfig.selectionRectX)
+                        + static_cast<u64>(m_impl->editorSelectionConfig.selectionRectWidth)));
+                const u32 rectMaxY = static_cast<u32>(std::min<u64>(
+                    static_cast<u64>(vpH),
+                    static_cast<u64>(m_impl->editorSelectionConfig.selectionRectY)
+                        + static_cast<u64>(m_impl->editorSelectionConfig.selectionRectHeight)));
+                if (rectMaxX > rectX && rectMaxY > rectY)
+                {
+                    selectionWorkRect.offset.x = static_cast<i32>(rectX);
+                    selectionWorkRect.offset.y = static_cast<i32>(rectY);
+                    selectionWorkRect.extent.width = rectMaxX - rectX;
+                    selectionWorkRect.extent.height = rectMaxY - rectY;
+                }
+            }
+            const bool hasSelectedDraws = (m_impl->selectedSceneDrawCount > 0u);
+            if (selectionEnabled)
+            {
+                VkImageMemoryBarrier2 maskBarrier{};
+                maskBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                maskBarrier.srcStageMask = (m_impl->selectionMaskLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    : VK_PIPELINE_STAGE_2_NONE;
+                maskBarrier.srcAccessMask = (m_impl->selectionMaskLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    : VK_ACCESS_2_NONE;
+                maskBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                maskBarrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                maskBarrier.oldLayout = m_impl->selectionMaskLayout;
+                maskBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                maskBarrier.image = m_impl->selectionMask.image;
+                maskBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo maskDep{};
+                maskDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                maskDep.imageMemoryBarrierCount = 1;
+                maskDep.pImageMemoryBarriers = &maskBarrier;
+                vkCmdPipelineBarrier2(vkCmd, &maskDep);
+
+                VkRenderingAttachmentInfo maskColorAtt{};
+                maskColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                maskColorAtt.imageView = m_impl->selectionMask.view;
+                maskColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                maskColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                maskColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                maskColorAtt.clearValue.color = {{ 0.0f, 0.0f, 0.0f, 0.0f }};
+
+                VkRenderingAttachmentInfo maskDepthAtt{};
+                maskDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                maskDepthAtt.imageView = m_impl->viewportDepth.view;
+                maskDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                maskDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                maskDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingInfo maskRenderInfo{};
+                maskRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                maskRenderInfo.renderArea = selectionWorkRect;
+                maskRenderInfo.layerCount = 1;
+                maskRenderInfo.colorAttachmentCount = 1;
+                maskRenderInfo.pColorAttachments = &maskColorAtt;
+                maskRenderInfo.pDepthAttachment = &maskDepthAtt;
+
+                vkCmdBeginRendering(vkCmd, &maskRenderInfo);
+                VkViewport maskViewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+                VkRect2D maskScissor = selectionWorkRect;
+                vkCmdSetViewport(vkCmd, 0, 1, &maskViewport);
+                vkCmdSetScissor(vkCmd, 0, 1, &maskScissor);
+                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+                VkPipeline currentMaskPipeline = VK_NULL_HANDLE;
+                u32 currentMaskMesh = kInvalidIndex;
+
+                for (u32 selectedIndex = 0; selectedIndex < m_impl->selectedSceneDrawCount; ++selectedIndex)
+                {
+                    const u32 drawIndex = m_impl->selectedSceneDrawIndices[selectedIndex];
+                    const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                    const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                    if (!mesh.valid)
+                    {
+                        continue;
+                    }
+
+                    const CachedPipeline* selectedPipeline = &m_impl->selectionMaskPipeline;
+                    if (mesh.vertexStride != kBindlessVertexStride)
+                    {
+                        for (u32 i = 0; i < m_impl->selectionMaskStridePipelineCount; ++i)
+                        {
+                            const auto& variant = m_impl->selectionMaskStridePipelines[i];
+                            if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                            {
+                                selectedPipeline = &variant.pipeline;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (selectedPipeline->pipeline != currentMaskPipeline)
+                    {
+                        vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
+                        currentMaskPipeline = selectedPipeline->pipeline;
+                    }
+
+                    BindlessPushConstants pc{ drawIndex, drawIndex };
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->bindless.PipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(BindlessPushConstants),
+                        &pc);
+
+                    if (draw.meshCacheIndex != currentMaskMesh)
+                    {
+                        VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                        VkDeviceSize vertOffset = 0;
+                        vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                        vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                        currentMaskMesh = draw.meshCacheIndex;
+                    }
+
+                    vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                }
+
+                vkCmdEndRendering(vkCmd);
+
+                VkImageMemoryBarrier2 maskToRead{};
+                maskToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                maskToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                maskToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                maskToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                maskToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                maskToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                maskToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                maskToRead.image = m_impl->selectionMask.image;
+                maskToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo maskToReadDep{};
+                maskToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                maskToReadDep.imageMemoryBarrierCount = 1;
+                maskToReadDep.pImageMemoryBarriers = &maskToRead;
+                vkCmdPipelineBarrier2(vkCmd, &maskToReadDep);
+                m_impl->selectionMaskLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+                if (hasSelectedDraws &&
+                    m_impl->selectionMaskTexIndex != kInvalidIndex &&
+                    m_impl->selectionEdgeTexIndex != kInvalidIndex)
+                {
+                    VkImageMemoryBarrier2 edgeBarrier{};
+                    edgeBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                    edgeBarrier.srcStageMask = (m_impl->selectionEdgeLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                        : VK_PIPELINE_STAGE_2_NONE;
+                    edgeBarrier.srcAccessMask = (m_impl->selectionEdgeLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                        : VK_ACCESS_2_NONE;
+                    edgeBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                    edgeBarrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                    edgeBarrier.oldLayout = m_impl->selectionEdgeLayout;
+                    edgeBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    edgeBarrier.image = m_impl->selectionEdge.image;
+                    edgeBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                    VkDependencyInfo edgeDep{};
+                    edgeDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                    edgeDep.imageMemoryBarrierCount = 1;
+                    edgeDep.pImageMemoryBarriers = &edgeBarrier;
+                    vkCmdPipelineBarrier2(vkCmd, &edgeDep);
+
+                    VkRenderingAttachmentInfo edgeColorAtt{};
+                    edgeColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                    edgeColorAtt.imageView = m_impl->selectionEdge.view;
+                    edgeColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    edgeColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    edgeColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                    edgeColorAtt.clearValue.color = {{ 0.0f, 0.0f, 0.0f, 0.0f }};
+
+                    VkRenderingInfo edgeRenderInfo{};
+                    edgeRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    edgeRenderInfo.renderArea = selectionWorkRect;
+                    edgeRenderInfo.layerCount = 1;
+                    edgeRenderInfo.colorAttachmentCount = 1;
+                    edgeRenderInfo.pColorAttachments = &edgeColorAtt;
+
+                    vkCmdBeginRendering(vkCmd, &edgeRenderInfo);
+                    VkViewport fullscreenViewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+                    VkRect2D fullscreenScissor = selectionWorkRect;
+                    vkCmdSetViewport(vkCmd, 0, 1, &fullscreenViewport);
+                    vkCmdSetScissor(vkCmd, 0, 1, &fullscreenScissor);
+                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->selectionEdgePipeline.pipeline);
+                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                    BindlessPushConstants edgePc{ m_impl->selectionMaskTexIndex, 0 };
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->bindless.PipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(BindlessPushConstants),
+                        &edgePc);
+                    vkCmdDraw(vkCmd, 3, 1, 0, 0);
+                    vkCmdEndRendering(vkCmd);
+
+                    VkImageMemoryBarrier2 edgeToRead{};
+                    edgeToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                    edgeToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                    edgeToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                    edgeToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                    edgeToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                    edgeToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    edgeToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    edgeToRead.image = m_impl->selectionEdge.image;
+                    edgeToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                    VkDependencyInfo edgeToReadDep{};
+                    edgeToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                    edgeToReadDep.imageMemoryBarrierCount = 1;
+                    edgeToReadDep.pImageMemoryBarriers = &edgeToRead;
+                    vkCmdPipelineBarrier2(vkCmd, &edgeToReadDep);
+                    m_impl->selectionEdgeLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+                    VkRenderingAttachmentInfo compositeColorAtt{};
+                    compositeColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                    compositeColorAtt.imageView = m_impl->viewportColor.view;
+                    compositeColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    compositeColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                    compositeColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                    VkRenderingInfo compositeRenderInfo{};
+                    compositeRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    compositeRenderInfo.renderArea = selectionWorkRect;
+                    compositeRenderInfo.layerCount = 1;
+                    compositeRenderInfo.colorAttachmentCount = 1;
+                    compositeRenderInfo.pColorAttachments = &compositeColorAtt;
+
+                    vkCmdBeginRendering(vkCmd, &compositeRenderInfo);
+                    vkCmdSetViewport(vkCmd, 0, 1, &fullscreenViewport);
+                    vkCmdSetScissor(vkCmd, 0, 1, &fullscreenScissor);
+                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->selectionCompositePipeline.pipeline);
+                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                    BindlessPushConstants compositePc{ m_impl->selectionEdgeTexIndex, 0 };
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->bindless.PipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(BindlessPushConstants),
+                        &compositePc);
+                    vkCmdDraw(vkCmd, 3, 1, 0, 0);
+                    vkCmdEndRendering(vkCmd);
+                }
+            }
+
+        if ((m_impl->selectionPickRequestPending ||
+             m_impl->editorSelectionConfig.debugView == EditorSelectionDebugView::IdBuffer)
+            && m_impl->selectionPickColor.image != VK_NULL_HANDLE)
+        {
+            if (m_impl->selectionPickRequestPending)
+            {
+                VkImageMemoryBarrier2 toTransfer{};
+                toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                toTransfer.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                toTransfer.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                toTransfer.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                toTransfer.image = m_impl->selectionPickColor.image;
+                toTransfer.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo toTransferDep{};
+                toTransferDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                toTransferDep.imageMemoryBarrierCount = 1;
+                toTransferDep.pImageMemoryBarriers = &toTransfer;
+                vkCmdPipelineBarrier2(vkCmd, &toTransferDep);
+
+                const u32 copyX = std::min(
+                    (m_impl->selectionPickWidth > 0) ? (m_impl->selectionPickWidth - 1) : 0,
+                    (m_impl->selectionPickWidth * std::min(m_impl->selectionPickRequestX, vpW > 0 ? (vpW - 1) : 0)) / (vpW > 0 ? vpW : 1));
+                const u32 copyY = std::min(
+                    (m_impl->selectionPickHeight > 0) ? (m_impl->selectionPickHeight - 1) : 0,
+                    (m_impl->selectionPickHeight * std::min(m_impl->selectionPickRequestY, vpH > 0 ? (vpH - 1) : 0)) / (vpH > 0 ? vpH : 1));
+
+                VkBufferImageCopy copyRegion{};
+                copyRegion.bufferOffset = 0;
+                copyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                copyRegion.imageSubresource.mipLevel = 0;
+                copyRegion.imageSubresource.baseArrayLayer = 0;
+                copyRegion.imageSubresource.layerCount = 1;
+                copyRegion.imageOffset = { static_cast<i32>(copyX), static_cast<i32>(copyY), 0 };
+                copyRegion.imageExtent = { 1, 1, 1 };
+                vkCmdCopyImageToBuffer(
+                    vkCmd,
+                    m_impl->selectionPickColor.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    m_impl->selectionPickReadback[m_currentFrame].buffer.buffer,
+                    1,
+                    &copyRegion);
+
+                m_impl->selectionPickReadback[m_currentFrame].pending = true;
+                m_impl->selectionPickRequestPending = false;
+
+                VkImageMemoryBarrier2 toShaderRead{};
+                toShaderRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                toShaderRead.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                toShaderRead.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                toShaderRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                toShaderRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                toShaderRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                toShaderRead.image = m_impl->selectionPickColor.image;
+                toShaderRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo toShaderReadDep{};
+                toShaderReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                toShaderReadDep.imageMemoryBarrierCount = 1;
+                toShaderReadDep.pImageMemoryBarriers = &toShaderRead;
+                vkCmdPipelineBarrier2(vkCmd, &toShaderReadDep);
+            }
+            else
+            {
+                VkImageMemoryBarrier2 pickToShaderRead{};
+                pickToShaderRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                pickToShaderRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                pickToShaderRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                pickToShaderRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                pickToShaderRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                pickToShaderRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                pickToShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                pickToShaderRead.image = m_impl->selectionPickColor.image;
+                pickToShaderRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo pickToShaderReadDep{};
+                pickToShaderReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                pickToShaderReadDep.imageMemoryBarrierCount = 1;
+                pickToShaderReadDep.pImageMemoryBarriers = &pickToShaderRead;
+                vkCmdPipelineBarrier2(vkCmd, &pickToShaderReadDep);
+            }
+
+            m_impl->selectionPickColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+
+        TracyVkZoneTransient(m_impl->tracyVkCtx, tracyPostZone, vkCmd, "Post processing", true);
+
+        const bool canRunSsao =
+            m_impl->ssaoEnabled &&
+            m_impl->viewportDepthTexIndex != kInvalidIndex &&
+            m_impl->ssaoRawTexIndex != kInvalidIndex &&
+            m_impl->ssaoBlurTexIndex != kInvalidIndex &&
+            m_impl->ssaoWidth > 0 &&
+            m_impl->ssaoHeight > 0 &&
+            m_impl->ssaoPipeline.pipeline != VK_NULL_HANDLE &&
+            m_impl->ssaoBlurPipeline.pipeline != VK_NULL_HANDLE &&
+            m_impl->ssaoCompositePipeline.pipeline != VK_NULL_HANDLE;
+
+        const bool canRunDepthDebug =
+            m_impl->depthDebugTexIndex != kInvalidIndex &&
+            m_impl->depthDebugPipeline.pipeline != VK_NULL_HANDLE;
+
+        if (canRunSsao || canRunDepthDebug)
+        {
+            if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+            {
+                VkImageMemoryBarrier2 depthToRead{};
+                depthToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                depthToRead.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                depthToRead.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                depthToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                depthToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                depthToRead.oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                depthToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                depthToRead.image = m_impl->viewportDepth.image;
+                depthToRead.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+                VkDependencyInfo depthToReadDep{};
+                depthToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                depthToReadDep.imageMemoryBarrierCount = 1;
+                depthToReadDep.pImageMemoryBarriers = &depthToRead;
+                vkCmdPipelineBarrier2(vkCmd, &depthToReadDep);
+                m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+        }
+
+        if (canRunSsao)
+        {
+            VkImageMemoryBarrier2 ssaoRawToColor{};
+            ssaoRawToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            ssaoRawToColor.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            ssaoRawToColor.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            ssaoRawToColor.oldLayout = m_impl->ssaoRawLayout;
+            ssaoRawToColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoRawToColor.image = m_impl->ssaoRaw.image;
+            ssaoRawToColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->ssaoRawLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                ssaoRawToColor.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                ssaoRawToColor.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                ssaoRawToColor.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                ssaoRawToColor.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+
+            VkDependencyInfo ssaoRawDep{};
+            ssaoRawDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            ssaoRawDep.imageMemoryBarrierCount = 1;
+            ssaoRawDep.pImageMemoryBarriers = &ssaoRawToColor;
+            vkCmdPipelineBarrier2(vkCmd, &ssaoRawDep);
+
+            VkRenderingAttachmentInfo ssaoRawAtt{};
+            ssaoRawAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            ssaoRawAtt.imageView = m_impl->ssaoRaw.view;
+            ssaoRawAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoRawAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ssaoRawAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            ssaoRawAtt.clearValue.color = {{ 1.0f, 1.0f, 1.0f, 1.0f }};
+
+            VkRenderingInfo ssaoRawInfo{};
+            ssaoRawInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ssaoRawInfo.renderArea = { {0, 0}, {m_impl->ssaoWidth, m_impl->ssaoHeight} };
+            ssaoRawInfo.layerCount = 1;
+            ssaoRawInfo.colorAttachmentCount = 1;
+            ssaoRawInfo.pColorAttachments = &ssaoRawAtt;
+
+            vkCmdBeginRendering(vkCmd, &ssaoRawInfo);
+            VkViewport ssaoViewport{ 0.0f, 0.0f, static_cast<f32>(m_impl->ssaoWidth), static_cast<f32>(m_impl->ssaoHeight), 0.0f, 1.0f };
+            VkRect2D ssaoScissor{ {0, 0}, {m_impl->ssaoWidth, m_impl->ssaoHeight} };
+            vkCmdSetViewport(vkCmd, 0, 1, &ssaoViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &ssaoScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoPipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants ssaoPc{ m_impl->viewportDepthTexIndex, 0u };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &ssaoPc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+            m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+            VkImageMemoryBarrier2 ssaoRawToRead{};
+            ssaoRawToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            ssaoRawToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            ssaoRawToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            ssaoRawToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            ssaoRawToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            ssaoRawToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoRawToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            ssaoRawToRead.image = m_impl->ssaoRaw.image;
+            ssaoRawToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+            VkDependencyInfo ssaoRawToReadDep{};
+            ssaoRawToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            ssaoRawToReadDep.imageMemoryBarrierCount = 1;
+            ssaoRawToReadDep.pImageMemoryBarriers = &ssaoRawToRead;
+            vkCmdPipelineBarrier2(vkCmd, &ssaoRawToReadDep);
+            m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkImageMemoryBarrier2 ssaoBlurToColor{};
+            ssaoBlurToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            ssaoBlurToColor.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            ssaoBlurToColor.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            ssaoBlurToColor.oldLayout = m_impl->ssaoBlurLayout;
+            ssaoBlurToColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoBlurToColor.image = m_impl->ssaoBlur.image;
+            ssaoBlurToColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->ssaoBlurLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                ssaoBlurToColor.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                ssaoBlurToColor.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                ssaoBlurToColor.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                ssaoBlurToColor.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+
+            VkDependencyInfo ssaoBlurDep{};
+            ssaoBlurDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            ssaoBlurDep.imageMemoryBarrierCount = 1;
+            ssaoBlurDep.pImageMemoryBarriers = &ssaoBlurToColor;
+            vkCmdPipelineBarrier2(vkCmd, &ssaoBlurDep);
+
+            VkRenderingAttachmentInfo ssaoBlurAtt{};
+            ssaoBlurAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            ssaoBlurAtt.imageView = m_impl->ssaoBlur.view;
+            ssaoBlurAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoBlurAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ssaoBlurAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            ssaoBlurAtt.clearValue.color = {{ 1.0f, 1.0f, 1.0f, 1.0f }};
+
+            VkRenderingInfo ssaoBlurInfo{};
+            ssaoBlurInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ssaoBlurInfo.renderArea = { {0, 0}, {m_impl->ssaoWidth, m_impl->ssaoHeight} };
+            ssaoBlurInfo.layerCount = 1;
+            ssaoBlurInfo.colorAttachmentCount = 1;
+            ssaoBlurInfo.pColorAttachments = &ssaoBlurAtt;
+
+            vkCmdBeginRendering(vkCmd, &ssaoBlurInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &ssaoViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &ssaoScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoBlurPipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants ssaoBlurPc{ m_impl->ssaoRawTexIndex, m_impl->viewportDepthTexIndex };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &ssaoBlurPc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+            m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+            VkImageMemoryBarrier2 ssaoBlurToRead{};
+            ssaoBlurToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            ssaoBlurToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            ssaoBlurToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            ssaoBlurToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            ssaoBlurToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            ssaoBlurToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoBlurToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            ssaoBlurToRead.image = m_impl->ssaoBlur.image;
+            ssaoBlurToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+            VkDependencyInfo ssaoBlurToReadDep{};
+            ssaoBlurToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            ssaoBlurToReadDep.imageMemoryBarrierCount = 1;
+            ssaoBlurToReadDep.pImageMemoryBarriers = &ssaoBlurToRead;
+            vkCmdPipelineBarrier2(vkCmd, &ssaoBlurToReadDep);
+            m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkRenderingAttachmentInfo ssaoCompositeAtt{};
+            ssaoCompositeAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            ssaoCompositeAtt.imageView = m_impl->viewportColor.view;
+            ssaoCompositeAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ssaoCompositeAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            ssaoCompositeAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo ssaoCompositeInfo{};
+            ssaoCompositeInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ssaoCompositeInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            ssaoCompositeInfo.layerCount = 1;
+            ssaoCompositeInfo.colorAttachmentCount = 1;
+            ssaoCompositeInfo.pColorAttachments = &ssaoCompositeAtt;
+
+            vkCmdBeginRendering(vkCmd, &ssaoCompositeInfo);
+            VkViewport compositeViewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+            VkRect2D compositeScissor{ {0, 0}, {vpW, vpH} };
+            vkCmdSetViewport(vkCmd, 0, 1, &compositeViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &compositeScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoCompositePipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants ssaoCompositePc{ m_impl->ssaoBlurTexIndex, m_impl->viewportDepthTexIndex };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &ssaoCompositePc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+        }
+
+        if (canRunDepthDebug)
+        {
+            VkImageMemoryBarrier2 depthDebugToColor{};
+            depthDebugToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            depthDebugToColor.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            depthDebugToColor.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            depthDebugToColor.oldLayout = m_impl->depthDebugLayout;
+            depthDebugToColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            depthDebugToColor.image = m_impl->depthDebug.image;
+            depthDebugToColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->depthDebugLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                depthDebugToColor.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                depthDebugToColor.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+            else
+            {
+                depthDebugToColor.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                depthDebugToColor.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+
+            VkDependencyInfo depthDebugDep{};
+            depthDebugDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            depthDebugDep.imageMemoryBarrierCount = 1;
+            depthDebugDep.pImageMemoryBarriers = &depthDebugToColor;
+            vkCmdPipelineBarrier2(vkCmd, &depthDebugDep);
+
+            VkRenderingAttachmentInfo depthDebugAtt{};
+            depthDebugAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depthDebugAtt.imageView = m_impl->depthDebug.view;
+            depthDebugAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            depthDebugAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthDebugAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depthDebugAtt.clearValue.color = {{ 1.0f, 1.0f, 1.0f, 1.0f }};
+
+            VkRenderingInfo depthDebugInfo{};
+            depthDebugInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            depthDebugInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            depthDebugInfo.layerCount = 1;
+            depthDebugInfo.colorAttachmentCount = 1;
+            depthDebugInfo.pColorAttachments = &depthDebugAtt;
+
+            vkCmdBeginRendering(vkCmd, &depthDebugInfo);
+            VkViewport depthDebugViewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+            VkRect2D depthDebugScissor{ {0, 0}, {vpW, vpH} };
+            vkCmdSetViewport(vkCmd, 0, 1, &depthDebugViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &depthDebugScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->depthDebugPipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants depthDebugPc{ m_impl->viewportDepthTexIndex, 0u };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &depthDebugPc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+            m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+            VkImageMemoryBarrier2 depthDebugToRead{};
+            depthDebugToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            depthDebugToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            depthDebugToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            depthDebugToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            depthDebugToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            depthDebugToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            depthDebugToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            depthDebugToRead.image = m_impl->depthDebug.image;
+            depthDebugToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+            VkDependencyInfo depthDebugToReadDep{};
+            depthDebugToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            depthDebugToReadDep.imageMemoryBarrierCount = 1;
+            depthDebugToReadDep.pImageMemoryBarriers = &depthDebugToRead;
+            vkCmdPipelineBarrier2(vkCmd, &depthDebugToReadDep);
+            m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+
+        // Transition viewport color to shader-read for ImGui::Image.
+        VkImageMemoryBarrier2 postBarrier{};
+        postBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        postBarrier.srcStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        postBarrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        postBarrier.dstStageMask  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        postBarrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        postBarrier.oldLayout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        postBarrier.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        postBarrier.image         = m_impl->viewportColor.image;
+        postBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+        VkDependencyInfo postDep{};
+        postDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        postDep.imageMemoryBarrierCount = 1;
+        postDep.pImageMemoryBarriers    = &postBarrier;
+        vkCmdPipelineBarrier2(vkCmd, &postDep);
+
+        m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    else
+    {
+        const FGTextureId depthTex = m_impl->frameGraph.CreateTexture(
+            FGTextureDesc{
+                .width = 0,
+                .height = 0,
+                .format = Format::D32_Sfloat,
+                .debugName = "BindlessSceneDepth"
+            });
+
+        m_impl->frameGraph.AddPass("BindlessScenePass",
+            [this, depthTex](PassResources& res) -> FrameGraphBuilder::ExecuteFn
+            {
+                res.WriteColor(0, res.GetBackbuffer());
+                res.WriteDepth(depthTex);
+                return [this](CommandList& cmd)
+                {
+                    VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(
+                        cmd.GetNativeCommandBuffer());
+                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+                    VkPipeline currentScenePipeline = VK_NULL_HANDLE;
+                    u32 currentBoundMeshCacheIndex = kInvalidIndex;
+
+                    for (u32 drawIndex = 0;
+                         drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+                    {
+                        const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                        GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
+                            "Invalid mesh cache index");
+                        const auto& mesh =
+                            m_impl->sceneMeshCache[draw.meshCacheIndex];
+                        if (!mesh.valid) { continue; }
+
+                        const CachedPipeline* selectedPipeline = &m_impl->bindlessPipeline;
+                        if (mesh.vertexStride != kBindlessVertexStride)
+                        {
+                            for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
+                            {
+                                const auto& variant = m_impl->bindlessStridePipelines[i];
+                                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                                {
+                                    selectedPipeline = &variant.pipeline;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (selectedPipeline->pipeline != currentScenePipeline)
+                        {
+                            vkCmdBindPipeline(
+                                vkCmd,
+                                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                selectedPipeline->pipeline);
+                            currentScenePipeline = selectedPipeline->pipeline;
+                        }
+
+                        BindlessPushConstants pc{ drawIndex, drawIndex };
+                        vkCmdPushConstants(
+                            vkCmd,
+                            m_impl->bindless.PipelineLayout(),
+                            VK_SHADER_STAGE_VERTEX_BIT |
+                                VK_SHADER_STAGE_FRAGMENT_BIT,
+                            0, sizeof(BindlessPushConstants), &pc);
+
+                        if (draw.meshCacheIndex != currentBoundMeshCacheIndex)
+                        {
+                            VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                            VkDeviceSize vertOffset = 0;
+                            vkCmdBindVertexBuffers(
+                                vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                            vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer,
+                                0, VK_INDEX_TYPE_UINT32);
+                            currentBoundMeshCacheIndex = draw.meshCacheIndex;
+                        }
+                        vkCmdDrawIndexed(
+                            vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                    }
+                };
+            });
+    }
+
+    {
+        const u32 blasCount = m_impl->accelStructure.BLASCount();
+        const u32 totalTriangles = m_impl->accelStructure.TotalBLASTriangles();
+
+        Runtime::RayTracingStatsSnapshot rtStats{};
+        rtStats.tlasInstances = rtTlasInstances;
+        rtStats.blasCount = blasCount;
+        rtStats.avgTrianglesPerBlas =
+            (blasCount > 0) ? (static_cast<f32>(totalTriangles) / static_cast<f32>(blasCount)) : 0.0f;
+        rtStats.maxTrianglesPerBlas = m_impl->accelStructure.MaxBLASTriangles();
+        rtStats.rayQueriesPerFrame = rtRayQueriesPerFrame;
+        rtStats.shadowRaysPerFrame = rtShadowRaysPerFrame;
+
+        Runtime::ProfilerManager::Get().SetRayTracingStats(rtStats);
+    }
+
+    // Advance RT shadow sample history for next frame.
+    m_impl->rtShadowPrevSampleViewProj = m_impl->rtShadowSampleViewProj;
+    m_impl->rtShadowSampleViewProj = m_impl->viewProjection;
+}
+
+// ── ImGui Integration (Phase 11.7) ─────────────────────────────────────────
+
+bool Renderer::InitializeImGui()
+{
+    GEN_ASSERT(m_isInitialized, "Renderer must be initialized before ImGui");
+    GEN_ASSERT(m_impl != nullptr, "Renderer impl is null");
+
+    if (m_impl->imguiInitialized)
+    {
+        return true;
+    }
+
+    auto& device    = m_impl->device;
+    auto& swapchain = m_impl->swapchain;
+
+    // Create a dedicated descriptor pool for ImGui
+    VkDescriptorPoolSize poolSizes[] =
+    {
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 100 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          100 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          10 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         10 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         10 },
+    };
+
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    poolInfo.maxSets       = 100;
+    poolInfo.poolSizeCount = static_cast<u32>(sizeof(poolSizes) / sizeof(poolSizes[0]));
+    poolInfo.pPoolSizes    = poolSizes;
+
+    VkResult result = vkCreateDescriptorPool(
+        device.Device(), &poolInfo, nullptr, &m_impl->imguiDescriptorPool);
+
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create ImGui descriptor pool (VkResult=%d)", static_cast<i32>(result));
+        return false;
+    }
+
+    // Setup Dear ImGui context
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+
+    // Load Roboto Regular (falls back to built-in font if file is missing)
+    ImFont* roboto = io.Fonts->AddFontFromFileTTF("Fonts/Roboto-Regular.ttf", 15.0f);
+    if (roboto)
+    {
+        io.FontDefault = roboto;
+        GEN_LOG_INFO(Core::Log::Category::Renderer, "[ImGui] Loaded Fonts/Roboto-Regular.ttf");
+    }
+    else
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "[ImGui] Fonts/Roboto-Regular.ttf not found — using built-in font");
+    }
+
+    // Setup GLFW backend
+    GLFWwindow* window = m_impl->window;
+    if (window == nullptr)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "No GLFW window available for ImGui initialization");
+        return false;
+    }
+
+    ImGui_ImplGlfw_InitForVulkan(window, true);
+
+    // Setup Vulkan backend
+    ImGui_ImplVulkan_InitInfo initInfo{};
+    initInfo.Instance        = device.Instance();
+    initInfo.PhysicalDevice  = device.PhysicalDevice();
+    initInfo.Device          = device.Device();
+    initInfo.QueueFamily     = device.QueueFamilies().graphicsFamily;
+    initInfo.Queue           = device.GraphicsQueue();
+    initInfo.DescriptorPool  = m_impl->imguiDescriptorPool;
+    initInfo.MinImageCount   = swapchain.ImageCount();
+    initInfo.ImageCount      = swapchain.ImageCount();
+    initInfo.MSAASamples     = VK_SAMPLE_COUNT_1_BIT;
+    initInfo.UseDynamicRendering = true;
+
+    // Dynamic rendering requires specifying color attachment format
+    VkPipelineRenderingCreateInfoKHR dynamicRendering{};
+    dynamicRendering.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
+    dynamicRendering.colorAttachmentCount    = 1;
+    VkFormat colorFormat = swapchain.ImageFormat();
+    dynamicRendering.pColorAttachmentFormats = &colorFormat;
+    initInfo.PipelineRenderingCreateInfo     = dynamicRendering;
+
+    ImGui_ImplVulkan_Init(&initInfo);
+
+    // Apply Genesis style AFTER backend init (prevents backend from resetting colours)
+    Genesis::SetGenesisStyle();
+
+    // Upload fonts (includes Roboto if loaded above)
+    ImGui_ImplVulkan_CreateFontsTexture();
+
+    m_impl->imguiInitialized = true;
+    GEN_LOG_INFO(Core::Log::Category::Renderer, "ImGui initialized (Phase 11.7)");
+    return true;
+}
+
+void Renderer::ShutdownImGui()
+{
+    if (m_impl == nullptr || !m_impl->imguiInitialized)
+    {
+        return;
+    }
+
+    m_impl->device.WaitIdle();
+
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+
+    if (m_impl->imguiDescriptorPool != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(
+            m_impl->device.Device(), m_impl->imguiDescriptorPool, nullptr);
+        m_impl->imguiDescriptorPool = VK_NULL_HANDLE;
+    }
+
+    m_impl->imguiInitialized = false;
+    GEN_LOG_INFO(Core::Log::Category::Renderer, "ImGui shutdown");
+}
+
+void Renderer::ImGuiNewFrame()
+{
+    if (m_impl == nullptr || !m_impl->imguiInitialized) { return; }
+
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+}
+
+void Renderer::ImGuiRenderPass()
+{
+    if (m_impl == nullptr || !m_impl->imguiInitialized) { return; }
+    CPU_SCOPED_TIMER("ImGui");
+
+    ImGui::Render();
+    ImDrawData* drawData = ImGui::GetDrawData();
+    if (drawData == nullptr || drawData->TotalVtxCount == 0) { return; }
+
+    m_impl->frameGraph.AddPass("ImGuiPass",
+        [drawData](PassResources& res) -> FrameGraphBuilder::ExecuteFn
+        {
+            res.WriteColor(0, res.GetBackbuffer());
+            return [drawData](CommandList& cmd)
+            {
+                VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(
+                    cmd.GetNativeCommandBuffer());
+                GPU_SCOPED_TIMER(vkCmd, "ImGui");
+
+                ImGui_ImplVulkan_RenderDrawData(drawData, vkCmd);
+            };
+        });
+}
+
+// ── Offscreen Viewport (Phase 16.5) ─────────────────────────────────────────
+
+bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer must be initialized first");
+    if (m_impl->offscreenEnabled)
+    {
+        ShutdownOffscreenViewport();
+    }
+
+    m_impl->viewportWidth  = (width  > 0) ? width  : 256;
+    m_impl->viewportHeight = (height > 0) ? height : 256;
+
+    auto& mem    = m_impl->memory;
+    auto& device = m_impl->device;
+    const u32 w = m_impl->viewportWidth;
+    const u32 h = m_impl->viewportHeight;
+
+    const VkExtent3D extent{w, h, 1};
+
+    m_impl->viewportColor = mem.CreateImage(
+        extent,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+
+    if (m_impl->viewportColor.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create offscreen viewport color image");
+        return false;
+    }
+
+    m_impl->viewportColor.view = mem.CreateImageView(
+        m_impl->viewportColor.image,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->viewportDepth = mem.CreateImage(
+        extent,
+        VK_FORMAT_D32_SFLOAT,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+
+    if (m_impl->viewportDepth.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create offscreen viewport depth image");
+        return false;
+    }
+
+    m_impl->viewportDepth.view = mem.CreateImageView(
+        m_impl->viewportDepth.image,
+        VK_FORMAT_D32_SFLOAT,
+        VK_IMAGE_ASPECT_DEPTH_BIT);
+
+    m_impl->gbufferAlbedoAo = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->gbufferAlbedoAo.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer albedo/AO image");
+        return false;
+    }
+    m_impl->gbufferAlbedoAo.view = mem.CreateImageView(
+        m_impl->gbufferAlbedoAo.image,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->gbufferNormal = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->gbufferNormal.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer normal image");
+        return false;
+    }
+    m_impl->gbufferNormal.view = mem.CreateImageView(
+        m_impl->gbufferNormal.image,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->gbufferMetallic = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->gbufferMetallic.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer metallic image");
+        return false;
+    }
+    m_impl->gbufferMetallic.view = mem.CreateImageView(
+        m_impl->gbufferMetallic.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->gbufferRoughness = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->gbufferRoughness.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer roughness image");
+        return false;
+    }
+    m_impl->gbufferRoughness.view = mem.CreateImageView(
+        m_impl->gbufferRoughness.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->gbufferEmissive = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->gbufferEmissive.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer emissive image");
+        return false;
+    }
+    m_impl->gbufferEmissive.view = mem.CreateImageView(
+        m_impl->gbufferEmissive.image,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->depthDebug = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->depthDebug.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create depth debug image");
+        return false;
+    }
+    m_impl->depthDebug.view = mem.CreateImageView(
+        m_impl->depthDebug.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->ssaoWidth = std::max(1u, w / 2u);
+    m_impl->ssaoHeight = std::max(1u, h / 2u);
+    const VkExtent3D ssaoExtent{ m_impl->ssaoWidth, m_impl->ssaoHeight, 1 };
+
+    m_impl->ssaoRaw = mem.CreateImage(
+        ssaoExtent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->ssaoRaw.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create SSAO raw image");
+        return false;
+    }
+    m_impl->ssaoRaw.view = mem.CreateImageView(
+        m_impl->ssaoRaw.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->ssaoBlur = mem.CreateImage(
+        ssaoExtent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->ssaoBlur.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create SSAO blur image");
+        return false;
+    }
+    m_impl->ssaoBlur.view = mem.CreateImageView(
+        m_impl->ssaoBlur.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->selectionPickWidth = std::max(1u, w / 2u);
+    m_impl->selectionPickHeight = std::max(1u, h / 2u);
+
+    m_impl->selectionPickColor = mem.CreateImage(
+        VkExtent3D{ m_impl->selectionPickWidth, m_impl->selectionPickHeight, 1 },
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (m_impl->selectionPickColor.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create editor selection pick image");
+        return false;
+    }
+
+    m_impl->selectionPickColor.view = mem.CreateImageView(
+        m_impl->selectionPickColor.image,
+        VK_FORMAT_R8G8B8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->selectionPickDepth = mem.CreateImage(
+        VkExtent3D{ m_impl->selectionPickWidth, m_impl->selectionPickHeight, 1 },
+        VK_FORMAT_D32_SFLOAT,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    if (m_impl->selectionPickDepth.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create editor selection pick depth image");
+        return false;
+    }
+
+    m_impl->selectionPickDepth.view = mem.CreateImageView(
+        m_impl->selectionPickDepth.image,
+        VK_FORMAT_D32_SFLOAT,
+        VK_IMAGE_ASPECT_DEPTH_BIT);
+
+    m_impl->selectionMask = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->selectionMask.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create editor selection mask image");
+        return false;
+    }
+
+    m_impl->selectionMask.view = mem.CreateImageView(
+        m_impl->selectionMask.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->selectionEdge = mem.CreateImage(
+        extent,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->selectionEdge.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create editor selection edge image");
+        return false;
+    }
+
+    m_impl->selectionEdge.view = mem.CreateImageView(
+        m_impl->selectionEdge.image,
+        VK_FORMAT_R8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter    = VK_FILTER_LINEAR;
+    samplerInfo.minFilter    = VK_FILTER_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+
+    if (vkCreateSampler(device.Device(), &samplerInfo, nullptr,
+                         &m_impl->viewportSampler) != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create viewport sampler");
+        return false;
+    }
+
+    m_impl->viewportImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->viewportColor.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->viewportDepthImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->viewportDepth.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->gbufferAlbedoAoImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->gbufferAlbedoAo.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->gbufferNormalImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->gbufferNormal.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->gbufferMetallicImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->gbufferMetallic.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->gbufferRoughnessImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->gbufferRoughness.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->gbufferEmissiveImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->gbufferEmissive.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->depthDebugImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->depthDebug.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->ssaoRawImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->ssaoRaw.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->ssaoBlurImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->ssaoBlur.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->selectionPickImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->selectionPickColor.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->selectionMaskImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->selectionMask.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->selectionEdgeImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->selectionEdge.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
+    {
+        if (m_impl->selectionPickReadback[frameIndex].buffer.buffer == VK_NULL_HANDLE)
+        {
+            m_impl->selectionPickReadback[frameIndex].buffer = mem.CreateBuffer(
+                4,
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                MemoryLocation::HostCoherent);
+        }
+    }
+
+    m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferNormalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferMetallicLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionPickColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionPickDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionMaskLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->offscreenEnabled = true;
+
+    if (m_impl->selectionMaskTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->selectionMaskTexIndex);
+        m_impl->selectionMaskTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferAlbedoAoTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferAlbedoAoTexIndex);
+        m_impl->gbufferAlbedoAoTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferNormalTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferNormalTexIndex);
+        m_impl->gbufferNormalTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferMetallicTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferMetallicTexIndex);
+        m_impl->gbufferMetallicTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferRoughnessTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferRoughnessTexIndex);
+        m_impl->gbufferRoughnessTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferEmissiveTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferEmissiveTexIndex);
+        m_impl->gbufferEmissiveTexIndex = kInvalidIndex;
+    }
+    if (m_impl->viewportDepthTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->viewportDepthTexIndex);
+        m_impl->viewportDepthTexIndex = kInvalidIndex;
+    }
+    if (m_impl->depthDebugTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->depthDebugTexIndex);
+        m_impl->depthDebugTexIndex = kInvalidIndex;
+    }
+    if (m_impl->ssaoRawTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->ssaoRawTexIndex);
+        m_impl->ssaoRawTexIndex = kInvalidIndex;
+    }
+    if (m_impl->ssaoBlurTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
+        m_impl->ssaoBlurTexIndex = kInvalidIndex;
+    }
+    if (m_impl->selectionEdgeTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->selectionEdgeTexIndex);
+        m_impl->selectionEdgeTexIndex = kInvalidIndex;
+    }
+    m_impl->viewportDepthTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->viewportDepth.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->gbufferAlbedoAoTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->gbufferAlbedoAo.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->gbufferNormalTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->gbufferNormal.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->gbufferMetallicTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->gbufferMetallic.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->gbufferRoughnessTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->gbufferRoughness.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->gbufferEmissiveTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->gbufferEmissive.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->depthDebugTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->depthDebug.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->ssaoRawTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->ssaoRaw.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->ssaoBlurTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->ssaoBlur.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->selectionMaskTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->selectionMask.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->selectionEdgeTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->selectionEdge.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    // Keep RT shadow resources in sync with the editor/offscreen viewport size.
+    if (m_impl->rtShadowReady)
+    {
+        m_impl->rtShadows.Resize(w, h);
+
+        if (m_impl->shadowDenoiser.IsReady())
+        {
+            m_impl->shadowDenoiser.Resize(
+                m_impl->rtShadows.ShadowWidth(),
+                m_impl->rtShadows.ShadowHeight());
+        }
+
+        VkImageView rtShadowView = m_impl->shadowDenoiser.IsReady()
+            ? m_impl->shadowDenoiser.DenoisedView()
+            : m_impl->rtShadows.ShadowMaskView();
+
+        const u32 prevRtShadowTexIndex = m_impl->rtShadowTexIndex;
+        const u32 newRtShadowTexIndex = m_impl->bindless.RegisterTexture(
+            rtShadowView,
+            m_impl->rtShadowSampler,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+        if (newRtShadowTexIndex == kInvalidIndex)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "[RT Shadow] Failed to re-register RT shadow texture after viewport resize; keeping previous texture binding");
+        }
+        else
+        {
+            m_impl->rtShadowTexIndex = newRtShadowTexIndex;
+            if (prevRtShadowTexIndex != kInvalidIndex)
+            {
+                m_impl->bindless.UnregisterTexture(prevRtShadowTexIndex);
+            }
+        }
+    }
+
+    GEN_LOG_INFO(Core::Log::Category::Renderer,
+        "Offscreen viewport initialized (%ux%u)", w, h);
+    return true;
+}
+
+void Renderer::ShutdownOffscreenViewport()
+{
+    if (!m_impl || !m_impl->offscreenEnabled) { return; }
+
+    vkDeviceWaitIdle(m_impl->device.Device());
+
+    if (m_impl->viewportImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->viewportImGuiDesc);
+        m_impl->viewportImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->selectionPickImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionPickImGuiDesc);
+        m_impl->selectionPickImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->selectionMaskImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionMaskImGuiDesc);
+        m_impl->selectionMaskImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->gbufferAlbedoAoImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferAlbedoAoImGuiDesc);
+        m_impl->gbufferAlbedoAoImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->gbufferNormalImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferNormalImGuiDesc);
+        m_impl->gbufferNormalImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->gbufferMetallicImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferMetallicImGuiDesc);
+        m_impl->gbufferMetallicImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->gbufferRoughnessImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferRoughnessImGuiDesc);
+        m_impl->gbufferRoughnessImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->gbufferEmissiveImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferEmissiveImGuiDesc);
+        m_impl->gbufferEmissiveImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->depthDebugImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->depthDebugImGuiDesc);
+        m_impl->depthDebugImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->ssaoRawImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->ssaoRawImGuiDesc);
+        m_impl->ssaoRawImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->ssaoBlurImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->ssaoBlurImGuiDesc);
+        m_impl->ssaoBlurImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->selectionEdgeImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionEdgeImGuiDesc);
+        m_impl->selectionEdgeImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->viewportDepthImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->viewportDepthImGuiDesc);
+        m_impl->viewportDepthImGuiDesc = VK_NULL_HANDLE;
+    }
+
+    if (m_impl->viewportSampler != VK_NULL_HANDLE)
+    {
+        vkDestroySampler(m_impl->device.Device(),
+                         m_impl->viewportSampler, nullptr);
+        m_impl->viewportSampler = VK_NULL_HANDLE;
+    }
+
+    if (m_impl->selectionMaskTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->selectionMaskTexIndex);
+        m_impl->selectionMaskTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferAlbedoAoTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferAlbedoAoTexIndex);
+        m_impl->gbufferAlbedoAoTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferNormalTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferNormalTexIndex);
+        m_impl->gbufferNormalTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferMetallicTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferMetallicTexIndex);
+        m_impl->gbufferMetallicTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferRoughnessTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferRoughnessTexIndex);
+        m_impl->gbufferRoughnessTexIndex = kInvalidIndex;
+    }
+    if (m_impl->gbufferEmissiveTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->gbufferEmissiveTexIndex);
+        m_impl->gbufferEmissiveTexIndex = kInvalidIndex;
+    }
+    if (m_impl->viewportDepthTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->viewportDepthTexIndex);
+        m_impl->viewportDepthTexIndex = kInvalidIndex;
+    }
+    if (m_impl->depthDebugTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->depthDebugTexIndex);
+        m_impl->depthDebugTexIndex = kInvalidIndex;
+    }
+    if (m_impl->ssaoRawTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->ssaoRawTexIndex);
+        m_impl->ssaoRawTexIndex = kInvalidIndex;
+    }
+    if (m_impl->ssaoBlurTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
+        m_impl->ssaoBlurTexIndex = kInvalidIndex;
+    }
+    if (m_impl->selectionEdgeTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->selectionEdgeTexIndex);
+        m_impl->selectionEdgeTexIndex = kInvalidIndex;
+    }
+
+    m_impl->memory.DestroyImage(m_impl->viewportColor);
+    m_impl->memory.DestroyImage(m_impl->viewportDepth);
+    m_impl->memory.DestroyImage(m_impl->gbufferAlbedoAo);
+    m_impl->memory.DestroyImage(m_impl->gbufferNormal);
+    m_impl->memory.DestroyImage(m_impl->gbufferMetallic);
+    m_impl->memory.DestroyImage(m_impl->gbufferRoughness);
+    m_impl->memory.DestroyImage(m_impl->gbufferEmissive);
+    m_impl->memory.DestroyImage(m_impl->depthDebug);
+    m_impl->memory.DestroyImage(m_impl->ssaoRaw);
+    m_impl->memory.DestroyImage(m_impl->ssaoBlur);
+    m_impl->memory.DestroyImage(m_impl->selectionPickColor);
+    m_impl->memory.DestroyImage(m_impl->selectionPickDepth);
+    m_impl->memory.DestroyImage(m_impl->selectionMask);
+    m_impl->memory.DestroyImage(m_impl->selectionEdge);
+    m_impl->viewportColor = {};
+    m_impl->viewportDepth = {};
+    m_impl->gbufferAlbedoAo = {};
+    m_impl->gbufferNormal = {};
+    m_impl->gbufferMetallic = {};
+    m_impl->gbufferRoughness = {};
+    m_impl->gbufferEmissive = {};
+    m_impl->depthDebug = {};
+    m_impl->ssaoRaw = {};
+    m_impl->ssaoBlur = {};
+    m_impl->selectionPickColor = {};
+    m_impl->selectionPickDepth = {};
+    m_impl->selectionMask = {};
+    m_impl->selectionEdge = {};
+    m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferNormalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferMetallicLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionPickColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionPickDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionMaskLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
+    {
+        if (m_impl->selectionPickReadback[frameIndex].buffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->selectionPickReadback[frameIndex].buffer);
+        }
+        m_impl->selectionPickReadback[frameIndex] = {};
+    }
+
+    m_impl->selectionPickRequestPending = false;
+    m_impl->selectionPickResultAvailable = false;
+    m_impl->selectionPickResultObjectId = 0;
+
+    m_impl->offscreenEnabled = false;
+    m_impl->viewportWidth    = 0;
+    m_impl->viewportHeight   = 0;
+    m_impl->ssaoWidth = 0;
+    m_impl->ssaoHeight = 0;
+    m_impl->selectionPickWidth = 0;
+    m_impl->selectionPickHeight = 0;
+}
+
+void Renderer::ResizeOffscreenViewport(u32 width, u32 height)
+{
+    if (!m_impl || !m_impl->offscreenEnabled) { return; }
+    if (width == 0 || height == 0) { return; }
+    if (width == m_impl->viewportWidth && height == m_impl->viewportHeight) { return; }
+
+    ShutdownOffscreenViewport();
+    static_cast<void>(InitializeOffscreenViewport(width, height));
+}
+
+void* Renderer::GetViewportTextureId() const
+{
+    if (!m_impl || !m_impl->offscreenEnabled) { return nullptr; }
+    return static_cast<void*>(m_impl->viewportImGuiDesc);
+}
+
+void* Renderer::GetViewportTextureId(EditorSelectionDebugView debugView) const
+{
+    if (!m_impl || !m_impl->offscreenEnabled)
+    {
+        return nullptr;
+    }
+
+    switch (debugView)
+    {
+        case EditorSelectionDebugView::IdBuffer:
+            return static_cast<void*>(m_impl->selectionPickImGuiDesc);
+        case EditorSelectionDebugView::Mask:
+            return static_cast<void*>(m_impl->selectionMaskImGuiDesc);
+        case EditorSelectionDebugView::None:
+        default:
+            return static_cast<void*>(m_impl->viewportImGuiDesc);
+    }
+}
+
+void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
+{
+    if (!m_impl || !m_impl->offscreenEnabled)
+    {
+        return nullptr;
+    }
+
+    switch (debugView)
+    {
+        case EditorViewportDebugView::SelectionEdge:
+            return static_cast<void*>(m_impl->selectionEdgeImGuiDesc);
+        case EditorViewportDebugView::SceneColor:
+            return static_cast<void*>(m_impl->viewportImGuiDesc);
+        case EditorViewportDebugView::Depth:
+            return static_cast<void*>(m_impl->depthDebugImGuiDesc);
+        case EditorViewportDebugView::GBufferAlbedoAo:
+            return static_cast<void*>(m_impl->gbufferAlbedoAoImGuiDesc);
+        case EditorViewportDebugView::GBufferNormal:
+            return static_cast<void*>(m_impl->gbufferNormalImGuiDesc);
+        case EditorViewportDebugView::GBufferMetallic:
+            return static_cast<void*>(m_impl->gbufferMetallicImGuiDesc);
+        case EditorViewportDebugView::GBufferRoughness:
+            return static_cast<void*>(m_impl->gbufferRoughnessImGuiDesc);
+        case EditorViewportDebugView::GBufferEmissive:
+            return static_cast<void*>(m_impl->gbufferEmissiveImGuiDesc);
+        case EditorViewportDebugView::SSAORaw:
+            return static_cast<void*>(m_impl->ssaoRawImGuiDesc);
+        case EditorViewportDebugView::SSAOBlur:
+            return static_cast<void*>(m_impl->ssaoBlurImGuiDesc);
+        default:
+            return static_cast<void*>(m_impl->viewportImGuiDesc);
+    }
+}
+
+u32 Renderer::GetViewportWidth() const
+{
+    return m_impl ? m_impl->viewportWidth : 0;
+}
+
+u32 Renderer::GetViewportHeight() const
+{
+    return m_impl ? m_impl->viewportHeight : 0;
+}
+
+bool Renderer::IsOffscreenViewportEnabled() const
+{
+    return m_impl && m_impl->offscreenEnabled;
+}
+
+bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
+{
+    if (m_impl == nullptr || mesh.vertices.IsEmpty() || mesh.indices.IsEmpty())
+    {
+        return false;
+    }
+
+    if (m_impl->editorWireCubeReady)
+    {
+        return true;
+    }
+
+    auto& device = m_impl->device;
+    auto& memory = m_impl->memory;
+
+    vkResetCommandPool(device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = m_impl->uploadCommandPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to allocate editor wire cube upload command buffer");
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to begin editor wire cube upload command buffer");
+        return false;
+    }
+
+    m_impl->editorWireCubeVertexBuffer = memory.CreateBufferWithData(
+        mesh.vertices.Data(),
+        mesh.vertices.SizeBytes(),
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        uploadCmd);
+    m_impl->editorWireCubeIndexBuffer = memory.CreateBufferWithData(
+        mesh.indices.Data(),
+        mesh.indices.SizeBytes(),
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
+            m_impl->editorWireCubeVertexBuffer = {};
+        }
+        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
+            m_impl->editorWireCubeIndexBuffer = {};
+        }
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to end editor wire cube upload command buffer");
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &uploadCmd;
+    if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
+            m_impl->editorWireCubeVertexBuffer = {};
+        }
+        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
+            m_impl->editorWireCubeIndexBuffer = {};
+        }
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to submit editor wire cube upload command buffer");
+        return false;
+    }
+
+    vkQueueWaitIdle(device.GraphicsQueue());
+    memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (m_impl->editorWireCubeVertexBuffer.buffer == VK_NULL_HANDLE
+        || m_impl->editorWireCubeIndexBuffer.buffer == VK_NULL_HANDLE)
+    {
+        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
+            m_impl->editorWireCubeVertexBuffer = {};
+        }
+        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
+            m_impl->editorWireCubeIndexBuffer = {};
+        }
+        return false;
+    }
+
+    m_impl->editorWireCubeIndexCount = static_cast<u32>(mesh.indices.Size());
+    m_impl->editorWireCubeReady = true;
+    return true;
+}
+
+void Renderer::SubmitEditorBoundsDraw(const EditorBoundsDrawDesc& draw)
+{
+    if (m_impl == nullptr || !m_impl->editorWireCubeReady)
+    {
+        return;
+    }
+
+    if (m_impl->editorBoundsDrawCount >= kMaxEditorBoundsDraws)
+    {
+        return;
+    }
+
+    auto& queued = m_impl->editorBoundsDrawQueue[m_impl->editorBoundsDrawCount++];
+    queued.transform = draw.transform;
+    queued.color = Vec4(draw.color.x, draw.color.y, draw.color.z, 1.0f);
+}
+
+void Renderer::SetEditorSelectionRenderConfig(const EditorSelectionRenderConfig& config)
+{
+    if (m_impl == nullptr)
+    {
+        return;
+    }
+
+    m_impl->editorSelectionConfig = config;
+}
+
+void Renderer::RequestViewportSelectionPick(u32 viewportPixelX, u32 viewportPixelY)
+{
+    if (m_impl == nullptr || !m_impl->offscreenEnabled)
+    {
+        return;
+    }
+
+    m_impl->selectionPickRequestPending = true;
+    m_impl->selectionPickRequestX = viewportPixelX;
+    m_impl->selectionPickRequestY = viewportPixelY;
+}
+
+bool Renderer::ConsumeViewportSelectionPickResult(u32& outSelectionObjectId)
+{
+    outSelectionObjectId = 0;
+    if (m_impl == nullptr || !m_impl->selectionPickResultAvailable)
+    {
+        return false;
+    }
+
+    outSelectionObjectId = m_impl->selectionPickResultObjectId;
+    m_impl->selectionPickResultAvailable = false;
+    m_impl->selectionPickResultObjectId = 0;
+    return true;
+}
+
+} // namespace Genesis::Render

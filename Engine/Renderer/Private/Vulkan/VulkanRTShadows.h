@@ -1,0 +1,246 @@
+#pragma once
+
+/// @file VulkanRTShadows.h
+/// @brief Ray-traced shadow rendering pipeline — compute shader dispatch.
+/// @details Manages the compute pipeline and resources for casting shadow rays:
+///            - Reads depth buffer + scene TLAS
+///            - Dispatches compute shader with ray queries
+///            - Outputs R8_UNORM shadow mask (1.0 = lit, 0.0 = shadow)
+///
+///          Supports full-resolution and half-resolution modes.
+///          Integrates with the denoiser for temporal + spatial filtering.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/Core/Math/Mat4x4.h>
+#include "VulkanShader.h"
+#include <vulkan/vulkan.h>
+
+// VMA forward declarations
+struct VmaAllocation_T;
+using VmaAllocation = VmaAllocation_T*;
+
+namespace Genesis::Render
+{
+
+enum class RTShadowDebugMode : u32
+{
+    None             = 0,
+    RayDirectionY    = 1,
+    WorldNormalY     = 2,
+    RayOriginBias    = 3,
+};
+
+class VulkanDevice;
+class VulkanMemory;
+class VulkanShader;
+class VulkanAccelStructure;
+struct VulkanImage;
+enum class ShadowQuality : u8;
+
+// ── Push Constants for RT Shadow Compute ─────────────────────────────────────
+
+/// @brief Per-dispatch parameters pushed to the RT shadow compute shader.
+struct RTShadowPushConstants
+{
+    f32 lightDirX;            ///< Light direction X (normalized, world-space).
+    f32 lightDirY;            ///< Light direction Y.
+    f32 lightDirZ;            ///< Light direction Z.
+    f32 shadowBias;           ///< tMin for ray origin offset.
+
+    f32 normalBias;           ///< Offset along surface normal.
+    f32 maxRayDistance;       ///< tMax — max shadow ray length.
+    u32 frameIndex;           ///< Frame counter for jitter / checkerboard.
+    u32 debugMode;            ///< RTShadowDebugMode.
+
+    f32 texelSizeX;           ///< 1.0 / shadowWidth.
+    f32 texelSizeY;           ///< 1.0 / shadowHeight.
+    u32 shadowWidth;          ///< Shadow mask texture width.
+    u32 shadowHeight;         ///< Shadow mask texture height.
+
+    u32 cullingFlags;               ///< Bitmask from RTShadowCullingFlags.
+    f32 smallObjectScreenRadiusPx;  ///< Receiver/caster tiny-size cull threshold.
+    f32 shadowLodDepthThreshold;    ///< Normalized depth threshold for shadow LOD skipping.
+    f32 reserved0;
+
+    f32 invViewProj[16];      ///< Camera inverse view-projection (column-major).
+};
+
+static_assert(sizeof(RTShadowPushConstants) <= 128,
+    "Push constants must fit within guaranteed 128-byte limit");
+
+// ── RT Shadow Configuration ──────────────────────────────────────────────────
+
+enum RTShadowCullingFlags : u32
+{
+    RTShadowCull_Backface           = (1u << 0u),
+    RTShadowCull_ShadowLod          = (1u << 1u),
+    RTShadowCull_SkipFullyLit       = (1u << 2u),
+    RTShadowCull_ShadowDistance     = (1u << 3u),
+    RTShadowCull_Checkerboard       = (1u << 4u),
+};
+
+/// @brief Configuration for the RT shadow rendering pass.
+struct RTShadowConfig
+{
+    f32  shadowBias        = 0.01f;     ///< tMin bias for shadow rays.
+    f32  normalBias        = 0.05f;     ///< Normal-based offset.
+    f32  maxRayDistance     = 500.0f;    ///< Maximum shadow ray length.
+    f32  shadowDistance     = 50.0f;     ///< Legacy compatibility value (mapped to maxRayDistance).
+    bool checkerboard      = false;      ///< Trace half pixels per frame.
+    f32  resolutionScale   = 1.0f;      ///< 1.0 = full, 0.5 = half-res.
+    u32  cullingFlags      = RTShadowCull_Backface | RTShadowCull_ShadowDistance;
+    f32  smallObjectScreenRadiusPx = 1.5f; ///< Tiny projected receiver threshold.
+    f32  shadowLodDepthThreshold = 0.75f;  ///< Normalized depth threshold for LOD skipping.
+    RTShadowDebugMode debugMode = RTShadowDebugMode::None; ///< Optional RT debug visualization.
+};
+
+// ── VulkanRTShadows ──────────────────────────────────────────────────────────
+
+/// @brief Ray-traced shadow compute pipeline.
+///
+/// Usage (each frame):
+///   1. SetLightDirection(), SetCameraData()
+///   2. RecordDispatch(cmd, accelStruct, depthImage)
+///   3. Outputs shadow mask ready for denoiser or direct use
+class VulkanRTShadows
+{
+public:
+    VulkanRTShadows() = default;
+    ~VulkanRTShadows();
+
+    VulkanRTShadows(const VulkanRTShadows&) = delete;
+    VulkanRTShadows& operator=(const VulkanRTShadows&) = delete;
+
+    /// @brief Initializes compute pipeline and shadow mask textures.
+    /// @param device Vulkan device (must have ray query enabled).
+    /// @param memory VMA allocator.
+    /// @param shader Shader loader.
+    /// @param width  Render target width.
+    /// @param height Render target height.
+    /// @return true on success.
+    [[nodiscard]] bool Initialize(
+        VulkanDevice*  device,
+        VulkanMemory*  memory,
+        VulkanShader*  shader,
+        u32            width,
+        u32            height);
+
+    /// @brief Destroys all RT shadow resources.
+    void Shutdown();
+
+    /// @brief Resizes the shadow mask textures.
+    void Resize(u32 width, u32 height);
+
+    // ── Per-Frame Setup ──────────────────────────────────────────────────
+
+    /// @brief Sets light direction for this frame's shadow rays.
+    void SetLightDirection(const Vec3& direction);
+
+    /// @brief Sets camera inverse view-projection for world-space reconstruction.
+    void SetCameraData(const Mat4x4& invViewProj);
+
+    /// @brief Sets shadow rendering configuration.
+    void SetConfig(const RTShadowConfig& config);
+
+    /// @brief Returns the current configuration (read-only).
+    [[nodiscard]] const RTShadowConfig& Config() const { return m_config; }
+
+    // ── Dispatch ─────────────────────────────────────────────────────────
+
+    /// @brief Records the RT shadow compute dispatch to the command buffer.
+    /// @param cmd Command buffer (must be in recording state).
+    /// @param accelStruct Acceleration structure manager (provides TLAS).
+    /// @param depthImage Depth buffer image to read world positions from.
+    /// @param depthView  Depth buffer image view.
+    /// @param frameIndex Current frame-in-flight index.
+    void RecordDispatch(
+        VkCommandBuffer       cmd,
+        VulkanAccelStructure& accelStruct,
+        VkImage               depthImage,
+        VkImageView           depthView,
+        u32                   frameIndex);
+
+    // ── Accessors ────────────────────────────────────────────────────────
+
+    /// @brief Returns the raw (noisy) shadow mask image.
+    [[nodiscard]] VkImage     ShadowMaskImage() const;
+    [[nodiscard]] VkImageView ShadowMaskView()  const;
+
+    /// @brief Returns the shadow mask resolution.
+    [[nodiscard]] u32 ShadowWidth()  const { return m_shadowWidth; }
+    [[nodiscard]] u32 ShadowHeight() const { return m_shadowHeight; }
+
+    /// @brief Returns true if the RT shadow system is ready to render.
+    [[nodiscard]] bool IsReady() const { return m_isReady; }
+
+    /// @brief Returns ray query count estimated for the most recent dispatch.
+    [[nodiscard]] u32 LastRayQueriesPerFrame() const { return m_lastRayQueriesPerFrame; }
+
+    /// @brief Returns shadow ray count estimated for the most recent dispatch.
+    [[nodiscard]] u32 LastShadowRaysPerFrame() const { return m_lastShadowRaysPerFrame; }
+
+private:
+    /// @brief Creates the compute pipeline for RT shadow dispatch.
+    bool CreateComputePipeline();
+
+    /// @brief Creates the descriptor set layout and pool for RT shadow resources.
+    bool CreateDescriptorResources();
+
+    /// @brief Creates the shadow mask output textures.
+    bool CreateShadowMaskTextures(u32 width, u32 height);
+
+    /// @brief Destroys shadow mask textures (for resize).
+    void DestroyShadowMaskTextures();
+
+    /// @brief Updates descriptor sets for the current dispatch.
+    void UpdateDescriptors(
+        VkAccelerationStructureKHR tlas,
+        VkImageView                depthView,
+        u32                        frameIndex);
+
+    VulkanDevice*  m_device  = nullptr;
+    VulkanMemory*  m_memory  = nullptr;
+    VulkanShader*  m_shaderSystem = nullptr;
+
+    // ── Compute pipeline ─────────────────────────────────────
+    VkPipeline       m_pipeline       = VK_NULL_HANDLE;
+    VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+    ShaderModule*    m_computeShader  = nullptr;
+    ShaderModule     m_computeShaderStorage{};
+
+    // ── Descriptor resources ─────────────────────────────────
+    VkDescriptorSetLayout m_descSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool      m_descPool      = VK_NULL_HANDLE;
+
+    /// @brief One descriptor set per frame in flight.
+    static constexpr u32 kMaxFramesInFlight = 3;
+    VkDescriptorSet m_descSets[kMaxFramesInFlight]{};
+
+    // ── Shadow mask output ───────────────────────────────────
+    VulkanImage* m_shadowMask = nullptr;
+    VkSampler    m_depthSampler = VK_NULL_HANDLE;
+
+    // Shadow mask storage (owned, not VulkanImage because we need finer control)
+    VkImage       m_shadowMaskImage      = VK_NULL_HANDLE;
+    VkImageView   m_shadowMaskView       = VK_NULL_HANDLE;
+    VmaAllocation m_shadowMaskAllocation  = nullptr;
+
+    // ── Configuration ────────────────────────────────────────
+    u32  m_renderWidth   = 0;
+    u32  m_renderHeight  = 0;
+    u32  m_shadowWidth   = 0;
+    u32  m_shadowHeight  = 0;
+
+    RTShadowConfig m_config{};
+    Vec3           m_lightDirection = Vec3(0.0f, -1.0f, 0.0f);
+    Mat4x4         m_invViewProj;
+    u32            m_frameCounter = 0;
+    u32            m_lastRayQueriesPerFrame = 0;
+    u32            m_lastShadowRaysPerFrame = 0;
+    bool           m_shadowMaskInitialized = false;
+
+    bool m_isReady = false;
+};
+
+} // namespace Genesis::Render

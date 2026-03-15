@@ -1,0 +1,3830 @@
+/// @file EditorApp.cpp
+/// @brief Main editor application implementation.
+/// @details Owns ModuleManager, runs the editor loop with ImGui docking layout,
+///          handles play/stop mode via scene snapshot/restore, and draws all
+///          editor panels (hierarchy, inspector, viewport, console).
+
+#include <Genesis/Editor/EditorApp.h>
+#include <Genesis/Editor/EntityNaming.h>
+#include <Genesis/Editor/EditorAssets.h>
+#include <Genesis/Editor/EditorSelectionSystem.h>
+#include <Genesis/Editor/MaterialFile.h>
+#include <Genesis/Runtime/ModuleManager.h>
+#include <Genesis/Runtime/EngineContext.h>
+#include <Genesis/Runtime/EngineConfig.h>
+#include <Genesis/Runtime/AssetManager.h>
+#include <Genesis/Runtime/RenderPrepSystem.h>
+#include <Genesis/Runtime/Profiling/CPUTimer.h>
+#include <Genesis/Runtime/Profiling/ProfilerManager.h>
+#include <Genesis/Core/Assert.h>
+#include <Genesis/Core/Math/Frustum.h>
+#include <Genesis/Core/Log/Log.h>
+#include <Genesis/Core/Memory/FrameAllocator.h>
+#include <Genesis/Platform/Platform.h>
+#include <Genesis/Platform/Window.h>
+#include <Genesis/Platform/Input.h>
+#include <Genesis/Platform/Timer.h>
+#include <Genesis/Renderer/Renderer.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/ECS/Query.h>
+#include <Genesis/ECS/SystemScheduler.h>
+#include <Genesis/JobSystem/JobSystem.h>
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/AssetRegistry.h>
+#include <Genesis/Asset/AssetLoader.h>
+#include <Genesis/Asset/AssetImporter.h>
+#include <Genesis/Asset/GenaReader.h>
+#include <Genesis/Platform/FileWatcher.h>
+#include <Genesis/Platform/FileSystem.h>
+#include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/RenderSettingsComponent.h>
+#include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/SceneSerializer.h>
+#include <Genesis/Scene/World.h>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <ImGuizmo.h>
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <array>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <commdlg.h>
+#endif
+
+namespace Genesis::Editor
+{
+
+namespace
+{
+static constexpr auto kLogCategory = Core::Log::Category::Editor;
+static constexpr const char* kSnapshotPath = ".editor_snapshot.gscene";
+static constexpr const char* kProjectAssetsFolderName = "ProjectAssets";
+static constexpr const char* kImporterRelativePath = "build/bin/Debug/GenesisImporter.exe";
+static constexpr const char* kPanelLayoutFileName = ".editor_panels.cfg";
+static constexpr const char* kRecentScenesFileName = ".editor_recent_scenes.cfg";
+static constexpr const char* kEditorSettingsFileName = ".editor_settings.cfg";
+static constexpr usize kMaxRecentScenes = 10;
+
+static constexpr const char* kHierarchyWindowName    = "Hierarchy";
+static constexpr const char* kInspectorWindowName    = "Inspector";
+static constexpr const char* kViewportWindowName     = "Viewport";
+static constexpr const char* kConsoleWindowName      = "Console";
+static constexpr const char* kAssetBrowserWindowName = "Asset Browser";
+static constexpr const char* kMaterialEditorWindowName = "Material Editor";
+static constexpr const char* kRenderSettingsWindowName = "Render Settings";
+static constexpr const char* kPostProcessSettingsWindowName = "Post Process Settings";
+static constexpr const char* kImportSettingsWindowName = "Import Settings";
+static constexpr const char* kProfilerWindowName = "Profiler";
+
+static bool s_showPreferences = false;
+
+// Runtime cache: parsed mesh views keyed by runtime mesh handle key.
+// Invalidated on completed reimports and editor shutdown.
+struct CachedMeshView
+{
+    std::vector<u8>    ownedBytes{};
+    Asset::GenaMeshView mesh{};
+    bool               valid = false;
+};
+
+static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
+
+[[nodiscard]] ECS::Entity FindFirstRenderSettingsEntity(ECS::Registry& registry)
+{
+    ECS::Entity entity = ECS::Entity::Invalid();
+    ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> query(registry);
+    query.ForEachWithEntity([&](ECS::Entity e, const Scene::RenderSettingsComponent&)
+    {
+        if (!entity.IsValid())
+        {
+            entity = e;
+        }
+    });
+    return entity;
+}
+
+[[nodiscard]] ECS::Entity FindFirstPostProcessSettingsEntity(ECS::Registry& registry)
+{
+    ECS::Entity entity = ECS::Entity::Invalid();
+    ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> query(registry);
+    query.ForEachWithEntity([&](ECS::Entity e, const Scene::PostProcessSettingsComponent&)
+    {
+        if (!entity.IsValid())
+        {
+            entity = e;
+        }
+    });
+    return entity;
+}
+
+[[nodiscard]] bool TryParseMeshViewFromOwnedBytes(std::vector<u8>& ownedBytes,
+                                                  Asset::GenaMeshView& outMesh,
+                                                  bool& outValid)
+{
+    outMesh = Asset::GenaMeshView{};
+    outValid = false;
+
+    if (ownedBytes.empty())
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(
+        Span<const u8>(ownedBytes.data(), ownedBytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    outMesh = meshResult.Value();
+    outValid = true;
+    return true;
+}
+
+struct EditorRuntimeMeshAssetTag {};
+struct EditorRuntimeTextureAssetTag {};
+
+[[nodiscard]] bool IsGenesisSourceRoot(const std::filesystem::path& candidate)
+{
+    std::error_code ec;
+    const bool hasCMake = std::filesystem::exists(candidate / "CMakeLists.txt", ec);
+    if (!hasCMake)
+    {
+        return false;
+    }
+
+    const bool hasEngine = std::filesystem::is_directory(candidate / "Engine", ec);
+    const bool hasEditor = std::filesystem::is_directory(candidate / "Editor", ec);
+    return hasEngine && hasEditor;
+}
+
+[[nodiscard]] std::optional<std::filesystem::path> FindSourceRootFrom(const std::filesystem::path& start)
+{
+    if (start.empty())
+    {
+        return std::nullopt;
+    }
+
+    std::filesystem::path current = start;
+    while (!current.empty())
+    {
+        if (IsGenesisSourceRoot(current))
+        {
+            return current;
+        }
+
+        const std::filesystem::path parent = current.parent_path();
+        if (parent == current)
+        {
+            break;
+        }
+        current = parent;
+    }
+
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<std::filesystem::path> GetExecutableDirectory()
+{
+#if defined(_WIN32)
+    char pathBuffer[MAX_PATH]{};
+    const DWORD length = ::GetModuleFileNameA(nullptr, pathBuffer, MAX_PATH);
+    if (length == 0 || length == MAX_PATH)
+    {
+        return std::nullopt;
+    }
+    return std::filesystem::path(pathBuffer).parent_path();
+#else
+    return std::nullopt;
+#endif
+}
+
+[[nodiscard]] std::filesystem::path ResolveProjectRoot()
+{
+#if defined(GENESIS_SOURCE_DIR)
+    const std::filesystem::path configuredRoot(GENESIS_SOURCE_DIR);
+    if (IsGenesisSourceRoot(configuredRoot))
+    {
+        return configuredRoot;
+    }
+#endif
+
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    if (!ec)
+    {
+        if (const auto fromCwd = FindSourceRootFrom(cwd); fromCwd.has_value())
+        {
+            return *fromCwd;
+        }
+    }
+
+    if (const auto exeDir = GetExecutableDirectory(); exeDir.has_value())
+    {
+        if (const auto fromExe = FindSourceRootFrom(*exeDir); fromExe.has_value())
+        {
+            return *fromExe;
+        }
+    }
+
+    // Compile-time source file location fallback (robust for build/bin launches).
+    if (const auto fromSourceFile =
+            FindSourceRootFrom(std::filesystem::path(__FILE__).parent_path());
+        fromSourceFile.has_value())
+    {
+        return *fromSourceFile;
+    }
+
+    if (!cwd.empty())
+    {
+        return cwd;
+    }
+    return std::filesystem::path(".");
+}
+
+[[nodiscard]] static Asset::AssetHandleBase GetPrimitiveMeshHandle(
+    const Runtime::EngineContext& ctx,
+    Scene::MeshGeometryType primitiveType)
+{
+    switch (primitiveType)
+    {
+        case Scene::MeshGeometryType::Cube:     return ctx.cubeMeshHandle;
+        case Scene::MeshGeometryType::Plane:    return ctx.planeMeshHandle;
+        case Scene::MeshGeometryType::Sphere:   return ctx.sphereMeshHandle;
+        case Scene::MeshGeometryType::Cylinder: return ctx.cylinderMeshHandle;
+        case Scene::MeshGeometryType::Cone:     return ctx.coneMeshHandle;
+        case Scene::MeshGeometryType::Grid:     return ctx.gridMeshHandle;
+        default:                             return Asset::AssetHandleBase::Invalid();
+    }
+}
+
+[[nodiscard]] static u64 BuildMeshKey(Asset::AssetHandleBase handle)
+{
+    return (static_cast<u64>(handle.generation + 1) << 32ull) | static_cast<u64>(handle.index + 1);
+}
+[[nodiscard]] static u64 BuildAssetKey(Asset::AssetID assetId)
+{
+    return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
+}
+
+[[nodiscard]] static AABB GetMeshLocalBounds(Scene::MeshGeometryType type)
+{
+    switch (type)
+    {
+        case Scene::MeshGeometryType::Plane:
+            return AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Scene::MeshGeometryType::Sphere:
+        case Scene::MeshGeometryType::Cylinder:
+        case Scene::MeshGeometryType::Cone:
+        case Scene::MeshGeometryType::Cube:
+            return AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Scene::MeshGeometryType::Grid:
+            return AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        default:
+            return AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+    }
+}
+
+[[nodiscard]] static AABB TransformBounds(const AABB& local, const Mat4x4& world)
+{
+    const Vec3 corners[8] = {
+        Vec3(local.min.x, local.min.y, local.min.z),
+        Vec3(local.max.x, local.min.y, local.min.z),
+        Vec3(local.min.x, local.max.y, local.min.z),
+        Vec3(local.max.x, local.max.y, local.min.z),
+        Vec3(local.min.x, local.min.y, local.max.z),
+        Vec3(local.max.x, local.min.y, local.max.z),
+        Vec3(local.min.x, local.max.y, local.max.z),
+        Vec3(local.max.x, local.max.y, local.max.z),
+    };
+
+    AABB worldBounds{};
+    for (u32 i = 0; i < 8; ++i)
+    {
+        worldBounds.Expand(world.TransformPoint(corners[i]));
+    }
+    return worldBounds;
+}
+
+[[nodiscard]] static bool TryReadMeshIndex(const Asset::GenaMeshView& view,
+                                           u32 indexOffset,
+                                           u32& outVertexIndex)
+{
+    outVertexIndex = 0;
+
+    if (view.indexElementSize == sizeof(u16))
+    {
+        const usize byteOffset = static_cast<usize>(indexOffset) * sizeof(u16);
+        if (byteOffset > view.indexData.Size() || (view.indexData.Size() - byteOffset) < sizeof(u16))
+        {
+            return false;
+        }
+
+        u16 value = 0;
+        std::memcpy(&value, view.indexData.Data() + byteOffset, sizeof(u16));
+        outVertexIndex = static_cast<u32>(value);
+        return true;
+    }
+
+    if (view.indexElementSize == sizeof(u32))
+    {
+        const usize byteOffset = static_cast<usize>(indexOffset) * sizeof(u32);
+        if (byteOffset > view.indexData.Size() || (view.indexData.Size() - byteOffset) < sizeof(u32))
+        {
+            return false;
+        }
+
+        u32 value = 0;
+        std::memcpy(&value, view.indexData.Data() + byteOffset, sizeof(u32));
+        outVertexIndex = value;
+        return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] static bool TryReadMeshPosition(const Asset::GenaMeshView& view,
+                                              u32 vertexIndex,
+                                              Vec3& outPosition)
+{
+    outPosition = Vec3::Zero();
+
+    if (view.vertexStride < sizeof(float) * 3u)
+    {
+        return false;
+    }
+
+    const usize byteOffset = static_cast<usize>(vertexIndex) * static_cast<usize>(view.vertexStride);
+    if (byteOffset > view.vertexData.Size() || (view.vertexData.Size() - byteOffset) < (sizeof(float) * 3u))
+    {
+        return false;
+    }
+
+    float xyz[3] = {};
+    std::memcpy(xyz, view.vertexData.Data() + byteOffset, sizeof(xyz));
+    outPosition = Vec3(xyz[0], xyz[1], xyz[2]);
+    return true;
+}
+
+[[nodiscard]] static bool ComputeIndexRangeLocalBounds(const Asset::GenaMeshView& view,
+                                                       u32 indexOffset,
+                                                       u32 indexCount,
+                                                       AABB& outBounds)
+{
+    outBounds = AABB{};
+
+    if (indexCount == 0 || view.vertexCount == 0 || view.indexCount == 0)
+    {
+        return false;
+    }
+
+    if (indexOffset > view.indexCount || (view.indexCount - indexOffset) < indexCount)
+    {
+        return false;
+    }
+
+    for (u32 i = 0; i < indexCount; ++i)
+    {
+        u32 vertexIndex = 0;
+        if (!TryReadMeshIndex(view, indexOffset + i, vertexIndex) || vertexIndex >= view.vertexCount)
+        {
+            return false;
+        }
+
+        Vec3 position{};
+        if (!TryReadMeshPosition(view, vertexIndex, position))
+        {
+            return false;
+        }
+
+        outBounds.Expand(position);
+    }
+
+    return outBounds.IsValid();
+}
+
+[[nodiscard]] static bool IsSubMeshVisibleInFrustum(
+    const Frustum& cameraFrustum,
+    bool hasCameraFrustum,
+    bool enableFrustumCulling,
+    const AABB& localBounds,
+    const Mat4x4& model)
+{
+    if (!enableFrustumCulling || !hasCameraFrustum || !localBounds.IsValid())
+    {
+        return true;
+    }
+
+    const Vec3 centerWs = model.TransformPoint(localBounds.Center());
+    const Vec3 extentsLs = localBounds.Extents();
+    const Vec3 scaleWs = model.GetScale();
+    const f32 maxScale = std::max(std::max(std::fabs(scaleWs.x), std::fabs(scaleWs.y)), std::fabs(scaleWs.z));
+
+    // Conservative expansion avoids near-plane popping for rotated/non-uniform scaled meshes.
+    const f32 radiusWs = std::max(extentsLs.Length() * maxScale, 0.01f) + 0.05f;
+    return cameraFrustum.TestSphere(centerWs, radiusWs) != FrustumResult::Outside;
+}
+
+[[nodiscard]] static u64 BuildMeshSlotKey(Asset::AssetID meshAssetId, u32 slotIndex)
+{
+    const u64 hi = BuildAssetKey(meshAssetId);
+    return hi ^ (static_cast<u64>(slotIndex) + 0x517cc1b727220a95ull + (hi << 7ull) + (hi >> 3ull));
+}
+
+[[nodiscard]] bool TryRegisterTextureFromSourceAsset(
+    const Asset::AssetDatabase* assetDatabase,
+    const char* projectRoot,
+    Asset::AssetID textureAssetId,
+    Render::Renderer& renderer,
+    u32& outTextureIndex)
+{
+    outTextureIndex = 0;
+
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !textureAssetId.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(textureAssetId);
+    if (descriptor == nullptr || descriptor->sourcePath[0] == '\0')
+    {
+        return false;
+    }
+
+    std::filesystem::path sourcePath(descriptor->sourcePath);
+    if (!sourcePath.is_absolute())
+    {
+        sourcePath = std::filesystem::path(projectRoot) / sourcePath;
+    }
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    stbi_uc* pixels = stbi_load(sourcePath.string().c_str(), &width, &height, &channels, 4);
+    if (pixels == nullptr || width <= 0 || height <= 0)
+    {
+        if (pixels != nullptr)
+        {
+            stbi_image_free(pixels);
+        }
+        return false;
+    }
+
+    const usize pixelBytes = static_cast<usize>(width) * static_cast<usize>(height) * 4u;
+    const bool uploaded = renderer.RegisterRuntimeTextureRgba8(
+        Span<const u8>(reinterpret_cast<const u8*>(pixels), pixelBytes),
+        static_cast<u32>(width),
+        static_cast<u32>(height),
+        outTextureIndex);
+
+    stbi_image_free(pixels);
+    return uploaded;
+}
+
+[[nodiscard]] bool ParseSlotIndexFromMaterialFileName(const std::string& fileName,
+                                                      const std::string& prefix,
+                                                      u32& outSlotIndex)
+{
+    if (fileName.size() <= prefix.size())
+    {
+        return false;
+    }
+
+    if (fileName.compare(0, prefix.size(), prefix) != 0)
+    {
+        return false;
+    }
+
+    usize pos = prefix.size();
+    if (pos >= fileName.size() || fileName[pos] < '0' || fileName[pos] > '9')
+    {
+        return false;
+    }
+
+    u32 value = 0;
+    while (pos < fileName.size() && fileName[pos] >= '0' && fileName[pos] <= '9')
+    {
+        value = static_cast<u32>(value * 10u + static_cast<u32>(fileName[pos] - '0'));
+        ++pos;
+    }
+
+    outSlotIndex = value;
+    return true;
+}
+
+[[nodiscard]] std::string SanitizeToken(const std::string& value)
+{
+    std::string sanitized;
+    sanitized.reserve(value.size());
+    for (char c : value)
+    {
+        const bool alphaNum = (c >= 'a' && c <= 'z')
+                            || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9');
+        if (alphaNum || c == '_' || c == '-')
+        {
+            sanitized.push_back(c);
+        }
+        else
+        {
+            sanitized.push_back('_');
+        }
+    }
+
+    if (sanitized.empty())
+    {
+        return std::string("asset");
+    }
+
+    return sanitized;
+}
+
+[[nodiscard]] bool TryResolveImportedSlotMaterialFromMeshSource(
+    const Asset::AssetDatabase* assetDatabase,
+    const char* projectRoot,
+    Asset::AssetID meshAssetId,
+    u32 slotIndex,
+    Scene::MaterialComponent& outMaterial)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !meshAssetId.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* meshDesc = assetDatabase->FindByID(meshAssetId);
+    if (meshDesc == nullptr || meshDesc->sourcePath[0] == '\0')
+    {
+        return false;
+    }
+
+    std::filesystem::path sourcePath(meshDesc->sourcePath);
+    if (!sourcePath.is_absolute())
+    {
+        sourcePath = std::filesystem::path(projectRoot) / sourcePath;
+    }
+
+    const std::string meshStem = SanitizeToken(sourcePath.stem().string());
+    if (meshStem.empty())
+    {
+        return false;
+    }
+
+    const std::filesystem::path extractedDir = sourcePath.parent_path() / (meshStem + "_extracted");
+    std::error_code ec;
+    if (!std::filesystem::exists(extractedDir, ec) || ec)
+    {
+        return false;
+    }
+
+    const std::string prefix = meshStem + "_mat";
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(extractedDir, ec))
+    {
+        if (ec || !entry.is_regular_file())
+        {
+            continue;
+        }
+
+        const std::filesystem::path filePath = entry.path();
+        if (filePath.extension() != ".gmat")
+        {
+            continue;
+        }
+
+        u32 parsedSlotIndex = 0;
+        if (!ParseSlotIndexFromMaterialFileName(filePath.filename().string(), prefix, parsedSlotIndex)
+            || parsedSlotIndex != slotIndex)
+        {
+            continue;
+        }
+
+        const std::string materialPath = filePath.string();
+        if (!LoadMaterialFromGmat(materialPath.c_str(), outMaterial))
+        {
+            return false;
+        }
+
+        static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+            materialPath.c_str(),
+            assetDatabase,
+            projectRoot,
+            outMaterial));
+        return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] static u32 CountEntities(ECS::Registry& registry)
+{
+    u32 count = 0;
+    const auto& archetypes = registry.GetArchetypes();
+    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        ECS::Archetype* archetype = archetypes[ai];
+        const u32 chunkCount = archetype->GetChunkCount();
+        for (u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            count += archetype->GetChunk(ci).count;
+        }
+    }
+    return count;
+}
+
+void NormalizeSlashes(std::string& path)
+{
+    for (char& c : path)
+    {
+        if (c == '\\')
+        {
+            c = '/';
+        }
+    }
+}
+
+[[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
+{
+    std::array<char, 65536> out{};
+    if (filter == nullptr)
+    {
+        return out;
+    }
+
+    usize wi = 0;
+    for (usize i = 0; filter[i] != '\0' && wi + 1 < out.size(); ++i)
+    {
+        out[wi++] = (filter[i] == '|') ? '\0' : filter[i];
+    }
+    if (wi < out.size())
+    {
+        out[wi++] = '\0';
+    }
+    if (wi < out.size())
+    {
+        out[wi] = '\0';
+    }
+    return out;
+}
+
+[[nodiscard]] bool OpenNativeOpenFileDialog(const char* title,
+                                            const char* filter,
+                                            bool allowMultiSelect,
+                                            std::vector<std::string>& outPaths)
+{
+#if defined(_WIN32)
+    outPaths.clear();
+
+    std::array<char, 65536> fileBuffer{};
+    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(filter);
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filterBuffer.data();
+    ofn.lpstrFile = fileBuffer.data();
+    ofn.nMaxFile = static_cast<DWORD>(fileBuffer.size());
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_EXPLORER;
+    if (allowMultiSelect)
+    {
+        ofn.Flags |= OFN_ALLOWMULTISELECT;
+    }
+
+    if (!::GetOpenFileNameA(&ofn))
+    {
+        return false;
+    }
+
+    if (!allowMultiSelect)
+    {
+        std::string selected(fileBuffer.data());
+        NormalizeSlashes(selected);
+        outPaths.push_back(selected);
+        return true;
+    }
+
+    const char* first = fileBuffer.data();
+    const char* second = first + std::strlen(first) + 1;
+    if (*second == '\0')
+    {
+        std::string selected(first);
+        NormalizeSlashes(selected);
+        outPaths.push_back(selected);
+        return true;
+    }
+
+    const std::string directory(first);
+    const char* it = second;
+    while (*it != '\0')
+    {
+        std::string fullPath = directory;
+        if (!fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\')
+        {
+            fullPath.push_back('/');
+        }
+        fullPath += it;
+        NormalizeSlashes(fullPath);
+        outPaths.push_back(fullPath);
+        it += std::strlen(it) + 1;
+    }
+
+    return !outPaths.empty();
+#else
+    (void)title;
+    (void)filter;
+    (void)allowMultiSelect;
+    (void)outPaths;
+    return false;
+#endif
+}
+
+[[nodiscard]] bool OpenNativeSaveFileDialog(const char* title,
+                                            const char* filter,
+                                            const char* defaultExtension,
+                                            std::string& outPath)
+{
+#if defined(_WIN32)
+    outPath.clear();
+
+    std::array<char, 4096> fileBuffer{};
+    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(filter);
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filterBuffer.data();
+    ofn.lpstrFile = fileBuffer.data();
+    ofn.nMaxFile = static_cast<DWORD>(fileBuffer.size());
+    ofn.lpstrTitle = title;
+    ofn.lpstrDefExt = defaultExtension;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_EXPLORER;
+
+    if (!::GetSaveFileNameA(&ofn))
+    {
+        return false;
+    }
+
+    outPath = fileBuffer.data();
+    NormalizeSlashes(outPath);
+    return !outPath.empty();
+#else
+    (void)title;
+    (void)filter;
+    (void)defaultExtension;
+    (void)outPath;
+    return false;
+#endif
+}
+
+void ClearRegistryEntities(ECS::Registry& registry, Core::Memory::Allocator* allocator)
+{
+    if (allocator == nullptr)
+    {
+        return;
+    }
+
+    Array<ECS::Entity> toDestroy(allocator);
+    const auto& archetypes = registry.GetArchetypes();
+    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        ECS::Archetype* archetype = archetypes[ai];
+        const u32 chunkCount = archetype->GetChunkCount();
+        for (u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+            const ECS::Entity* entities = archetype->GetEntityArray(ci);
+            for (u32 row = 0; row < chunk.count; ++row)
+            {
+                toDestroy.PushBack(entities[row]);
+            }
+        }
+    }
+
+    for (usize i = 0; i < toDestroy.Size(); ++i)
+    {
+        registry.DestroyEntity(toDestroy[i]);
+    }
+}
+
+void CopyRegistryToRegistry(ECS::Registry& src,
+                            ECS::Registry& dst,
+                            Core::Memory::Allocator* allocator)
+{
+    if (allocator == nullptr)
+    {
+        return;
+    }
+
+    HashMap<ECS::Entity, ECS::Entity, ECS::EntityHash> entityMap(allocator);
+    Array<ECS::Entity> sourceEntities(allocator);
+
+    const auto& archetypes = src.GetArchetypes();
+    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        ECS::Archetype* archetype = archetypes[ai];
+        const u32 chunkCount = archetype->GetChunkCount();
+        for (u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+            const ECS::Entity* entities = archetype->GetEntityArray(ci);
+            for (u32 row = 0; row < chunk.count; ++row)
+            {
+                ECS::Entity srcEntity = entities[row];
+                if (entityMap.Find(srcEntity) != nullptr)
+                {
+                    continue;
+                }
+
+                ECS::Entity dstEntity = dst.CreateEntity();
+                entityMap.Insert(srcEntity, dstEntity);
+                sourceEntities.PushBack(srcEntity);
+            }
+        }
+    }
+
+    for (usize i = 0; i < sourceEntities.Size(); ++i)
+    {
+        ECS::Entity srcEntity = sourceEntities[i];
+        ECS::Entity* dstEntity = entityMap.Find(srcEntity);
+        if (dstEntity == nullptr)
+        {
+            continue;
+        }
+
+        if (const auto* tx = src.TryGetComponent<Scene::TransformComponent>(srcEntity))
+        {
+            Scene::TransformComponent out = *tx;
+            out.parent = ECS::Entity::Invalid();
+            out.dirty  = true;
+            dst.AddComponent<Scene::TransformComponent>(*dstEntity, out);
+        }
+        if (const auto* mesh = src.TryGetComponent<Scene::MeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
+        }
+        if (const auto* material = src.TryGetComponent<Scene::MaterialComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::MaterialComponent>(*dstEntity, *material);
+        }
+        if (const auto* name = src.TryGetComponent<Scene::NameComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::NameComponent>(*dstEntity, *name);
+        }
+        if (const auto* cam = src.TryGetComponent<Scene::CameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::CameraComponent>(*dstEntity, *cam);
+        }
+        if (const auto* light = src.TryGetComponent<Scene::DirectionalLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::DirectionalLightComponent>(*dstEntity, *light);
+        }
+        if (const auto* skylight = src.TryGetComponent<Scene::SkylightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkylightComponent>(*dstEntity, *skylight);
+        }
+        if (const auto* skybox = src.TryGetComponent<Scene::SkyboxComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkyboxComponent>(*dstEntity, *skybox);
+        }
+        if (const auto* point = src.TryGetComponent<Scene::PointLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::PointLightComponent>(*dstEntity, *point);
+        }
+        if (const auto* spot = src.TryGetComponent<Scene::SpotLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SpotLightComponent>(*dstEntity, *spot);
+        }
+        if (const auto* renderSettings = src.TryGetComponent<Scene::RenderSettingsComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::RenderSettingsComponent>(*dstEntity, *renderSettings);
+        }
+        if (const auto* post = src.TryGetComponent<Scene::PostProcessSettingsComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::PostProcessSettingsComponent>(*dstEntity, *post);
+        }
+    }
+
+    for (usize i = 0; i < sourceEntities.Size(); ++i)
+    {
+        ECS::Entity srcEntity = sourceEntities[i];
+        ECS::Entity* mappedChild = entityMap.Find(srcEntity);
+        if (mappedChild == nullptr)
+        {
+            continue;
+        }
+
+        auto* srcTx = src.TryGetComponent<Scene::TransformComponent>(srcEntity);
+        auto* dstTx = dst.TryGetComponent<Scene::TransformComponent>(*mappedChild);
+        if (srcTx == nullptr || dstTx == nullptr)
+        {
+            continue;
+        }
+
+        if (!srcTx->parent.IsValid())
+        {
+            dstTx->parent = ECS::Entity::Invalid();
+            continue;
+        }
+
+        if (ECS::Entity* mappedParent = entityMap.Find(srcTx->parent); mappedParent != nullptr)
+        {
+            dstTx->parent = *mappedParent;
+        }
+        else
+        {
+            dstTx->parent = ECS::Entity::Invalid();
+        }
+    }
+}
+
+[[nodiscard]] ECS::Entity CreatePrimitiveEntity(ECS::Registry& registry, Scene::MeshGeometryType type)
+{
+    ECS::Entity e = registry.CreateEntity();
+    registry.AddComponent<Scene::TransformComponent>(e);
+    auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
+    mesh.geometryType = type;
+    char baseName[64] = {};
+    BuildDefaultEntityBaseName(e, registry, baseName, sizeof(baseName));
+    AssignUniqueEntityName(e, registry, baseName);
+    return e;
+}
+
+[[nodiscard]] ECS::Entity DuplicateEntity(ECS::Registry& registry, ECS::Entity srcEntity)
+{
+    if (!registry.IsAlive(srcEntity))
+    {
+        return ECS::Entity::Invalid();
+    }
+
+    ECS::Entity dstEntity = registry.CreateEntity();
+
+    if (const auto* tx = registry.TryGetComponent<Scene::TransformComponent>(srcEntity))
+    {
+        Scene::TransformComponent copy = *tx;
+        copy.dirty = true;
+        registry.AddComponent<Scene::TransformComponent>(dstEntity, copy);
+    }
+    else
+    {
+        registry.AddComponent<Scene::TransformComponent>(dstEntity);
+    }
+
+    if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::MeshComponent>(dstEntity, *mesh);
+    }
+    if (const auto* material = registry.TryGetComponent<Scene::MaterialComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::MaterialComponent>(dstEntity, *material);
+    }
+    if (const auto* name = registry.TryGetComponent<Scene::NameComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::NameComponent>(dstEntity, *name);
+    }
+    if (const auto* cam = registry.TryGetComponent<Scene::CameraComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::CameraComponent>(dstEntity, *cam);
+    }
+    if (const auto* light = registry.TryGetComponent<Scene::DirectionalLightComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::DirectionalLightComponent>(dstEntity, *light);
+    }
+    if (const auto* skylight = registry.TryGetComponent<Scene::SkylightComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::SkylightComponent>(dstEntity, *skylight);
+    }
+    if (const auto* skybox = registry.TryGetComponent<Scene::SkyboxComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::SkyboxComponent>(dstEntity, *skybox);
+    }
+    if (const auto* point = registry.TryGetComponent<Scene::PointLightComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::PointLightComponent>(dstEntity, *point);
+    }
+    if (const auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::SpotLightComponent>(dstEntity, *spot);
+    }
+
+    return dstEntity;
+}
+
+[[nodiscard]] bool TryResolveMaterialFromAsset(
+    const Asset::AssetDatabase* assetDatabase,
+    const char* projectRoot,
+    Asset::AssetID materialAssetId,
+    Scene::MaterialComponent& outMaterial)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !materialAssetId.IsValid())
+    {
+        return false;
+    }
+
+    char materialPath[1024] = {};
+    if (!ResolveMaterialSourcePath(
+            assetDatabase,
+            projectRoot,
+            materialAssetId,
+            materialPath,
+            sizeof(materialPath)))
+    {
+        return false;
+    }
+
+    if (!LoadMaterialFromGmat(materialPath, outMaterial))
+    {
+        return false;
+    }
+
+    static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+        materialPath,
+        assetDatabase,
+        projectRoot,
+        outMaterial));
+    return true;
+}
+} // anonymous namespace
+u32 EditorApp::ResolveMaterialTextureIndex(const Scene::MaterialComponent& material,
+                                           Render::Renderer& renderer)
+{
+    if (!material.albedoTextureAssetId.IsValid())
+    {
+        return material.textureIndex;
+    }
+
+    const u64 textureKey = BuildAssetKey(material.albedoTextureAssetId);
+    const auto cached = m_textureSlotCache.find(textureKey);
+    if (cached != m_textureSlotCache.end())
+    {
+        return cached->second;
+    }
+
+    auto trySourceFallback = [&]() -> u32
+    {
+        u32 fallbackTextureIndex = 0;
+        if (m_assetDatabase != nullptr
+            && !m_ProjectRoot.empty()
+            && TryRegisterTextureFromSourceAsset(
+                m_assetDatabase,
+                m_cachedProjectRootStr.c_str(),
+                material.albedoTextureAssetId,
+                renderer,
+                fallbackTextureIndex))
+        {
+            m_textureSlotCache.emplace(textureKey, fallbackTextureIndex);
+            return fallbackTextureIndex;
+        }
+        return material.textureIndex;
+    };
+
+    if (m_assetManager == nullptr || m_ctx == nullptr || m_ctx->assetRegistry == nullptr)
+    {
+        return trySourceFallback();
+    }
+
+    const Asset::AssetHandle<EditorRuntimeTextureAssetTag> textureHandle =
+        m_assetManager->GetAsset<EditorRuntimeTextureAssetTag>(material.albedoTextureAssetId);
+    if (!textureHandle.IsValid())
+    {
+        return trySourceFallback();
+    }
+
+    const auto stateResult = m_ctx->assetRegistry->GetState(textureHandle.ToBase());
+    if (!stateResult.IsOk() || stateResult.Value() != Asset::AssetLoadState::Loaded)
+    {
+        return trySourceFallback();
+    }
+
+    const auto docResult = Asset::ParseGenaFromRegistry(*m_ctx->assetRegistry, textureHandle.ToBase());
+    if (docResult.IsError())
+    {
+        return trySourceFallback();
+    }
+
+    const auto texResult = Asset::ParseGenaTexture(docResult.Value());
+    if (texResult.IsError())
+    {
+        return trySourceFallback();
+    }
+
+    const Asset::GenaTextureView tex = texResult.Value();
+    u32 textureIndex = 0;
+    if (!renderer.RegisterRuntimeTextureRgba8(tex.pixelData, tex.width, tex.height, textureIndex))
+    {
+        return trySourceFallback();
+    }
+
+    m_textureSlotCache.emplace(textureKey, textureIndex);
+    return textureIndex;
+}
+
+// ── Initialize / Shutdown ───────────────────────────────────────────────────
+
+bool EditorApp::Initialize(Runtime::EngineConfig& config)
+{
+    GEN_ASSERT(!m_initialized, "EditorApp: already initialized");
+
+    config.windowTitle = "Genesis Editor";
+    config.enableImGui = true;
+
+    m_modules = new Runtime::ModuleManager();
+    Runtime::EngineContext ctx = m_modules->Initialize(config);
+
+    m_ctx = new Runtime::EngineContext(ctx);
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Engine modules initialized");
+
+    // Register ECS systems.
+    Scene::TransformSystem* transformSystem = new Scene::TransformSystem();
+    transformSystem->Initialize();
+
+    Runtime::RenderPrepSystem* renderPrepSystem = new Runtime::RenderPrepSystem();
+    renderPrepSystem->Initialize();
+    m_ctx->renderPrepSystem = renderPrepSystem;
+
+    m_ctx->scheduler->RegisterSystem(transformSystem);
+    m_ctx->scheduler->RegisterSystem(renderPrepSystem);
+    m_ctx->scheduler->RegisterSystem(m_ctx->cameraSystem);
+    m_ctx->scheduler->Build();
+
+    // Offscreen viewport for editor scene rendering.
+    u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
+    u32 fbH = m_ctx->platform->GetWindow().FramebufferHeight();
+    if (fbW > 0 && fbH > 0)
+    {
+        bool vpOk = m_ctx->renderer->InitializeOffscreenViewport(fbW, fbH);
+        if (!vpOk)
+        {
+            GEN_LOG_WARN(kLogCategory, "[EditorApp] Offscreen viewport init failed");
+        }
+    }
+
+    const EditorAssets::WireCubeMeshData wireCubeMesh = EditorAssets::WireCubeMesh();
+    if (!m_ctx->renderer->InitializeEditorWireCubeMesh(Render::EditorWireCubeMeshDesc{
+            .vertices = wireCubeMesh.vertices,
+            .indices = wireCubeMesh.indices,
+        }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire cube mesh");
+    }
+
+    // Editor camera.
+    m_camera.Initialize(*m_ctx);
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Editor camera initialized");
+
+    m_ProjectRoot = ResolveProjectRoot();
+    m_cachedProjectRootStr = m_ProjectRoot.string();
+    m_ProjectAssetsRoot = m_ProjectRoot / kProjectAssetsFolderName;
+    m_PanelLayoutPath = m_ProjectRoot / kPanelLayoutFileName;
+    m_RecentScenesPath = m_ProjectRoot / kRecentScenesFileName;
+    m_EditorSettingsPath = m_ProjectRoot / kEditorSettingsFileName;
+
+    const std::string projectRootPath = m_ProjectRoot.string();
+    const std::string projectAssetsRootPath = m_ProjectAssetsRoot.string();
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Project root: %s", projectRootPath.c_str());
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Project assets root: %s", projectAssetsRootPath.c_str());
+
+    // Ensure dedicated project asset folder exists.
+    std::error_code createEc;
+    static_cast<void>(std::filesystem::create_directories(m_ProjectAssetsRoot, createEc));
+    if (createEc)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Failed to create project assets directory: %s",
+                     projectAssetsRootPath.c_str());
+    }
+
+    // ── File watcher for asset hot-reload ────────────────────────────────
+    m_fileWatcher = new Platform::FileWatcher(m_ctx->systemAllocator);
+    if (m_fileWatcher->Initialize(StringView(projectAssetsRootPath.c_str())))
+    {
+        m_ctx->fileWatcher = m_fileWatcher;
+        GEN_LOG_INFO(kLogCategory, "[EditorApp] File watcher initialized");
+    }
+    else
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] File watcher init failed");
+    }
+
+    // Asset database (source -> Library/ mapping)
+    m_assetDatabase = new Asset::AssetDatabase(m_ctx->systemAllocator);
+    m_assetDatabase->Initialize();
+    m_assetDatabase->ScanDirectory(StringView(projectAssetsRootPath.c_str()));
+    m_ctx->assetDatabase = m_assetDatabase;
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Asset database initialized (%u descriptors)",
+                 m_assetDatabase->GetDescriptorCount());
+
+    // Asset importer for auto-reimport
+    if (m_ctx->assetRegistry != nullptr && m_ctx->assetLoader != nullptr)
+    {
+        m_assetImporter = new Asset::AssetImporter(
+            m_ctx->systemAllocator,
+            m_assetDatabase,
+            m_ctx->assetRegistry,
+            m_ctx->assetLoader);
+        const std::string importerPath = (m_ProjectRoot / kImporterRelativePath).string();
+        m_assetImporter->SetProjectRoot(StringView(projectRootPath.c_str()));
+        m_assetImporter->SetImporterPath(StringView(importerPath.c_str()));
+        m_ctx->assetImporter = m_assetImporter;
+        GEN_LOG_INFO(kLogCategory, "[EditorApp] Asset importer initialized");
+    }
+
+    // Runtime asset manager: watcher + database scan + NeedsReimport checks.
+    m_assetManager = new Runtime::AssetManager(m_ctx->systemAllocator);
+    m_assetManager->Initialize(
+        StringView(projectRootPath.c_str()),
+        StringView(projectAssetsRootPath.c_str()),
+        m_assetDatabase,
+        m_ctx->assetRegistry,
+        m_ctx->assetLoader,
+        m_assetImporter,
+        m_fileWatcher);
+
+    // ── Asset browser panel ──────────────────────────────────────────────
+    m_assetBrowserPanel.Initialize(StringView(projectAssetsRootPath.c_str()), m_assetDatabase);
+
+    // Preferences (apply default theme).
+    m_preferences.ApplyTheme();
+    LoadEditorSettings();
+
+    // Panel visibility preferences.
+    LoadPanelLayoutPreferences();
+    LoadRecentScenes();
+
+    m_quitRequested = false;
+    m_initialized   = true;
+    m_frameCount    = 0;
+    m_lastFbWidth   = fbW;
+    m_lastFbHeight  = fbH;
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Initialized successfully");
+    return true;
+}
+
+void EditorApp::Shutdown()
+{
+    if (!m_initialized)
+    {
+        return;
+    }
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Shutting down...");
+
+    SavePanelLayoutPreferences();
+    SaveRecentScenes();
+    SaveEditorSettings();
+
+    // ── Clean up asset hot-reload systems ────────────────────────────────
+    if (m_assetManager != nullptr)
+    {
+        m_assetManager->Shutdown();
+        delete m_assetManager;
+        m_assetManager = nullptr;
+    }
+
+    if (m_assetImporter != nullptr)
+    {
+        if (m_ctx != nullptr)
+        {
+            m_ctx->assetImporter = nullptr;
+        }
+        delete m_assetImporter;
+        m_assetImporter = nullptr;
+    }
+
+    if (m_assetDatabase != nullptr)
+    {
+        if (m_ctx != nullptr)
+        {
+            m_ctx->assetDatabase = nullptr;
+        }
+        m_assetDatabase->Shutdown();
+        delete m_assetDatabase;
+        m_assetDatabase = nullptr;
+    }
+
+    if (m_fileWatcher != nullptr)
+    {
+        m_fileWatcher->Shutdown();
+        if (m_ctx != nullptr)
+        {
+            m_ctx->fileWatcher = nullptr;
+        }
+        delete m_fileWatcher;
+        m_fileWatcher = nullptr;
+    }
+
+    m_camera.Shutdown();
+
+    if (m_ctx != nullptr && m_ctx->renderer != nullptr)
+    {
+        m_ctx->renderer->ShutdownOffscreenViewport();
+    }
+
+    if (m_modules != nullptr)
+    {
+        m_modules->Shutdown();
+        delete m_modules;
+        m_modules = nullptr;
+    }
+
+    delete m_ctx;
+    m_ctx = nullptr;
+
+    m_textureSlotCache.clear();
+    m_materialAssetCache.clear();
+    m_importedSlotMaterialCache.clear();
+    s_meshViewCache.clear();
+    ViewportPanel::ClearMeshViewCache();
+
+    m_initialized = false;
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Shutdown complete");
+}
+
+void EditorApp::LoadPanelLayoutPreferences()
+{
+    std::FILE* file = nullptr;
+    const std::string path = m_PanelLayoutPath.string();
+    fopen_s(&file, path.c_str(), "rb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    char line[128]{};
+    while (std::fgets(line, static_cast<int>(sizeof(line)), file) != nullptr)
+    {
+        char key[64]{};
+        int value = 0;
+        if (std::sscanf(line, "%63[^=]=%d", key, &value) != 2)
+        {
+            continue;
+        }
+
+        const bool enabled = (value != 0);
+        if (std::strcmp(key, "Hierarchy") == 0)                 { m_showHierarchyPanel = enabled; }
+        else if (std::strcmp(key, "Inspector") == 0)            { m_showInspectorPanel = enabled; }
+        else if (std::strcmp(key, "Viewport") == 0)             { m_showViewportPanel = enabled; }
+        else if (std::strcmp(key, "Console") == 0)              { m_showConsolePanel = enabled; }
+        else if (std::strcmp(key, "AssetBrowser") == 0)         { m_showAssetBrowserPanel = enabled; }
+        else if (std::strcmp(key, "MaterialEditor") == 0)       { m_showMaterialEditorPanel = enabled; }
+        else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
+        else if (std::strcmp(key, "PostProcessSettings") == 0)  { m_showPostProcessSettingsPanel = enabled; }
+        else if (std::strcmp(key, "ImportSettings") == 0)       { m_showImportSettingsPanel = enabled; }
+        else if (std::strcmp(key, "Profiler") == 0)             { m_showProfilerPanel = enabled; }
+    }
+
+    std::fclose(file);
+}
+
+void EditorApp::SavePanelLayoutPreferences() const
+{
+    std::FILE* file = nullptr;
+    const std::string path = m_PanelLayoutPath.string();
+    fopen_s(&file, path.c_str(), "wb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    std::fprintf(file, "Hierarchy=%d\n", m_showHierarchyPanel ? 1 : 0);
+    std::fprintf(file, "Inspector=%d\n", m_showInspectorPanel ? 1 : 0);
+    std::fprintf(file, "Viewport=%d\n", m_showViewportPanel ? 1 : 0);
+    std::fprintf(file, "Console=%d\n", m_showConsolePanel ? 1 : 0);
+    std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
+    std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
+    std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
+    std::fprintf(file, "PostProcessSettings=%d\n", m_showPostProcessSettingsPanel ? 1 : 0);
+    std::fprintf(file, "ImportSettings=%d\n", m_showImportSettingsPanel ? 1 : 0);
+    std::fprintf(file, "Profiler=%d\n", m_showProfilerPanel ? 1 : 0);
+
+    std::fclose(file);
+}
+
+void EditorApp::LoadEditorSettings()
+{
+    std::FILE* file = nullptr;
+    const std::string path = m_EditorSettingsPath.string();
+    fopen_s(&file, path.c_str(), "rb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    Scene::RenderSettingsComponent loadedRenderSettings{};
+    Scene::PostProcessSettingsComponent loadedPostProcess{};
+    bool hasRenderSettings = false;
+    bool hasPostProcessSettings = false;
+
+    char line[256]{};
+    while (std::fgets(line, static_cast<int>(sizeof(line)), file) != nullptr)
+    {
+        char key[96]{};
+        int intValue = 0;
+        float floatValue = 0.0f;
+
+        if (std::sscanf(line, "%95[^=]=%d", key, &intValue) == 2)
+        {
+            const bool enabled = (intValue != 0);
+
+            if (std::strcmp(key, "Theme") == 0)
+            {
+                if (intValue >= 0 && intValue <= 2)
+                {
+                    m_preferences.theme = static_cast<EditorTheme>(intValue);
+                }
+            }
+            else if (std::strcmp(key, "ShowGrid") == 0) { m_preferences.showGrid = enabled; }
+            else if (std::strcmp(key, "ShowFps") == 0) { m_preferences.showFps = enabled; }
+            else if (std::strcmp(key, "ShowStats") == 0) { m_preferences.showStats = enabled; }
+            else if (std::strcmp(key, "VSyncEnabled") == 0) { m_preferences.vsyncEnabled = enabled; }
+            else if (std::strcmp(key, "SelectionVisualMode") == 0)
+            {
+                if (intValue >= 0 && intValue <= 1)
+                {
+                    m_preferences.selectionVisualMode = static_cast<SelectionVisualMode>(intValue);
+                }
+            }
+            else if (std::strcmp(key, "Render.EnableFrustumCulling") == 0)
+            {
+                loadedRenderSettings.enableFrustumCulling = enabled;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Render.EnableOcclusionCulling") == 0)
+            {
+                loadedRenderSettings.enableOcclusionCulling = enabled;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Post.EnableSSAO") == 0)
+            {
+                loadedPostProcess.enableSSAO = enabled;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.EnableFog") == 0)
+            {
+                loadedPostProcess.enableFog = enabled;
+                hasPostProcessSettings = true;
+            }
+
+            continue;
+        }
+
+        if (std::sscanf(line, "%95[^=]=%f", key, &floatValue) == 2)
+        {
+            if (std::strcmp(key, "CameraSpeed") == 0)
+            {
+                m_preferences.cameraSpeed = floatValue;
+            }
+            else if (std::strcmp(key, "CameraSensitivity") == 0)
+            {
+                m_preferences.cameraSensitivity = floatValue;
+            }
+            else if (std::strcmp(key, "GridSize") == 0)
+            {
+                m_preferences.gridSize = floatValue;
+            }
+            else if (std::strcmp(key, "GridSpacing") == 0)
+            {
+                m_preferences.gridSpacing = floatValue;
+            }
+            else if (std::strcmp(key, "GridColorR") == 0)
+            {
+                m_preferences.gridColor.x = floatValue;
+            }
+            else if (std::strcmp(key, "GridColorG") == 0)
+            {
+                m_preferences.gridColor.y = floatValue;
+            }
+            else if (std::strcmp(key, "GridColorB") == 0)
+            {
+                m_preferences.gridColor.z = floatValue;
+            }
+            else if (std::strcmp(key, "SelectionColorR") == 0)
+            {
+                m_preferences.selectionColor.x = floatValue;
+            }
+            else if (std::strcmp(key, "SelectionColorG") == 0)
+            {
+                m_preferences.selectionColor.y = floatValue;
+            }
+            else if (std::strcmp(key, "SelectionColorB") == 0)
+            {
+                m_preferences.selectionColor.z = floatValue;
+            }
+            else if (std::strcmp(key, "SelectionLineThickness") == 0)
+            {
+                m_preferences.selectionLineThickness = floatValue;
+            }
+            else if (std::strcmp(key, "SelectionOutlinePadding") == 0)
+            {
+                m_preferences.selectionOutlinePadding = floatValue;
+            }
+            else if (std::strcmp(key, "Post.SSAORadius") == 0)
+            {
+                loadedPostProcess.ssaoRadius = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.SSAOBias") == 0)
+            {
+                loadedPostProcess.ssaoBias = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.SSAOIntensity") == 0)
+            {
+                loadedPostProcess.ssaoIntensity = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.FogColorR") == 0)
+            {
+                loadedPostProcess.fogColor.x = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.FogColorG") == 0)
+            {
+                loadedPostProcess.fogColor.y = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.FogColorB") == 0)
+            {
+                loadedPostProcess.fogColor.z = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.FogDensity") == 0)
+            {
+                loadedPostProcess.fogDensity = floatValue;
+                hasPostProcessSettings = true;
+            }
+        }
+    }
+
+    std::fclose(file);
+
+    m_preferences.ApplyTheme();
+
+    if (m_ctx != nullptr && m_ctx->renderer != nullptr)
+    {
+        m_ctx->renderer->SetVSyncEnabled(m_preferences.vsyncEnabled);
+    }
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+
+    if (hasRenderSettings)
+    {
+        ECS::Entity settingsEntity = FindFirstRenderSettingsEntity(registry);
+        if (!settingsEntity.IsValid())
+        {
+            settingsEntity = registry.CreateEntity();
+            registry.AddComponent<Scene::RenderSettingsComponent>(settingsEntity, loadedRenderSettings);
+        }
+        else
+        {
+            registry.GetComponent<Scene::RenderSettingsComponent>(settingsEntity) = loadedRenderSettings;
+        }
+    }
+
+    if (hasPostProcessSettings)
+    {
+        ECS::Entity settingsEntity = FindFirstPostProcessSettingsEntity(registry);
+        if (!settingsEntity.IsValid())
+        {
+            settingsEntity = registry.CreateEntity();
+            registry.AddComponent<Scene::PostProcessSettingsComponent>(settingsEntity, loadedPostProcess);
+        }
+        else
+        {
+            registry.GetComponent<Scene::PostProcessSettingsComponent>(settingsEntity) = loadedPostProcess;
+        }
+    }
+}
+
+void EditorApp::SaveEditorSettings() const
+{
+    std::FILE* file = nullptr;
+    const std::string path = m_EditorSettingsPath.string();
+    fopen_s(&file, path.c_str(), "wb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    std::fprintf(file, "Theme=%d\n", static_cast<int>(m_preferences.theme));
+    std::fprintf(file, "CameraSpeed=%.6f\n", m_preferences.cameraSpeed);
+    std::fprintf(file, "CameraSensitivity=%.6f\n", m_preferences.cameraSensitivity);
+    std::fprintf(file, "ShowGrid=%d\n", m_preferences.showGrid ? 1 : 0);
+    std::fprintf(file, "GridSize=%.6f\n", m_preferences.gridSize);
+    std::fprintf(file, "GridSpacing=%.6f\n", m_preferences.gridSpacing);
+    std::fprintf(file, "GridColorR=%.6f\n", m_preferences.gridColor.x);
+    std::fprintf(file, "GridColorG=%.6f\n", m_preferences.gridColor.y);
+    std::fprintf(file, "GridColorB=%.6f\n", m_preferences.gridColor.z);
+    std::fprintf(file, "ShowFps=%d\n", m_preferences.showFps ? 1 : 0);
+    std::fprintf(file, "ShowStats=%d\n", m_preferences.showStats ? 1 : 0);
+    std::fprintf(file, "VSyncEnabled=%d\n", m_preferences.vsyncEnabled ? 1 : 0);
+    std::fprintf(file, "SelectionVisualMode=%d\n", static_cast<int>(m_preferences.selectionVisualMode));
+    std::fprintf(file, "SelectionColorR=%.6f\n", m_preferences.selectionColor.x);
+    std::fprintf(file, "SelectionColorG=%.6f\n", m_preferences.selectionColor.y);
+    std::fprintf(file, "SelectionColorB=%.6f\n", m_preferences.selectionColor.z);
+    std::fprintf(file, "SelectionLineThickness=%.6f\n", m_preferences.selectionLineThickness);
+    std::fprintf(file, "SelectionOutlinePadding=%.6f\n", m_preferences.selectionOutlinePadding);
+
+    if (m_ctx != nullptr && m_ctx->registry != nullptr)
+    {
+        ECS::Registry& registry = *m_ctx->registry;
+
+        ECS::Entity renderEntity = FindFirstRenderSettingsEntity(registry);
+        if (renderEntity.IsValid())
+        {
+            const Scene::RenderSettingsComponent& settings =
+                registry.GetComponent<Scene::RenderSettingsComponent>(renderEntity);
+            std::fprintf(file, "Render.EnableFrustumCulling=%d\n", settings.enableFrustumCulling ? 1 : 0);
+            std::fprintf(file, "Render.EnableOcclusionCulling=%d\n", settings.enableOcclusionCulling ? 1 : 0);
+        }
+
+        ECS::Entity postEntity = FindFirstPostProcessSettingsEntity(registry);
+        if (postEntity.IsValid())
+        {
+            const Scene::PostProcessSettingsComponent& settings =
+                registry.GetComponent<Scene::PostProcessSettingsComponent>(postEntity);
+            std::fprintf(file, "Post.EnableSSAO=%d\n", settings.enableSSAO ? 1 : 0);
+            std::fprintf(file, "Post.SSAORadius=%.6f\n", settings.ssaoRadius);
+            std::fprintf(file, "Post.SSAOBias=%.6f\n", settings.ssaoBias);
+            std::fprintf(file, "Post.SSAOIntensity=%.6f\n", settings.ssaoIntensity);
+            std::fprintf(file, "Post.EnableFog=%d\n", settings.enableFog ? 1 : 0);
+            std::fprintf(file, "Post.FogColorR=%.6f\n", settings.fogColor.x);
+            std::fprintf(file, "Post.FogColorG=%.6f\n", settings.fogColor.y);
+            std::fprintf(file, "Post.FogColorB=%.6f\n", settings.fogColor.z);
+            std::fprintf(file, "Post.FogDensity=%.6f\n", settings.fogDensity);
+        }
+    }
+
+    std::fclose(file);
+}
+
+// ── Main Loop ───────────────────────────────────────────────────────────────
+
+void EditorApp::Run()
+{
+    GEN_ASSERT(m_initialized, "EditorApp: not initialized");
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Entering editor loop");
+
+    while (!m_quitRequested)
+    {
+        RunFrame();
+    }
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Exited after %llu frames", m_frameCount);
+}
+
+void EditorApp::RunFrame()
+{
+    GEN_ASSERT(m_ctx != nullptr, "EditorApp: context is null");
+    CPU_SCOPED_TIMER("Editor Main Loop");
+
+    Runtime::EngineContext& ctx = *m_ctx;
+    Platform::Platform& platform = *ctx.platform;
+    Render::Renderer& renderer   = *ctx.renderer;
+
+    // ── Frame begin ─────────────────────────────────────────────────────
+    platform.BeginFrame();
+
+    if (ctx.frameAllocator)
+    {
+        ctx.frameAllocator->Swap();
+    }
+
+    if (ctx.jobSystem)
+    {
+        ctx.jobSystem->ResetPool();
+    }
+
+    if (ctx.assetLoader)
+    {
+        static_cast<void>(ctx.assetLoader->PumpCompleted());
+    }
+
+    if (m_assetManager != nullptr)
+    {
+        static_cast<void>(m_assetManager->Update());
+    }
+
+    // ── Asset importer: process completed reimports ─────────────────────
+    if (m_assetImporter != nullptr)
+    {
+        const u32 completedReimports = m_assetImporter->PumpCompleted();
+        if (completedReimports > 0)
+        {
+            m_textureSlotCache.clear();
+            m_materialAssetCache.clear();
+            m_importedSlotMaterialCache.clear();
+            s_meshViewCache.clear();
+            ViewportPanel::ClearMeshViewCache();
+        }
+    }
+
+    // ── Quit check ──────────────────────────────────────────────────────
+    if (platform.GetWindow().ShouldClose())
+    {
+        m_quitRequested = true;
+        return;
+    }
+
+    // ── Delta time ──────────────────────────────────────────────────────
+    const f64 dt  = platform.GetTimer().DeltaTime();
+    const f32 dtF = static_cast<f32>(dt);
+
+    // ── Transform updates in edit mode ──────────────────────────────────
+    // In edit mode, manually update transforms to reflect inspector changes.
+    // We can't run the full scheduler, so we replicate TransformSystem logic
+    // for dirty transforms only.
+    if (m_state.mode == EditorMode::Edit && ctx.registry != nullptr)
+    {
+        ECS::Query<ECS::Write<Scene::TransformComponent>> transformQuery(*ctx.registry);
+        transformQuery.ForEach([](Scene::TransformComponent& transform)
+        {
+            if (transform.dirty)
+            {
+                transform.localMatrix = Mat4x4::TRS(
+                    transform.localPosition,
+                    transform.localRotation,
+                    transform.localScale);
+                transform.worldMatrix = transform.localMatrix;
+                transform.dirty = false;
+            }
+        });
+    }
+
+    // ── Fixed update (ECS scheduler — only in play mode) ────────────────
+    if (m_state.mode == EditorMode::Play && ctx.scheduler != nullptr)
+    {
+        const f64 fixedDt       = ctx.config->fixedTimestep;
+        const u32 maxFixedSteps = ctx.config->maxFixedStepsPerFrame;
+        static f64 accumulator  = 0.0;
+
+        accumulator += dt;
+        u32 fixedSteps = 0;
+        while (accumulator >= fixedDt && fixedSteps < maxFixedSteps)
+        {
+            ctx.scheduler->Execute(static_cast<f32>(fixedDt), *ctx.registry);
+            accumulator -= fixedDt;
+            ++fixedSteps;
+        }
+
+        if (accumulator > fixedDt * 2.0)
+        {
+            accumulator = 0.0;
+        }
+    }
+
+    // ── Editor camera update ────────────────────────────────────────────
+    m_camera.Update(dtF, m_state.viewportHovered, m_state.viewportFocused);
+
+    // ── Camera -> Renderer ──────────────────────────────────────────────
+    {
+        const auto& cam = m_camera.GetCamera();
+        renderer.SetViewProjection(cam.GetViewProjectionMatrix());
+        renderer.SetCameraData(
+            cam.GetViewMatrix(),
+            cam.GetProjectionMatrix(),
+            cam.nearPlane,
+            cam.farPlane,
+            cam.position);
+    }
+
+    // ── Directional light -> Renderer ───────────────────────────────────
+    if (ctx.registry != nullptr)
+    {
+        bool hasDirectionalLight = false;
+        ECS::Query<ECS::Read<Scene::DirectionalLightComponent>> lightQuery(*ctx.registry);
+        lightQuery.ForEach(
+            [&renderer, &hasDirectionalLight](const Scene::DirectionalLightComponent& light)
+            {
+                hasDirectionalLight = true;
+                renderer.SetDirectionalLight(
+                    light.direction,
+                    light.color,
+                    light.intensity,
+                    light.castShadows,
+                    light.shadowBias,
+                    light.shadowNormalBias,
+                    light.cascadeSplitLambda,
+                    light.shadowDistance);
+            });
+
+        if (!hasDirectionalLight)
+        {
+            renderer.SetDirectionalLight(
+                Vec3(0.0f, -1.0f, 0.0f),
+                Vec3::Zero(),
+                0.0f,
+                false,
+                0.0f,
+                0.0f,
+                0.85f,
+                0.0f);
+        }
+
+        bool hasSkybox = false;
+        Vec3 skyboxAmbientColor = Vec3(0.70f, 0.78f, 0.90f);
+        f32 skyboxAmbientIntensity = 0.18f;
+        ECS::Query<ECS::Read<Scene::SkyboxComponent>> skyboxQuery(*ctx.registry);
+        skyboxQuery.ForEach(
+            [&renderer, &hasSkybox, &skyboxAmbientColor, &skyboxAmbientIntensity](const Scene::SkyboxComponent& skybox)
+            {
+                hasSkybox = true;
+                Render::SkyboxData data{};
+                data.enabled = true;
+                data.mode = static_cast<Render::SkyboxMode>(static_cast<u32>(skybox.mode));
+                data.gradientTopColor = skybox.gradientTopColor;
+                data.gradientHorizonColor = skybox.gradientHorizonColor;
+                data.gradientBottomColor = skybox.gradientBottomColor;
+                data.gradientExponent = skybox.gradientExponent;
+                for (u32 i = 0; i < 6; ++i)
+                {
+                    data.cubemapTextureIndices[i] = skybox.cubemapTextureIndices[i];
+                }
+                data.cubemapTint = skybox.cubemapTint;
+                data.cubemapExposure = skybox.cubemapExposure;
+                data.ambientColor = skybox.ambientColor;
+                data.ambientIntensity = skybox.ambientIntensity;
+                skyboxAmbientColor = skybox.ambientColor;
+                skyboxAmbientIntensity = skybox.ambientIntensity;
+                renderer.SetSkybox(data);
+            });
+
+        if (!hasSkybox)
+        {
+            Render::SkyboxData disabledSkybox{};
+            disabledSkybox.enabled = false;
+            renderer.SetSkybox(disabledSkybox);
+        }
+
+        bool hasSkylight = false;
+        ECS::Query<ECS::Read<Scene::SkylightComponent>> skylightQuery(*ctx.registry);
+        skylightQuery.ForEach(
+            [&renderer, &hasSkylight](const Scene::SkylightComponent& skylight)
+            {
+                hasSkylight = true;
+                Render::SkylightData data{};
+                data.sourceType = static_cast<Render::SkylightSourceType>(static_cast<u32>(skylight.sourceType));
+                data.realTimeRecapture = skylight.realTimeRecapture;
+                data.captureRevision = skylight.captureRevision;
+                for (u32 i = 0; i < 6; ++i)
+                {
+                    data.cubemapTextureIndices[i] = skylight.specifiedCubemapTextureIndices[i];
+                }
+                data.color = skylight.color;
+                data.intensity = skylight.intensity;
+                renderer.SetSkylight(data);
+            });
+
+        if (!hasSkylight)
+        {
+            Render::SkylightData fallback{};
+            if (hasSkybox)
+            {
+                fallback.color = skyboxAmbientColor;
+                fallback.intensity = skyboxAmbientIntensity;
+            }
+            renderer.SetSkylight(fallback);
+        }
+
+        static constexpr u32 kMaxSubmittedPointLights = 32;
+        static constexpr u32 kMaxSubmittedSpotLights = 32;
+
+        struct ScoredPointLight
+        {
+            Render::PointLightData light{};
+            f32 score = 0.0f;
+        };
+
+        struct ScoredSpotLight
+        {
+            Render::SpotLightData light{};
+            f32 score = 0.0f;
+        };
+
+        ScoredPointLight topPoints[kMaxSubmittedPointLights]{};
+        ScoredSpotLight topSpots[kMaxSubmittedSpotLights]{};
+        u32 topPointCount = 0;
+        u32 topSpotCount = 0;
+
+        const Vec3 cameraPos = m_camera.GetCamera().position;
+
+        auto insertTopPoint = [&topPoints, &topPointCount](const ScoredPointLight& candidate)
+        {
+            if (topPointCount < kMaxSubmittedPointLights)
+            {
+                topPoints[topPointCount++] = candidate;
+            }
+            else if (candidate.score > topPoints[topPointCount - 1].score)
+            {
+                topPoints[topPointCount - 1] = candidate;
+            }
+            else
+            {
+                return;
+            }
+
+            for (u32 i = topPointCount - 1; i > 0; --i)
+            {
+                if (topPoints[i].score <= topPoints[i - 1].score)
+                {
+                    break;
+                }
+                std::swap(topPoints[i], topPoints[i - 1]);
+            }
+        };
+
+        auto insertTopSpot = [&topSpots, &topSpotCount](const ScoredSpotLight& candidate)
+        {
+            if (topSpotCount < kMaxSubmittedSpotLights)
+            {
+                topSpots[topSpotCount++] = candidate;
+            }
+            else if (candidate.score > topSpots[topSpotCount - 1].score)
+            {
+                topSpots[topSpotCount - 1] = candidate;
+            }
+            else
+            {
+                return;
+            }
+
+            for (u32 i = topSpotCount - 1; i > 0; --i)
+            {
+                if (topSpots[i].score <= topSpots[i - 1].score)
+                {
+                    break;
+                }
+                std::swap(topSpots[i], topSpots[i - 1]);
+            }
+        };
+
+        ECS::Query<ECS::Read<Scene::PointLightComponent>> pointQuery(*ctx.registry);
+        pointQuery.ForEachWithEntity(
+            [&insertTopPoint, &cameraPos, registry = ctx.registry](ECS::Entity entity,
+                                                                    const Scene::PointLightComponent& light)
+            {
+                if (light.intensity <= 0.0f || light.radius <= 0.0f)
+                {
+                    return;
+                }
+
+                const auto* transform = registry->TryGetComponent<Scene::TransformComponent>(entity);
+                if (transform == nullptr)
+                {
+                    return;
+                }
+
+                const Vec3 position = transform->worldMatrix.GetTranslation();
+                const f32 distSq = cameraPos.DistanceSquared(position);
+                const f32 radiusSq = light.radius * light.radius;
+                const f32 score = (light.intensity * radiusSq) / (distSq + 1.0f);
+
+                ScoredPointLight candidate{};
+                candidate.score = score;
+                candidate.light.position = position;
+                candidate.light.color = light.color;
+                candidate.light.intensity = light.intensity;
+                candidate.light.radius = light.radius;
+                insertTopPoint(candidate);
+            });
+
+        ECS::Query<ECS::Read<Scene::SpotLightComponent>> spotQuery(*ctx.registry);
+        spotQuery.ForEachWithEntity(
+            [&insertTopSpot, &cameraPos, registry = ctx.registry](ECS::Entity entity,
+                                                                   const Scene::SpotLightComponent& light)
+            {
+                if (light.intensity <= 0.0f || light.range <= 0.0f)
+                {
+                    return;
+                }
+
+                const auto* transform = registry->TryGetComponent<Scene::TransformComponent>(entity);
+                if (transform == nullptr)
+                {
+                    return;
+                }
+
+                const Vec3 position = transform->worldMatrix.GetTranslation();
+                const f32 distSq = cameraPos.DistanceSquared(position);
+                const f32 rangeSq = light.range * light.range;
+                const f32 score = (light.intensity * rangeSq) / (distSq + 1.0f);
+
+                ScoredSpotLight candidate{};
+                candidate.score = score;
+                candidate.light.position = position;
+                candidate.light.direction = light.direction;
+                candidate.light.color = light.color;
+                candidate.light.intensity = light.intensity;
+                candidate.light.range = light.range;
+                candidate.light.innerAngle = light.innerAngle;
+                candidate.light.outerAngle = light.outerAngle;
+                insertTopSpot(candidate);
+            });
+
+        Render::PointLightData submittedPoints[kMaxSubmittedPointLights]{};
+        for (u32 i = 0; i < topPointCount; ++i)
+        {
+            submittedPoints[i] = topPoints[i].light;
+        }
+
+        Render::SpotLightData submittedSpots[kMaxSubmittedSpotLights]{};
+        for (u32 i = 0; i < topSpotCount; ++i)
+        {
+            submittedSpots[i] = topSpots[i].light;
+        }
+
+        renderer.SetPointLights(Span<const Render::PointLightData>(submittedPoints, topPointCount));
+        renderer.SetSpotLights(Span<const Render::SpotLightData>(submittedSpots, topSpotCount));
+    }
+
+    // ── Window resize ───────────────────────────────────────────────────
+    {
+        u32 fbW = platform.GetWindow().FramebufferWidth();
+        u32 fbH = platform.GetWindow().FramebufferHeight();
+        if (fbW > 0 && fbH > 0 &&
+            (fbW != m_lastFbWidth || fbH != m_lastFbHeight))
+        {
+            renderer.OnResize(fbW, fbH);
+            m_camera.GetCamera().SetAspectRatio(fbW, fbH);
+            m_lastFbWidth  = fbW;
+            m_lastFbHeight = fbH;
+        }
+    }
+
+    if (ctx.registry != nullptr)
+    {
+        m_selectionSystem.SyncFromEditorState(m_state);
+        m_selectionSystem.Validate(*ctx.registry);
+        m_selectionSystem.ApplyToEditorState(m_state);
+    }
+
+    // ── Render ──────────────────────────────────────────────────────────
+    if (!renderer.BeginFrame())
+    {
+        ++m_frameCount;
+        return;
+    }
+
+    const Render::EditorSelectionDebugView selectionDebugView = m_selectionSystem.DebugView();
+    const bool outlinePassNeeded =
+        ((m_preferences.selectionVisualMode == SelectionVisualMode::Outline) && m_selectionSystem.HasSelection())
+        || (selectionDebugView == Render::EditorSelectionDebugView::Mask);
+
+    // ── Scene draw submission ───────────────────────────────────────────
+    // Must be after BeginFrame() since it resets the draw queue.
+    if (ctx.registry != nullptr && ctx.assetRegistry != nullptr)
+    {
+        m_selectionSystem.BeginRenderableRegistration();
+        bool enableFrustumCulling = true;
+        bool enableOcclusionCulling = false;
+        bool enableSSAO = false;
+        f32 ssaoRadius = 0.5f;
+        f32 ssaoBias = 0.025f;
+        f32 ssaoIntensity = 1.0f;
+        bool enableFog = false;
+        Vec3 fogColor = Vec3(0.5f, 0.6f, 0.7f);
+        f32 fogDensity = 0.02f;
+        bool enableExposure = false;
+        f32 exposure = 1.0f;
+        bool enableToneMapping = false;
+        bool enableGammaCorrection = false;
+        f32 gamma = 2.2f;
+        bool enableColorGrading = false;
+        f32 saturation = 1.0f;
+
+        ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> renderSettingsQuery(*ctx.registry);
+        renderSettingsQuery.ForEach([&](const Scene::RenderSettingsComponent& settings)
+            {
+                enableFrustumCulling = settings.enableFrustumCulling;
+                enableOcclusionCulling = settings.enableOcclusionCulling;
+            });
+
+        (void)enableOcclusionCulling;
+        ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> postProcessQuery(*ctx.registry);
+        postProcessQuery.ForEach([&](const Scene::PostProcessSettingsComponent& settings)
+            {
+                enableSSAO = settings.enableSSAO;
+                ssaoRadius = settings.ssaoRadius;
+                ssaoBias = settings.ssaoBias;
+                ssaoIntensity = settings.ssaoIntensity;
+                enableFog = settings.enableFog;
+                fogColor = settings.fogColor;
+                fogDensity = settings.fogDensity;
+                enableExposure = settings.enableExposure;
+                exposure = settings.exposure;
+                enableToneMapping = settings.enableToneMapping;
+                enableGammaCorrection = settings.enableGammaCorrection;
+                gamma = settings.gamma;
+                enableColorGrading = settings.enableColorGrading;
+                saturation = settings.saturation;
+            });
+
+        renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
+        Render::PostProcessStageSettings postSettings{};
+        postSettings.enableFog = enableFog;
+        postSettings.fogColor = fogColor;
+        postSettings.fogDensity = fogDensity;
+        postSettings.enableExposure = enableExposure;
+        postSettings.exposure = exposure;
+        postSettings.enableToneMapping = enableToneMapping;
+        postSettings.enableGammaCorrection = enableGammaCorrection;
+        postSettings.gamma = gamma;
+        postSettings.enableColorGrading = enableColorGrading;
+        postSettings.saturation = saturation;
+        renderer.SetPostProcessSettings(postSettings);
+
+        Frustum cameraFrustum{};
+        bool hasCameraFrustum = false;
+        if (enableFrustumCulling)
+        {
+            cameraFrustum = Frustum(m_camera.GetCamera().GetViewProjectionMatrix());
+            hasCameraFrustum = true;
+        }
+
+        struct CachedPrimitiveMesh
+        {
+            bool                resolved = false;
+            bool                valid    = false;
+            std::vector<u8>     ownedBytes{};
+            Asset::GenaMeshView mesh{};
+        };
+
+        CachedPrimitiveMesh primitiveMeshCache[6]{};
+
+        // ── PERF: Hoist project root string once per frame ────────────
+        // m_ProjectRoot.string() heap-allocates each call.  For a dense
+        // scene like Sponza with hundreds of submeshes, this was the
+        // single largest CPU cost in the submission loop.
+        const std::string projectRootStr = m_ProjectRoot.string();
+        const char* projectRootCStr = projectRootStr.c_str();
+        const bool hasProjectRoot = !m_ProjectRoot.empty();
+
+        ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*ctx.registry);
+        meshQuery.ForEachWithEntity(
+            [this, &renderer, &cameraFrustum, hasCameraFrustum, enableFrustumCulling, &primitiveMeshCache, projectRootCStr, hasProjectRoot](
+                ECS::Entity entity,
+                const Scene::MeshComponent& mesh,
+                const Scene::TransformComponent& transform)
+            {
+                if (!mesh.visible)
+                {
+                    return;
+                }
+
+                Asset::AssetHandleBase handle = Asset::AssetHandleBase::Invalid();
+                bool usingBuiltInPrimitiveMesh = !mesh.meshAssetId.IsValid();
+
+                if (mesh.meshAssetId.IsValid())
+                {
+                    if (m_assetManager == nullptr)
+                    {
+                        return;
+                    }
+
+                    const auto runtimeHandle = m_assetManager->GetAsset<EditorRuntimeMeshAssetTag>(
+                        mesh.meshAssetId);
+                    handle = runtimeHandle.ToBase();
+                    if (!handle.IsValid())
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    handle = GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
+                    if (!handle.IsValid())
+                    {
+                        return;
+                    }
+                }
+
+                Asset::GenaMeshView meshView{};
+                bool meshValid = false;
+                const u64 meshKey = BuildMeshKey(handle);
+
+                const auto cachedMeshView = s_meshViewCache.find(meshKey);
+                if (cachedMeshView != s_meshViewCache.end())
+                {
+                    meshView = cachedMeshView->second.mesh;
+                    meshValid = cachedMeshView->second.valid;
+                }
+
+                if (!meshValid && usingBuiltInPrimitiveMesh)
+                {
+                    const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
+                    if (primitiveIndex >= 6)
+                    {
+                        return;
+                    }
+
+                    auto& cached = primitiveMeshCache[primitiveIndex];
+                    if (!cached.resolved)
+                    {
+                        cached.resolved = true;
+                        const auto stateResult = m_ctx->assetRegistry->GetState(handle);
+                        if (stateResult.IsOk() &&
+                            stateResult.Value() == Asset::AssetLoadState::Loaded)
+                        {
+                            const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
+                            if (dataResult.IsOk())
+                            {
+                                const Span<const u8> data = dataResult.Value();
+                                if (data.Data() != nullptr && data.Size() > 0)
+                                {
+                                    cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                    (void)TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid);
+                                }
+                            }
+                        }
+                    }
+
+                    meshView = cached.mesh;
+                    meshValid = cached.valid;
+                }
+                else if (!meshValid)
+                {
+                    const auto stateResult = m_ctx->assetRegistry->GetState(handle);
+                    if (stateResult.IsOk() &&
+                        stateResult.Value() == Asset::AssetLoadState::Loaded)
+                    {
+                        const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
+                        if (dataResult.IsOk())
+                        {
+                            const Span<const u8> data = dataResult.Value();
+                            if (data.Data() != nullptr && data.Size() > 0)
+                            {
+                                CachedMeshView cached{};
+                                cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                                {
+                                    meshView = cached.mesh;
+                                    meshValid = true;
+                                    s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!meshValid || meshView.indexCount == 0)
+                {
+                    return;
+                }
+
+                Render::BindlessMeshDrawDesc draw{};
+                draw.meshKey          = meshKey;
+                draw.vertexData       = meshView.vertexData;
+                draw.indexData        = meshView.indexData;
+                draw.vertexStride     = meshView.vertexStride;
+                draw.indexElementSize = meshView.indexElementSize;
+                draw.model            = transform.worldMatrix;
+
+                const auto* entityMaterial = m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
+                const u32 subMeshCount = meshView.subMeshCount > 0 ? meshView.subMeshCount : 1u;
+                const bool applyEditorSubMeshProxy =
+                    (m_state.mode == EditorMode::Edit) && meshView.subMeshCount > 0;
+                if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlotCount > 1)
+                {
+                    static u64 s_lastNoSubmeshWarnMeshKey = 0;
+                    if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
+                    {
+                        s_lastNoSubmeshWarnMeshKey = draw.meshKey;
+                        GEN_LOG_WARN(
+                            kLogCategory,
+                            "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; viewport will render as single material range. Reimport mesh to regenerate .gena with submeshes.",
+                            static_cast<unsigned long long>(draw.meshKey),
+                            mesh.materialSlotCount);
+                    }
+                }
+                for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
+                {
+                    Render::BindlessMeshDrawDesc subDraw = draw;
+                    Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                    AABB localBounds{};
+                    bool hasLocalBounds = false;
+
+                    if (meshView.subMeshCount > 0)
+                    {
+                        const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
+                        subDraw.indexOffset = subMesh.indexOffset;
+                        subDraw.indexCount = subMesh.indexCount;
+
+                        if (meshView.HasSubMeshBounds())
+                        {
+                            localBounds = meshView.GetSubMeshBounds(subMeshIndex);
+                            hasLocalBounds = localBounds.IsValid();
+                        }
+                        else
+                        {
+                            hasLocalBounds = ComputeIndexRangeLocalBounds(
+                                meshView,
+                                subMesh.indexOffset,
+                                subMesh.indexCount,
+                                localBounds);
+                        }
+
+                        if (applyEditorSubMeshProxy)
+                        {
+                            const Vec3 localPivot = GetSubMeshLocalPivot(localBounds);
+                            const SubMeshProxyTransform proxy =
+                                m_subMeshProxyStore.Get(entity, subMeshIndex);
+                            subDraw.model = ComposeSubMeshProxyRenderMatrix(
+                                transform.worldMatrix,
+                                localPivot,
+                                proxy);
+                            subDraw.rayTracingModel = transform.worldMatrix;
+                            subDraw.hasRayTracingModelOverride = true;
+                        }
+
+                        if (subMesh.materialIndex < mesh.materialSlotCount)
+                        {
+                            slotMaterialAssetId = mesh.materialSlots[subMesh.materialIndex];
+                        }
+                    }
+                    else
+                    {
+                        subDraw.indexOffset = 0;
+                        subDraw.indexCount = meshView.indexCount;
+                        hasLocalBounds = ComputeIndexRangeLocalBounds(
+                            meshView,
+                            subDraw.indexOffset,
+                            subDraw.indexCount,
+                            localBounds);
+                        if (!hasLocalBounds)
+                        {
+                            localBounds = GetMeshLocalBounds(mesh.geometryType);
+                            hasLocalBounds = localBounds.IsValid();
+                        }
+                    }
+
+                    subDraw.textureIndex = 0;
+                    subDraw.baseColor = Vec4::One();
+
+                    Scene::MaterialComponent resolvedMaterial{};
+                    bool hasResolvedMaterial = false;
+
+                    if (slotMaterialAssetId.IsValid()
+                        && m_assetDatabase != nullptr
+                        && hasProjectRoot)
+                    {
+                        const u64 cacheKey = BuildAssetKey(slotMaterialAssetId);
+                        const auto cachedMat = m_materialAssetCache.find(cacheKey);
+                        if (cachedMat != m_materialAssetCache.end())
+                        {
+                            resolvedMaterial = cachedMat->second;
+                            hasResolvedMaterial = true;
+                        }
+                        else
+                        {
+                            hasResolvedMaterial = TryResolveMaterialFromAsset(
+                                m_assetDatabase,
+                                projectRootCStr,
+                                slotMaterialAssetId,
+                                resolvedMaterial);
+                            if (hasResolvedMaterial)
+                            {
+                                m_materialAssetCache.emplace(cacheKey, resolvedMaterial);
+                            }
+                        }
+                    }
+
+                    if (!hasResolvedMaterial && meshView.subMeshCount > 0
+                        && m_assetDatabase != nullptr && hasProjectRoot)
+                    {
+                        const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
+                        const u64 slotKey = BuildMeshSlotKey(mesh.meshAssetId, subMesh.materialIndex);
+                        const auto cachedSlotMat = m_importedSlotMaterialCache.find(slotKey);
+                        if (cachedSlotMat != m_importedSlotMaterialCache.end())
+                        {
+                            resolvedMaterial = cachedSlotMat->second;
+                            hasResolvedMaterial = true;
+                        }
+                        else
+                        {
+                            hasResolvedMaterial = TryResolveImportedSlotMaterialFromMeshSource(
+                                m_assetDatabase,
+                                projectRootCStr,
+                                mesh.meshAssetId,
+                                subMesh.materialIndex,
+                                resolvedMaterial);
+                            if (hasResolvedMaterial)
+                            {
+                                m_importedSlotMaterialCache.emplace(slotKey, resolvedMaterial);
+                            }
+                        }
+                    }
+
+                    if (!hasResolvedMaterial && entityMaterial != nullptr)
+                    {
+                        resolvedMaterial = *entityMaterial;
+
+                        const Asset::AssetID linkedMaterialAssetId =
+                            slotMaterialAssetId.IsValid() ? slotMaterialAssetId : mesh.materialAssetId;
+                        if (!resolvedMaterial.albedoTextureAssetId.IsValid()
+                            && m_assetDatabase != nullptr
+                            && hasProjectRoot
+                            && linkedMaterialAssetId.IsValid())
+                        {
+                            char linkedMaterialPath[1024] = {};
+                            if (ResolveMaterialSourcePath(
+                                    m_assetDatabase,
+                                    projectRootCStr,
+                                    linkedMaterialAssetId,
+                                    linkedMaterialPath,
+                                    sizeof(linkedMaterialPath)))
+                            {
+                                static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
+                                    linkedMaterialPath,
+                                    m_assetDatabase,
+                                    projectRootCStr,
+                                    resolvedMaterial));
+                            }
+                        }
+                        hasResolvedMaterial = true;
+                    }
+
+                    if (hasResolvedMaterial)
+                    {
+                        subDraw.textureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
+                        subDraw.baseColor = resolvedMaterial.baseColor;
+                        subDraw.materialType = static_cast<Render::BindlessMeshDrawDesc::MaterialType>(
+                            static_cast<u32>(resolvedMaterial.materialType));
+                        subDraw.roughness = resolvedMaterial.roughness;
+                        subDraw.specular = resolvedMaterial.specular;
+                        subDraw.metallic = resolvedMaterial.metallic;
+                        subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
+                            static_cast<u32>(resolvedMaterial.alphaType));
+                        subDraw.alphaCutoff = resolvedMaterial.alphaCutoff;
+                    }
+
+                    if (hasLocalBounds)
+                    {
+                        const AABB worldBounds = TransformBounds(localBounds, subDraw.model);
+                        if (!IsSubMeshVisibleInFrustum(
+                                cameraFrustum,
+                                hasCameraFrustum,
+                                enableFrustumCulling,
+                                localBounds,
+                                subDraw.model))
+                        {
+                            continue;
+                        }
+
+                        subDraw.editorSelectionObjectId = m_selectionSystem.RegisterRenderable(
+                            entity,
+                            meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex,
+                            worldBounds);
+                        if (subDraw.editorSelectionObjectId != 0)
+                        {
+                            subDraw.editorSelectionFlags =
+                                m_selectionSystem.IsRenderableSelected(
+                                    entity,
+                                    meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex)
+                                    ? 1u
+                                    : 0u;
+                        }
+                    }
+
+                    renderer.SubmitBindlessMeshDraw(subDraw);
+                }
+            });
+    }
+
+    Render::EditorSelectionRenderConfig selectionRenderConfig{};
+    selectionRenderConfig.enabled = outlinePassNeeded;
+    selectionRenderConfig.outlineColor = m_preferences.selectionColor;
+    selectionRenderConfig.outlineThickness = m_preferences.selectionLineThickness;
+    selectionRenderConfig.debugView = selectionDebugView;
+
+    if (ctx.registry != nullptr
+        && outlinePassNeeded
+        && selectionDebugView == Render::EditorSelectionDebugView::None
+        && m_selectionSystem.HasSelection())
+    {
+        u32 selectionRectX = 0;
+        u32 selectionRectY = 0;
+        u32 selectionRectW = 0;
+        u32 selectionRectH = 0;
+        const f32 selectionRectPadding = m_preferences.selectionLineThickness + 6.0f;
+        if (m_selectionSystem.ComputeSelectedScreenBounds(
+                m_camera.GetCamera(),
+                static_cast<f32>(renderer.GetViewportWidth()),
+                static_cast<f32>(renderer.GetViewportHeight()),
+                selectionRectPadding,
+                selectionRectX,
+                selectionRectY,
+                selectionRectW,
+                selectionRectH))
+        {
+            selectionRenderConfig.useSelectionRect = true;
+            selectionRenderConfig.selectionRectX = selectionRectX;
+            selectionRenderConfig.selectionRectY = selectionRectY;
+            selectionRenderConfig.selectionRectWidth = selectionRectW;
+            selectionRenderConfig.selectionRectHeight = selectionRectH;
+        }
+    }
+
+    renderer.SetEditorSelectionRenderConfig(selectionRenderConfig);
+
+    if (m_preferences.selectionVisualMode == SelectionVisualMode::Bounds)
+    {
+        SubmitBoundsSelectionVisualization(renderer);
+    }
+
+    {
+        CPU_SCOPED_TIMER("Editor ImGui");
+
+        renderer.ImGuiNewFrame();
+        ImGuizmo::BeginFrame();
+
+        // ── ImGui docking layout ────────────────────────────────────────────
+        BeginDockSpace();
+        DrawMenuBar();
+        ProcessShortcuts();
+
+        // ── Editor panels ───────────────────────────────────────────────────
+        {
+            CPU_SCOPED_TIMER("Editor Panels");
+            if (ctx.registry != nullptr)
+            {
+                // PERF: Use pre-cached string instead of m_ProjectRoot.string().
+                const char* projectRootPath = m_cachedProjectRootStr.c_str();
+                if (m_showHierarchyPanel)
+                {
+                    m_hierarchyPanel.Draw(m_state, *m_ctx, m_undoRedo, &m_showHierarchyPanel);
+                }
+                if (m_showInspectorPanel)
+                {
+                    m_inspectorPanel.Draw(
+                        m_state,
+                        *ctx.registry,
+                        m_undoRedo,
+                        m_assetDatabase,
+                        projectRootPath,
+                        &m_materialEditorPanel,
+                        &m_showMaterialEditorPanel,
+                        &m_showInspectorPanel);
+                }
+                if (m_showMaterialEditorPanel)
+                {
+                    m_materialEditorPanel.Draw(
+                        m_state,
+                        *ctx.registry,
+                        m_undoRedo,
+                        m_assetDatabase,
+                        projectRootPath,
+                        &m_showMaterialEditorPanel);
+                }
+                if (m_showRenderSettingsPanel)
+                {
+                    if (m_renderSettingsPanel.Draw(*ctx.registry, &m_showRenderSettingsPanel))
+                    {
+                        SaveEditorSettings();
+                    }
+                }
+                if (m_showPostProcessSettingsPanel)
+                {
+                    if (m_postProcessSettingsPanel.Draw(*ctx.registry, &m_showPostProcessSettingsPanel))
+                    {
+                        SaveEditorSettings();
+                    }
+                }
+            }
+
+            if (m_showViewportPanel)
+            {
+                m_viewportPanel.Draw(
+                    m_state,
+                    renderer,
+                    *m_ctx,
+                    m_assetManager,
+                    m_camera,
+                    m_viewportDebugView,
+                    m_selectionSystem,
+                    m_preferences,
+                    m_gizmos,
+                    m_subMeshProxyStore,
+                    m_undoRedo,
+                    &m_showViewportPanel);
+            }
+
+            DrawOverlay();
+
+            if (m_showConsolePanel)
+            {
+                m_consolePanel.Draw(&m_showConsolePanel);
+            }
+
+            if (m_showProfilerPanel)
+            {
+                m_profilerPanel.Draw(ctx, &m_showProfilerPanel);
+            }
+
+            // ── Asset browser & import settings panels ──────────────────────────
+            if (m_showAssetBrowserPanel)
+            {
+                m_assetBrowserPanel.Draw(
+                    m_state,
+                    *m_ctx,
+                    m_assetImporter,
+                    m_fileWatcher,
+                    &m_showAssetBrowserPanel);
+
+                if (m_assetBrowserPanel.ConsumeOpenMaterialEditorRequest())
+                {
+                    StringView selectedMaterialPath = m_assetBrowserPanel.GetSelectedAssetPath();
+                    static_cast<void>(m_materialEditorPanel.OpenMaterialAssetFromPath(
+                        selectedMaterialPath.Data(),
+                        m_cachedProjectRootStr.c_str()));
+                    m_showMaterialEditorPanel = true;
+                }
+            }
+
+            // Update import settings when asset browser selection changes.
+            {
+                StringView selectedAsset = m_assetBrowserPanel.GetSelectedAssetPath();
+                if (!selectedAsset.IsEmpty())
+                {
+                    m_importSettingsPanel.SetAssetPath(selectedAsset);
+                }
+            }
+            if (m_showImportSettingsPanel)
+            {
+                static_cast<void>(m_importSettingsPanel.Draw(m_assetImporter, &m_showImportSettingsPanel));
+            }
+
+            // ── Optional preferences panel ──────────────────────────────────────
+            if (s_showPreferences)
+            {
+                if (m_preferences.DrawPanel(&s_showPreferences))
+                {
+                    m_preferences.ApplyTheme();
+                    if (m_ctx->renderer != nullptr)
+                    {
+                        m_ctx->renderer->SetVSyncEnabled(m_preferences.vsyncEnabled);
+                    }
+                    SaveEditorSettings();
+                }
+            }
+        }
+
+        ImGui::End(); // close DockSpace window
+    }
+
+    // ── Draw scene meshes + ImGui overlay ───────────────────────────────
+    renderer.DrawSubmittedBindlessMeshes();
+    renderer.ImGuiRenderPass();
+    renderer.EndFrame();
+
+    ++m_frameCount;
+}
+
+void EditorApp::SubmitBoundsSelectionVisualization(Render::Renderer& renderer)
+{
+    if (!m_selectionSystem.HasSelection())
+    {
+        return;
+    }
+
+    const auto& visibleEntityBounds = m_selectionSystem.VisibleEntityBoundsList();
+    for (const EditorSelectionSystem::VisibleEntityBounds& visibleEntity : visibleEntityBounds)
+    {
+        if (!m_selectionSystem.IsEntitySelected(visibleEntity.entity) || !visibleEntity.worldBounds.IsValid())
+        {
+            continue;
+        }
+
+        const Vec3 center = visibleEntity.worldBounds.Center();
+        const Vec3 size = visibleEntity.worldBounds.Size();
+        if (size.x <= kEpsilon || size.y <= kEpsilon || size.z <= kEpsilon)
+        {
+            continue;
+        }
+
+        renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+            .transform = Mat4x4::TRS(center, Quat::Identity(), size),
+            .color = m_preferences.selectionColor,
+        });
+    }
+}
+
+void EditorApp::DrawOverlay()
+{
+    if (!m_preferences.showFps && !m_preferences.showStats)
+    {
+        return;
+    }
+
+    if (m_ctx == nullptr || m_ctx->platform == nullptr)
+    {
+        return;
+    }
+
+    ImVec2 overlayPos = ImVec2(m_state.viewportScreenX + 12.0f, m_state.viewportScreenY + 12.0f);
+    if (m_state.viewportWidth <= 0.0f || m_state.viewportHeight <= 0.0f)
+    {
+        const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
+        overlayPos = ImVec2(mainViewport->WorkPos.x + 12.0f, mainViewport->WorkPos.y + 12.0f);
+    }
+
+    ImGui::SetNextWindowPos(overlayPos, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.40f);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoDocking |
+                             ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoNav;
+
+    if (ImGui::Begin("EditorOverlay", nullptr, flags))
+    {
+        const Platform::Timer& timer = m_ctx->platform->GetTimer();
+
+        if (m_preferences.showFps)
+        {
+            static f32 s_cpuMsSmoothed = 0.0f;
+            static f32 s_gpuMsSmoothed = 0.0f;
+            static bool s_cpuMsInitialized = false;
+            static bool s_gpuMsInitialized = false;
+
+            f32 frameMsNow = static_cast<f32>(timer.DeltaTime() * 1000.0);
+            f32 fpsNow = (frameMsNow > kEpsilon) ? (1000.0f / frameMsNow) : 0.0f;
+
+            f32 cpuMsNow = frameMsNow;
+            f32 gpuMsNow = 0.0f;
+            bool hasGpuFrameTime = false;
+            f32 renderSkipPercent = 0.0f;
+            bool hasRenderStats = false;
+
+            if (m_ctx->renderer != nullptr)
+            {
+                const Render::RendererFrameStats frameStats = m_ctx->renderer->GetFrameStats();
+                if (frameStats.presentedFps > kEpsilon)
+                {
+                    fpsNow = frameStats.presentedFps;
+                    hasRenderStats = true;
+                }
+
+                if (frameStats.presentIntervalAvgMs > kEpsilon)
+                {
+                    frameMsNow = frameStats.presentIntervalAvgMs;
+                    hasRenderStats = true;
+                }
+
+                renderSkipPercent = frameStats.skippedBeginFramePercent;
+            }
+
+            Runtime::ProfilerManager& profiler = Runtime::ProfilerManager::Get();
+            if (profiler.HasFrameData())
+            {
+                const Runtime::FrameProfileData& frameProfile = profiler.GetLatestFrameData();
+                cpuMsNow = std::max(frameProfile.frameTimeMs, 0.0f);
+
+                for (const Runtime::ProfileSample& sample : frameProfile.gpuSamples)
+                {
+                    if (sample.name == "Frame")
+                    {
+                        gpuMsNow = std::max(sample.durationMs, 0.0f);
+                        hasGpuFrameTime = true;
+                        break;
+                    }
+                }
+
+                if (!hasGpuFrameTime)
+                {
+                    f32 maxGpuSampleMs = 0.0f;
+                    for (const Runtime::ProfileSample& sample : frameProfile.gpuSamples)
+                    {
+                        maxGpuSampleMs = std::max(maxGpuSampleMs, sample.durationMs);
+                    }
+
+                    if (maxGpuSampleMs > 0.0f)
+                    {
+                        gpuMsNow = maxGpuSampleMs;
+                        hasGpuFrameTime = true;
+                    }
+                }
+            }
+
+            static constexpr f32 kTimingSmoothingAlpha = 0.15f;
+            if (!s_cpuMsInitialized)
+            {
+                s_cpuMsSmoothed = cpuMsNow;
+                s_cpuMsInitialized = true;
+            }
+            else
+            {
+                s_cpuMsSmoothed += (cpuMsNow - s_cpuMsSmoothed) * kTimingSmoothingAlpha;
+            }
+
+            if (hasGpuFrameTime)
+            {
+                if (!s_gpuMsInitialized)
+                {
+                    s_gpuMsSmoothed = gpuMsNow;
+                    s_gpuMsInitialized = true;
+                }
+                else
+                {
+                    s_gpuMsSmoothed += (gpuMsNow - s_gpuMsSmoothed) * kTimingSmoothingAlpha;
+                }
+            }
+
+            ImGui::Text("FPS: %.1f", fpsNow);
+            ImGui::Text("Frame: %.2f ms", frameMsNow);
+            ImGui::Text("CPU Time: %.2f ms", s_cpuMsSmoothed);
+            if (s_gpuMsInitialized)
+            {
+                ImGui::Text("GPU Time: %.2f ms", s_gpuMsSmoothed);
+            }
+            else
+            {
+                ImGui::TextDisabled("GPU Time: n/a");
+            }
+
+            if (hasRenderStats)
+            {
+                ImGui::Text("Render Skip: %.1f%%", renderSkipPercent);
+            }
+        }
+
+        if (m_preferences.showStats)
+        {
+            u32 entityCount = 0;
+            if (m_ctx->registry != nullptr)
+            {
+                entityCount = CountEntities(*m_ctx->registry);
+            }
+
+            u32 drawCallCount = 0;
+            u32 batchCount = 0;
+            u32 staticBatchCount = 0;
+            u32 dynamicBatchCount = 0;
+            if (m_ctx->renderer != nullptr)
+            {
+                drawCallCount = m_ctx->renderer->GetLastFrameDrawCallCount();
+                batchCount = m_ctx->renderer->GetLastFrameBatchCount();
+                staticBatchCount = m_ctx->renderer->GetLastFrameStaticBatchCount();
+                dynamicBatchCount = m_ctx->renderer->GetLastFrameDynamicBatchCount();
+            }
+
+            ImGui::Separator();
+            ImGui::Text("Entities: %u", entityCount);
+            ImGui::Text("Viewport: %.0f x %.0f", m_state.viewportWidth, m_state.viewportHeight);
+            ImGui::Text("Draw Calls (Last Frame): %u", drawCallCount);
+            ImGui::Text("Batches (Last Frame): %u", batchCount);
+            ImGui::Text("Batch Split (Static/Dynamic): %u / %u", staticBatchCount, dynamicBatchCount);
+
+            if (m_state.HasSelection())
+            {
+                ImGui::Text("Selected: %u (gen %u)",
+                            m_state.selectedEntity.index,
+                            m_state.selectedEntity.generation);
+                if (m_state.HasSubMeshSelection())
+                {
+                    ImGui::Text("SubMesh: %u", m_state.selectedSubMeshIndex);
+                }
+            }
+            else
+            {
+                ImGui::Text("Selected: none");
+            }
+        }
+    }
+    ImGui::End();
+}
+
+// ── DockSpace ───────────────────────────────────────────────────────────────
+
+void EditorApp::BeginDockSpace()
+{
+    ImGuiWindowFlags windowFlags =
+        ImGuiWindowFlags_MenuBar |
+        ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoTitleBar |
+        ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoNavFocus;
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowViewport(viewport->ID);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::Begin("EditorDockSpace", nullptr, windowFlags);
+    ImGui::PopStyleVar(3);
+
+    ImGuiID dockspaceId = ImGui::GetID("EditorDockSpaceID");
+
+    if (ImGui::DockBuilderGetNode(dockspaceId) == nullptr)
+    {
+        ImGui::DockBuilderRemoveNode(dockspaceId);
+        ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(dockspaceId, viewport->WorkSize);
+
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockLeft   = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left,  0.20f, nullptr, &dockMain);
+        ImGuiID dockRight  = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.25f, nullptr, &dockMain);
+        ImGuiID dockBottom = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down,  0.25f, nullptr, &dockMain);
+
+        ImGui::DockBuilderDockWindow(kHierarchyWindowName, dockLeft);
+        ImGui::DockBuilderDockWindow(kViewportWindowName,  dockMain);
+        ImGui::DockBuilderDockWindow(kInspectorWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kMaterialEditorWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kRenderSettingsWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kPostProcessSettingsWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kConsoleWindowName,   dockBottom);
+        ImGui::DockBuilderDockWindow(kAssetBrowserWindowName, dockBottom);
+        ImGui::DockBuilderDockWindow(kImportSettingsWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kProfilerWindowName, dockBottom);
+
+        ImGui::DockBuilderFinish(dockspaceId);
+    }
+
+    ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f),
+                     ImGuiDockNodeFlags_PassthruCentralNode);
+}
+
+// ── Menu Bar ────────────────────────────────────────────────────────────────
+
+void EditorApp::DrawMenuBar()
+{
+    if (!ImGui::BeginMenuBar())
+    {
+        return;
+    }
+
+    if (ImGui::BeginMenu("File"))
+    {
+        if (ImGui::MenuItem("New Scene"))
+        {
+            CreateNewEmptyScene();
+        }
+        if (ImGui::MenuItem("Open Scene...", "Ctrl+O"))
+        {
+            std::vector<std::string> paths;
+            if (OpenNativeOpenFileDialog(
+                    "Open Scene",
+                    "Genesis Scene (*.gscene;*.genscene)|*.gscene;*.genscene|All Files (*.*)|*.*",
+                    false,
+                    paths) &&
+                !paths.empty())
+            {
+                static_cast<void>(OpenSceneFromPath(paths[0].c_str()));
+            }
+        }
+        if (ImGui::BeginMenu("Open Recent"))
+        {
+            if (m_recentScenes.empty())
+            {
+                ImGui::TextDisabled("No recent scenes");
+            }
+            else
+            {
+                for (const std::string& recentPath : m_recentScenes)
+                {
+                    if (ImGui::MenuItem(recentPath.c_str()))
+                    {
+                        static_cast<void>(OpenSceneFromPath(recentPath.c_str()));
+                    }
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Clear Recent"))
+                {
+                    m_recentScenes.clear();
+                    SaveRecentScenes();
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Save Scene"))
+        {
+            static_cast<void>(SaveCurrentScene());
+        }
+        if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S"))
+        {
+            std::string savePath;
+            if (OpenNativeSaveFileDialog(
+                    "Save Scene As",
+                    "Genesis Scene (*.gscene)|*.gscene|All Files (*.*)|*.*",
+                    "gscene",
+                    savePath))
+            {
+                static_cast<void>(SaveSceneToPath(savePath.c_str()));
+            }
+        }
+        if (ImGui::MenuItem("Import Assets..."))
+        {
+            static_cast<void>(ImportAssetsToDirectory(m_ProjectAssetsRoot));
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quit", "Alt+F4"))
+        {
+            RequestQuit();
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Edit"))
+    {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, m_undoRedo.CanUndo()))
+        {
+            m_undoRedo.Undo();
+        }
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, m_undoRedo.CanRedo()))
+        {
+            m_undoRedo.Redo();
+        }
+        if (ImGui::MenuItem(
+                "Duplicate",
+                "Ctrl+D",
+                false,
+                m_ctx != nullptr && m_ctx->registry != nullptr && m_state.HasSelection()))
+        {
+            DuplicateSelectedEntity();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Preferences"))
+        {
+            s_showPreferences = true;
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Entity"))
+    {
+        if (ImGui::BeginMenu("Create"))
+        {
+            if (ImGui::MenuItem("Empty"))
+            {
+                CreateEmptyEntity();
+            }
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Primitive Shapes"))
+        {
+            if (ImGui::MenuItem("Cube"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cube)); }
+            if (ImGui::MenuItem("Plane"))    { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Plane)); }
+            if (ImGui::MenuItem("Sphere"))   { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Sphere)); }
+            if (ImGui::MenuItem("Cylinder")) { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cylinder)); }
+            if (ImGui::MenuItem("Cone"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cone)); }
+            if (ImGui::MenuItem("Grid"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Grid)); }
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Light Types"))
+        {
+            if (ImGui::MenuItem("Directional Light")) { CreateDirectionalLightEntity(); }
+            if (ImGui::MenuItem("Point Light"))       { CreatePointLightEntity(); }
+            if (ImGui::MenuItem("Spot Light"))        { CreateSpotLightEntity(); }
+            if (ImGui::MenuItem("Skylight"))          { CreateSkylightEntity(); }
+            if (ImGui::MenuItem("Skybox"))            { CreateSkyboxEntity(); }
+            ImGui::EndMenu();
+        }
+
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Play"))
+    {
+        const bool isPlaying = (m_state.mode == EditorMode::Play);
+        if (ImGui::MenuItem(isPlaying ? "Stop" : "Play"))
+        {
+            if (isPlaying)
+            {
+                ExitPlayMode();
+            }
+            else
+            {
+                EnterPlayMode();
+            }
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("View"))
+    {
+        ImGui::MenuItem(kHierarchyWindowName, nullptr, &m_showHierarchyPanel);
+        ImGui::MenuItem(kInspectorWindowName, nullptr, &m_showInspectorPanel);
+        ImGui::MenuItem(kViewportWindowName, nullptr, &m_showViewportPanel);
+        ImGui::MenuItem(kConsoleWindowName, nullptr, &m_showConsolePanel);
+        ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
+        ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
+        ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
+        ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &m_showPostProcessSettingsPanel);
+        ImGui::MenuItem(kImportSettingsWindowName, nullptr, &m_showImportSettingsPanel);
+        ImGui::MenuItem(kProfilerWindowName, nullptr, &m_showProfilerPanel);
+
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Debug Views"))
+        {
+            ImGui::TextDisabled("Viewport Buffer Preview");
+
+            const auto selectBuffer = [this](Render::EditorViewportDebugView view)
+            {
+                m_viewportDebugView = view;
+            };
+
+            if (ImGui::MenuItem("Scene Color", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SceneColor))
+            {
+                selectBuffer(Render::EditorViewportDebugView::SceneColor);
+            }
+            if (ImGui::MenuItem("Depth", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Depth))
+            {
+                selectBuffer(Render::EditorViewportDebugView::Depth);
+            }
+            ImGui::BeginDisabled(true);
+            ImGui::MenuItem("GBuffer: Albedo + AO (Unavailable)", nullptr, false, false);
+            ImGui::MenuItem("GBuffer: Normal (Unavailable)", nullptr, false, false);
+            ImGui::MenuItem("GBuffer: Metallic (Unavailable)", nullptr, false, false);
+            ImGui::MenuItem("GBuffer: Roughness (Unavailable)", nullptr, false, false);
+            ImGui::MenuItem("GBuffer: Emissive (Unavailable)", nullptr, false, false);
+            ImGui::EndDisabled();
+            if (ImGui::MenuItem("SSAO Raw", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SSAORaw))
+            {
+                selectBuffer(Render::EditorViewportDebugView::SSAORaw);
+            }
+            if (ImGui::MenuItem("SSAO Blur", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SSAOBlur))
+            {
+                selectBuffer(Render::EditorViewportDebugView::SSAOBlur);
+            }
+            if (ImGui::MenuItem("Selection Edge", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SelectionEdge))
+            {
+                selectBuffer(Render::EditorViewportDebugView::SelectionEdge);
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Selection Debug");
+
+            const Render::EditorSelectionDebugView activeSelectionDebug = m_selectionSystem.DebugView();
+            bool showIdBuffer = (activeSelectionDebug == Render::EditorSelectionDebugView::IdBuffer);
+            bool showMask = (activeSelectionDebug == Render::EditorSelectionDebugView::Mask);
+
+            if (ImGui::MenuItem("Selection ID Buffer", "F9", showIdBuffer))
+            {
+                m_selectionSystem.ToggleIdBufferDebug();
+            }
+            if (ImGui::MenuItem("Selection Mask", "F10", showMask))
+            {
+                m_selectionSystem.ToggleMaskDebug();
+            }
+
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+
+    ImGui::EndMenuBar();
+}
+
+// ── Shortcuts ───────────────────────────────────────────────────────────────
+
+void EditorApp::ProcessShortcuts()
+{
+    if (m_ctx == nullptr)
+    {
+        return;
+    }
+
+    const Platform::Input& input = m_ctx->GetInput();
+
+    const bool ctrl  = input.IsKeyDown(Platform::Key::LeftControl) ||
+                       input.IsKeyDown(Platform::Key::RightControl);
+    const bool shift = input.IsKeyDown(Platform::Key::LeftShift) ||
+                       input.IsKeyDown(Platform::Key::RightShift);
+
+    // Ctrl+Z: Undo
+    if (ctrl && input.IsKeyPressed(Platform::Key::Z))
+    {
+        if (shift)
+        {
+            m_undoRedo.Redo();
+        }
+        else
+        {
+            m_undoRedo.Undo();
+        }
+    }
+
+    // Ctrl+Y: Redo
+    if (ctrl && input.IsKeyPressed(Platform::Key::Y))
+    {
+        m_undoRedo.Redo();
+    }
+
+    // Ctrl+D: Duplicate selected entity.
+    if (ctrl && input.IsKeyPressed(Platform::Key::D))
+    {
+        DuplicateSelectedEntity();
+    }
+
+    // Ctrl+O: Open scene.
+    if (ctrl && input.IsKeyPressed(Platform::Key::O))
+    {
+        std::vector<std::string> paths;
+        if (OpenNativeOpenFileDialog(
+                "Open Scene",
+                "Genesis Scene (*.gscene;*.genscene)|*.gscene;*.genscene|All Files (*.*)|*.*",
+                false,
+                paths) &&
+            !paths.empty())
+        {
+            static_cast<void>(OpenSceneFromPath(paths[0].c_str()));
+        }
+    }
+
+    // Ctrl+Shift+S: Save Scene As.
+    if (ctrl && shift && input.IsKeyPressed(Platform::Key::S))
+    {
+        std::string savePath;
+        if (OpenNativeSaveFileDialog(
+                "Save Scene As",
+                "Genesis Scene (*.gscene)|*.gscene|All Files (*.*)|*.*",
+                "gscene",
+                savePath))
+        {
+            static_cast<void>(SaveSceneToPath(savePath.c_str()));
+        }
+    }
+
+    // Gizmo shortcuts (only when viewport is focused and not in text input).
+    if (m_state.viewportFocused && !ImGui::GetIO().WantTextInput)
+    {
+        if (input.IsKeyPressed(Platform::Key::W))
+        {
+            m_state.gizmoOp = GizmoOperation::Translate;
+        }
+        if (input.IsKeyPressed(Platform::Key::E))
+        {
+            m_state.gizmoOp = GizmoOperation::Rotate;
+        }
+        if (input.IsKeyPressed(Platform::Key::R))
+        {
+            m_state.gizmoOp = GizmoOperation::Scale;
+        }
+
+        // F: Focus on selected entity.
+        if (input.IsKeyPressed(Platform::Key::F) && m_state.HasSelection())
+        {
+            if (m_ctx->registry != nullptr)
+            {
+                const auto* transform =
+                    m_ctx->registry->TryGetComponent<Scene::TransformComponent>(
+                        m_state.selectedEntity);
+                if (transform != nullptr)
+                {
+                    Vec3 target = transform->worldMatrix.GetTranslation();
+                    m_camera.FocusOn(target, 5.0f);
+                }
+            }
+        }
+
+        if (input.IsKeyPressed(Platform::Key::F9))
+        {
+            m_selectionSystem.ToggleIdBufferDebug();
+        }
+
+        if (input.IsKeyPressed(Platform::Key::F10))
+        {
+            m_selectionSystem.ToggleMaskDebug();
+        }
+
+        if (input.IsKeyPressed(Platform::Key::F11))
+        {
+            m_selectionSystem.ToggleProjectedAabbs();
+        }
+    }
+}
+
+void EditorApp::CreateNewEmptyScene()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr)
+    {
+        return;
+    }
+
+    if (m_state.mode == EditorMode::Play)
+    {
+        ExitPlayMode();
+    }
+
+    ClearRegistryEntities(*m_ctx->registry, m_ctx->systemAllocator);
+    m_state.ClearSelection();
+    m_selectionSystem.Clear();
+    m_subMeshProxyStore.Clear();
+    m_undoRedo.Clear();
+    m_currentScenePath.clear();
+    m_hasSnapshot = false;
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Created new empty scene");
+}
+
+bool EditorApp::OpenSceneFromPath(const char* scenePath)
+{
+    if (scenePath == nullptr || scenePath[0] == '\0' ||
+        m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr)
+    {
+        return false;
+    }
+
+    Scene::World loadWorld(m_ctx->systemAllocator, "EditorOpenWorld");
+    Scene::SceneSerializer serializer(m_ctx->systemAllocator);
+    auto loadResult = serializer.LoadWorld(loadWorld, StringView(scenePath));
+    if (loadResult.IsError())
+    {
+        GEN_LOG_ERROR(
+            kLogCategory,
+            "[EditorApp] Failed to open scene: %s (error=%u)",
+            scenePath,
+            static_cast<u32>(loadResult.Error()));
+        return false;
+    }
+
+    if (m_state.mode == EditorMode::Play)
+    {
+        ExitPlayMode();
+    }
+
+    ECS::Registry& dst = *m_ctx->registry;
+    ECS::Registry& src = loadWorld.GetRegistry();
+
+    ClearRegistryEntities(dst, m_ctx->systemAllocator);
+    CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+
+    m_state.ClearSelection();
+    m_selectionSystem.Clear();
+    m_subMeshProxyStore.Clear();
+    m_undoRedo.Clear();
+    m_hasSnapshot = false;
+
+    m_currentScenePath = scenePath;
+    NormalizeSlashes(m_currentScenePath);
+    AddRecentScene(m_currentScenePath.c_str());
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Opened scene: %s", m_currentScenePath.c_str());
+    return true;
+}
+
+bool EditorApp::SaveSceneToPath(const char* scenePath)
+{
+    if (scenePath == nullptr || scenePath[0] == '\0' ||
+        m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr)
+    {
+        return false;
+    }
+
+    Scene::World tempWorld(m_ctx->systemAllocator, "EditorSaveWorld");
+    ECS::Registry& src = *m_ctx->registry;
+    ECS::Registry& dst = tempWorld.GetRegistry();
+    CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+
+    Scene::SceneSerializer serializer(m_ctx->systemAllocator);
+    auto result = serializer.SaveWorld(tempWorld, StringView(scenePath));
+    if (result.IsError())
+    {
+        GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to save scene: %s", scenePath);
+        return false;
+    }
+
+    m_currentScenePath = scenePath;
+    NormalizeSlashes(m_currentScenePath);
+    AddRecentScene(m_currentScenePath.c_str());
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Saved scene: %s", m_currentScenePath.c_str());
+    return true;
+}
+
+bool EditorApp::SaveCurrentScene()
+{
+    if (!m_currentScenePath.empty())
+    {
+        return SaveSceneToPath(m_currentScenePath.c_str());
+    }
+
+    std::string savePath;
+    if (!OpenNativeSaveFileDialog(
+            "Save Scene",
+            "Genesis Scene (*.gscene)|*.gscene|All Files (*.*)|*.*",
+            "gscene",
+            savePath))
+    {
+        return false;
+    }
+
+    return SaveSceneToPath(savePath.c_str());
+}
+
+void EditorApp::DuplicateSelectedEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.HasSelection())
+    {
+        return;
+    }
+
+    ECS::Entity src = m_state.selectedEntity;
+    ECS::Entity duplicated = DuplicateEntity(*m_ctx->registry, src);
+    if (!duplicated.IsValid())
+    {
+        return;
+    }
+
+    char sourceName[64] = {};
+    BuildEntityDisplayName(src, *m_ctx->registry, sourceName, sizeof(sourceName));
+
+    char baseName[64] = {};
+    std::snprintf(baseName, sizeof(baseName), "%s", sourceName);
+    const usize sourceLen = std::strlen(sourceName);
+    if (sourceLen > 4)
+    {
+        const char* open = std::strrchr(sourceName, '(');
+        const char* close = std::strrchr(sourceName, ')');
+        if (open != nullptr && close != nullptr && close > open && close[1] == '\0' &&
+            open > sourceName && *(open - 1) == ' ')
+        {
+            bool numericSuffix = true;
+            for (const char* p = open + 1; p < close; ++p)
+            {
+                if (*p < '0' || *p > '9')
+                {
+                    numericSuffix = false;
+                    break;
+                }
+            }
+
+            if (numericSuffix)
+            {
+                const usize baseLen = static_cast<usize>((open - 1) - sourceName);
+                const usize copyLen = (baseLen < sizeof(baseName) - 1) ? baseLen : sizeof(baseName) - 1;
+                std::memcpy(baseName, sourceName, copyLen);
+                baseName[copyLen] = '\0';
+            }
+        }
+    }
+
+    AssignUniqueEntityName(duplicated, *m_ctx->registry, baseName);
+
+    m_state.selectedEntity = duplicated;
+    GEN_LOG_INFO(kLogCategory,
+                 "[EditorApp] Duplicated entity %u -> %u",
+                 src.index,
+                 duplicated.index);
+}
+
+void EditorApp::CreateEmptyEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Entity");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreatePrimitiveEntity(i32 primitiveTypeRaw)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    Scene::MeshGeometryType type = static_cast<Scene::MeshGeometryType>(primitiveTypeRaw);
+    ECS::Entity e = ::Genesis::Editor::CreatePrimitiveEntity(*m_ctx->registry, type);
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreateDirectionalLightEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::DirectionalLightComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Directional Light");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreatePointLightEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::PointLightComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Point Light");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreateSpotLightEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::SpotLightComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Spot Light");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreateSkylightEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::SkylightComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Skylight");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreateSkyboxEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::SkyboxComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Skybox");
+    m_state.selectedEntity = e;
+}
+
+bool EditorApp::ImportAssetsToDirectory(const std::filesystem::path& destinationDirectory)
+{
+    std::vector<std::string> selectedFiles;
+    if (!OpenNativeOpenFileDialog(
+            "Import Assets",
+            "Supported Assets|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.gltf;*.glb;*.fbx;*.obj;*.dae;*.3ds;*.ply;*.stl;*.x;*.blend;*.gmat|All Files (*.*)|*.*",
+            true,
+            selectedFiles))
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(destinationDirectory, ec);
+
+    u32 importedCount = 0;
+    for (const std::string& sourceFile : selectedFiles)
+    {
+        std::filesystem::path src(sourceFile);
+        if (!std::filesystem::exists(src, ec))
+        {
+            continue;
+        }
+
+        std::filesystem::path dst = destinationDirectory / src.filename();
+        ec.clear();
+        std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+        {
+            continue;
+        }
+
+        ++importedCount;
+
+        if (m_assetImporter != nullptr)
+        {
+            std::string dstString = dst.string();
+            NormalizeSlashes(dstString);
+            static_cast<void>(m_assetImporter->RequestReimport(
+                StringView(dstString.c_str()),
+                StringView(),
+                Asset::GenaAssetType::Unknown));
+        }
+    }
+
+    if (importedCount > 0)
+    {
+        m_assetBrowserPanel.Refresh();
+        GEN_LOG_INFO(kLogCategory, "[EditorApp] Imported %u asset(s)", importedCount);
+        return true;
+    }
+
+    return false;
+}
+
+void EditorApp::LoadRecentScenes()
+{
+    m_recentScenes.clear();
+
+    std::FILE* file = nullptr;
+    const std::string path = m_RecentScenesPath.string();
+    fopen_s(&file, path.c_str(), "rb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    char line[2048]{};
+    while (std::fgets(line, static_cast<int>(sizeof(line)), file) != nullptr)
+    {
+        usize len = std::strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+        {
+            line[--len] = '\0';
+        }
+
+        if (line[0] == '\0')
+        {
+            continue;
+        }
+
+        m_recentScenes.emplace_back(line);
+        if (m_recentScenes.size() >= kMaxRecentScenes)
+        {
+            break;
+        }
+    }
+
+    std::fclose(file);
+}
+
+void EditorApp::SaveRecentScenes() const
+{
+    std::FILE* file = nullptr;
+    const std::string path = m_RecentScenesPath.string();
+    fopen_s(&file, path.c_str(), "wb");
+    if (file == nullptr)
+    {
+        return;
+    }
+
+    const usize count = std::min(m_recentScenes.size(), kMaxRecentScenes);
+    for (usize i = 0; i < count; ++i)
+    {
+        std::fprintf(file, "%s\n", m_recentScenes[i].c_str());
+    }
+
+    std::fclose(file);
+}
+
+void EditorApp::AddRecentScene(const char* scenePath)
+{
+    if (scenePath == nullptr || scenePath[0] == '\0')
+    {
+        return;
+    }
+
+    std::string normalized(scenePath);
+    NormalizeSlashes(normalized);
+
+    m_recentScenes.erase(
+        std::remove(m_recentScenes.begin(), m_recentScenes.end(), normalized),
+        m_recentScenes.end());
+
+    m_recentScenes.insert(m_recentScenes.begin(), normalized);
+    if (m_recentScenes.size() > kMaxRecentScenes)
+    {
+        m_recentScenes.resize(kMaxRecentScenes);
+    }
+
+    SaveRecentScenes();
+}
+
+// ── Play Mode ───────────────────────────────────────────────────────────────
+
+void EditorApp::EnterPlayMode()
+{
+    if (m_state.mode == EditorMode::Play)
+    {
+        return;
+    }
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Entering play mode");
+    SnapshotScene();
+    m_state.mode = EditorMode::Play;
+}
+
+void EditorApp::ExitPlayMode()
+{
+    if (m_state.mode != EditorMode::Play)
+    {
+        return;
+    }
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Exiting play mode");
+    RestoreScene();
+    m_state.mode = EditorMode::Edit;
+}
+
+void EditorApp::SnapshotScene()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr)
+    {
+        return;
+    }
+
+    Scene::World tempWorld(m_ctx->systemAllocator, "SnapshotWorld");
+
+    // Copy current registry entities into the temp world for serialization.
+    ECS::Registry& src = *m_ctx->registry;
+    ECS::Registry& dst = tempWorld.GetRegistry();
+    CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+
+    tempWorld.SetActive(true);
+
+    Scene::SceneSerializer serializer(m_ctx->systemAllocator);
+    auto result = serializer.SaveWorld(tempWorld, StringView(kSnapshotPath));
+    if (result.IsOk())
+    {
+        m_hasSnapshot = true;
+        GEN_LOG_INFO(kLogCategory, "[EditorApp] Scene snapshot saved");
+    }
+    else
+    {
+        GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to save scene snapshot");
+    }
+}
+
+void EditorApp::RestoreScene()
+{
+    if (!m_hasSnapshot || m_ctx == nullptr || m_ctx->registry == nullptr ||
+        m_ctx->systemAllocator == nullptr)
+    {
+        return;
+    }
+
+    Scene::World loadWorld(m_ctx->systemAllocator, "RestoreWorld");
+    Scene::SceneSerializer serializer(m_ctx->systemAllocator);
+
+    auto loadResult = serializer.LoadWorld(loadWorld, StringView(kSnapshotPath));
+    if (loadResult.IsError())
+    {
+        GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to load scene snapshot");
+        return;
+    }
+
+    // Clear existing registry and repopulate from snapshot.
+    ECS::Registry& dst = *m_ctx->registry;
+    ECS::Registry& src = loadWorld.GetRegistry();
+
+    ClearRegistryEntities(dst, m_ctx->systemAllocator);
+    CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+
+    m_hasSnapshot = false;
+    m_state.ClearSelection();
+    m_selectionSystem.Clear();
+    m_subMeshProxyStore.Clear();
+
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Scene restored from snapshot");
+}
+
+} // namespace Genesis::Editor

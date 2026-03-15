@@ -1,0 +1,269 @@
+#pragma once
+
+/// @file VulkanBindless.h
+/// @brief Bindless descriptor system — texture array, transform SSBO, material SSBO.
+/// @details Implements Phase 8 bindless resource management:
+///
+///   Set 0 — Bindless texture array (UPDATE_AFTER_BIND, PARTIALLY_BOUND):
+///     Binding 0: combined_image_sampler[kMaxBindlessTextures]
+///
+///   Set 1 — Per-frame storage buffers (one descriptor set per frame in flight):
+///     Binding 0: Transform SSBO  (mat4[kMaxTransforms])
+///     Binding 1: Material SSBO   (GpuMaterial[kMaxMaterials])
+///
+///   Push constants (vertex + fragment, offset=0, size=8):
+///     uint transformIndex;   // Index into Transform SSBO
+///     uint materialIndex;    // Index into Material SSBO
+///
+///   Pipeline layout: [set0: textures] [set1: SSBOs] + push constants
+///
+/// Usage:
+///   bindless.Initialize(device, memory);
+///   u32 texIdx = bindless.RegisterTexture(view, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+///   bindless.UpdateTransforms(frameIndex, transforms, count);
+///   bindless.UpdateMaterials(frameIndex, materials, count);
+///   // In BeginFrame after binding pipeline:
+///   bindless.Bind(cmd, frameIndex);
+///   // In draw call:
+///   BindlessPushConstants pc{ .transformIndex=0, .materialIndex=0 };
+///   vkCmdPushConstants(cmd, bindless.PipelineLayout(), ...);
+
+#include "VulkanDescriptors.h"
+#include "VulkanMemory.h"
+#include <Genesis/Core/Types.h>
+#include <vulkan/vulkan.h>
+
+namespace Genesis::Render
+{
+
+class VulkanDevice;
+class VulkanMemory;
+
+// ── GPU-Side Data Structures ────────────────────────────────────────────────
+
+/// @brief Per-entity transform stored in the transform SSBO.
+///
+/// Stores both the model-view-projection and world model matrix so the
+/// fragment shader can reconstruct world-space position and normals for
+/// lighting and shadow calculations.
+struct GpuTransform
+{
+    f32 mvp[16];     ///< Column-major viewProj * model.
+    f32 model[16];   ///< Column-major model (world) matrix.
+};
+
+/// @brief Per-material data stored in the material SSBO.
+struct GpuMaterial
+{
+    u32 textureIndex;   ///< Index into the bindless texture array.
+    u32 materialType;   ///< 0 = Lit, 1 = Unlit.
+    u32 alphaType;      ///< 0 = Opaque, 1 = Masked, 2 = Transparent.
+    u32 pad0;
+    f32 baseColor[4];   ///< RGBA multiplier applied to sampled texture color.
+    f32 roughness;      ///< [0,1]
+    f32 specular;       ///< [0,1]
+    f32 metallic;       ///< [0,1]
+    f32 alphaCutoff;    ///< Used when alphaType == Masked.
+};
+
+/// @brief Per-draw editor selection metadata stored in the selection SSBO.
+struct GpuSelectionMetadata
+{
+    u32 objectId = 0;
+    u32 flags = 0;
+    u32 pad0 = 0;
+    u32 pad1 = 0;
+};
+
+/// @brief Maximum number of shadow cascades supported.
+static constexpr u32 kMaxShadowCascades = 4;
+static constexpr u32 kMaxPointLights = 32;
+static constexpr u32 kMaxSpotLights = 32;
+static constexpr u32 kLightTileSize = 16;
+static constexpr u32 kMaxLightTilesX = 160;
+static constexpr u32 kMaxLightTilesY = 90;
+static constexpr u32 kMaxLightTiles = kMaxLightTilesX * kMaxLightTilesY;
+
+/// @brief Per-frame scene-wide data uploaded to the scene data SSBO.
+///
+/// Contains camera, lighting, and shadow information consumed by the
+/// fragment shader for directional lighting and cascaded shadow mapping.
+struct GpuSceneData
+{
+    f32 viewMatrix[16];          ///< Camera view matrix.
+    f32 projMatrix[16];          ///< Camera projection matrix.
+    f32 viewProjMatrix[16];      ///< Camera viewProj matrix.
+    f32 cameraPosition[4];       ///< xyz = world position, w = unused.
+
+    f32 lightDirection[4];       ///< xyz = normalized direction, w = intensity.
+    f32 lightColor[4];           ///< rgb = color, a = cast shadows (1.0 or 0.0).
+    f32 skylightColorIntensity[4]; ///< rgb = color, w = intensity.
+
+    f32 cascadeViewProj[kMaxShadowCascades][16];  ///< Light VP per cascade.
+    f32 cascadeSplits[4];        ///< View-space split distances for 4 cascades.
+    f32 shadowParams[4];         ///< x = shadow tex index, y = bias, z = atlas size, w = normal bias.
+    f32 shadowCascadeCount[4];   ///< x = num cascades, yzw = unused.
+    f32 rtShadowParams[4];       ///< x = RT shadow tex index, y = RT enabled flag, z = RT range, w = min remap visibility.
+    f32 rtShadowViewProj[16];    ///< View-projection matrix matching the RT shadow mask frame.
+    f32 editorSelectionColor[4]; ///< rgb = outline color, a = selection enabled.
+    f32 editorSelectionParams[4];///< x = outline thickness in pixels, yzw = reserved.
+
+    f32 localLightCounts[4]; ///< x = point count, y = spot count, z/w reserved.
+    f32 pointPosRadius[kMaxPointLights][4];      ///< xyz = position, w = radius.
+    f32 pointColorIntensity[kMaxPointLights][4]; ///< rgb = color, w = intensity.
+    f32 spotPosRange[kMaxSpotLights][4];         ///< xyz = position, w = range.
+    f32 spotDirCosOuter[kMaxSpotLights][4];      ///< xyz = direction, w = cos(outerAngle).
+    f32 spotColorIntensity[kMaxSpotLights][4];   ///< rgb = color, w = intensity.
+    f32 spotConeParams[kMaxSpotLights][4];       ///< x = 1/max(cosInner-cosOuter, eps), yzw reserved.
+
+    u32 tileConfig[4];                            ///< x=tilesX, y=tilesY, z=tileSizePx, w=enabled.
+    u32 tilePointMasks[kMaxLightTiles];          ///< bitmask of affecting point lights per tile.
+    u32 tileSpotMasks[kMaxLightTiles];           ///< bitmask of affecting spot lights per tile.
+
+    f32 skyboxGradientTop[4];       ///< rgb = top color.
+    f32 skyboxGradientHorizon[4];   ///< rgb = horizon color.
+    f32 skyboxGradientBottom[4];    ///< rgb = bottom color.
+    f32 skyboxParams[4];            ///< x = mode, y = gradient exponent, z = cubemap exposure, w = ambient intensity.
+    u32 skyboxCubemapFacesA[4];     ///< +X, -X, +Y, -Y texture indices.
+    u32 skyboxCubemapFacesB[4];     ///< +Z, -Z texture indices.
+    f32 skyboxCubemapTintAmbient[4];///< rgb = cubemap tint, a = reserved.
+    f32 skyboxAmbientColor[4];      ///< rgb = ambient fallback color, a = reserved.
+
+    u32 iblDiffuseFacesA[4];        ///< +X, -X, +Y, -Y irradiance source faces.
+    u32 iblDiffuseFacesB[4];        ///< +Z, -Z irradiance source faces.
+    u32 iblSpecularFacesA[4];       ///< +X, -X, +Y, -Y prefiltered specular faces.
+    u32 iblSpecularFacesB[4];       ///< +Z, -Z prefiltered specular faces.
+    f32 iblTintIntensity[4];        ///< rgb = skylight tint/color, a = intensity multiplier.
+    u32 iblParams[4];               ///< x = enabled, y = source mode, z = brdfLut texture index, w = reserved.
+    f32 ssaoParams[4];              ///< x = enabled (0/1), y = radius, z = bias, w = intensity.
+    u32 deferredGBufferA[4];        ///< x=albedoAO, y=normal, z=metallic, w=roughness texture indices.
+    u32 deferredGBufferB[4];        ///< x=emissive, y=depth, z/w reserved.
+    f32 postProcessParamsA[4];      ///< x=fog enabled, y=fog density, z=exposure enabled, w=exposure.
+    f32 postProcessParamsB[4];      ///< x=tone enabled, y=gamma enabled, z=gamma, w=saturation.
+    f32 postProcessParamsC[4];      ///< rgb=fog color, a=color grading enabled.
+};
+
+/// @brief Push constants for a single draw call.
+struct BindlessPushConstants
+{
+    u32 transformIndex;   ///< Index into the transform SSBO.
+    u32 materialIndex;    ///< Index into the material SSBO.
+};
+
+static_assert(sizeof(BindlessPushConstants) == 8, "BindlessPushConstants must be 8 bytes");
+
+// ── Constants ────────────────────────────────────────────────────────────────
+
+static constexpr u32 kMaxBindlessTextures = 1024;   ///< Bindless texture array size.
+static constexpr u32 kMaxTransforms       = 4096;   ///< Max entities per frame.
+static constexpr u32 kMaxMaterials        = 4096;   ///< Max unique materials.
+
+// ── VulkanBindless ───────────────────────────────────────────────────────────
+
+/// @brief Bindless descriptor system — owns set 0 (textures) and set 1 (SSBOs).
+///
+/// Provides the pipeline layout used by all bindless shaders and manages
+/// the update-after-bind texture array plus the per-frame SSBO descriptor sets.
+class VulkanBindless
+{
+public:
+    VulkanBindless() = default;
+    ~VulkanBindless();
+
+    VulkanBindless(const VulkanBindless&) = delete;
+    VulkanBindless& operator=(const VulkanBindless&) = delete;
+
+    /// @brief Initializes the bindless system: layouts, pools, sets, and GPU buffers.
+    [[nodiscard]] bool Initialize(VulkanDevice* device, VulkanMemory* memory);
+
+    /// @brief Destroys all Vulkan resources owned by the bindless system.
+    void Shutdown();
+
+    // ── Texture Management (Set 0) ──────────────────────────────────────────
+
+    /// @brief Registers a texture in the bindless array.
+    /// @param imageView  Image view for the texture.
+    /// @param sampler    Sampler to pair with the image.
+    /// @param layout     Current image layout (usually VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL).
+    /// @return Slot index to pass as `textureIndex` in GpuMaterial, or kInvalidIndex on failure.
+    [[nodiscard]] u32 RegisterTexture(
+        VkImageView    imageView,
+        VkSampler      sampler,
+        VkImageLayout  layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    /// @brief Releases a texture slot so it can be reused.
+    void UnregisterTexture(u32 index);
+
+    // ── SSBO Updates (Set 1, per frame) ────────────────────────────────────
+
+    /// @brief Uploads transform data to the per-frame transform SSBO.
+    void UpdateTransforms(u32 frameIndex, const GpuTransform* transforms, u32 count);
+
+    /// @brief Uploads material data to the per-frame material SSBO.
+    void UpdateMaterials(u32 frameIndex, const GpuMaterial* materials, u32 count);
+
+    /// @brief Uploads scene-wide data (camera, lighting, shadows) to the per-frame SSBO.
+    void UpdateSceneData(u32 frameIndex, const GpuSceneData& sceneData);
+
+    /// @brief Uploads per-draw editor selection metadata to the per-frame SSBO.
+    void UpdateSelectionMetadata(u32 frameIndex, const GpuSelectionMetadata* metadata, u32 count);
+
+    /// @brief Updates per-frame TLAS descriptor used by fragment ray queries.
+    void UpdateRTAccelerationStructure(u32 frameIndex, VkAccelerationStructureKHR tlas);
+
+    // ── Frame Binding ───────────────────────────────────────────────────────
+
+    /// @brief Binds both descriptor sets (set 0 + set 1) to the given command buffer.
+    void Bind(VkCommandBuffer cmd, u32 frameIndex) const;
+
+    // ── Accessors ───────────────────────────────────────────────────────────
+
+    [[nodiscard]] VkPipelineLayout      PipelineLayout()    const { return m_pipelineLayout; }
+    [[nodiscard]] VkDescriptorSetLayout Set0Layout()        const { return m_set0Layout; }
+    [[nodiscard]] VkDescriptorSetLayout Set1Layout()        const { return m_set1Layout; }
+    [[nodiscard]] VkDescriptorSet       Set0()              const { return m_set0; }
+    [[nodiscard]] VkDescriptorSet       Set1(u32 frameIndex) const;
+    [[nodiscard]] bool                  IsInitialized()     const { return m_pipelineLayout != VK_NULL_HANDLE; }
+
+private:
+    [[nodiscard]] bool CreateLayouts();
+    [[nodiscard]] bool CreatePipelineLayout();
+    [[nodiscard]] bool CreatePools();
+    [[nodiscard]] bool AllocateSets();
+    [[nodiscard]] bool CreateSsboBuffers();
+    [[nodiscard]] bool CreateDefaultSampler();
+
+    VulkanDevice*  m_device = nullptr;
+    VulkanMemory*  m_memory = nullptr;
+
+    // ── Descriptor set layouts ──────────────────────────────────────────────
+    VkDescriptorSetLayout m_set0Layout = VK_NULL_HANDLE;   ///< Bindless texture array layout.
+    VkDescriptorSetLayout m_set1Layout = VK_NULL_HANDLE;   ///< SSBO layout.
+
+    // ── Pipeline layout ─────────────────────────────────────────────────────
+    VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+
+    // ── Descriptor pools ────────────────────────────────────────────────────
+    VulkanDescriptorPool m_bindlessPool;    ///< UPDATE_AFTER_BIND pool for set 0.
+    VulkanDescriptorPool m_ssboPool;        ///< Normal pool for set 1.
+
+    // ── Descriptor sets ─────────────────────────────────────────────────────
+    VkDescriptorSet m_set0 = VK_NULL_HANDLE;                          ///< Global bindless texture set.
+    VkDescriptorSet m_set1[kMaxFramesInFlight]{};                     ///< Per-frame SSBO sets.
+
+    // ── SSBO buffers (host-visible, persistently mapped) ────────────────────
+    VulkanBuffer m_transformBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_materialBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_sceneDataBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_selectionBuffers[kMaxFramesInFlight]{};
+
+    // ── Default sampler ─────────────────────────────────────────────────────
+    VkSampler m_defaultSampler = VK_NULL_HANDLE;
+
+    // ── Texture slot tracking ────────────────────────────────────────────────
+    // Simple free-list: track which slots are occupied.
+    u32  m_textureSlotUsed[kMaxBindlessTextures / 32]{};   ///< Bitmask of used slots.
+    u32  m_textureCount = 0;
+};
+
+} // namespace Genesis::Render
