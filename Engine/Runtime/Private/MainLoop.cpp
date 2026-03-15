@@ -854,6 +854,11 @@ void MainLoop::Run()
                 f32 gamma = 2.2f;
                 bool enableColorGrading = false;
                 f32 saturation = 1.0f;
+                f32 fxaaEdgeThreshold = 0.125f;
+                f32 fxaaSubpixelBlend = 0.75f;
+                f32 smaaEdgeThreshold = 0.10f;
+                f32 smaaMaxSearchSteps = 16.0f;
+                f32 smaaCornerRounding = 25.0f;
 
                 (void)enableOcclusionCulling;
 
@@ -876,6 +881,11 @@ void MainLoop::Run()
                     gamma = settings.gamma;
                     enableColorGrading = settings.enableColorGrading;
                     saturation = settings.saturation;
+                    fxaaEdgeThreshold = settings.fxaaEdgeThreshold;
+                    fxaaSubpixelBlend = settings.fxaaSubpixelBlend;
+                    smaaEdgeThreshold = settings.smaaEdgeThreshold;
+                    smaaMaxSearchSteps = settings.smaaMaxSearchSteps;
+                    smaaCornerRounding = settings.smaaCornerRounding;
                 });
 
                 renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
@@ -893,6 +903,11 @@ void MainLoop::Run()
                 postSettings.gamma = gamma;
                 postSettings.enableColorGrading = enableColorGrading;
                 postSettings.saturation = saturation;
+                postSettings.fxaaEdgeThreshold = fxaaEdgeThreshold;
+                postSettings.fxaaSubpixelBlend = fxaaSubpixelBlend;
+                postSettings.smaaEdgeThreshold = smaaEdgeThreshold;
+                postSettings.smaaMaxSearchSteps = smaaMaxSearchSteps;
+                postSettings.smaaCornerRounding = smaaCornerRounding;
                 renderer.SetPostProcessSettings(postSettings);
 
                 ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*m_ctx->registry);

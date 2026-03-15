@@ -1,3 +1,61 @@
+# TODO - SMAA x2/x4 Modes (2026-03-15)
+
+## Plan
+- [x] Extend anti-aliasing enum to include `SMAA x2` and `SMAA x4` while preserving existing serialized mode values.
+- [x] Update Post Process panel AA mode list and mode-gated controls for new SMAA variants.
+- [x] Update renderer SMAA activation path to run for all SMAA variants and scale SMAA quality parameters by mode (`x1`/`x2`/`x4`).
+- [x] Update scene deserialization mode mapping to recognize new SMAA variants.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `SMAA2x` and `SMAA4x` enum values in both scene and renderer anti-aliasing mode enums, appended after existing values to preserve prior persisted mode mappings.
+- Updated the Post Process panel AA mode combo to include `SMAA x2` and `SMAA x4`, and reused the same SMAA settings controls for all SMAA variants.
+- Renderer now treats `SMAA`, `SMAA x2`, and `SMAA x4` as SMAA-capable modes via a shared mode helper.
+- Added mode-based SMAA quality scaling in renderer pass setup:
+	- `SMAA` uses current settings as-is.
+	- `SMAA x2` halves edge threshold and doubles search steps (clamped).
+	- `SMAA x4` quarters edge threshold and quadruples search steps (clamped).
+- Updated scene load mapping (`SceneSerializer`) to decode new SMAA mode values.
+- Updated editor settings load range for `Post.AntiAliasingMode` to accept the new enum maximum.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Full SMAA Upgrade + Mode Settings UI (2026-03-15)
+
+## Plan
+- [x] Replace current single-pass SMAA with full 3-pass SMAA flow (edge detect, blend weights, neighborhood blend).
+- [x] Add anti-aliasing mode-specific settings fields (FXAA and SMAA) to scene + renderer post-process settings.
+- [x] Show only relevant AA settings in Post Process panel based on selected AA enum mode.
+- [x] Persist new AA settings in editor settings and scene serialization with backward compatibility.
+- [x] Submit new AA settings from both runtime and editor loops to renderer and apply them in passes.
+- [x] Build `GenesisEditor` and verify shader compilation/link/integration.
+
+## Review
+- Replaced previous single-pass SMAA with full 3-stage flow in renderer post processing: edge detection (`SMAAEdge.frag.glsl`), blend weight generation (`SMAABlend.frag.glsl`), and neighborhood blending (`SMAA.frag.glsl`).
+- Added AA mode settings to scene and renderer post-process contracts:
+	- FXAA: `fxaaEdgeThreshold`, `fxaaSubpixelBlend`
+	- SMAA: `smaaEdgeThreshold`, `smaaMaxSearchSteps`, `smaaCornerRounding`
+- Post Process panel now conditionally shows AA controls by selected enum mode (`FXAA`/`SMAA`), while `TAA`/`MSAA` display implementation status text.
+- Added persistence for new AA settings in editor settings load/save (`Post.*` keys) and in scene serialization by bumping scene format to `GENESIS_SCENE 17` with backward-compatible load paths for v16 and older scenes.
+- Runtime and editor submission paths now send AA settings to renderer every frame through `PostProcessStageSettings`.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded after shader compilation and final link.
+
+# TODO - Post Process SMAA Integration (2026-03-15)
+
+## Plan
+- [x] Add SMAA shader compile target and implement fullscreen SMAA fragment pass.
+- [x] Integrate SMAA renderer resources/pipeline and execute pass when anti-aliasing mode is `SMAA`.
+- [x] Route viewport scene color output/debug texture selection to SMAA output when active.
+- [x] Extend profiler post-processing metrics and feature-location docs for SMAA.
+- [x] Build `GenesisEditor` and verify shader compilation/link/runtime integration.
+
+## Review
+- Added `SMAA.frag.glsl` and wired it into shader compilation.
+- Added renderer-side SMAA shader module, pipeline, intermediate image, image layout tracking, and ImGui descriptor.
+- Added post-process execution path with CPU/GPU profiling scopes (`SMAA`) and final output handoff when `AntiAliasingMode::SMAA` is selected.
+- Viewport texture routing now returns SMAA output for scene color/debug defaults when SMAA is active.
+- Updated profiler panel rows and `Docs/FEATURE_LOCATIONS.md` to include SMAA coverage.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` completed successfully after compiling `SMAA.frag.glsl -> SMAA.frag.spv`.
+
 # TODO - Post Process FXAA Integration (2026-03-15)
 
 ## Plan

@@ -1498,7 +1498,7 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "Post.AntiAliasingMode") == 0)
             {
                 if (intValue >= static_cast<int>(Scene::AntiAliasingMode::None)
-                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::MSAA))
+                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::SMAA4x))
                 {
                     loadedPostProcess.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(intValue);
                 }
@@ -1638,6 +1638,31 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.saturation = floatValue;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.FXAAEdgeThreshold") == 0)
+            {
+                loadedPostProcess.fxaaEdgeThreshold = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.FXAASubpixelBlend") == 0)
+            {
+                loadedPostProcess.fxaaSubpixelBlend = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.SMAAEdgeThreshold") == 0)
+            {
+                loadedPostProcess.smaaEdgeThreshold = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.SMAAMaxSearchSteps") == 0)
+            {
+                loadedPostProcess.smaaMaxSearchSteps = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.SMAACornerRounding") == 0)
+            {
+                loadedPostProcess.smaaCornerRounding = floatValue;
+                hasPostProcessSettings = true;
+            }
         }
     }
 
@@ -1752,6 +1777,11 @@ void EditorApp::SaveEditorSettings() const
             std::fprintf(file, "Post.Gamma=%.6f\n", settings.gamma);
             std::fprintf(file, "Post.EnableColorGrading=%d\n", settings.enableColorGrading ? 1 : 0);
             std::fprintf(file, "Post.Saturation=%.6f\n", settings.saturation);
+            std::fprintf(file, "Post.FXAAEdgeThreshold=%.6f\n", settings.fxaaEdgeThreshold);
+            std::fprintf(file, "Post.FXAASubpixelBlend=%.6f\n", settings.fxaaSubpixelBlend);
+            std::fprintf(file, "Post.SMAAEdgeThreshold=%.6f\n", settings.smaaEdgeThreshold);
+            std::fprintf(file, "Post.SMAAMaxSearchSteps=%.6f\n", settings.smaaMaxSearchSteps);
+            std::fprintf(file, "Post.SMAACornerRounding=%.6f\n", settings.smaaCornerRounding);
         }
     }
 
@@ -2194,6 +2224,11 @@ void EditorApp::RunFrame()
         f32 gamma = 2.2f;
         bool enableColorGrading = false;
         f32 saturation = 1.0f;
+        f32 fxaaEdgeThreshold = 0.125f;
+        f32 fxaaSubpixelBlend = 0.75f;
+        f32 smaaEdgeThreshold = 0.10f;
+        f32 smaaMaxSearchSteps = 16.0f;
+        f32 smaaCornerRounding = 25.0f;
 
         ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> renderSettingsQuery(*ctx.registry);
         renderSettingsQuery.ForEach([&](const Scene::RenderSettingsComponent& settings)
@@ -2222,6 +2257,11 @@ void EditorApp::RunFrame()
                 gamma = settings.gamma;
                 enableColorGrading = settings.enableColorGrading;
                 saturation = settings.saturation;
+                fxaaEdgeThreshold = settings.fxaaEdgeThreshold;
+                fxaaSubpixelBlend = settings.fxaaSubpixelBlend;
+                smaaEdgeThreshold = settings.smaaEdgeThreshold;
+                smaaMaxSearchSteps = settings.smaaMaxSearchSteps;
+                smaaCornerRounding = settings.smaaCornerRounding;
             });
 
         renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
@@ -2239,6 +2279,11 @@ void EditorApp::RunFrame()
         postSettings.gamma = gamma;
         postSettings.enableColorGrading = enableColorGrading;
         postSettings.saturation = saturation;
+        postSettings.fxaaEdgeThreshold = fxaaEdgeThreshold;
+        postSettings.fxaaSubpixelBlend = fxaaSubpixelBlend;
+        postSettings.smaaEdgeThreshold = smaaEdgeThreshold;
+        postSettings.smaaMaxSearchSteps = smaaMaxSearchSteps;
+        postSettings.smaaCornerRounding = smaaCornerRounding;
         renderer.SetPostProcessSettings(postSettings);
 
         Frustum cameraFrustum{};

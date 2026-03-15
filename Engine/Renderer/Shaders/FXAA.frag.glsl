@@ -20,6 +20,8 @@ float Luma(vec3 c)
 void main()
 {
     uint colorTexIdx = pc.transformIndex;
+    float edgeThreshold = clamp(float(pc.materialIndex & 0xFFFFu) / 10000.0, 0.01, 0.50);
+    float subpixelBlend = clamp(float((pc.materialIndex >> 16u) & 0xFFFFu) / 10000.0, 0.0, 1.0);
     vec2 texSize = vec2(textureSize(textures[nonuniformEXT(colorTexIdx)], 0));
     if (texSize.x <= 0.0 || texSize.y <= 0.0)
     {
@@ -45,7 +47,7 @@ void main()
     float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
     float range = lumaMax - lumaMin;
 
-    if (range < max(0.0312, lumaMax * 0.125))
+    if (range < max(0.0312, lumaMax * edgeThreshold))
     {
         outColor = vec4(rgbM, 1.0);
         return;
@@ -68,12 +70,11 @@ void main()
         texture(textures[nonuniformEXT(colorTexIdx)], fragUv + dir * 0.5).rgb);
 
     float lumaB = Luma(rgbB);
+    vec3 aaColor = rgbB;
     if (lumaB < lumaMin || lumaB > lumaMax)
     {
-        outColor = vec4(rgbA, 1.0);
+        aaColor = rgbA;
     }
-    else
-    {
-        outColor = vec4(rgbB, 1.0);
-    }
+
+    outColor = vec4(mix(rgbM, aaColor, subpixelBlend), 1.0);
 }

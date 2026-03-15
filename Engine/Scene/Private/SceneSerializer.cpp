@@ -378,7 +378,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 16");
+    AppendLine(output, "GENESIS_SCENE 17");
 
     char line[4096] = {};
     std::snprintf(
@@ -436,7 +436,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             "%u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
             "%u %u %u "
             "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g "
-            "%u %u %.9g %u %u %.9g %u %.9g %u",
+            "%u %u %.9g %u %u %.9g %u %.9g %u %.9g %.9g %.9g %.9g %.9g",
             rec.hasTransform ? 1u : 0u,
             rec.hasCamera ? 1u : 0u,
             (rec.hasPrimitive || rec.hasMesh) ? 1u : 0u,
@@ -516,7 +516,12 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pp.gamma,
             pp.enableColorGrading ? 1u : 0u,
             pp.saturation,
-            static_cast<u32>(pp.antiAliasingMode));
+            static_cast<u32>(pp.antiAliasingMode),
+            pp.fxaaEdgeThreshold,
+            pp.fxaaSubpixelBlend,
+            pp.smaaEdgeThreshold,
+            pp.smaaMaxSearchSteps,
+            pp.smaaCornerRounding);
 
         const usize lineLen = std::strlen(line);
         const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
@@ -1201,7 +1206,38 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 ++suffix;
             }
 
-            if (sceneVersion >= 16u)
+            if (sceneVersion >= 17u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f %u %f %f %f %f %f%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &antiAliasingMode,
+                        &rec.postProcessSettings.fxaaEdgeThreshold,
+                        &rec.postProcessSettings.fxaaSubpixelBlend,
+                        &rec.postProcessSettings.smaaEdgeThreshold,
+                        &rec.postProcessSettings.smaaMaxSearchSteps,
+                        &rec.postProcessSettings.smaaCornerRounding,
+                        &postRead) != 14)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+            }
+            else if (sceneVersion >= 16u)
             {
                 int postRead = 0;
                 if (std::sscanf(
@@ -2042,6 +2078,12 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     break;
                 case static_cast<unsigned int>(AntiAliasingMode::SMAA):
                     rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::SMAA2x):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA2x;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::SMAA4x):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA4x;
                     break;
                 case static_cast<unsigned int>(AntiAliasingMode::MSAA):
                     rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::MSAA;

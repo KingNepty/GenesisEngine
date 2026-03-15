@@ -15,12 +15,19 @@ enum class AntiAliasingMode : int
     TAA = 2,
     SMAA = 3,
     MSAA = 4,
+    SMAA2x = 5,
+    SMAA4x = 6,
 };
 
 /// @brief Scene-level post process settings.
 struct PostProcessSettingsComponent
 {
     AntiAliasingMode antiAliasingMode = AntiAliasingMode::None;
+    f32 fxaaEdgeThreshold = 0.125f;
+    f32 fxaaSubpixelBlend = 0.75f;
+    f32 smaaEdgeThreshold = 0.10f;
+    f32 smaaMaxSearchSteps = 16.0f;
+    f32 smaaCornerRounding = 25.0f;
 
     bool enableSSAO = false;
     f32  ssaoRadius = 0.5f;

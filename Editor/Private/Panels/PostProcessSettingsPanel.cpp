@@ -58,7 +58,7 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
     if (ImGui::CollapsingHeader("Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen))
     {
         int aaMode = static_cast<int>(settings.antiAliasingMode);
-        static const char* kAaModes[] = { "None", "FXAA", "TAA", "SMAA", "MSAA" };
+        static const char* kAaModes[] = { "None", "FXAA", "TAA", "SMAA", "MSAA", "SMAA x2", "SMAA x4" };
         if (ImGui::Combo("Mode", &aaMode, kAaModes, IM_ARRAYSIZE(kAaModes)))
         {
             settings.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(aaMode);
@@ -71,11 +71,32 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
                 "MSAA is not recommended when deferred renderer is used");
         }
 
+        if (settings.antiAliasingMode == Scene::AntiAliasingMode::FXAA)
+        {
+            changed |= ImGui::DragFloat("FXAA Edge Threshold", &settings.fxaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
+            changed |= ImGui::DragFloat("FXAA Subpixel Blend", &settings.fxaaSubpixelBlend, 0.005f, 0.0f, 1.0f);
+        }
+        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA
+            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA2x
+            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA4x)
+        {
+            changed |= ImGui::DragFloat("SMAA Edge Threshold", &settings.smaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
+            changed |= ImGui::DragFloat("SMAA Max Search Steps", &settings.smaaMaxSearchSteps, 1.0f, 4.0f, 64.0f);
+            changed |= ImGui::DragFloat("SMAA Corner Rounding", &settings.smaaCornerRounding, 1.0f, 0.0f, 100.0f);
+        }
+        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA)
+        {
+            ImGui::TextDisabled("TAA settings will appear when TAA is implemented.");
+        }
+        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        {
+            ImGui::TextDisabled("MSAA settings will appear when MSAA is implemented.");
+        }
+
         if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA
-            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA
             || settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
         {
-            ImGui::TextDisabled("Only FXAA is currently implemented.");
+            ImGui::TextDisabled("Only FXAA and SMAA variants are currently implemented.");
         }
     }
 

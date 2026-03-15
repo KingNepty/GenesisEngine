@@ -49,6 +49,9 @@ set(SHADER_SOURCES
     SSAOBlur.frag.glsl
     SSAOComposite.frag.glsl
     FXAA.frag.glsl
+    SMAAEdge.frag.glsl
+    SMAABlend.frag.glsl
+    SMAA.frag.glsl
     Shadow.vert.glsl
     Shadow.frag.glsl
     RTShadow.comp.glsl

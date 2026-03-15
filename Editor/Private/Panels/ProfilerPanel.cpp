@@ -129,6 +129,8 @@ void ProfilerPanel::Draw(const Runtime::EngineContext& /*ctx*/, bool* pOpen)
         DrawMetric("Blur (GPU)", frame.gpuSamples, "Blur");
         DrawMetric("FXAA (CPU)", frame.cpuSamples, "FXAA");
         DrawMetric("FXAA (GPU)", frame.gpuSamples, "FXAA");
+        DrawMetric("SMAA (CPU)", frame.cpuSamples, "SMAA");
+        DrawMetric("SMAA (GPU)", frame.gpuSamples, "SMAA");
     }
 
     if (ImGui::CollapsingHeader("Editor", ImGuiTreeNodeFlags_DefaultOpen))
