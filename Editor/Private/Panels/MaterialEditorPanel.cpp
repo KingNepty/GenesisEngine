@@ -18,6 +18,7 @@
 
 #include <cstring>
 #include <cstdio>
+#include <string>
 
 namespace Genesis::Editor
 {
@@ -146,6 +147,70 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
             path[1] == ':');
 }
 
+void NormalizePathForCompare(std::string& path)
+{
+    for (char& c : path)
+    {
+        if (c == '\\')
+        {
+            c = '/';
+        }
+#if defined(_WIN32)
+        if (c >= 'A' && c <= 'Z')
+        {
+            c = static_cast<char>(c + 32);
+        }
+#endif
+    }
+}
+
+[[nodiscard]] Asset::AssetID ResolveMaterialAssetIdFromPath(const Asset::AssetDatabase* assetDatabase,
+                                                            const char* projectRoot,
+                                                            const char* absoluteMaterialPath)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || absoluteMaterialPath == nullptr)
+    {
+        return Asset::AssetID::Invalid();
+    }
+
+    std::string targetPath(absoluteMaterialPath);
+    NormalizePathForCompare(targetPath);
+
+    const Asset::AssetDescriptor* descriptors[4096] = {};
+    const u32 count = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 4096);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const Asset::AssetDescriptor* desc = descriptors[i];
+        if (desc == nullptr || desc->assetType != Asset::GenaAssetType::Material)
+        {
+            continue;
+        }
+
+        std::string candidatePath;
+        if (IsAbsolutePath(desc->sourcePath))
+        {
+            candidatePath = desc->sourcePath;
+        }
+        else
+        {
+            candidatePath = projectRoot;
+            if (!candidatePath.empty() && candidatePath.back() != '/' && candidatePath.back() != '\\')
+            {
+                candidatePath.push_back('/');
+            }
+            candidatePath += desc->sourcePath;
+        }
+
+        NormalizePathForCompare(candidatePath);
+        if (candidatePath == targetPath)
+        {
+            return desc->assetId;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
 void DrawMaterialFields(Scene::MaterialComponent& material,
                         const Asset::AssetDatabase* assetDatabase)
 {
@@ -226,6 +291,7 @@ bool MaterialEditorPanel::OpenMaterialAssetFromPath(const char* assetPath,
 {
     m_hasStandaloneMaterial = false;
     m_standaloneMaterialPath[0] = '\0';
+    m_standaloneMaterialAssetId = Asset::AssetID::Invalid();
 
     if (assetPath == nullptr || assetPath[0] == '\0')
     {
@@ -267,6 +333,40 @@ void MaterialEditorPanel::UseSelectedEntityMaterial()
 {
     m_hasStandaloneMaterial = false;
     m_standaloneMaterialPath[0] = '\0';
+    m_standaloneMaterialAssetId = Asset::AssetID::Invalid();
+}
+
+bool MaterialEditorPanel::TryGetLiveOverrideForAsset(Asset::AssetID materialAssetId,
+                                                     Scene::MaterialComponent& outMaterial) const
+{
+    if (!m_hasStandaloneMaterial || !materialAssetId.IsValid() || !m_standaloneMaterialAssetId.IsValid())
+    {
+        return false;
+    }
+
+    if (m_standaloneMaterialAssetId.high != materialAssetId.high
+        || m_standaloneMaterialAssetId.low != materialAssetId.low)
+    {
+        return false;
+    }
+
+    outMaterial = m_standaloneMaterial;
+    return true;
+}
+
+bool MaterialEditorPanel::ConsumeSavedMaterialUpdate(Asset::AssetID& outMaterialAssetId,
+                                                     Scene::MaterialComponent& outMaterial)
+{
+    if (!m_hasPendingSavedMaterialUpdate || !m_pendingSavedMaterialAssetId.IsValid())
+    {
+        return false;
+    }
+
+    outMaterialAssetId = m_pendingSavedMaterialAssetId;
+    outMaterial = m_pendingSavedMaterial;
+    m_hasPendingSavedMaterialUpdate = false;
+    m_pendingSavedMaterialAssetId = Asset::AssetID::Invalid();
+    return true;
 }
 
 void MaterialEditorPanel::Draw(EditorState& state,
@@ -287,6 +387,11 @@ void MaterialEditorPanel::Draw(EditorState& state,
                 assetDatabase,
                 projectRoot,
                 m_standaloneMaterial));
+
+            m_standaloneMaterialAssetId = ResolveMaterialAssetIdFromPath(
+                assetDatabase,
+                projectRoot,
+                m_standaloneMaterialPath);
         }
 
         ImGui::TextDisabled("Editing .gmat from Asset Browser");
@@ -295,28 +400,17 @@ void MaterialEditorPanel::Draw(EditorState& state,
 
         DrawMaterialFields(m_standaloneMaterial, assetDatabase);
 
-        // Mirror standalone material changes to the selected entity's MaterialComponent
-        // each frame so viewport updates in real-time even in standalone mode.
-        if (state.HasSelection() && registry.IsAlive(state.selectedEntity))
-        {
-            if (auto* entityMaterial = registry.TryGetComponent<Scene::MaterialComponent>(state.selectedEntity))
-            {
-                entityMaterial->materialType       = m_standaloneMaterial.materialType;
-                entityMaterial->roughness          = m_standaloneMaterial.roughness;
-                entityMaterial->specular           = m_standaloneMaterial.specular;
-                entityMaterial->metallic           = m_standaloneMaterial.metallic;
-                entityMaterial->alphaType          = m_standaloneMaterial.alphaType;
-                entityMaterial->alphaCutoff        = m_standaloneMaterial.alphaCutoff;
-                entityMaterial->baseColor          = m_standaloneMaterial.baseColor;
-                entityMaterial->normalMapIntensity = m_standaloneMaterial.normalMapIntensity;
-            }
-        }
-
         if (ImGui::Button("Save .gmat"))
         {
             if (SaveMaterialToGmat(m_standaloneMaterialPath, m_standaloneMaterial))
             {
                 GEN_LOG_INFO(kLogCategory, "[MaterialEditor] Saved material file: %s", m_standaloneMaterialPath);
+                if (m_standaloneMaterialAssetId.IsValid())
+                {
+                    m_pendingSavedMaterialAssetId = m_standaloneMaterialAssetId;
+                    m_pendingSavedMaterial = m_standaloneMaterial;
+                    m_hasPendingSavedMaterialUpdate = true;
+                }
             }
             else
             {
@@ -381,6 +475,15 @@ void MaterialEditorPanel::Draw(EditorState& state,
             if (SaveMaterialToGmat(materialPath, *material))
             {
                 GEN_LOG_INFO(kLogCategory, "[MaterialEditor] Saved material file: %s", materialPath);
+                if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity))
+                {
+                    if (mesh->materialAssetId.IsValid())
+                    {
+                        m_pendingSavedMaterialAssetId = mesh->materialAssetId;
+                        m_pendingSavedMaterial = *material;
+                        m_hasPendingSavedMaterialUpdate = true;
+                    }
+                }
             }
             else
             {

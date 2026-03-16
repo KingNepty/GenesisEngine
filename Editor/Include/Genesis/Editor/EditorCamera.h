@@ -66,6 +66,13 @@ public:
     void SetLookSensitivity(f32 sens) { m_lookSensitivity = sens; }
     [[nodiscard]] f32 GetLookSensitivity() const { return m_lookSensitivity; }
 
+    void SetYawPitch(f32 yaw, f32 pitch);
+    [[nodiscard]] f32 GetYaw() const { return m_yaw; }
+    [[nodiscard]] f32 GetPitch() const { return m_pitch; }
+
+    void SetOrbitDistance(f32 distance);
+    [[nodiscard]] f32 GetOrbitDistance() const { return m_orbitDistance; }
+
     [[nodiscard]] bool IsInitialized() const { return m_isInitialized; }
 
 private:

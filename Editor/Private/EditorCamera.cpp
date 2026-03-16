@@ -211,4 +211,19 @@ void EditorCamera::FocusOn(const Vec3& target, f32 distance)
                  target.x, target.y, target.z, distance);
 }
 
+void EditorCamera::SetYawPitch(f32 yaw, f32 pitch)
+{
+    m_yaw = yaw;
+    m_pitch = Genesis::Clamp(pitch, kMinPitch, kMaxPitch);
+
+    Quat yawQuat = Quat::FromAxisAngle(Vec3::Up(), m_yaw);
+    Quat pitchQuat = Quat::FromAxisAngle(Vec3::Right(), m_pitch);
+    m_camera.orientation = yawQuat * pitchQuat;
+}
+
+void EditorCamera::SetOrbitDistance(f32 distance)
+{
+    m_orbitDistance = Genesis::Clamp(distance, 0.5f, 500.0f);
+}
+
 } // namespace Genesis::Editor

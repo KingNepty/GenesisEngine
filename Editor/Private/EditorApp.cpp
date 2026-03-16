@@ -1440,6 +1440,16 @@ void EditorApp::LoadEditorSettings()
 
     Scene::RenderSettingsComponent loadedRenderSettings{};
     Scene::PostProcessSettingsComponent loadedPostProcess{};
+    Vec3 loadedCameraPosition = m_camera.GetCamera().position;
+    Vec3 loadedCameraFocus = m_camera.GetFocusPoint();
+    f32 loadedCameraYaw = m_camera.GetYaw();
+    f32 loadedCameraPitch = m_camera.GetPitch();
+    f32 loadedCameraOrbitDistance = m_camera.GetOrbitDistance();
+    CameraMode loadedCameraMode = m_camera.GetMode();
+    bool hasLoadedCameraMode = false;
+    bool hasLoadedCameraPose = false;
+    bool hasLoadedCameraFocus = false;
+    bool hasLoadedCameraOrbitDistance = false;
     bool hasRenderSettings = false;
     bool hasPostProcessSettings = false;
 
@@ -1471,6 +1481,15 @@ void EditorApp::LoadEditorSettings()
                 if (intValue >= 0 && intValue <= 1)
                 {
                     m_preferences.selectionVisualMode = static_cast<SelectionVisualMode>(intValue);
+                }
+            }
+            else if (std::strcmp(key, "CameraMode") == 0)
+            {
+                if (intValue >= static_cast<int>(CameraMode::Fly)
+                    && intValue <= static_cast<int>(CameraMode::Orbit))
+                {
+                    loadedCameraMode = static_cast<CameraMode>(intValue);
+                    hasLoadedCameraMode = true;
                 }
             }
             else if (std::strcmp(key, "Render.EnableFrustumCulling") == 0)
@@ -1588,6 +1607,51 @@ void EditorApp::LoadEditorSettings()
             {
                 m_preferences.selectionOutlinePadding = floatValue;
             }
+            else if (std::strcmp(key, "CameraPosX") == 0)
+            {
+                loadedCameraPosition.x = floatValue;
+                hasLoadedCameraPose = true;
+            }
+            else if (std::strcmp(key, "CameraPosY") == 0)
+            {
+                loadedCameraPosition.y = floatValue;
+                hasLoadedCameraPose = true;
+            }
+            else if (std::strcmp(key, "CameraPosZ") == 0)
+            {
+                loadedCameraPosition.z = floatValue;
+                hasLoadedCameraPose = true;
+            }
+            else if (std::strcmp(key, "CameraYaw") == 0)
+            {
+                loadedCameraYaw = floatValue;
+                hasLoadedCameraPose = true;
+            }
+            else if (std::strcmp(key, "CameraPitch") == 0)
+            {
+                loadedCameraPitch = floatValue;
+                hasLoadedCameraPose = true;
+            }
+            else if (std::strcmp(key, "CameraFocusX") == 0)
+            {
+                loadedCameraFocus.x = floatValue;
+                hasLoadedCameraFocus = true;
+            }
+            else if (std::strcmp(key, "CameraFocusY") == 0)
+            {
+                loadedCameraFocus.y = floatValue;
+                hasLoadedCameraFocus = true;
+            }
+            else if (std::strcmp(key, "CameraFocusZ") == 0)
+            {
+                loadedCameraFocus.z = floatValue;
+                hasLoadedCameraFocus = true;
+            }
+            else if (std::strcmp(key, "CameraOrbitDistance") == 0)
+            {
+                loadedCameraOrbitDistance = floatValue;
+                hasLoadedCameraOrbitDistance = true;
+            }
             else if (std::strcmp(key, "Post.SSAORadius") == 0)
             {
                 loadedPostProcess.ssaoRadius = floatValue;
@@ -1695,6 +1759,35 @@ void EditorApp::LoadEditorSettings()
         m_ctx->renderer->SetVSyncEnabled(m_preferences.vsyncEnabled);
     }
 
+    m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
+    m_camera.SetLookSensitivity(m_preferences.cameraSensitivity);
+
+    if (hasLoadedCameraMode)
+    {
+        m_camera.SetMode(loadedCameraMode);
+    }
+    if (hasLoadedCameraFocus)
+    {
+        m_camera.SetFocusPoint(loadedCameraFocus);
+    }
+    if (hasLoadedCameraOrbitDistance)
+    {
+        m_camera.SetOrbitDistance(loadedCameraOrbitDistance);
+    }
+    if (hasLoadedCameraPose)
+    {
+        m_camera.SetYawPitch(loadedCameraYaw, loadedCameraPitch);
+        if (m_camera.GetMode() == CameraMode::Orbit)
+        {
+            m_camera.FocusOn(m_camera.GetFocusPoint(), m_camera.GetOrbitDistance());
+        }
+        else
+        {
+            Scene::Camera& camera = m_camera.GetCamera();
+            camera.position = loadedCameraPosition;
+        }
+    }
+
     if (m_ctx == nullptr || m_ctx->registry == nullptr)
     {
         return;
@@ -1760,6 +1853,16 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "SelectionColorB=%.6f\n", m_preferences.selectionColor.z);
     std::fprintf(file, "SelectionLineThickness=%.6f\n", m_preferences.selectionLineThickness);
     std::fprintf(file, "SelectionOutlinePadding=%.6f\n", m_preferences.selectionOutlinePadding);
+    std::fprintf(file, "CameraMode=%d\n", static_cast<int>(m_camera.GetMode()));
+    std::fprintf(file, "CameraPosX=%.6f\n", m_camera.GetCamera().position.x);
+    std::fprintf(file, "CameraPosY=%.6f\n", m_camera.GetCamera().position.y);
+    std::fprintf(file, "CameraPosZ=%.6f\n", m_camera.GetCamera().position.z);
+    std::fprintf(file, "CameraYaw=%.6f\n", m_camera.GetYaw());
+    std::fprintf(file, "CameraPitch=%.6f\n", m_camera.GetPitch());
+    std::fprintf(file, "CameraFocusX=%.6f\n", m_camera.GetFocusPoint().x);
+    std::fprintf(file, "CameraFocusY=%.6f\n", m_camera.GetFocusPoint().y);
+    std::fprintf(file, "CameraFocusZ=%.6f\n", m_camera.GetFocusPoint().z);
+    std::fprintf(file, "CameraOrbitDistance=%.6f\n", m_camera.GetOrbitDistance());
 
     if (m_ctx != nullptr && m_ctx->registry != nullptr)
     {
@@ -1929,6 +2032,8 @@ void EditorApp::RunFrame()
     }
 
     // ── Editor camera update ────────────────────────────────────────────
+    m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
+    m_camera.SetLookSensitivity(m_preferences.cameraSensitivity);
     m_camera.Update(dtF, m_state.viewportHovered, m_state.viewportFocused);
 
     // ── Camera -> Renderer ──────────────────────────────────────────────
@@ -2632,6 +2737,16 @@ void EditorApp::RunFrame()
                         hasResolvedMaterial = true;
                     }
 
+                    if (slotMaterialAssetId.IsValid())
+                    {
+                        Scene::MaterialComponent liveMaterialOverride{};
+                        if (m_materialEditorPanel.TryGetLiveOverrideForAsset(slotMaterialAssetId, liveMaterialOverride))
+                        {
+                            resolvedMaterial = liveMaterialOverride;
+                            hasResolvedMaterial = true;
+                        }
+                    }
+
                     if (hasResolvedMaterial)
                     {
                         subDraw.textureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
@@ -2763,6 +2878,17 @@ void EditorApp::RunFrame()
                         m_assetDatabase,
                         projectRootPath,
                         &m_showMaterialEditorPanel);
+
+                    Asset::AssetID savedMaterialAssetId = Asset::AssetID::Invalid();
+                    Scene::MaterialComponent savedMaterial = {};
+                    while (m_materialEditorPanel.ConsumeSavedMaterialUpdate(savedMaterialAssetId, savedMaterial))
+                    {
+                        if (savedMaterialAssetId.IsValid())
+                        {
+                            const u64 cacheKey = BuildAssetKey(savedMaterialAssetId);
+                            m_materialAssetCache[cacheKey] = savedMaterial;
+                        }
+                    }
                 }
                 if (m_showRenderSettingsPanel)
                 {

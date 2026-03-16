@@ -38,10 +38,20 @@ public:
               const char* projectRoot = nullptr,
               bool* pOpen = nullptr);
 
+    [[nodiscard]] bool TryGetLiveOverrideForAsset(Asset::AssetID materialAssetId,
+                                                  Scene::MaterialComponent& outMaterial) const;
+
+    [[nodiscard]] bool ConsumeSavedMaterialUpdate(Asset::AssetID& outMaterialAssetId,
+                                                  Scene::MaterialComponent& outMaterial);
+
 private:
     Scene::MaterialComponent m_standaloneMaterial = {};
     char m_standaloneMaterialPath[1024] = {};
     bool m_hasStandaloneMaterial = false;
+    Asset::AssetID m_standaloneMaterialAssetId{};
+    bool m_hasPendingSavedMaterialUpdate = false;
+    Asset::AssetID m_pendingSavedMaterialAssetId{};
+    Scene::MaterialComponent m_pendingSavedMaterial = {};
 };
 
 } // namespace Genesis::Editor

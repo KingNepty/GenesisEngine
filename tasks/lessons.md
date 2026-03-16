@@ -1,5 +1,9 @@
 # Lessons
 
+- Material-override scope rule: never globally prefer entity `MaterialComponent` over slot-linked material assets in render submission; live editing overrides must be explicitly asset-scoped (targeted AssetID/path) to avoid whole-scene material contamination.
+- Vulkan layout-lifecycle rule: whenever GPU images are recreated (resize/destroy/create), reset associated "initialized/layout-valid" state flags immediately; stale flags can make descriptors expect `GENERAL` while the new image is still `UNDEFINED`.
+- Material cache coherence rule: when editor UI saves an asset-backed material (`.gmat`), immediately invalidate or refresh any runtime/editor cache keyed by that material AssetID; otherwise switching edits can show stale/default values from cache and look like cross-material reverts.
+
 - Hierarchy UX rule: scene-level singleton helper entities (for example PostProcessSettingsComponent and RenderSettingsComponent carriers) should be filtered out of the user-facing hierarchy tree to avoid generic `Entity` clutter.
 - ImGui ID safety rule: when a section header and child controls can share semantic labels (for example Exposure), always scope the section with `ImGui::PushID/PopID` or unique `##` suffixes to avoid duplicate-ID conflicts.
 - Post-process completeness rule: when adding a new post effect control, update shader consumption, editor panel layout, editor settings persistence, and scene serializer fields/version together in one change.

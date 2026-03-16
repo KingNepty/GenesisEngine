@@ -168,6 +168,7 @@ void VulkanRTShadows::Resize(u32 width, u32 height)
     m_device->WaitIdle();
     DestroyShadowMaskTextures();
     CreateShadowMaskTextures(newShadowW, newShadowH);
+    m_shadowMaskInitialized = false;
 
     m_shadowWidth  = newShadowW;
     m_shadowHeight = newShadowH;
@@ -587,6 +588,8 @@ void VulkanRTShadows::DestroyShadowMaskTextures()
         m_shadowMaskImage     = VK_NULL_HANDLE;
         m_shadowMaskAllocation = nullptr;
     }
+
+    m_shadowMaskInitialized = false;
 }
 
 // ── Private: Descriptor Updates ──────────────────────────────────────────────

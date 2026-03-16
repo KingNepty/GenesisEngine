@@ -537,6 +537,10 @@ void AssetBrowserPanel::Draw(
 
     if (m_needsRefresh)
     {
+        if (m_assetDatabase != nullptr)
+        {
+            m_assetDatabase->ScanDirectory(StringView(m_assetRoot));
+        }
         ScanDirectory(StringView(m_currentDir));
         m_needsRefresh = false;
     }
@@ -872,6 +876,24 @@ void AssetBrowserPanel::ScanDirectory(StringView path)
             }
 
             if (IsInternalArtifactPath(sourcePath))
+            {
+                continue;
+            }
+
+            const char* sourceRelativeFromRoot = sourcePath + rootNameLen;
+            if (*sourceRelativeFromRoot == '/' || *sourceRelativeFromRoot == '\\')
+            {
+                ++sourceRelativeFromRoot;
+            }
+
+            std::filesystem::path sourceAbsolutePath = std::filesystem::path(m_assetRoot);
+            if (*sourceRelativeFromRoot != '\0')
+            {
+                sourceAbsolutePath /= sourceRelativeFromRoot;
+            }
+
+            std::error_code existsEc;
+            if (!std::filesystem::exists(sourceAbsolutePath, existsEc) || existsEc)
             {
                 continue;
             }

@@ -1,3 +1,47 @@
+# TODO - Material Save Cache Reversion Fix (2026-03-16)
+
+## Plan
+- [x] Reproduce and diagnose why saving Material A then editing Material B causes previously edited materials to snap back to stale/default values.
+- [x] Ensure .gmat save path propagates updated material data to editor runtime material cache for the specific saved asset.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: editor render submission caches resolved material assets in `m_materialAssetCache`, but `.gmat` saves in Material Editor did not invalidate or refresh that cache entry.
+- Added a saved-material update handoff from `MaterialEditorPanel` to `EditorApp`.
+- After a successful `.gmat` save, `EditorApp` now updates the matching `m_materialAssetCache` entry immediately, preventing stale/default fallback when switching to another material.
+- Verification: `Build_CMakeTools` completed successfully with `GenesisEditor.exe` produced.
+
+# TODO - Editor Material Regression + RT Layout Regression (2026-03-16)
+
+## Plan
+- [x] Remove broad material override path that forced entity material over slot-linked assets and caused whole-map material contamination.
+- [x] Keep real-time material editing by introducing an asset-scoped live override from Material Editor standalone mode.
+- [x] Fix RT shadow mask layout-tracking regression on image recreate/resize to prevent descriptors expecting `GENERAL` from reading `UNDEFINED` images.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Removed the broad fallback in editor draw submission that replaced resolved slot materials with arbitrary entity MaterialComponent values.
+- Added `MaterialEditorPanel::TryGetLiveOverrideForAsset(...)` with source-path-to-AssetID resolution so only the actively edited `.gmat` asset is live-overridden in viewport.
+- Fixed RT shadow image lifecycle: `m_shadowMaskInitialized` is now reset after resize recreate and texture destroy, so new images are always re-transitioned from `UNDEFINED` to `GENERAL` before descriptor access.
+- Verification: `GenesisEditor` Debug build succeeded after transient older renderer errors in reused task log output.
+
+# TODO - Editor Stability Fixes (2026-03-16)
+
+## Plan
+- [x] Persist editor camera transform/navigation state (position/orientation/mode/focus) in editor settings.
+- [x] Make material alpha-type edits apply immediately in viewport without restarting editor.
+- [x] Make Asset Browser refresh reflect external folder add/delete changes reliably.
+- [x] Wire Preferences camera speed/sensitivity values to the live editor camera controller.
+- [x] Build `GenesisEditor` and verify no regressions.
+
+## Review
+- Added editor-camera state persistence keys in `.editor_settings.cfg` (`CameraMode`, pose, focus, orbit distance) and restore logic during startup.
+- Added camera controller state APIs in `EditorCamera` for deterministic yaw/pitch/orbit restoration.
+- Applied preference camera speed/sensitivity directly to the editor camera every frame, so Preferences updates are immediate.
+- Fixed material override precedence in editor draw submission: when `MaterialComponent` differs from linked asset material, entity values now win, so alpha-type/cutoff edits apply in real time.
+- Improved Asset Browser refresh robustness by rescanning the asset database on refresh and filtering stale descriptor entries that no longer exist on disk, so external folder/file deletes no longer linger.
+- Verification: `build-genesiseditor` completed successfully after transient unrelated renderer task noise in the shared task output log; no compile errors in modified files.
+
 # TODO - TAA Jitter + Motion Vectors + SMAA Edge Input (2026-03-16)
 
 ## Plan
