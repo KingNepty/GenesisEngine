@@ -218,7 +218,8 @@ VulkanImage VulkanMemory::CreateImage(
     VkExtent3D extent,
     VkFormat format,
     VkImageUsageFlags usage,
-    u32 mipLevels)
+    u32 mipLevels,
+    VkSampleCountFlagBits sampleCount)
 {
     VulkanImage result{};
     result.extent = extent;
@@ -231,7 +232,7 @@ VulkanImage VulkanMemory::CreateImage(
     imageInfo.extent        = extent;
     imageInfo.mipLevels     = (mipLevels > 0) ? mipLevels : 1;
     imageInfo.arrayLayers   = 1;
-    imageInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.samples       = sampleCount;
     imageInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage         = usage;
     imageInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;

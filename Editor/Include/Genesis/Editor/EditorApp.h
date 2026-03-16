@@ -159,6 +159,21 @@ private:
     void LoadEditorSettings();
     void SaveEditorSettings() const;
 
+    struct EditorCameraState
+    {
+        CameraMode mode = CameraMode::Fly;
+        Vec3 position = Vec3::Zero();
+        Vec3 focusPoint = Vec3::Zero();
+        f32 yaw = 0.0f;
+        f32 pitch = 0.0f;
+        f32 orbitDistance = 10.0f;
+    };
+
+    [[nodiscard]] EditorCameraState CaptureEditorCameraState() const;
+    void ApplyEditorCameraState(const EditorCameraState& state);
+    bool SaveSceneCameraStateToPath(const char* scenePath) const;
+    bool LoadSceneCameraStateFromPath(const char* scenePath);
+
     // ── Engine ───────────────────────────────────────────────────────────
     Runtime::ModuleManager* m_modules = nullptr;
     Runtime::EngineContext* m_ctx     = nullptr;
@@ -223,6 +238,9 @@ private:
     std::filesystem::path m_EditorSettingsPath;
 
     std::string m_cachedProjectRootStr; ///< Cached m_ProjectRoot.string() to avoid per-frame heap allocs.
+
+    EditorCameraState m_defaultSceneCameraState{};
+    bool m_hasDefaultSceneCameraState = false;
 
     std::string m_currentScenePath;
     std::vector<std::string> m_recentScenes;

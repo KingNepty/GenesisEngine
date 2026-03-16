@@ -64,6 +64,7 @@ static constexpr f32 kRTRayShadowStressEnableMs = 6.5f;
 static constexpr f32 kRTRayShadowStressDisableMs = 4.5f;
 static constexpr f32 kRTStressShadowDistanceScale = 0.55f;
 static constexpr f32 kRTShadowHistoryResetMotion = 0.015f;
+static constexpr f32 kTaaJitterScale = 0.35f;
 
 struct MonitorRefreshInfo
 {
@@ -118,23 +119,79 @@ struct MonitorRefreshInfo
 
 [[nodiscard]] bool IsSmaaMode(AntiAliasingMode mode)
 {
-    return mode == AntiAliasingMode::SMAA
-        || mode == AntiAliasingMode::SMAA2x
-        || mode == AntiAliasingMode::SMAA4x;
+    return mode == AntiAliasingMode::SMAA;
+}
+
+[[nodiscard]] bool IsMsaaMode(AntiAliasingMode mode)
+{
+    return mode == AntiAliasingMode::MSAA
+        || mode == AntiAliasingMode::MSAA2x
+        || mode == AntiAliasingMode::MSAA4x
+        || mode == AntiAliasingMode::MSAA8x;
+}
+
+[[nodiscard]] VkSampleCountFlagBits RequestedMsaaSamples(AntiAliasingMode mode)
+{
+    switch (mode)
+    {
+        case AntiAliasingMode::MSAA8x:
+            return VK_SAMPLE_COUNT_8_BIT;
+        case AntiAliasingMode::MSAA4x:
+            return VK_SAMPLE_COUNT_4_BIT;
+        case AntiAliasingMode::MSAA:
+            return VK_SAMPLE_COUNT_2_BIT;
+        default:
+            return VK_SAMPLE_COUNT_1_BIT;
+    }
+}
+
+[[nodiscard]] VkSampleCountFlagBits ClampSampleCountToSupported(
+    VkSampleCountFlagBits requested,
+    VkSampleCountFlags supported)
+{
+    const VkSampleCountFlagBits ordered[] =
+    {
+        VK_SAMPLE_COUNT_8_BIT,
+        VK_SAMPLE_COUNT_4_BIT,
+        VK_SAMPLE_COUNT_2_BIT,
+        VK_SAMPLE_COUNT_1_BIT
+    };
+
+    bool canUseRequested = false;
+    for (VkSampleCountFlagBits bits : ordered)
+    {
+        if (bits == requested)
+        {
+            canUseRequested = true;
+            break;
+        }
+    }
+
+    if (!canUseRequested)
+    {
+        requested = VK_SAMPLE_COUNT_1_BIT;
+    }
+
+    for (VkSampleCountFlagBits bits : ordered)
+    {
+        if (bits > requested)
+        {
+            continue;
+        }
+
+        if ((supported & static_cast<VkSampleCountFlags>(bits)) != 0)
+        {
+            return bits;
+        }
+    }
+
+    return VK_SAMPLE_COUNT_1_BIT;
 }
 
 [[nodiscard]] f32 GetSmaaQualityScale(AntiAliasingMode mode)
 {
-    switch (mode)
-    {
-        case AntiAliasingMode::SMAA2x:
-            return 2.0f;
-        case AntiAliasingMode::SMAA4x:
-            return 4.0f;
-        case AntiAliasingMode::SMAA:
-        default:
-            return 1.0f;
-    }
+    (void)mode;
+    return 1.0f;
 }
 
 [[nodiscard]] i32 ComputeRectOverlapArea(
@@ -545,7 +602,7 @@ struct Renderer::Impl
     Mat4x4 viewProjection;   ///< Current frame view-projection matrix.
     Mat4x4 viewMatrix;
     Mat4x4 projMatrix;
-    Mat4x4 taaPrevJitteredViewProjection = Mat4x4::Identity();
+    Mat4x4 taaPrevUnjitteredViewProjection = Mat4x4::Identity();
     f32    taaPrevJitterNdcX = 0.0f;
     f32    taaPrevJitterNdcY = 0.0f;
     bool   taaCameraStateValid = false;
@@ -606,6 +663,7 @@ struct Renderer::Impl
     f32  shadowNormalBias = 0.02f;
     f32  cascadeSplitLambda = 0.85f;
     f32  shadowDistance   = 50.0f;
+    bool dynamicShadowDistanceScaling = false;
 
     // Computed CSM data
     Mat4x4 cascadeViewProj[4]{};
@@ -623,6 +681,7 @@ struct Renderer::Impl
     f32            ssaoBias = 0.025f;
     f32            ssaoIntensity = 1.0f;
     PostProcessStageSettings postProcessSettings{};
+    VkSampleCountFlagBits gbufferSampleCount = VK_SAMPLE_COUNT_1_BIT;
 
     // Per-frame draw/batch counters used by editor overlay APIs.
     u32 lastFrameDrawCallCount = 0;
@@ -667,11 +726,17 @@ struct Renderer::Impl
     // ── Offscreen Viewport (Phase 16.5) ──────────────────────────────────
     VulkanImage     viewportColor{};
     VulkanImage     viewportDepth{};
+    VulkanImage     viewportDepthMsaa{};
     VulkanImage     gbufferAlbedoAo{};
+    VulkanImage     gbufferAlbedoAoMsaa{};
     VulkanImage     gbufferNormal{};
+    VulkanImage     gbufferNormalMsaa{};
     VulkanImage     gbufferMetallic{};
+    VulkanImage     gbufferMetallicMsaa{};
     VulkanImage     gbufferRoughness{};
+    VulkanImage     gbufferRoughnessMsaa{};
     VulkanImage     gbufferEmissive{};
+    VulkanImage     gbufferEmissiveMsaa{};
     VulkanImage     depthDebug{};
     VulkanImage     ssaoRaw{};
     VulkanImage     ssaoBlur{};
@@ -748,6 +813,8 @@ struct Renderer::Impl
     u32             selectionEdgeTexIndex = kInvalidIndex;
     bool            offscreenEnabled  = false;
     bool            taaHistoryValid = false;
+    bool            gbufferMsaaAttachmentsInitialized = false;
+    VkResolveModeFlagBits depthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
     EditorSelectionRenderConfig editorSelectionConfig{};
     PickReadbackSlot selectionPickReadback[kMaxFramesInFlight]{};
     bool            selectionPickRequestPending = false;
@@ -783,6 +850,23 @@ bool Renderer::Initialize(const RendererDesc& desc)
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to initialize Vulkan device");
         Shutdown();
         return false;
+    }
+
+    {
+        VkPhysicalDeviceDepthStencilResolveProperties dsResolveProps{};
+        dsResolveProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
+
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &dsResolveProps;
+
+        vkGetPhysicalDeviceProperties2(m_impl->device.PhysicalDevice(), &props2);
+
+        const bool supportsMinDepthResolve =
+            (dsResolveProps.supportedDepthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0;
+        m_impl->depthResolveMode = supportsMinDepthResolve
+            ? VK_RESOLVE_MODE_MIN_BIT
+            : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
     }
 
     if (!m_impl->swapchain.Initialize(&m_impl->device, desc.width, desc.height))
@@ -1532,6 +1616,83 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
     m_impl->postProcessSettings = settings;
+
+    const VkSampleCountFlagBits requestedSamples = RequestedMsaaSamples(settings.antiAliasingMode);
+    const VkPhysicalDeviceLimits& limits = m_impl->device.DeviceProperties().limits;
+    const VkSampleCountFlags supportedSamples =
+        limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+    const VkSampleCountFlagBits resolvedSamples = ClampSampleCountToSupported(requestedSamples, supportedSamples);
+
+    if (resolvedSamples == m_impl->gbufferSampleCount)
+    {
+        return;
+    }
+
+    if (requestedSamples != resolvedSamples && IsMsaaMode(settings.antiAliasingMode))
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "MSAA sample fallback: requested %u, using %u",
+            static_cast<u32>(requestedSamples),
+            static_cast<u32>(resolvedSamples));
+    }
+
+    if (!m_impl->bindlessReady || m_impl->gbufferFrag.module == VK_NULL_HANDLE)
+    {
+        m_impl->gbufferSampleCount = resolvedSamples;
+        return;
+    }
+
+    GraphicsPipelineDesc gbufferPipeDesc{};
+    gbufferPipeDesc.vertexShader = &m_impl->bindlessVert;
+    gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
+    gbufferPipeDesc.topology = PrimitiveTopology::TriangleList;
+    gbufferPipeDesc.raster.cullMode = CullMode::None;
+    gbufferPipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    gbufferPipeDesc.depthStencil.depthTestEnable = true;
+    gbufferPipeDesc.depthStencil.depthWriteEnable = true;
+    gbufferPipeDesc.blend.blendEnable = false;
+    gbufferPipeDesc.colorAttachmentCount = 5;
+    gbufferPipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.colorFormats[1] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.colorFormats[2] = VK_FORMAT_R8_UNORM;
+    gbufferPipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
+    gbufferPipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    gbufferPipeDesc.vertexBindingStride = kBindlessVertexStride;
+    gbufferPipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+    gbufferPipeDesc.sampleCount = resolvedSamples;
+
+    CachedPipeline newGbufferPipeline = m_impl->pipeline.CreateGraphicsPipeline(gbufferPipeDesc);
+    if (newGbufferPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create GBuffer pipeline for MSAA sample count %u",
+            static_cast<u32>(resolvedSamples));
+        return;
+    }
+
+    m_impl->device.WaitIdle();
+    m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
+    m_impl->gbufferPipeline = newGbufferPipeline;
+
+    for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
+    {
+        if (m_impl->gbufferStridePipelines[i].valid)
+        {
+            m_impl->pipeline.DestroyPipeline(m_impl->gbufferStridePipelines[i].pipeline);
+            m_impl->gbufferStridePipelines[i] = {};
+        }
+    }
+    m_impl->gbufferStridePipelineCount = 0;
+    m_impl->gbufferSampleCount = resolvedSamples;
+
+    if (m_impl->offscreenEnabled && m_impl->viewportWidth > 0 && m_impl->viewportHeight > 0)
+    {
+        const u32 width = m_impl->viewportWidth;
+        const u32 height = m_impl->viewportHeight;
+        ShutdownOffscreenViewport();
+        static_cast<void>(InitializeOffscreenViewport(width, height));
+    }
 }
 
 // ── GPU Resource API (Phase 7+ stubs) ───────────────────────────────────────
@@ -1852,6 +2013,7 @@ bool Renderer::SetupBindlessDemo()
     gbufferPipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
     gbufferPipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
     gbufferPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    gbufferPipeDesc.sampleCount = m_impl->gbufferSampleCount;
     m_impl->gbufferPipeline = pipeline.CreateGraphicsPipeline(gbufferPipeDesc);
     if (m_impl->gbufferPipeline.pipeline == VK_NULL_HANDLE)
     {
@@ -2712,8 +2874,8 @@ void Renderer::SetupRTShadows()
         return;
     }
 
-    // Configure RT shadows from capability tier
-    const f32 rtMaxDistance = std::min(impl.shadowDistance, info.maxShadowDistance);
+    // Configure RT shadows from currently active directional-light settings.
+    const f32 rtMaxDistance = impl.shadowDistance;
 
     RTShadowConfig rtConfig{};
     rtConfig.resolutionScale = rtResolutionScale;
@@ -3054,13 +3216,19 @@ void Renderer::SetCameraData(const Mat4x4& view, const Mat4x4& proj,
 void Renderer::SetDirectionalLight(const Vec3& direction, const Vec3& color,
                                    f32 intensity, bool castShadows,
                                    f32 shadowBias, f32 normalBias,
-                                   f32 cascadeLambda, f32 shadowDistance)
+                                   f32 cascadeLambda, f32 shadowDistance,
+                                   f32 rtShadowMaxDistanceOverride,
+                                   bool dynamicShadowDistanceScaling)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
     const f32 capabilityShadowMax = m_impl->rtCapability.Info().maxShadowDistance;
+    const f32 effectiveShadowMax =
+        (rtShadowMaxDistanceOverride > 0.0f)
+            ? rtShadowMaxDistanceOverride
+            : capabilityShadowMax;
     const f32 clampedShadowDistance =
-        (capabilityShadowMax > 0.0f)
-            ? std::min(shadowDistance, capabilityShadowMax)
+        (effectiveShadowMax > 0.0f)
+            ? std::min(shadowDistance, effectiveShadowMax)
             : shadowDistance;
 
     m_impl->lightDirection     = direction;
@@ -3071,6 +3239,7 @@ void Renderer::SetDirectionalLight(const Vec3& direction, const Vec3& color,
     m_impl->shadowNormalBias   = normalBias;
     m_impl->cascadeSplitLambda = cascadeLambda;
     m_impl->shadowDistance     = clampedShadowDistance;
+    m_impl->dynamicShadowDistanceScaling = dynamicShadowDistanceScaling;
 
     if (m_impl->rtShadowReady)
     {
@@ -3317,6 +3486,7 @@ bool Renderer::EnsureGBufferStridePipeline(u32 vertexStride)
     pipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
     pipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
     pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.sampleCount = m_impl->gbufferSampleCount;
     pipeDesc.vertexBindingStride = vertexStride;
     pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
 
@@ -3798,11 +3968,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
     const Mat4x4 baseViewProj = Mat4x4(m_impl->projMatrix * m_impl->viewMatrix);
     Mat4x4 rasterProj = m_impl->projMatrix;
     Mat4x4 rasterViewProj = baseViewProj;
+    Mat4x4 currUnjitteredViewProj = baseViewProj;
+    Mat4x4 prevUnjitteredViewProj = baseViewProj;
     f32 currJitterNdcX = 0.0f;
     f32 currJitterNdcY = 0.0f;
     f32 prevJitterNdcX = 0.0f;
     f32 prevJitterNdcY = 0.0f;
-    Mat4x4 prevJitteredViewProj = baseViewProj;
 
     if (taaModeActive)
     {
@@ -3810,21 +3981,21 @@ void Renderer::DrawSubmittedBindlessMeshes()
         const f32 haltonX = HaltonSequence(taaPhase, 2u) - 0.5f;
         const f32 haltonY = HaltonSequence(taaPhase, 3u) - 0.5f;
 
-        currJitterNdcX = (2.0f * haltonX) / static_cast<f32>(m_impl->viewportWidth);
-        currJitterNdcY = (2.0f * haltonY) / static_cast<f32>(m_impl->viewportHeight);
+        currJitterNdcX = (2.0f * haltonX * kTaaJitterScale) / static_cast<f32>(m_impl->viewportWidth);
+        currJitterNdcY = (2.0f * haltonY * kTaaJitterScale) / static_cast<f32>(m_impl->viewportHeight);
         rasterProj = BuildJitteredProjection(m_impl->projMatrix, currJitterNdcX, currJitterNdcY);
         rasterViewProj = Mat4x4(rasterProj * m_impl->viewMatrix);
 
         const bool canUseTemporalState = m_impl->taaCameraStateValid && m_impl->taaHistoryValid;
         if (canUseTemporalState)
         {
-            prevJitteredViewProj = m_impl->taaPrevJitteredViewProjection;
+            prevUnjitteredViewProj = m_impl->taaPrevUnjitteredViewProjection;
             prevJitterNdcX = m_impl->taaPrevJitterNdcX;
             prevJitterNdcY = m_impl->taaPrevJitterNdcY;
         }
         else
         {
-            prevJitteredViewProj = rasterViewProj;
+            prevUnjitteredViewProj = currUnjitteredViewProj;
             prevJitterNdcX = currJitterNdcX;
             prevJitterNdcY = currJitterNdcY;
             m_impl->taaHistoryValid = false;
@@ -4329,7 +4500,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
             }
         }
 
-        const bool heavyScene = (m_impl->sceneDrawCount >= kRTHeavySceneDrawThreshold);
+        const bool heavyScene = m_impl->dynamicShadowDistanceScaling &&
+            (m_impl->sceneDrawCount >= kRTHeavySceneDrawThreshold);
         f32 dynamicShadowDistance = m_impl->shadowDistance;
 
         if (heavyScene)
@@ -4337,7 +4509,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             dynamicShadowDistance *= kRTHeavySceneShadowDistanceScale;
         }
 
-        if (m_impl->rtShadowStressMode)
+        if (m_impl->dynamicShadowDistanceScaling && m_impl->rtShadowStressMode)
         {
             dynamicShadowDistance *= kRTStressShadowDistanceScale;
         }
@@ -4590,15 +4762,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
     m_impl->bindless.UpdateSceneData(m_currentFrame, sceneData);
 
     GpuTaaData taaData{};
-    std::memcpy(taaData.currentViewProj, rasterViewProj.Data(), 64);
-    std::memcpy(taaData.previousViewProj, prevJitteredViewProj.Data(), 64);
+    std::memcpy(taaData.currentViewProjJittered, rasterViewProj.Data(), 64);
+    std::memcpy(taaData.currentViewProjUnjittered, currUnjitteredViewProj.Data(), 64);
+    std::memcpy(taaData.previousViewProjUnjittered, prevUnjitteredViewProj.Data(), 64);
     taaData.jitterNdc[0] = currJitterNdcX;
     taaData.jitterNdc[1] = currJitterNdcY;
     taaData.jitterNdc[2] = prevJitterNdcX;
     taaData.jitterNdc[3] = prevJitterNdcY;
     m_impl->bindless.UpdateTaaData(m_currentFrame, taaData);
 
-    m_impl->taaPrevJitteredViewProjection = rasterViewProj;
+    m_impl->taaPrevUnjitteredViewProjection = currUnjitteredViewProj;
     m_impl->taaPrevJitterNdcX = currJitterNdcX;
     m_impl->taaPrevJitterNdcY = currJitterNdcY;
     m_impl->taaCameraStateValid = taaModeActive;
@@ -4832,6 +5005,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
         VkViewport viewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
         VkRect2D scissor{ {0, 0}, {vpW, vpH} };
+        const bool gbufferMsaaEnabled = (m_impl->gbufferSampleCount != VK_SAMPLE_COUNT_1_BIT);
 
         // Transition GBuffer attachments for geometry writes.
         VkImageMemoryBarrier2 gbufferBarriers[5]{};
@@ -4888,28 +5062,107 @@ void Renderer::DrawSubmittedBindlessMeshes()
         gbufferPreDep.pImageMemoryBarriers = gbufferBarriers;
         vkCmdPipelineBarrier2(vkCmd, &gbufferPreDep);
 
+        if (gbufferMsaaEnabled)
+        {
+            VkImageMemoryBarrier2 gbufferMsaaBarriers[6]{};
+            VkImage gbufferMsaaImages[6] =
+            {
+                m_impl->gbufferAlbedoAoMsaa.image,
+                m_impl->gbufferNormalMsaa.image,
+                m_impl->gbufferMetallicMsaa.image,
+                m_impl->gbufferRoughnessMsaa.image,
+                m_impl->gbufferEmissiveMsaa.image,
+                m_impl->viewportDepthMsaa.image
+            };
+            VkImageAspectFlags gbufferMsaaAspects[6] =
+            {
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            };
+
+            for (u32 i = 0; i < 6; ++i)
+            {
+                VkImageMemoryBarrier2& barrier = gbufferMsaaBarriers[i];
+                barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                barrier.dstStageMask = (i == 5)
+                    ? VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                barrier.dstAccessMask = (i == 5)
+                    ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                barrier.oldLayout = m_impl->gbufferMsaaAttachmentsInitialized
+                    ? ((i == 5) ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+                    : VK_IMAGE_LAYOUT_UNDEFINED;
+                barrier.newLayout = (i == 5)
+                    ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                    : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                barrier.image = gbufferMsaaImages[i];
+                barrier.subresourceRange = { gbufferMsaaAspects[i], 0, 1, 0, 1 };
+
+                if (!m_impl->gbufferMsaaAttachmentsInitialized)
+                {
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                    barrier.srcAccessMask = VK_ACCESS_2_NONE;
+                }
+                else if (i == 5)
+                {
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                }
+                else
+                {
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                }
+            }
+
+            VkDependencyInfo gbufferMsaaDep{};
+            gbufferMsaaDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            gbufferMsaaDep.imageMemoryBarrierCount = 6;
+            gbufferMsaaDep.pImageMemoryBarriers = gbufferMsaaBarriers;
+            vkCmdPipelineBarrier2(vkCmd, &gbufferMsaaDep);
+        }
+
         VkRenderingAttachmentInfo gbufferAtt[5]{};
         gbufferAtt[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        gbufferAtt[0].imageView = m_impl->gbufferAlbedoAo.view;
+        gbufferAtt[0].imageView = gbufferMsaaEnabled ? m_impl->gbufferAlbedoAoMsaa.view : m_impl->gbufferAlbedoAo.view;
         gbufferAtt[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         gbufferAtt[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        gbufferAtt[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        gbufferAtt[0].storeOp = gbufferMsaaEnabled ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         gbufferAtt[0].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
+        gbufferAtt[0].resolveMode = gbufferMsaaEnabled ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE;
+        gbufferAtt[0].resolveImageView = gbufferMsaaEnabled ? m_impl->gbufferAlbedoAo.view : VK_NULL_HANDLE;
+        gbufferAtt[0].resolveImageLayout = gbufferMsaaEnabled ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
         gbufferAtt[1] = gbufferAtt[0];
-        gbufferAtt[1].imageView = m_impl->gbufferNormal.view;
+        gbufferAtt[1].imageView = gbufferMsaaEnabled ? m_impl->gbufferNormalMsaa.view : m_impl->gbufferNormal.view;
+        gbufferAtt[1].resolveImageView = gbufferMsaaEnabled ? m_impl->gbufferNormal.view : VK_NULL_HANDLE;
+        gbufferAtt[1].clearValue.color = {{ 0.5f, 0.5f, 1.0f, 1.0f }};
         gbufferAtt[2] = gbufferAtt[0];
-        gbufferAtt[2].imageView = m_impl->gbufferMetallic.view;
+        gbufferAtt[2].imageView = gbufferMsaaEnabled ? m_impl->gbufferMetallicMsaa.view : m_impl->gbufferMetallic.view;
+        gbufferAtt[2].resolveImageView = gbufferMsaaEnabled ? m_impl->gbufferMetallic.view : VK_NULL_HANDLE;
+        gbufferAtt[2].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
         gbufferAtt[3] = gbufferAtt[0];
-        gbufferAtt[3].imageView = m_impl->gbufferRoughness.view;
+        gbufferAtt[3].imageView = gbufferMsaaEnabled ? m_impl->gbufferRoughnessMsaa.view : m_impl->gbufferRoughness.view;
+        gbufferAtt[3].resolveImageView = gbufferMsaaEnabled ? m_impl->gbufferRoughness.view : VK_NULL_HANDLE;
+        gbufferAtt[3].clearValue.color = {{ 1.0f, 0.0f, 0.0f, 1.0f }};
         gbufferAtt[4] = gbufferAtt[0];
-        gbufferAtt[4].imageView = m_impl->gbufferEmissive.view;
+        gbufferAtt[4].imageView = gbufferMsaaEnabled ? m_impl->gbufferEmissiveMsaa.view : m_impl->gbufferEmissive.view;
+        gbufferAtt[4].resolveImageView = gbufferMsaaEnabled ? m_impl->gbufferEmissive.view : VK_NULL_HANDLE;
+        gbufferAtt[4].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
 
         VkRenderingAttachmentInfo gbufferDepthAtt{};
         gbufferDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        gbufferDepthAtt.imageView = m_impl->viewportDepth.view;
+        gbufferDepthAtt.imageView = gbufferMsaaEnabled ? m_impl->viewportDepthMsaa.view : m_impl->viewportDepth.view;
         gbufferDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         gbufferDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        gbufferDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        gbufferDepthAtt.storeOp = gbufferMsaaEnabled ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        gbufferDepthAtt.resolveMode = gbufferMsaaEnabled ? m_impl->depthResolveMode : VK_RESOLVE_MODE_NONE;
+        gbufferDepthAtt.resolveImageView = gbufferMsaaEnabled ? m_impl->viewportDepth.view : VK_NULL_HANDLE;
+        gbufferDepthAtt.resolveImageLayout = gbufferMsaaEnabled ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
         gbufferDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
 
         VkRenderingInfo gbufferRenderInfo{};
@@ -4991,6 +5244,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
         m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        if (gbufferMsaaEnabled)
+        {
+            m_impl->gbufferMsaaAttachmentsInitialized = true;
+        }
 
         // Transition GBuffer + depth for deferred lighting sampling.
         VkImageMemoryBarrier2 gbufferToRead[6]{};
@@ -7065,6 +7322,101 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_ASPECT_COLOR_BIT);
 
+    if (m_impl->gbufferSampleCount != VK_SAMPLE_COUNT_1_BIT)
+    {
+        const VkImageUsageFlags msaaColorUsage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        const VkImageUsageFlags msaaDepthUsage =
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+
+        m_impl->viewportDepthMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_D32_SFLOAT,
+            msaaDepthUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->viewportDepthMsaa.view = mem.CreateImageView(
+            m_impl->viewportDepthMsaa.image,
+            VK_FORMAT_D32_SFLOAT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+
+        m_impl->gbufferAlbedoAoMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            msaaColorUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->gbufferAlbedoAoMsaa.view = mem.CreateImageView(
+            m_impl->gbufferAlbedoAoMsaa.image,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        m_impl->gbufferNormalMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            msaaColorUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->gbufferNormalMsaa.view = mem.CreateImageView(
+            m_impl->gbufferNormalMsaa.image,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        m_impl->gbufferMetallicMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_R8_UNORM,
+            msaaColorUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->gbufferMetallicMsaa.view = mem.CreateImageView(
+            m_impl->gbufferMetallicMsaa.image,
+            VK_FORMAT_R8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        m_impl->gbufferRoughnessMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_R8_UNORM,
+            msaaColorUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->gbufferRoughnessMsaa.view = mem.CreateImageView(
+            m_impl->gbufferRoughnessMsaa.image,
+            VK_FORMAT_R8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        m_impl->gbufferEmissiveMsaa = mem.CreateImage(
+            extent,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            msaaColorUsage,
+            1,
+            m_impl->gbufferSampleCount);
+        m_impl->gbufferEmissiveMsaa.view = mem.CreateImageView(
+            m_impl->gbufferEmissiveMsaa.image,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        const bool msaaCreateFailed =
+            m_impl->viewportDepthMsaa.image == VK_NULL_HANDLE ||
+            m_impl->gbufferAlbedoAoMsaa.image == VK_NULL_HANDLE ||
+            m_impl->gbufferNormalMsaa.image == VK_NULL_HANDLE ||
+            m_impl->gbufferMetallicMsaa.image == VK_NULL_HANDLE ||
+            m_impl->gbufferRoughnessMsaa.image == VK_NULL_HANDLE ||
+            m_impl->gbufferEmissiveMsaa.image == VK_NULL_HANDLE;
+
+        if (msaaCreateFailed)
+        {
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to create multisampled GBuffer attachments");
+            return false;
+        }
+
+        m_impl->gbufferMsaaAttachmentsInitialized = false;
+    }
+    else
+    {
+        m_impl->gbufferMsaaAttachmentsInitialized = false;
+    }
+
     m_impl->depthDebug = mem.CreateImage(
         extent,
         VK_FORMAT_R8_UNORM,
@@ -7286,6 +7638,94 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         VK_FORMAT_R8_UNORM,
         VK_IMAGE_ASPECT_COLOR_BIT);
 
+    // Initialize TAA resources to shader-read so descriptor layouts always match
+    // before first use (including first frame after resize/recreate).
+    {
+        vkResetCommandPool(device.Device(), m_impl->uploadCommandPool, 0);
+
+        VkCommandBufferAllocateInfo allocInfo{};
+        allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocInfo.commandPool = m_impl->uploadCommandPool;
+        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+
+        VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+        {
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to allocate TAA layout init command buffer");
+            return false;
+        }
+
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to begin TAA layout init command buffer");
+            return false;
+        }
+
+        VulkanMemory::TransitionImageLayout(
+            uploadCmd,
+            m_impl->taaColor.image,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE,
+            0,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        VulkanMemory::TransitionImageLayout(
+            uploadCmd,
+            m_impl->taaHistoryColor.image,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE,
+            0,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+
+        VulkanMemory::TransitionImageLayout(
+            uploadCmd,
+            m_impl->taaHistoryDepth.image,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE,
+            0,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+
+        if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to end TAA layout init command buffer");
+            return false;
+        }
+
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &uploadCmd;
+
+        if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+        {
+            vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to submit TAA layout init command buffer");
+            return false;
+        }
+
+        vkQueueWaitIdle(device.GraphicsQueue());
+        vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+    }
+
     VkSamplerCreateInfo samplerInfo{};
     samplerInfo.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     samplerInfo.magFilter    = VK_FILTER_LINEAR;
@@ -7403,9 +7843,9 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->taaColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     m_impl->smaaEdgesLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->smaaBlendLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->fxaaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -7782,11 +8222,17 @@ void Renderer::ShutdownOffscreenViewport()
 
     m_impl->memory.DestroyImage(m_impl->viewportColor);
     m_impl->memory.DestroyImage(m_impl->viewportDepth);
+    m_impl->memory.DestroyImage(m_impl->viewportDepthMsaa);
     m_impl->memory.DestroyImage(m_impl->gbufferAlbedoAo);
+    m_impl->memory.DestroyImage(m_impl->gbufferAlbedoAoMsaa);
     m_impl->memory.DestroyImage(m_impl->gbufferNormal);
+    m_impl->memory.DestroyImage(m_impl->gbufferNormalMsaa);
     m_impl->memory.DestroyImage(m_impl->gbufferMetallic);
+    m_impl->memory.DestroyImage(m_impl->gbufferMetallicMsaa);
     m_impl->memory.DestroyImage(m_impl->gbufferRoughness);
+    m_impl->memory.DestroyImage(m_impl->gbufferRoughnessMsaa);
     m_impl->memory.DestroyImage(m_impl->gbufferEmissive);
+    m_impl->memory.DestroyImage(m_impl->gbufferEmissiveMsaa);
     m_impl->memory.DestroyImage(m_impl->depthDebug);
     m_impl->memory.DestroyImage(m_impl->ssaoRaw);
     m_impl->memory.DestroyImage(m_impl->ssaoBlur);
@@ -7803,11 +8249,17 @@ void Renderer::ShutdownOffscreenViewport()
     m_impl->memory.DestroyImage(m_impl->selectionEdge);
     m_impl->viewportColor = {};
     m_impl->viewportDepth = {};
+    m_impl->viewportDepthMsaa = {};
     m_impl->gbufferAlbedoAo = {};
+    m_impl->gbufferAlbedoAoMsaa = {};
     m_impl->gbufferNormal = {};
+    m_impl->gbufferNormalMsaa = {};
     m_impl->gbufferMetallic = {};
+    m_impl->gbufferMetallicMsaa = {};
     m_impl->gbufferRoughness = {};
+    m_impl->gbufferRoughnessMsaa = {};
     m_impl->gbufferEmissive = {};
+    m_impl->gbufferEmissiveMsaa = {};
     m_impl->depthDebug = {};
     m_impl->ssaoRaw = {};
     m_impl->ssaoBlur = {};
@@ -7857,6 +8309,7 @@ void Renderer::ShutdownOffscreenViewport()
     m_impl->selectionPickResultAvailable = false;
     m_impl->selectionPickResultObjectId = 0;
     m_impl->taaHistoryValid = false;
+    m_impl->gbufferMsaaAttachmentsInitialized = false;
 
     m_impl->offscreenEnabled = false;
     m_impl->viewportWidth    = 0;

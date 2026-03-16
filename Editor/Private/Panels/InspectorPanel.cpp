@@ -1405,6 +1405,8 @@ void InspectorPanel::DrawLightComponent(ECS::Entity entity,
             ImGui::DragFloat("Normal Bias", &directional->shadowNormalBias, 0.001f, 0.0f, 0.1f, "%.3f");
             ImGui::DragFloat("Cascade Lambda", &directional->cascadeSplitLambda, 0.01f, 0.0f, 1.0f);
             ImGui::DragFloat("Shadow Distance", &directional->shadowDistance, 0.5f, 1.0f, 500.0f);
+            ImGui::DragFloat("RT Max Distance (0=Auto)", &directional->rtShadowMaxDistanceOverride, 1.0f, 0.0f, 2000.0f);
+            ImGui::Checkbox("Dynamic Distance Scaling", &directional->dynamicShadowDistanceScaling);
         }
 
         ImGui::Spacing();

@@ -29,8 +29,9 @@ enum class AntiAliasingMode : int
     TAA = 2,
     SMAA = 3,
     MSAA = 4,
-    SMAA2x = 5,
-    SMAA4x = 6,
+    MSAA2x = 4,
+    MSAA4x = 7,
+    MSAA8x = 8,
 };
 
 enum class EditorSelectionDebugView : u8
@@ -411,10 +412,14 @@ public:
     /// @param normalBias  Normal-based bias for shadow acne prevention.
     /// @param cascadeLambda PSSM cascade split factor (0=uniform, 1=logarithmic).
     /// @param shadowDistance Maximum shadow distance from camera.
+    /// @param rtShadowMaxDistanceOverride RT shadow cap override (<=0 uses capability default cap).
+    /// @param dynamicShadowDistanceScaling Enables adaptive RT shadow distance scaling under load.
     void SetDirectionalLight(const Vec3& direction, const Vec3& color,
                              f32 intensity, bool castShadows,
                              f32 shadowBias, f32 normalBias,
-                             f32 cascadeLambda, f32 shadowDistance);
+                             f32 cascadeLambda, f32 shadowDistance,
+                             f32 rtShadowMaxDistanceOverride,
+                             bool dynamicShadowDistanceScaling);
 
     /// @brief Sets local point lights for the current frame.
     /// @details Renderer applies an internal fixed upper bound for predictable cost.

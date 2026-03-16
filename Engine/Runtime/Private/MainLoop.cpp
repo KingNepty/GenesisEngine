@@ -570,7 +570,9 @@ void MainLoop::Run()
                         light.shadowBias,
                         light.shadowNormalBias,
                         light.cascadeSplitLambda,
-                        light.shadowDistance);
+                        light.shadowDistance,
+                        light.rtShadowMaxDistanceOverride,
+                        light.dynamicShadowDistanceScaling);
                 });
 
             if (!hasDirectionalLight)
@@ -583,7 +585,9 @@ void MainLoop::Run()
                     0.0f,
                     0.0f,
                     0.85f,
-                    0.0f);
+                    0.0f,
+                    0.0f,
+                    false);
             }
 
             bool hasSkybox = false;

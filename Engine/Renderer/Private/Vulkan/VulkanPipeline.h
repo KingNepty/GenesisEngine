@@ -37,6 +37,7 @@ struct GraphicsPipelineDesc
     VkFormat             colorFormats[kMaxColorAttachments]{};
     u32                  colorAttachmentCount = 0;
     VkFormat             depthFormat    = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits sampleCount   = VK_SAMPLE_COUNT_1_BIT;
 
     /// @brief Optional explicit vertex binding stride in bytes.
     /// @details When zero, stride is inferred from reflected vertex attributes.

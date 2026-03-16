@@ -15,6 +15,12 @@ namespace Genesis::Editor
 namespace
 {
 
+struct AaModeOption
+{
+    const char* label;
+    Scene::AntiAliasingMode mode;
+};
+
 void ApplyFxaaPreset(Scene::PostProcessSettingsComponent& settings, int presetIndex)
 {
     switch (presetIndex)
@@ -158,20 +164,54 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
     Scene::PostProcessSettingsComponent& settings =
         registry.GetComponent<Scene::PostProcessSettingsComponent>(settingsEntity);
 
+    const auto isMsaaMode = [](Scene::AntiAliasingMode mode)
+    {
+        return mode == Scene::AntiAliasingMode::MSAA
+            || mode == Scene::AntiAliasingMode::MSAA2x
+            || mode == Scene::AntiAliasingMode::MSAA4x
+            || mode == Scene::AntiAliasingMode::MSAA8x;
+    };
+
     if (ImGui::CollapsingHeader("Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        int aaMode = static_cast<int>(settings.antiAliasingMode);
-        static const char* kAaModes[] = { "None", "FXAA", "TAA", "SMAA", "MSAA", "SMAA x2", "SMAA x4" };
-        if (ImGui::Combo("Mode", &aaMode, kAaModes, IM_ARRAYSIZE(kAaModes)))
+        static const AaModeOption kAaModes[] =
         {
-            settings.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(aaMode);
+            { "None", Scene::AntiAliasingMode::None },
+            { "FXAA", Scene::AntiAliasingMode::FXAA },
+            { "TAA", Scene::AntiAliasingMode::TAA },
+            { "SMAA", Scene::AntiAliasingMode::SMAA },
+            { "MSAA x2", Scene::AntiAliasingMode::MSAA2x },
+            { "MSAA x4", Scene::AntiAliasingMode::MSAA4x },
+            { "MSAA x8", Scene::AntiAliasingMode::MSAA8x }
+        };
+
+        int aaModeIndex = 0;
+        for (int i = 0; i < static_cast<int>(IM_ARRAYSIZE(kAaModes)); ++i)
+        {
+            if (kAaModes[i].mode == settings.antiAliasingMode)
+            {
+                aaModeIndex = i;
+                break;
+            }
+        }
+
+        auto modeLabelGetter = [](void* data, int idx, const char** outText) -> bool
+        {
+            const AaModeOption* modes = static_cast<const AaModeOption*>(data);
+            *outText = modes[idx].label;
+            return true;
+        };
+
+        if (ImGui::Combo("Mode", &aaModeIndex, modeLabelGetter, (void*)kAaModes, IM_ARRAYSIZE(kAaModes)))
+        {
+            settings.antiAliasingMode = kAaModes[aaModeIndex].mode;
             changed = true;
         }
 
-        if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        if (isMsaaMode(settings.antiAliasingMode))
         {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
-                "MSAA is not recommended when deferred renderer is used");
+                "MSAA adds memory/bandwidth cost in deferred rendering (x8 can be expensive)");
         }
 
         if (settings.antiAliasingMode == Scene::AntiAliasingMode::FXAA)
@@ -181,9 +221,7 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
             changed |= ImGui::DragFloat("FXAA Subpixel Blend", &settings.fxaaSubpixelBlend, 0.005f, 0.0f, 1.0f);
             ImGui::TextDisabled("Lower subpixel blend keeps details crisper and reduces blur.");
         }
-        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA
-            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA2x
-            || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA4x)
+        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA)
         {
             changed |= DrawPresetButtons("SMAA", settings, ApplySmaaPreset);
             changed |= ImGui::DragFloat("SMAA Edge Threshold", &settings.smaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
@@ -200,14 +238,10 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
             changed |= ImGui::DragFloat("TAA Sharpness", &settings.taaSharpness, 0.005f, 0.0f, 0.60f);
             ImGui::TextDisabled("Higher blend/sharpness = crisper edges; lower depth rejection = less ghosting.");
         }
-        else if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        else if (isMsaaMode(settings.antiAliasingMode))
         {
-            ImGui::TextDisabled("MSAA settings will appear when MSAA is implemented.");
-        }
-
-        if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
-        {
-            ImGui::TextDisabled("Implemented: FXAA, TAA, and SMAA variants.");
+            ImGui::TextDisabled("MSAA is controlled by AA mode: x2/x4/x8.");
+            ImGui::TextDisabled("Tip: use x2 for best cost/quality balance in complex scenes.");
         }
     }
 

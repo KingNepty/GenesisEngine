@@ -31,6 +31,8 @@ struct DirectionalLightComponent
     f32  shadowNormalBias = 0.02f;
     f32  cascadeSplitLambda = 0.85f;   ///< PSSM split blend (0=uniform, 1=logarithmic).
     f32  shadowDistance = 50.0f;        ///< Max distance from camera for shadow coverage.
+    f32  rtShadowMaxDistanceOverride = 0.0f; ///< RT cap override. <=0 uses capability default cap.
+    bool dynamicShadowDistanceScaling = false; ///< Enables adaptive RT distance scaling under heavy/stress load.
 };
 
 /// @brief Point light component (omnidirectional).

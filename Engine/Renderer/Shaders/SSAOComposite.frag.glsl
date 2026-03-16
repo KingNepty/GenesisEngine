@@ -68,6 +68,14 @@ layout(push_constant) uniform PC
 
 layout(location = 0) out vec4 outColor;
 
+float LinearizeDepth(float depth)
+{
+    float a = scene.projMatrix[2][2];
+    float b = scene.projMatrix[3][2];
+    float viewZ = b / (-depth - a);
+    return max(0.0, -viewZ);
+}
+
 void main()
 {
     uint aoTexIdx = pc.transformIndex;
@@ -84,11 +92,23 @@ void main()
     float ao = texture(textures[nonuniformEXT(aoTexIdx)], uv).r;
     ao = clamp(ao, 0.0, 1.0);
 
+    vec2 texel = 1.0 / fullSize;
+    float dCenter = LinearizeDepth(texture(textures[nonuniformEXT(depthTexIdx)], uv).r);
+    float dLeft   = LinearizeDepth(texture(textures[nonuniformEXT(depthTexIdx)], clamp(uv + vec2(-texel.x, 0.0), vec2(0.001), vec2(0.999))).r);
+    float dRight  = LinearizeDepth(texture(textures[nonuniformEXT(depthTexIdx)], clamp(uv + vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).r);
+    float dUp     = LinearizeDepth(texture(textures[nonuniformEXT(depthTexIdx)], clamp(uv + vec2(0.0, -texel.y), vec2(0.001), vec2(0.999))).r);
+    float dDown   = LinearizeDepth(texture(textures[nonuniformEXT(depthTexIdx)], clamp(uv + vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).r);
+
+    float edgeMetric = max(
+        max(abs(dLeft - dCenter), abs(dRight - dCenter)),
+        max(abs(dUp - dCenter), abs(dDown - dCenter)));
+    float edgeFade = 1.0 - smoothstep(0.03, 0.20, edgeMetric);
+
     // Full-frame AO darkening should stay conservative; this pass is applied on
     // top of already lit color, so aggressive alpha quickly crushes highlights.
     float intensity = clamp(scene.ssaoParams.w, 0.0, 4.0);
     float effectiveIntensity = clamp(intensity * 0.35, 0.0, 1.0);
     float perceptualAo = pow(ao, 0.85);
-    float alpha = clamp((1.0 - perceptualAo) * effectiveIntensity, 0.0, 0.65);
+    float alpha = clamp((1.0 - perceptualAo) * effectiveIntensity * edgeFade, 0.0, 0.65);
     outColor = vec4(0.0, 0.0, 0.0, alpha);
 }

@@ -1,3 +1,203 @@
+# TODO - RT Shadow Distance Cap Override Follow-up (2026-03-16)
+
+## Plan
+- [x] Remove remaining hard capability clamp that still forced RT shadow distance to 100/30 in active runtime paths.
+- [x] Add per-directional-light RT max distance override control so cap is user-configurable.
+- [x] Wire override through renderer API from runtime/editor light submission.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: renderer still applied capability cap in two places (`SetDirectionalLight` and RT init), so larger user shadow distances were still cut at 100/30.
+- Added `DirectionalLightComponent::rtShadowMaxDistanceOverride` (`0 = auto capability cap`).
+- `Renderer::SetDirectionalLight(...)` now accepts override and clamps against override when provided.
+- RT initialization now uses the already-resolved `impl.shadowDistance` instead of reapplying capability-only clamp.
+- Inspector now exposes `RT Max Distance (0=Auto)` under directional shadow settings.
+- Verification: `Build_CMakeTools` succeeded (Debug) and produced `GenesisEditor.exe`.
+
+# TODO - Directional Light Dynamic RT Shadow Distance Toggle (2026-03-16)
+
+## Plan
+- [x] Add a user-configurable directional light flag to enable/disable dynamic RT shadow distance scaling, defaulting to false.
+- [x] Thread the new flag through runtime/editor directional light submission and renderer API/state.
+- [x] Gate RT heavy-scene/stress distance scaling logic behind the new flag.
+- [x] Add an Inspector checkbox for the directional light component.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `dynamicShadowDistanceScaling` to `DirectionalLightComponent` with default `false`.
+- Extended `Renderer::SetDirectionalLight(...)` to accept the new boolean and propagated it from both `MainLoop` and `EditorApp`.
+- Dynamic RT shadow distance scaling in the RT path now only applies when that flag is enabled on the active directional light.
+- Added a `Dynamic Distance Scaling` checkbox in directional light Inspector controls (under shadow settings).
+- Verification: `Build_CMakeTools` succeeded (Debug), and `GenesisEditor.exe` was produced.
+
+# TODO - Per-Scene Camera Only + Default Scene Revert (2026-03-16)
+
+## Plan
+- [x] Remove editor camera pose persistence from global `.editor_settings.cfg` load/save paths.
+- [x] Load editor camera state from startup scene sidecar at editor init so persistence is scene-scoped from launch.
+- [x] Rebaseline New Scene camera reset from startup/default scene camera pose.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Scene camera persistence is now scene-scoped only: camera pose/mode/focus are no longer loaded from or saved into `.editor_settings.cfg`.
+- Editor startup now initializes `m_currentScenePath` from `config.startupScenePath` and attempts scene-camera restore from `<scene>.editorcam.cfg` immediately.
+- New Scene reset baseline now comes from startup/default scene camera state after startup scene-sidecar restore attempt.
+- Reverted `.editor_settings.cfg` camera pose fields to default scene baseline (`0, 2.5, 6` yaw/pitch `0`).
+
+# TODO - Preferences + Scene Camera Persistence Regression Fix (2026-03-16)
+
+## Plan
+- [x] Fix editor settings parsing so float-valued preference keys (e.g., `CameraSpeed`) are not consumed by int parsing.
+- [x] Persist editor camera state per scene on scene save and restore it on scene open.
+- [x] Reset editor camera to default-scene startup pose when creating a New Scene.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause for Preferences regression: `LoadEditorSettings()` parsed integer keys first with `%d`, which also partially matched float lines (for example `CameraSpeed=8.500000`), causing a `continue` before float handling. As a result, float preference and camera pose keys silently failed to load.
+- Fix: integer parsing in settings loaders now uses a strict int-only parse (`"%d %c"` guard) so float lines are no longer consumed by the int path.
+- Added per-scene editor camera persistence in sidecar files (`<scene>.editorcam.cfg`):
+	- Save path: after successful scene save, editor camera mode/pose/focus/orbit are written.
+	- Open path: after scene load, editor camera state is restored from sidecar when present.
+- Added New Scene camera reset behavior: `CreateNewEmptyScene()` now restores the startup default-scene camera pose captured during editor initialization.
+- Verification: `Build_CMakeTools` succeeded for `GenesisEditor` (Debug), producing `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Build Validation + MSAA2x Halo/Jaggy Fix (2026-03-16)
+
+# TODO - TAA Quality Regression After ABI Fix (2026-03-16)
+
+## Plan
+- [x] Analyze current TAA shader against user-reported symptoms (blur, smearing, panel settings ineffective, color speckles).
+- [x] Restore panel-controlled blend usage from push constants (`packedBlend`) in temporal resolve.
+- [x] Reduce smearing with reactive current-frame bias and tighter depth-based history acceptance.
+- [x] Mitigate red/green speckle artifacts by clamping Catmull-Rom taps/UV sampling to texel-center safe range and reinforcing history clamp.
+- [x] Build and runtime-smoke verify no new Vulkan validation regressions.
+
+## Review
+- Root causes identified in `TAA.frag.glsl`:
+	- Blend path ignored `packedBlend`, so `TAA Base Blend` / `TAA Motion Blend` from panel had no effect.
+	- Catmull-Rom taps were not texel-center-clamped, increasing risk of unstable sampling/chroma artifacts with bindless sampler behavior.
+	- History acceptance/reactivity was too permissive in mismatch cases, contributing to smear.
+- Fixes applied:
+	- Re-enabled panel-driven blend decode (`baseBlend`, `motionBlend`) and integrated them into final temporal blend.
+	- Added UV helper to clamp all sampling to texel-center-safe domain for neighborhood and Catmull-Rom taps.
+	- Added luminance-reactive bias to favor current frame on high mismatch.
+	- Made depth rejection threshold adaptive with distance and reinforced history clamp against local neighborhood.
+	- Sharpen amount now driven by panel `taaSharpness` with bounded mapping.
+- Verification:
+	- `Build_CMakeTools` succeeded and recompiled `Shaders/TAA.frag.spv`.
+	- Runtime smoke launch succeeded.
+	- No recurrence of TAA descriptor draw VUID (`VUID-vkCmdDraw-None-08114`) in launch log.
+
+# TODO - TAA Descriptor ABI Regression Fix (2026-03-16)
+
+## Plan
+- [x] Inspect current `TAA.frag.glsl` resource interface against renderer bindless descriptor layout.
+- [x] Remove invalid standalone descriptor bindings (`set=0,binding=1..4`) and restore engine ABI (`textures[1024]` + TAA SSBO + push constants).
+- [x] Preserve production TAA resolve logic (reprojection, variance clipping, Catmull-Rom history sample, motion/far-depth blend, sharpen).
+- [x] Build `GenesisEditor` and verify validation error `VUID-vkCmdDraw-None-08114` for `params` no longer appears.
+
+## Review
+- Root cause: `TAA.frag.glsl` had been replaced with a standalone shader interface using `layout(set=0, binding=4) uniform TaaParams` (`params`), but renderer bindless set 0 only exposes binding 0 (`textures[1024]`).
+- Fix: restored engine shader ABI in `TAA.frag.glsl`:
+	- `layout(set=0, binding=0) uniform sampler2D textures[1024]`
+	- `layout(set=1, binding=5) readonly buffer TaaDataBuffer`
+	- push constants for texture indices/flags
+- Kept production TAA resolve behavior in the same shader (reprojection, neighborhood stats, Catmull-Rom with border fallback, variance clipping, motion+depth adaptive blend, sharpen+clamp).
+- Verification:
+	- `Build_CMakeTools` succeeded and recompiled `Shaders/TAA.frag.spv`.
+	- Runtime smoke launch succeeded.
+	- Log scan found no occurrences of `VkDescriptorSet ... Binding 4, variable "params"` or `VUID-vkCmdDraw-None-08114` tied to TAA draw.
+
+
+# TODO - Engine-Grade TAA Stability Refactor (2026-03-16)
+
+## Plan
+- [x] Refactor TAA camera payload to dual-matrix mode (jittered raster matrix + unjittered current/previous reprojection matrices).
+- [x] Update renderer temporal state/jitter generation so jitter affects rasterization only and temporal reprojection uses unjittered matrices.
+- [x] Replace TAA shader reprojection path with world-position reconstruction from current depth and unjittered matrix reprojection.
+- [x] Upgrade history validation/filtering with variance clipping and Catmull-Rom-style 5-tap history sampling + border fallback.
+- [x] Add distant-depth accumulation bias and tiny-motion suppression.
+- [x] Build and run a smoke test to validate integration.
+
+## Review
+- `GpuTaaData` now carries `currentViewProjJittered`, `currentViewProjUnjittered`, and `previousViewProjUnjittered` (+ jitter vector).
+- Renderer now keeps temporal camera history in unjittered space, while geometry MVP generation still uses jittered projection.
+- Halton jitter amplitude is scaled by `0.35`, keeping sub-pixel jitter below half-pixel amplitude.
+- TAA shader now:
+	- reconstructs world position from current depth via `inverse(currentViewProjUnjittered)`
+	- reprojects through `previousViewProjUnjittered`
+	- suppresses tiny motion vectors (`< 0.0005`)
+	- applies 3x3 variance clipping with dynamic gamma (`mix(1.0, 2.0, motionFactor)`)
+	- uses 5-tap Catmull-Rom-style history filtering with bilinear border fallback
+	- biases far-depth blending toward history (`blend -> 0.04` as depth approaches far plane)
+- Verification:
+	- `Build_CMakeTools` succeeded (Debug build, `GenesisEditor.exe` produced).
+	- Runtime smoke launch of `build/bin/Debug/GenesisEditor.exe` completed cleanly and loaded `Shaders/TAA.frag.spv`.
+
+## Plan
+- [x] Rebuild `GenesisEditor` to confirm current compile/link state and capture errors if present.
+- [x] Diagnose MSAA x2 artifact where edges appear more jagged than `None` with black/dark outlines.
+- [x] Fix deferred MSAA resolve behavior causing edge contamination in GBuffer data.
+- [x] Build `GenesisEditor` and verify compile/link success after fix.
+- [ ] Validate MSAA pipeline/dataflow for screenshot regression: geometry (MSAA) -> resolve -> post -> present.
+- [ ] Reduce MSAA silhouette black outlines by improving depth resolve quality and depth-edge AO compositing behavior.
+- [ ] Build `GenesisEditor` and run a runtime smoke check for validation/runtime regressions.
+- [x] Validate MSAA pipeline/dataflow for screenshot regression: geometry (MSAA) -> resolve -> post -> present.
+- [x] Reduce MSAA silhouette black outlines by improving depth resolve quality and depth-edge AO compositing behavior.
+- [x] Build `GenesisEditor` and run a runtime smoke check for validation/runtime regressions.
+
+## Review
+- Fresh build check: `Build_CMakeTools` succeeded for `GenesisEditor` (no active compile/link error at fix start).
+- Root cause for reported MSAA x2 visual defect: deferred MSAA path average-resolved GBuffer data while background samples used non-neutral defaults, which contaminated edge pixels and produced dark/black halos that made jaggies appear worse.
+- Final fix (Vulkan-compliant): kept color resolve mode as `VK_RESOLVE_MODE_AVERAGE_BIT` and changed per-target GBuffer clear values to neutral defaults (`normal=(0.5,0.5,1)`, `roughness=1`, metallic/emissive neutral) to prevent edge darkening contamination during resolve.
+- Verification: `Build_CMakeTools` succeeded after renderer change and produced `build/bin/Debug/GenesisEditor.exe`.
+- Runtime smoke: launched `GenesisEditor.exe`; prior `VkRenderingAttachmentInfo ... resolveMode` validation error no longer appears.
+- Pipeline validation: deferred MSAA path is `MSAA GBuffer/depth attachments -> in-pass resolve to single-sample GBuffer/depth -> deferred lighting -> post processing -> present`.
+- MSAA screenshot follow-up fix:
+	- Depth resolve now uses the best available mode from hardware caps (`MIN` preferred, fallback `SAMPLE_ZERO`) instead of hardcoded sample-zero.
+	- SSAO composite now applies depth-discontinuity attenuation to suppress silhouette-edge dark halos.
+- Verification after follow-up: `Build_CMakeTools` succeeded and runtime smoke launch showed no `resolveMode` validation regressions.
+
+# TODO - PP AA Enum Wiring + Remove Fake SMAA x2/x4 (2026-03-16)
+
+## Plan
+- [x] Fix Post Process panel AA combo wiring so label selection maps to correct enum mode.
+- [x] Remove deprecated `SMAA x2/x4` values from scene/renderer AA enums and runtime mode checks.
+- [x] Keep backward compatibility by remapping legacy saved/serialized values (`5/6`) to `SMAA`.
+- [x] Build `GenesisEditor` and verify panel behavior does not regress.
+
+## Review
+- Replaced index-based combo->enum casting in Post Process panel with explicit mode mapping table, fixing incorrect mode/value pairing.
+- Removed `SMAA2x/SMAA4x` from public AA enums and renderer SMAA mode detection.
+- Added legacy value remap (`5/6` -> `SMAA`) in scene deserialization and editor settings load path.
+- Verification: `Build_CMakeTools` succeeded and `GenesisEditor.exe` launched successfully after the change set.
+
+# TODO - Deferred MSAA x2/x4/x8 Implementation (2026-03-16)
+
+## Plan
+- [x] Add explicit AA modes for `MSAA x2`, `MSAA x4`, and `MSAA x8` in scene/renderer/editor mode plumbing.
+- [x] Add Vulkan support for configurable image sample counts and pipeline raster sample count.
+- [x] Implement deferred GBuffer multisample attachments with in-pass resolve to single-sample textures for downstream post effects.
+- [x] Handle runtime MSAA mode switches by rebuilding only sample-count-sensitive GBuffer pipelines and offscreen attachments.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added MSAA mode coverage end-to-end:
+	- Enums now expose `MSAA x2/x4/x8` while preserving legacy `MSAA` value compatibility.
+	- Editor AA combo now lists MSAA quality levels directly.
+	- Scene/editor settings deserialization now accepts/preserves new MSAA mode values.
+- Vulkan backend improvements:
+	- `VulkanMemory::CreateImage(...)` now accepts explicit `VkSampleCountFlagBits`.
+	- `GraphicsPipelineDesc` now carries sample count and `VulkanPipeline` uses it for rasterization samples.
+- Deferred renderer MSAA implementation:
+	- Added transient multisampled GBuffer/depth attachments.
+	- GBuffer pass now renders to multisampled attachments and resolves in the same dynamic-rendering pass into existing single-sample GBuffer/depth textures.
+	- Downstream SSAO/TAA/SMAA and debug/selection paths continue sampling single-sample resolved textures unchanged.
+- Runtime behavior:
+	- Renderer clamps requested MSAA level to hardware-supported color/depth sample counts.
+	- On MSAA mode change, renderer rebuilds GBuffer sample-count pipelines and recreates offscreen attachments to match.
+- Verification: `build-genesiseditor` task completed successfully with `GenesisEditor.exe` produced.
+
 # TODO - Material Save Cache Reversion Fix (2026-03-16)
 
 ## Plan

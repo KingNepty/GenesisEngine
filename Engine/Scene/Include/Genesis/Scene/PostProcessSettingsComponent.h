@@ -15,8 +15,9 @@ enum class AntiAliasingMode : int
     TAA = 2,
     SMAA = 3,
     MSAA = 4,
-    SMAA2x = 5,
-    SMAA4x = 6,
+    MSAA2x = 4,
+    MSAA4x = 7,
+    MSAA8x = 8,
 };
 
 /// @brief Scene-level post process settings.

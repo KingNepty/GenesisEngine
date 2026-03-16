@@ -2,21 +2,23 @@
 #extension GL_EXT_nonuniform_qualifier : require
 
 layout(set = 0, binding = 0) uniform sampler2D textures[1024];
+
 layout(set = 1, binding = 5) readonly buffer TaaDataBuffer
 {
-    mat4 currentViewProj;
-    mat4 previousViewProj;
+    mat4 currentViewProjJittered;
+    mat4 currentViewProjUnjittered;
+    mat4 previousViewProjUnjittered;
     vec4 jitterNdc;
 } taaData;
 
 layout(push_constant) uniform PC
 {
-    uint transformIndex;
-    uint materialIndex;
-    uint auxIndex0;
-    uint auxIndex1;
-    uint packed0;
-    uint packed1;
+    uint currColorTex;
+    uint histColorTex;
+    uint currDepthTex;
+    uint histDepthTex;
+    uint packedBlend;
+    uint packedStability;
     uint flags;
     uint reserved;
 } pc;
@@ -24,62 +26,158 @@ layout(push_constant) uniform PC
 layout(location = 0) in vec2 fragUv;
 layout(location = 0) out vec4 outColor;
 
+struct NeighborhoodStats
+{
+    vec3 mean;
+    vec3 sigma;
+    vec3 minColor;
+    vec3 maxColor;
+};
+
+float DecodeU16Norm(uint packed)
+{
+    return float(packed & 0xFFFFu) / 10000.0;
+}
+
+float DecodeDepthReject(uint packed)
+{
+    return float(packed & 0xFFFFu) / 1000000.0;
+}
+
+vec3 SampleColor(uint idx, vec2 uv)
+{
+    return texture(textures[nonuniformEXT(idx)], uv).rgb;
+}
+
+float SampleDepth(uint idx, vec2 uv)
+{
+    return texture(textures[nonuniformEXT(idx)], uv).r;
+}
+
+vec2 ClampUvToTexelCenter(vec2 uv, vec2 texel)
+{
+    vec2 lo = texel * 0.5;
+    vec2 hi = vec2(1.0) - lo;
+    return clamp(uv, lo, hi);
+}
+
 float Luma(vec3 c)
 {
     return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
-vec3 SampleCurrent(uint texIdx, vec2 uv)
+float CatmullRomWeight(float x)
 {
-    return texture(textures[nonuniformEXT(texIdx)], uv).rgb;
+    x = abs(x);
+    if (x < 1.0)
+    {
+        return 1.5 * x * x * x - 2.5 * x * x + 1.0;
+    }
+    if (x < 2.0)
+    {
+        return -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0;
+    }
+    return 0.0;
 }
 
-vec2 ReprojectHistoryUv(vec2 uv, float depth, out float motionLen)
+NeighborhoodStats ComputeNeighborhood3x3(vec2 centerUv, vec2 texel)
 {
-    motionLen = 0.0;
-    if (depth >= 0.99999)
+    NeighborhoodStats s;
+    vec3 sum = vec3(0.0);
+    vec3 sumSq = vec3(0.0);
+    vec3 mn = vec3(1e20);
+    vec3 mx = vec3(-1e20);
+
+    for (int y = -1; y <= 1; ++y)
     {
-        return uv;
+        for (int x = -1; x <= 1; ++x)
+        {
+            vec2 suv = ClampUvToTexelCenter(centerUv + vec2(float(x), float(y)) * texel, texel);
+            vec3 c = SampleColor(pc.currColorTex, suv);
+            sum += c;
+            sumSq += c * c;
+            mn = min(mn, c);
+            mx = max(mx, c);
+        }
     }
 
-    vec4 currClip = vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec4 worldPos = inverse(taaData.currentViewProj) * currClip;
-    if (abs(worldPos.w) < 1e-6)
+    s.mean = sum * (1.0 / 9.0);
+    vec3 var = max(sumSq * (1.0 / 9.0) - s.mean * s.mean, vec3(0.0));
+    s.sigma = sqrt(var);
+    s.minColor = mn;
+    s.maxColor = mx;
+    return s;
+}
+
+vec3 CatmullRomSample(uint texIdx, vec2 sampleUv, vec2 texel, vec3 neighborhoodMin, vec3 neighborhoodMax)
+{
+    vec2 border = texel * 1.5;
+    bool nearEdge =
+        sampleUv.x < border.x || sampleUv.y < border.y ||
+        sampleUv.x > (1.0 - border.x) || sampleUv.y > (1.0 - border.y);
+
+    if (nearEdge)
     {
-        return uv;
+        vec3 bilinear = SampleColor(texIdx, ClampUvToTexelCenter(sampleUv, texel));
+        return clamp(bilinear, neighborhoodMin, neighborhoodMax);
     }
-    worldPos /= worldPos.w;
 
-    vec4 prevClip = taaData.previousViewProj * worldPos;
-    if (abs(prevClip.w) < 1e-6)
+    vec2 texSize = 1.0 / texel;
+    vec2 pixelPos = sampleUv * texSize - 0.5;
+    vec2 base = floor(pixelPos);
+    vec2 f = pixelPos - base;
+
+    float wx[4];
+    float wy[4];
+    wx[0] = CatmullRomWeight(1.0 + f.x);
+    wx[1] = CatmullRomWeight(f.x);
+    wx[2] = CatmullRomWeight(1.0 - f.x);
+    wx[3] = CatmullRomWeight(2.0 - f.x);
+
+    wy[0] = CatmullRomWeight(1.0 + f.y);
+    wy[1] = CatmullRomWeight(f.y);
+    wy[2] = CatmullRomWeight(1.0 - f.y);
+    wy[3] = CatmullRomWeight(2.0 - f.y);
+
+    vec3 accum = vec3(0.0);
+    float wsum = 0.0;
+    for (int j = 0; j < 4; ++j)
     {
-        return uv;
+        for (int i = 0; i < 4; ++i)
+        {
+            vec2 tapPixel = base + vec2(float(i - 1), float(j - 1)) + vec2(0.5);
+            vec2 tapUv = ClampUvToTexelCenter(tapPixel * texel, texel);
+            vec3 c = SampleColor(texIdx, tapUv);
+            float w = wx[i] * wy[j];
+            accum += c * w;
+            wsum += w;
+        }
     }
 
-    vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+    vec3 bicubic = accum / max(wsum, 1e-6);
+    return clamp(bicubic, neighborhoodMin, neighborhoodMax);
+}
 
-    vec2 currUvUnjittered = uv - 0.5 * taaData.jitterNdc.xy;
-    vec2 prevUvUnjittered = prevUv - 0.5 * taaData.jitterNdc.zw;
-    motionLen = length(currUvUnjittered - prevUvUnjittered);
+vec3 VarianceClip(vec3 history, vec3 mean, vec3 sigma, float motionFactor)
+{
+    float gamma = mix(1.0, 2.0, motionFactor);
+    vec3 minBound = mean - gamma * sigma;
+    vec3 maxBound = mean + gamma * sigma;
+    return clamp(history, minBound, maxBound);
+}
 
-    return prevUv;
+vec3 TemporalResolve(vec3 current, vec3 history, float motionLen, float depthValue)
+{
+    float blend = mix(0.05, 0.7, smoothstep(0.001, 0.02, motionLen));
+    float farFactor = smoothstep(0.6, 1.0, depthValue);
+    blend = mix(blend, 0.04, farFactor);
+    blend = clamp(blend, 0.0, 1.0);
+    return mix(history, current, blend);
 }
 
 void main()
 {
-    uint currColorTexIdx = pc.transformIndex;
-    uint histColorTexIdx = pc.materialIndex;
-    uint currDepthTexIdx = pc.auxIndex0;
-    uint histDepthTexIdx = pc.auxIndex1;
-
-    bool historyValid = (pc.flags & 1u) != 0u;
-
-    float baseBlend = clamp(float(pc.packed0 & 0xFFFFu) / 10000.0, 0.05, 0.60);
-    float motionBlend = clamp(float((pc.packed0 >> 16u) & 0xFFFFu) / 10000.0, baseBlend, 0.95);
-    float depthReject = clamp(float(pc.packed1 & 0xFFFFu) / 1000000.0, 0.0005, 0.05);
-    float sharpness = clamp(float((pc.packed1 >> 16u) & 0xFFFFu) / 10000.0, 0.0, 0.5);
-
-    vec2 texSize = vec2(textureSize(textures[nonuniformEXT(currColorTexIdx)], 0));
+    vec2 texSize = vec2(textureSize(textures[nonuniformEXT(pc.currColorTex)], 0));
     if (texSize.x <= 0.0 || texSize.y <= 0.0)
     {
         outColor = vec4(0.0, 0.0, 0.0, 1.0);
@@ -87,75 +185,87 @@ void main()
     }
 
     vec2 texel = 1.0 / texSize;
-    vec3 cM = SampleCurrent(currColorTexIdx, fragUv);
+    float baseBlend = clamp(DecodeU16Norm(pc.packedBlend), 0.02, 0.98);
+    float motionBlend = clamp(float((pc.packedBlend >> 16u) & 0xFFFFu) / 10000.0, 0.02, 0.98);
+    float depthReject = clamp(DecodeDepthReject(pc.packedStability), 0.0, 0.06);
+    float sharpness = clamp(float((pc.packedStability >> 16u) & 0xFFFFu) / 10000.0, 0.0, 1.0);
 
-    vec3 n0 = SampleCurrent(currColorTexIdx, fragUv + vec2(-1.0, 0.0) * texel);
-    vec3 n1 = SampleCurrent(currColorTexIdx, fragUv + vec2(1.0, 0.0) * texel);
-    vec3 n2 = SampleCurrent(currColorTexIdx, fragUv + vec2(0.0, -1.0) * texel);
-    vec3 n3 = SampleCurrent(currColorTexIdx, fragUv + vec2(0.0, 1.0) * texel);
+    vec3 current = SampleColor(pc.currColorTex, fragUv);
 
-    float lumaL = Luma(n0);
-    float lumaR = Luma(n1);
-    float lumaT = Luma(n2);
-    float lumaB = Luma(n3);
+    float currDepth = SampleDepth(pc.currDepthTex, fragUv);
+    mat4 invCurrentUnjittered = inverse(taaData.currentViewProjUnjittered);
+    vec4 clip = vec4(fragUv * 2.0 - 1.0, currDepth, 1.0);
+    vec4 worldPos = invCurrentUnjittered * clip;
+    worldPos.xyz /= max(worldPos.w, 1e-6);
 
-    float gradX = abs(lumaR - lumaL);
-    float gradY = abs(lumaB - lumaT);
-    vec3 edgeAA = (gradX > gradY) ? (0.5 * (n0 + n1)) : (0.5 * (n2 + n3));
-
-    vec3 nbMin = min(cM, min(min(n0, n1), min(n2, n3)));
-    vec3 nbMax = max(cM, max(max(n0, n1), max(n2, n3)));
-
-    float currDepth = texture(textures[nonuniformEXT(currDepthTexIdx)], fragUv).r;
-    float reprojMotion = 0.0;
-    vec2 histUv = ReprojectHistoryUv(fragUv, currDepth, reprojMotion);
-    bool reprojectedInside = all(greaterThanEqual(histUv, vec2(0.0))) &&
-                             all(lessThanEqual(histUv, vec2(1.0)));
-    bool useHistory = historyValid && reprojectedInside;
-
-    vec3 hist = texture(textures[nonuniformEXT(histColorTexIdx)], clamp(histUv, vec2(0.0), vec2(1.0))).rgb;
-
-    float minL = min(min(lumaL, lumaR), min(lumaT, lumaB));
-    float maxL = max(max(lumaL, lumaR), max(lumaT, lumaB));
-    float lumaRange = maxL - minL;
-    float clampExpand = mix(0.0015, 0.015, smoothstep(0.0, 0.2, lumaRange));
-
-    float edgeAaStrength = smoothstep(0.03, 0.22, lumaRange) * 0.35;
-    vec3 cCurr = mix(cM, edgeAA, edgeAaStrength);
-
-    if (!useHistory)
+    vec4 prevClip = taaData.previousViewProjUnjittered * vec4(worldPos.xyz, 1.0);
+    vec2 historyUV = fragUv;
+    if (abs(prevClip.w) > 1e-6)
     {
-        outColor = vec4(cCurr, 1.0);
+        historyUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+    }
+
+    vec2 motion = fragUv - historyUV;
+    if (length(motion) < 0.0005)
+    {
+        motion = vec2(0.0);
+    }
+
+    historyUV = fragUv - motion;
+    bool validHistory =
+        (pc.flags & 1u) != 0u &&
+        all(greaterThanEqual(historyUV, vec2(0.0))) &&
+        all(lessThanEqual(historyUV, vec2(1.0)));
+
+    if (validHistory)
+    {
+        float historyDepth = SampleDepth(pc.histDepthTex, historyUV);
+        float reprojectedDepth = prevClip.z / max(prevClip.w, 1e-6);
+        float depthThreshold = depthReject * mix(1.0, 4.0, smoothstep(0.6, 1.0, currDepth));
+        validHistory = abs(reprojectedDepth - historyDepth) <= depthThreshold;
+    }
+
+    NeighborhoodStats nb = ComputeNeighborhood3x3(fragUv, texel);
+    float motionLen = length(motion);
+    float motionFactor = smoothstep(0.001, 0.02, motionLen);
+
+    if (!validHistory)
+    {
+        vec3 nL = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(-1.0, 0.0) * texel, texel));
+        vec3 nR = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(1.0, 0.0) * texel, texel));
+        vec3 nD = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(0.0, -1.0) * texel, texel));
+        vec3 nU = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(0.0, 1.0) * texel, texel));
+        vec3 localAvg = 0.25 * (nL + nR + nD + nU);
+        float sharpenAmount = mix(0.0, 0.25, sharpness);
+        vec3 sharpened = current + (current - localAvg) * sharpenAmount;
+        outColor = vec4(clamp(sharpened, nb.minColor, nb.maxColor), 1.0);
         return;
     }
 
-    hist = clamp(hist, nbMin - vec3(clampExpand), nbMax + vec3(clampExpand));
+    vec3 history = CatmullRomSample(pc.histColorTex, historyUV, texel, nb.minColor, nb.maxColor);
+    history = VarianceClip(history, nb.mean, nb.sigma, motionFactor);
+    history = clamp(history, nb.minColor, nb.maxColor);
 
-    float histDepth = texture(textures[nonuniformEXT(histDepthTexIdx)], clamp(histUv, vec2(0.0), vec2(1.0))).r;
-    float depthDelta = abs(currDepth - histDepth) / max(currDepth, 0.001);
-    float depthMotion = smoothstep(depthReject, depthReject * 6.0, depthDelta);
-    float cameraMotion = smoothstep(0.0005, 0.03, reprojMotion);
+    float lumaDelta = abs(Luma(current) - Luma(history));
+    float reactive = smoothstep(0.02, 0.12, lumaDelta);
 
-    float lumaDelta = abs(Luma(cCurr) - Luma(hist));
-    float reactive = smoothstep(0.03, 0.14, lumaDelta);
-    float edgeFactor = smoothstep(0.02, 0.16, lumaRange);
+    float blend = mix(baseBlend, motionBlend, motionFactor);
+    float farFactor = smoothstep(0.6, 1.0, currDepth);
+    blend = mix(blend, 0.04, farFactor);
+    blend = max(blend, reactive * 0.85);
+    blend = clamp(blend, 0.02, 0.98);
 
-    vec3 localAvg = (cM + n0 + n1 + n2 + n3) * 0.2;
-    float detail = length(cM - localAvg);
-    float detailFactor = smoothstep(0.02, 0.12, detail);
-    float farFactor = smoothstep(0.65, 0.98, currDepth);
+    vec3 taaColor = mix(history, current, blend);
 
-    float blend = mix(baseBlend, motionBlend, max(max(depthMotion, reactive), cameraMotion));
-    // Preserve more history on strong edges to actually smooth jaggies.
-    blend = mix(blend, max(0.04, baseBlend * 0.75), edgeFactor * 0.35);
-    // Keep distant/high-frequency surfaces from becoming muddy.
-    blend = mix(blend, min(0.80, motionBlend + 0.08), max(detailFactor, farFactor) * 0.20);
-    blend = clamp(blend, 0.04, 0.90);
-    vec3 taa = mix(hist, cCurr, blend);
+    vec3 nL = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(-1.0, 0.0) * texel, texel));
+    vec3 nR = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(1.0, 0.0) * texel, texel));
+    vec3 nD = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(0.0, -1.0) * texel, texel));
+    vec3 nU = SampleColor(pc.currColorTex, ClampUvToTexelCenter(fragUv + vec2(0.0, 1.0) * texel, texel));
+    vec3 localAvg = 0.25 * (nL + nR + nD + nU);
 
-    vec3 blur = localAvg;
-    vec3 sharpened = taa + (taa - blur) * sharpness;
+    float sharpenAmount = mix(0.02, 0.35, sharpness);
+    taaColor += (taaColor - localAvg) * sharpenAmount;
+    taaColor = clamp(taaColor, nb.minColor, nb.maxColor);
 
-    vec3 finalColor = clamp(sharpened, nbMin - vec3(0.02), nbMax + vec3(0.02));
-    outColor = vec4(finalColor, 1.0);
+    outColor = vec4(taaColor, 1.0);
 }

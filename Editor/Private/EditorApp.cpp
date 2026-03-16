@@ -84,6 +84,7 @@ static constexpr const char* kImporterRelativePath = "build/bin/Debug/GenesisImp
 static constexpr const char* kPanelLayoutFileName = ".editor_panels.cfg";
 static constexpr const char* kRecentScenesFileName = ".editor_recent_scenes.cfg";
 static constexpr const char* kEditorSettingsFileName = ".editor_settings.cfg";
+static constexpr const char* kSceneCameraStateFileSuffix = ".editorcam.cfg";
 static constexpr usize kMaxRecentScenes = 10;
 
 static constexpr const char* kHierarchyWindowName    = "Hierarchy";
@@ -267,6 +268,18 @@ struct EditorRuntimeTextureAssetTag {};
         return cwd;
     }
     return std::filesystem::path(".");
+}
+
+[[nodiscard]] std::filesystem::path BuildSceneCameraStatePath(const char* scenePath)
+{
+    if (scenePath == nullptr)
+    {
+        return std::filesystem::path();
+    }
+
+    std::filesystem::path path(scenePath);
+    path += kSceneCameraStateFileSuffix;
+    return path;
 }
 
 [[nodiscard]] static Asset::AssetHandleBase GetPrimitiveMeshHandle(
@@ -1274,6 +1287,20 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_preferences.ApplyTheme();
     LoadEditorSettings();
 
+    if (config.startupScenePath != nullptr && config.startupScenePath[0] != '\0')
+    {
+        m_currentScenePath = config.startupScenePath;
+        NormalizeSlashes(m_currentScenePath);
+        static_cast<void>(LoadSceneCameraStateFromPath(m_currentScenePath.c_str()));
+    }
+    else
+    {
+        m_currentScenePath.clear();
+    }
+
+    m_defaultSceneCameraState = CaptureEditorCameraState();
+    m_hasDefaultSceneCameraState = true;
+
     // Panel visibility preferences.
     LoadPanelLayoutPreferences();
     LoadRecentScenes();
@@ -1440,16 +1467,6 @@ void EditorApp::LoadEditorSettings()
 
     Scene::RenderSettingsComponent loadedRenderSettings{};
     Scene::PostProcessSettingsComponent loadedPostProcess{};
-    Vec3 loadedCameraPosition = m_camera.GetCamera().position;
-    Vec3 loadedCameraFocus = m_camera.GetFocusPoint();
-    f32 loadedCameraYaw = m_camera.GetYaw();
-    f32 loadedCameraPitch = m_camera.GetPitch();
-    f32 loadedCameraOrbitDistance = m_camera.GetOrbitDistance();
-    CameraMode loadedCameraMode = m_camera.GetMode();
-    bool hasLoadedCameraMode = false;
-    bool hasLoadedCameraPose = false;
-    bool hasLoadedCameraFocus = false;
-    bool hasLoadedCameraOrbitDistance = false;
     bool hasRenderSettings = false;
     bool hasPostProcessSettings = false;
 
@@ -1460,7 +1477,10 @@ void EditorApp::LoadEditorSettings()
         int intValue = 0;
         float floatValue = 0.0f;
 
-        if (std::sscanf(line, "%95[^=]=%d", key, &intValue) == 2)
+        char trailingNonWhitespace = '\0';
+        const int intParseCount =
+            std::sscanf(line, "%95[^=]=%d %c", key, &intValue, &trailingNonWhitespace);
+        if (intParseCount == 2)
         {
             const bool enabled = (intValue != 0);
 
@@ -1481,15 +1501,6 @@ void EditorApp::LoadEditorSettings()
                 if (intValue >= 0 && intValue <= 1)
                 {
                     m_preferences.selectionVisualMode = static_cast<SelectionVisualMode>(intValue);
-                }
-            }
-            else if (std::strcmp(key, "CameraMode") == 0)
-            {
-                if (intValue >= static_cast<int>(CameraMode::Fly)
-                    && intValue <= static_cast<int>(CameraMode::Orbit))
-                {
-                    loadedCameraMode = static_cast<CameraMode>(intValue);
-                    hasLoadedCameraMode = true;
                 }
             }
             else if (std::strcmp(key, "Render.EnableFrustumCulling") == 0)
@@ -1517,9 +1528,16 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "Post.AntiAliasingMode") == 0)
             {
                 if (intValue >= static_cast<int>(Scene::AntiAliasingMode::None)
-                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::SMAA4x))
+                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::MSAA8x))
                 {
-                    loadedPostProcess.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(intValue);
+                    if (intValue == 5 || intValue == 6)
+                    {
+                        loadedPostProcess.antiAliasingMode = Scene::AntiAliasingMode::SMAA;
+                    }
+                    else
+                    {
+                        loadedPostProcess.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(intValue);
+                    }
                 }
                 hasPostProcessSettings = true;
             }
@@ -1606,51 +1624,6 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "SelectionOutlinePadding") == 0)
             {
                 m_preferences.selectionOutlinePadding = floatValue;
-            }
-            else if (std::strcmp(key, "CameraPosX") == 0)
-            {
-                loadedCameraPosition.x = floatValue;
-                hasLoadedCameraPose = true;
-            }
-            else if (std::strcmp(key, "CameraPosY") == 0)
-            {
-                loadedCameraPosition.y = floatValue;
-                hasLoadedCameraPose = true;
-            }
-            else if (std::strcmp(key, "CameraPosZ") == 0)
-            {
-                loadedCameraPosition.z = floatValue;
-                hasLoadedCameraPose = true;
-            }
-            else if (std::strcmp(key, "CameraYaw") == 0)
-            {
-                loadedCameraYaw = floatValue;
-                hasLoadedCameraPose = true;
-            }
-            else if (std::strcmp(key, "CameraPitch") == 0)
-            {
-                loadedCameraPitch = floatValue;
-                hasLoadedCameraPose = true;
-            }
-            else if (std::strcmp(key, "CameraFocusX") == 0)
-            {
-                loadedCameraFocus.x = floatValue;
-                hasLoadedCameraFocus = true;
-            }
-            else if (std::strcmp(key, "CameraFocusY") == 0)
-            {
-                loadedCameraFocus.y = floatValue;
-                hasLoadedCameraFocus = true;
-            }
-            else if (std::strcmp(key, "CameraFocusZ") == 0)
-            {
-                loadedCameraFocus.z = floatValue;
-                hasLoadedCameraFocus = true;
-            }
-            else if (std::strcmp(key, "CameraOrbitDistance") == 0)
-            {
-                loadedCameraOrbitDistance = floatValue;
-                hasLoadedCameraOrbitDistance = true;
             }
             else if (std::strcmp(key, "Post.SSAORadius") == 0)
             {
@@ -1762,32 +1735,6 @@ void EditorApp::LoadEditorSettings()
     m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
     m_camera.SetLookSensitivity(m_preferences.cameraSensitivity);
 
-    if (hasLoadedCameraMode)
-    {
-        m_camera.SetMode(loadedCameraMode);
-    }
-    if (hasLoadedCameraFocus)
-    {
-        m_camera.SetFocusPoint(loadedCameraFocus);
-    }
-    if (hasLoadedCameraOrbitDistance)
-    {
-        m_camera.SetOrbitDistance(loadedCameraOrbitDistance);
-    }
-    if (hasLoadedCameraPose)
-    {
-        m_camera.SetYawPitch(loadedCameraYaw, loadedCameraPitch);
-        if (m_camera.GetMode() == CameraMode::Orbit)
-        {
-            m_camera.FocusOn(m_camera.GetFocusPoint(), m_camera.GetOrbitDistance());
-        }
-        else
-        {
-            Scene::Camera& camera = m_camera.GetCamera();
-            camera.position = loadedCameraPosition;
-        }
-    }
-
     if (m_ctx == nullptr || m_ctx->registry == nullptr)
     {
         return;
@@ -1824,6 +1771,194 @@ void EditorApp::LoadEditorSettings()
     }
 }
 
+EditorApp::EditorCameraState EditorApp::CaptureEditorCameraState() const
+{
+    EditorCameraState state{};
+    state.mode = m_camera.GetMode();
+    state.position = m_camera.GetCamera().position;
+    state.focusPoint = m_camera.GetFocusPoint();
+    state.yaw = m_camera.GetYaw();
+    state.pitch = m_camera.GetPitch();
+    state.orbitDistance = m_camera.GetOrbitDistance();
+    return state;
+}
+
+void EditorApp::ApplyEditorCameraState(const EditorCameraState& state)
+{
+    m_camera.SetMode(state.mode);
+    m_camera.SetFocusPoint(state.focusPoint);
+    m_camera.SetOrbitDistance(state.orbitDistance);
+    m_camera.SetYawPitch(state.yaw, state.pitch);
+
+    if (state.mode == CameraMode::Orbit)
+    {
+        m_camera.FocusOn(state.focusPoint, state.orbitDistance);
+    }
+    else
+    {
+        Scene::Camera& camera = m_camera.GetCamera();
+        camera.position = state.position;
+    }
+}
+
+bool EditorApp::SaveSceneCameraStateToPath(const char* scenePath) const
+{
+    const std::filesystem::path cameraStatePath = BuildSceneCameraStatePath(scenePath);
+    if (cameraStatePath.empty())
+    {
+        return false;
+    }
+
+    std::FILE* file = nullptr;
+    const std::string path = cameraStatePath.string();
+    fopen_s(&file, path.c_str(), "wb");
+    if (file == nullptr)
+    {
+        return false;
+    }
+
+    const EditorCameraState state = CaptureEditorCameraState();
+    std::fprintf(file, "CameraMode=%d\n", static_cast<int>(state.mode));
+    std::fprintf(file, "CameraPosX=%.6f\n", state.position.x);
+    std::fprintf(file, "CameraPosY=%.6f\n", state.position.y);
+    std::fprintf(file, "CameraPosZ=%.6f\n", state.position.z);
+    std::fprintf(file, "CameraYaw=%.6f\n", state.yaw);
+    std::fprintf(file, "CameraPitch=%.6f\n", state.pitch);
+    std::fprintf(file, "CameraFocusX=%.6f\n", state.focusPoint.x);
+    std::fprintf(file, "CameraFocusY=%.6f\n", state.focusPoint.y);
+    std::fprintf(file, "CameraFocusZ=%.6f\n", state.focusPoint.z);
+    std::fprintf(file, "CameraOrbitDistance=%.6f\n", state.orbitDistance);
+
+    std::fclose(file);
+    return true;
+}
+
+bool EditorApp::LoadSceneCameraStateFromPath(const char* scenePath)
+{
+    const std::filesystem::path cameraStatePath = BuildSceneCameraStatePath(scenePath);
+    if (cameraStatePath.empty())
+    {
+        return false;
+    }
+
+    std::FILE* file = nullptr;
+    const std::string path = cameraStatePath.string();
+    fopen_s(&file, path.c_str(), "rb");
+    if (file == nullptr)
+    {
+        return false;
+    }
+
+    EditorCameraState loadedState = CaptureEditorCameraState();
+    bool hasLoadedMode = false;
+    bool hasLoadedPose = false;
+    bool hasLoadedFocus = false;
+    bool hasLoadedOrbitDistance = false;
+
+    char line[256]{};
+    while (std::fgets(line, static_cast<int>(sizeof(line)), file) != nullptr)
+    {
+        char key[96]{};
+        int intValue = 0;
+        float floatValue = 0.0f;
+
+        char trailingNonWhitespace = '\0';
+        const int intParseCount =
+            std::sscanf(line, "%95[^=]=%d %c", key, &intValue, &trailingNonWhitespace);
+        if (intParseCount == 2)
+        {
+            if (std::strcmp(key, "CameraMode") == 0)
+            {
+                if (intValue >= static_cast<int>(CameraMode::Fly)
+                    && intValue <= static_cast<int>(CameraMode::Orbit))
+                {
+                    loadedState.mode = static_cast<CameraMode>(intValue);
+                    hasLoadedMode = true;
+                }
+            }
+            continue;
+        }
+
+        if (std::sscanf(line, "%95[^=]=%f", key, &floatValue) == 2)
+        {
+            if (std::strcmp(key, "CameraPosX") == 0)
+            {
+                loadedState.position.x = floatValue;
+                hasLoadedPose = true;
+            }
+            else if (std::strcmp(key, "CameraPosY") == 0)
+            {
+                loadedState.position.y = floatValue;
+                hasLoadedPose = true;
+            }
+            else if (std::strcmp(key, "CameraPosZ") == 0)
+            {
+                loadedState.position.z = floatValue;
+                hasLoadedPose = true;
+            }
+            else if (std::strcmp(key, "CameraYaw") == 0)
+            {
+                loadedState.yaw = floatValue;
+                hasLoadedPose = true;
+            }
+            else if (std::strcmp(key, "CameraPitch") == 0)
+            {
+                loadedState.pitch = floatValue;
+                hasLoadedPose = true;
+            }
+            else if (std::strcmp(key, "CameraFocusX") == 0)
+            {
+                loadedState.focusPoint.x = floatValue;
+                hasLoadedFocus = true;
+            }
+            else if (std::strcmp(key, "CameraFocusY") == 0)
+            {
+                loadedState.focusPoint.y = floatValue;
+                hasLoadedFocus = true;
+            }
+            else if (std::strcmp(key, "CameraFocusZ") == 0)
+            {
+                loadedState.focusPoint.z = floatValue;
+                hasLoadedFocus = true;
+            }
+            else if (std::strcmp(key, "CameraOrbitDistance") == 0)
+            {
+                loadedState.orbitDistance = floatValue;
+                hasLoadedOrbitDistance = true;
+            }
+        }
+    }
+
+    std::fclose(file);
+
+    if (!hasLoadedMode && !hasLoadedPose && !hasLoadedFocus && !hasLoadedOrbitDistance)
+    {
+        return false;
+    }
+
+    if (!hasLoadedMode)
+    {
+        loadedState.mode = m_camera.GetMode();
+    }
+    if (!hasLoadedFocus)
+    {
+        loadedState.focusPoint = m_camera.GetFocusPoint();
+    }
+    if (!hasLoadedOrbitDistance)
+    {
+        loadedState.orbitDistance = m_camera.GetOrbitDistance();
+    }
+    if (!hasLoadedPose)
+    {
+        loadedState.position = m_camera.GetCamera().position;
+        loadedState.yaw = m_camera.GetYaw();
+        loadedState.pitch = m_camera.GetPitch();
+    }
+
+    ApplyEditorCameraState(loadedState);
+    return true;
+}
+
 void EditorApp::SaveEditorSettings() const
 {
     std::FILE* file = nullptr;
@@ -1853,17 +1988,6 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "SelectionColorB=%.6f\n", m_preferences.selectionColor.z);
     std::fprintf(file, "SelectionLineThickness=%.6f\n", m_preferences.selectionLineThickness);
     std::fprintf(file, "SelectionOutlinePadding=%.6f\n", m_preferences.selectionOutlinePadding);
-    std::fprintf(file, "CameraMode=%d\n", static_cast<int>(m_camera.GetMode()));
-    std::fprintf(file, "CameraPosX=%.6f\n", m_camera.GetCamera().position.x);
-    std::fprintf(file, "CameraPosY=%.6f\n", m_camera.GetCamera().position.y);
-    std::fprintf(file, "CameraPosZ=%.6f\n", m_camera.GetCamera().position.z);
-    std::fprintf(file, "CameraYaw=%.6f\n", m_camera.GetYaw());
-    std::fprintf(file, "CameraPitch=%.6f\n", m_camera.GetPitch());
-    std::fprintf(file, "CameraFocusX=%.6f\n", m_camera.GetFocusPoint().x);
-    std::fprintf(file, "CameraFocusY=%.6f\n", m_camera.GetFocusPoint().y);
-    std::fprintf(file, "CameraFocusZ=%.6f\n", m_camera.GetFocusPoint().z);
-    std::fprintf(file, "CameraOrbitDistance=%.6f\n", m_camera.GetOrbitDistance());
-
     if (m_ctx != nullptr && m_ctx->registry != nullptr)
     {
         ECS::Registry& registry = *m_ctx->registry;
@@ -2065,7 +2189,9 @@ void EditorApp::RunFrame()
                     light.shadowBias,
                     light.shadowNormalBias,
                     light.cascadeSplitLambda,
-                    light.shadowDistance);
+                    light.shadowDistance,
+                    light.rtShadowMaxDistanceOverride,
+                    light.dynamicShadowDistanceScaling);
             });
 
         if (!hasDirectionalLight)
@@ -2078,7 +2204,9 @@ void EditorApp::RunFrame()
                 0.0f,
                 0.0f,
                 0.85f,
-                0.0f);
+                0.0f,
+                0.0f,
+                false);
         }
 
         bool hasSkybox = false;
@@ -3652,6 +3780,11 @@ void EditorApp::CreateNewEmptyScene()
     m_currentScenePath.clear();
     m_hasSnapshot = false;
 
+    if (m_hasDefaultSceneCameraState)
+    {
+        ApplyEditorCameraState(m_defaultSceneCameraState);
+    }
+
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Created new empty scene");
 }
 
@@ -3697,6 +3830,13 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
     NormalizeSlashes(m_currentScenePath);
     AddRecentScene(m_currentScenePath.c_str());
 
+    if (!LoadSceneCameraStateFromPath(m_currentScenePath.c_str()))
+    {
+        GEN_LOG_INFO(kLogCategory,
+                     "[EditorApp] No saved editor camera state for scene: %s",
+                     m_currentScenePath.c_str());
+    }
+
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Opened scene: %s", m_currentScenePath.c_str());
     return true;
 }
@@ -3725,6 +3865,13 @@ bool EditorApp::SaveSceneToPath(const char* scenePath)
     m_currentScenePath = scenePath;
     NormalizeSlashes(m_currentScenePath);
     AddRecentScene(m_currentScenePath.c_str());
+
+    if (!SaveSceneCameraStateToPath(m_currentScenePath.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Failed to save editor camera state for scene: %s",
+                     m_currentScenePath.c_str());
+    }
 
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Saved scene: %s", m_currentScenePath.c_str());
     return true;

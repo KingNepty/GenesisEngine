@@ -96,7 +96,8 @@ public:
         VkExtent3D extent,
         VkFormat format,
         VkImageUsageFlags usage,
-        u32 mipLevels = 1);
+        u32 mipLevels = 1,
+        VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT);
 
     /// @brief Creates a VkImageView for an existing image.
     [[nodiscard]] VkImageView CreateImageView(

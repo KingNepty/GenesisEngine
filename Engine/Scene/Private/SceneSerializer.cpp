@@ -2113,14 +2113,18 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 case static_cast<unsigned int>(AntiAliasingMode::SMAA):
                     rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA;
                     break;
-                case static_cast<unsigned int>(AntiAliasingMode::SMAA2x):
-                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA2x;
-                    break;
-                case static_cast<unsigned int>(AntiAliasingMode::SMAA4x):
-                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA4x;
+                case 5u: // Legacy SMAA2x
+                case 6u: // Legacy SMAA4x
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::SMAA;
                     break;
                 case static_cast<unsigned int>(AntiAliasingMode::MSAA):
                     rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::MSAA;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::MSAA4x):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::MSAA4x;
+                    break;
+                case static_cast<unsigned int>(AntiAliasingMode::MSAA8x):
+                    rec.postProcessSettings.antiAliasingMode = AntiAliasingMode::MSAA8x;
                     break;
                 case static_cast<unsigned int>(AntiAliasingMode::None):
                 default:

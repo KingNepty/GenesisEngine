@@ -76,13 +76,14 @@ struct GpuSelectionMetadata
 };
 
 /// @brief Per-frame TAA camera reprojection payload.
-/// @details Used by TAA to generate motion vectors from depth + previous
-///          view-projection and to compensate jitter between frames.
+/// @details Used by TAA to generate stable motion/reprojection using
+///          unjittered matrices while rasterization uses jittered projection.
 struct GpuTaaData
 {
-    f32 currentViewProj[16];
-    f32 previousViewProj[16];
-    f32 jitterNdc[4]; ///< x/y = current jitter, z/w = previous jitter.
+    f32 currentViewProjJittered[16];
+    f32 currentViewProjUnjittered[16];
+    f32 previousViewProjUnjittered[16];
+    f32 jitterNdc[4]; ///< x/y = current jitter NDC, z/w reserved.
 };
 
 /// @brief Maximum number of shadow cascades supported.
