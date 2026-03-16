@@ -854,11 +854,15 @@ void MainLoop::Run()
                 f32 gamma = 2.2f;
                 bool enableColorGrading = false;
                 f32 saturation = 1.0f;
-                f32 fxaaEdgeThreshold = 0.125f;
-                f32 fxaaSubpixelBlend = 0.75f;
-                f32 smaaEdgeThreshold = 0.10f;
-                f32 smaaMaxSearchSteps = 16.0f;
-                f32 smaaCornerRounding = 25.0f;
+                f32 fxaaEdgeThreshold = 0.10f;
+                f32 fxaaSubpixelBlend = 0.55f;
+                f32 smaaEdgeThreshold = 0.08f;
+                f32 smaaMaxSearchSteps = 24.0f;
+                f32 smaaCornerRounding = 12.0f;
+                f32 taaBaseBlend = 0.16f;
+                f32 taaMotionBlend = 0.55f;
+                f32 taaDepthRejection = 0.002f;
+                f32 taaSharpness = 0.22f;
 
                 (void)enableOcclusionCulling;
 
@@ -886,6 +890,10 @@ void MainLoop::Run()
                     smaaEdgeThreshold = settings.smaaEdgeThreshold;
                     smaaMaxSearchSteps = settings.smaaMaxSearchSteps;
                     smaaCornerRounding = settings.smaaCornerRounding;
+                    taaBaseBlend = settings.taaBaseBlend;
+                    taaMotionBlend = settings.taaMotionBlend;
+                    taaDepthRejection = settings.taaDepthRejection;
+                    taaSharpness = settings.taaSharpness;
                 });
 
                 renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
@@ -908,6 +916,10 @@ void MainLoop::Run()
                 postSettings.smaaEdgeThreshold = smaaEdgeThreshold;
                 postSettings.smaaMaxSearchSteps = smaaMaxSearchSteps;
                 postSettings.smaaCornerRounding = smaaCornerRounding;
+                postSettings.taaBaseBlend = taaBaseBlend;
+                postSettings.taaMotionBlend = taaMotionBlend;
+                postSettings.taaDepthRejection = taaDepthRejection;
+                postSettings.taaSharpness = taaSharpness;
                 renderer.SetPostProcessSettings(postSettings);
 
                 ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*m_ctx->registry);

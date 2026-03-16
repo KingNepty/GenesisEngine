@@ -30,11 +30,24 @@ void main()
     vec2 weights = texture(textures[nonuniformEXT(blendTexIdx)], fragUv).rg;
 
     vec3 top = texture(textures[nonuniformEXT(colorTexIdx)], fragUv + vec2(0.0, -1.0) * texel).rgb;
+    vec3 bottom = texture(textures[nonuniformEXT(colorTexIdx)], fragUv + vec2(0.0, 1.0) * texel).rgb;
     vec3 left = texture(textures[nonuniformEXT(colorTexIdx)], fragUv + vec2(-1.0, 0.0) * texel).rgb;
+    vec3 right = texture(textures[nonuniformEXT(colorTexIdx)], fragUv + vec2(1.0, 0.0) * texel).rgb;
 
-    vec3 blended = center.rgb;
-    blended = mix(blended, top, clamp(weights.r, 0.0, 1.0));
-    blended = mix(blended, left, clamp(weights.g, 0.0, 1.0));
+    vec3 horizontalPair = 0.5 * (top + bottom);
+    vec3 verticalPair = 0.5 * (left + right);
+
+    float wH = clamp(weights.r, 0.0, 1.0);
+    float wV = clamp(weights.g, 0.0, 1.0);
+    float wSum = clamp(wH + wV, 0.0, 1.0);
+
+    vec3 pairBlend = center.rgb;
+    if (wSum > 0.0001)
+    {
+        pairBlend = (horizontalPair * wH + verticalPair * wV) / (wH + wV);
+    }
+
+    vec3 blended = mix(center.rgb, pairBlend, wSum);
 
     outColor = vec4(blended, center.a);
 }

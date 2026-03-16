@@ -12,10 +12,10 @@ layout(push_constant) uniform PC
 layout(location = 0) in vec2 fragUv;
 layout(location = 0) out vec4 outWeights;
 
-float SampleEdgeMagnitude(uint edgeTexIdx, vec2 uv)
+float SampleEdgeChannel(uint edgeTexIdx, vec2 uv, bool horizontal)
 {
     vec2 e = texture(textures[nonuniformEXT(edgeTexIdx)], uv).rg;
-    return max(e.r, e.g);
+    return horizontal ? e.r : e.g;
 }
 
 void main()
@@ -45,18 +45,18 @@ void main()
         {
             vec2 upUv = fragUv + vec2(0.0, -float(i)) * texel;
             vec2 dnUv = fragUv + vec2(0.0, float(i)) * texel;
-            if (SampleEdgeMagnitude(edgeTexIdx, upUv) > 0.0)
+            if (SampleEdgeChannel(edgeTexIdx, upUv, true) > 0.01)
             {
                 runUp += 1.0;
             }
-            if (SampleEdgeMagnitude(edgeTexIdx, dnUv) > 0.0)
+            if (SampleEdgeChannel(edgeTexIdx, dnUv, true) > 0.01)
             {
                 runDown += 1.0;
             }
         }
 
         float span = max(1.0, runUp + runDown + 1.0);
-        weightHorizontal = clamp((runUp + runDown) / span, 0.0, 1.0);
+        weightHorizontal = clamp((runUp + runDown) / span, 0.0, 1.0) * 0.70;
     }
 
     if (edge.g > 0.0)
@@ -67,23 +67,25 @@ void main()
         {
             vec2 leftUv = fragUv + vec2(-float(i), 0.0) * texel;
             vec2 rightUv = fragUv + vec2(float(i), 0.0) * texel;
-            if (SampleEdgeMagnitude(edgeTexIdx, leftUv) > 0.0)
+            if (SampleEdgeChannel(edgeTexIdx, leftUv, false) > 0.01)
             {
                 runLeft += 1.0;
             }
-            if (SampleEdgeMagnitude(edgeTexIdx, rightUv) > 0.0)
+            if (SampleEdgeChannel(edgeTexIdx, rightUv, false) > 0.01)
             {
                 runRight += 1.0;
             }
         }
 
         float span = max(1.0, runLeft + runRight + 1.0);
-        weightVertical = clamp((runLeft + runRight) / span, 0.0, 1.0);
+        weightVertical = clamp((runLeft + runRight) / span, 0.0, 1.0) * 0.70;
     }
 
     float cornerReduce = 1.0 - cornerRounding / 100.0;
-    weightHorizontal *= cornerReduce;
-    weightVertical *= cornerReduce;
+    float cornerMask = min(edge.r, edge.g);
+    float cornerFactor = mix(1.0, cornerReduce, cornerMask);
+    weightHorizontal *= cornerFactor;
+    weightVertical *= cornerFactor;
 
     outWeights = vec4(weightHorizontal, weightVertical, 0.0, 1.0);
 }

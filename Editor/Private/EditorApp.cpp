@@ -1663,6 +1663,26 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.smaaCornerRounding = floatValue;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.TAABaseBlend") == 0)
+            {
+                loadedPostProcess.taaBaseBlend = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.TAAMotionBlend") == 0)
+            {
+                loadedPostProcess.taaMotionBlend = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.TAADepthRejection") == 0)
+            {
+                loadedPostProcess.taaDepthRejection = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.TAASharpness") == 0)
+            {
+                loadedPostProcess.taaSharpness = floatValue;
+                hasPostProcessSettings = true;
+            }
         }
     }
 
@@ -1782,6 +1802,10 @@ void EditorApp::SaveEditorSettings() const
             std::fprintf(file, "Post.SMAAEdgeThreshold=%.6f\n", settings.smaaEdgeThreshold);
             std::fprintf(file, "Post.SMAAMaxSearchSteps=%.6f\n", settings.smaaMaxSearchSteps);
             std::fprintf(file, "Post.SMAACornerRounding=%.6f\n", settings.smaaCornerRounding);
+            std::fprintf(file, "Post.TAABaseBlend=%.6f\n", settings.taaBaseBlend);
+            std::fprintf(file, "Post.TAAMotionBlend=%.6f\n", settings.taaMotionBlend);
+            std::fprintf(file, "Post.TAADepthRejection=%.6f\n", settings.taaDepthRejection);
+            std::fprintf(file, "Post.TAASharpness=%.6f\n", settings.taaSharpness);
         }
     }
 
@@ -2224,11 +2248,15 @@ void EditorApp::RunFrame()
         f32 gamma = 2.2f;
         bool enableColorGrading = false;
         f32 saturation = 1.0f;
-        f32 fxaaEdgeThreshold = 0.125f;
-        f32 fxaaSubpixelBlend = 0.75f;
-        f32 smaaEdgeThreshold = 0.10f;
-        f32 smaaMaxSearchSteps = 16.0f;
-        f32 smaaCornerRounding = 25.0f;
+        f32 fxaaEdgeThreshold = 0.10f;
+        f32 fxaaSubpixelBlend = 0.55f;
+        f32 smaaEdgeThreshold = 0.08f;
+        f32 smaaMaxSearchSteps = 24.0f;
+        f32 smaaCornerRounding = 12.0f;
+        f32 taaBaseBlend = 0.16f;
+        f32 taaMotionBlend = 0.55f;
+        f32 taaDepthRejection = 0.002f;
+        f32 taaSharpness = 0.22f;
 
         ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> renderSettingsQuery(*ctx.registry);
         renderSettingsQuery.ForEach([&](const Scene::RenderSettingsComponent& settings)
@@ -2262,6 +2290,10 @@ void EditorApp::RunFrame()
                 smaaEdgeThreshold = settings.smaaEdgeThreshold;
                 smaaMaxSearchSteps = settings.smaaMaxSearchSteps;
                 smaaCornerRounding = settings.smaaCornerRounding;
+                taaBaseBlend = settings.taaBaseBlend;
+                taaMotionBlend = settings.taaMotionBlend;
+                taaDepthRejection = settings.taaDepthRejection;
+                taaSharpness = settings.taaSharpness;
             });
 
         renderer.SetSSAO(enableSSAO, ssaoRadius, ssaoBias, ssaoIntensity);
@@ -2284,6 +2316,10 @@ void EditorApp::RunFrame()
         postSettings.smaaEdgeThreshold = smaaEdgeThreshold;
         postSettings.smaaMaxSearchSteps = smaaMaxSearchSteps;
         postSettings.smaaCornerRounding = smaaCornerRounding;
+        postSettings.taaBaseBlend = taaBaseBlend;
+        postSettings.taaMotionBlend = taaMotionBlend;
+        postSettings.taaDepthRejection = taaDepthRejection;
+        postSettings.taaSharpness = taaSharpness;
         renderer.SetPostProcessSettings(postSettings);
 
         Frustum cameraFrustum{};

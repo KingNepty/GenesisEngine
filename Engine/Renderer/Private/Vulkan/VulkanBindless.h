@@ -75,6 +75,16 @@ struct GpuSelectionMetadata
     u32 pad1 = 0;
 };
 
+/// @brief Per-frame TAA camera reprojection payload.
+/// @details Used by TAA to generate motion vectors from depth + previous
+///          view-projection and to compensate jitter between frames.
+struct GpuTaaData
+{
+    f32 currentViewProj[16];
+    f32 previousViewProj[16];
+    f32 jitterNdc[4]; ///< x/y = current jitter, z/w = previous jitter.
+};
+
 /// @brief Maximum number of shadow cascades supported.
 static constexpr u32 kMaxShadowCascades = 4;
 static constexpr u32 kMaxPointLights = 32;
@@ -148,9 +158,15 @@ struct BindlessPushConstants
 {
     u32 transformIndex;   ///< Index into the transform SSBO.
     u32 materialIndex;    ///< Index into the material SSBO.
+    u32 auxIndex0;        ///< Optional extra texture/index payload.
+    u32 auxIndex1;        ///< Optional extra texture/index payload.
+    u32 packed0;          ///< Optional packed parameters.
+    u32 packed1;          ///< Optional packed parameters.
+    u32 flags;            ///< Optional bitfield flags.
+    u32 reserved;         ///< Reserved for future passes.
 };
 
-static_assert(sizeof(BindlessPushConstants) == 8, "BindlessPushConstants must be 8 bytes");
+static_assert(sizeof(BindlessPushConstants) == 32, "BindlessPushConstants must be 32 bytes");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -208,6 +224,9 @@ public:
     /// @brief Uploads per-draw editor selection metadata to the per-frame SSBO.
     void UpdateSelectionMetadata(u32 frameIndex, const GpuSelectionMetadata* metadata, u32 count);
 
+    /// @brief Uploads per-frame TAA reprojection data.
+    void UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData);
+
     /// @brief Updates per-frame TLAS descriptor used by fragment ray queries.
     void UpdateRTAccelerationStructure(u32 frameIndex, VkAccelerationStructureKHR tlas);
 
@@ -256,6 +275,7 @@ private:
     VulkanBuffer m_materialBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_sceneDataBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_selectionBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_taaDataBuffers[kMaxFramesInFlight]{};
 
     // ── Default sampler ─────────────────────────────────────────────────────
     VkSampler m_defaultSampler = VK_NULL_HANDLE;

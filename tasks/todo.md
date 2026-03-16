@@ -1,3 +1,178 @@
+# TODO - TAA Jitter + Motion Vectors + SMAA Edge Input (2026-03-16)
+
+## Plan
+- [x] Implement TAA camera jitter and stable temporal state handoff between frames.
+- [x] Generate camera motion vectors in TAA resolve via reprojection data and history UV reprojection.
+- [x] Ensure TAA history buffer sampling/copy path remains valid with first-frame and mode-switch handling.
+- [x] Feed SMAA edge detection with correct input (color + depth), keeping full 3-pass flow.
+- [x] Verify AA ordering remains after tone mapping and build `GenesisEditor`.
+
+## Review
+- Added renderer-side Halton jitter (8-sample sequence) and per-frame temporal state so TAA now renders with jittered projection and resets history safely on mode/state invalidation.
+- Added a dedicated bindless per-frame TAA SSBO payload (current/previous jittered view-projection + current/previous jitter offsets).
+- Updated `TAA.frag.glsl` to generate camera motion vectors from depth reprojection, sample history with reprojected UVs, and include camera-motion reactivity in blend selection.
+- Preserved TAA history copy/update path and explicitly forced history invalidation when TAA is off or temporal state is not yet valid.
+- Updated `SMAAEdge.frag.glsl` and renderer push constants to include depth-aware edge detection input (color+luma + relative depth discontinuity).
+- AA remains after tone mapping in current architecture because tone mapping/gamma are applied in lighting shaders before the post AA stage; verified build output with successful shader recompilation and `GenesisEditor` link.
+
+# TODO - TAA History Layout Validation Regression Fix (2026-03-16)
+
+## Plan
+- [x] Diagnose recurring TAA validation errors about sampled descriptor layout mismatch (`GENERAL`/`UNDEFINED`).
+- [x] Ensure TAA history images are transitioned out of `UNDEFINED` before TAA draw binds sampled descriptors.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: TAA history color/depth images could remain `VK_IMAGE_LAYOUT_UNDEFINED` on initial frames while already bound as sampled descriptors in TAA draw.
+- Fix: added explicit pre-draw barriers in TAA pass to transition history color/depth to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` before pipeline bind/draw.
+- Existing copy barriers remain in place for transfer update path.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Scene Open Error=3 (v18 Gate) Fix (2026-03-16)
+
+## Plan
+- [x] Identify why opening an existing `.gscene` fails with `SceneSerializerError::InvalidFormat`.
+- [x] Fix scene version gate to accept current serialized versions.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: `SceneSerializer::LoadWorld` still hard-rejected versions above 16 in the header gate, while saver now writes `GENESIS_SCENE 18`.
+- Fix: replaced enumerated version checks with a bounded range check (`1..18`) so current scene versions load correctly.
+- This unblocks opening scenes like `ProjectAssets/Maps/KF/kf.gscene` that were failing with `error=3`.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - TAA/SMAA Edge Effect Strength Fix (2026-03-16)
+
+## Plan
+- [x] Diagnose why switching `None` -> `TAA/SMAA` shows little to no edge change after anti-blur tuning.
+- [x] Rebalance TAA to keep visible anti-aliasing strength while retaining far-detail preservation.
+- [x] Rebalance SMAA edge/weight/resolve passes so geometric edge smoothing is clearly visible.
+- [x] Build `GenesisEditor` and verify shader compile/link success.
+
+## Review
+- TAA adjustments:
+	- Applied edge-aware prefilter even on first/history-invalid frame.
+	- Increased history contribution on strong edges to recover visible jaggy smoothing.
+	- Kept detail/far anti-blur path but reduced its ability to override AA strength.
+- SMAA adjustments:
+	- Edge detection now uses symmetric deltas (top/bottom and left/right) with more sensitive thresholds.
+	- Blend search channel thresholds lowered and blend weight cap increased so AA influence is visible.
+	- Neighborhood resolve now uses normalized weighted pair blending to keep edge cleanup strong without directional smear.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - TAA/SMAA Blur + Edge Quality Fix (2026-03-16)
+
+## Plan
+- [x] Diagnose why TAA and SMAA appear blur-heavy on far textures and weak on true edge smoothing.
+- [x] Update TAA shader to preserve distant/high-frequency detail while keeping temporal stability.
+- [x] Update SMAA edge/weight/neighborhood passes to reduce texture smearing and improve edge cleanup.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- TAA shader improvements:
+	- Added edge-aware current-frame prefilter before temporal mix (reduces visible jaggies without relying solely on history).
+	- Added detail/far-depth adaptive blend boost so distant/high-frequency surfaces keep more current-frame contribution.
+	- Kept history clipping and sharpening path while reducing over-accumulation blur risk.
+- SMAA shader improvements:
+	- Edge pass now uses local contrast gating + smooth thresholds (less false positives on texture detail).
+	- Blend pass now performs channel-specific edge searches (horizontal/vertical separated) with bounded weights to reduce over-blur.
+	- Neighborhood pass now blends with symmetric pixel pairs (top+bottom, left+right) to avoid directional smearing.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - TAA Vulkan Depth Copy Validation Fix (2026-03-16)
+
+## Plan
+- [x] Fix TAA history depth copy source image usage flags to satisfy Vulkan transfer requirements.
+- [x] Rebuild `GenesisEditor` and verify no compile/link regressions.
+
+## Review
+- Root cause: TAA pass transitions and copies `viewportDepth` using `VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL` + `vkCmdCopyImage`, but the image was created without `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`.
+- Fix: updated offscreen viewport depth image creation usage flags to include `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`.
+- This aligns image usage with existing TAA barriers/copy path and resolves the reported VUID errors.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - AA Presets (2026-03-16)
+
+## Plan
+- [x] Add explicit AA presets for FXAA, TAA, and SMAA in the Post Process panel.
+- [x] Ensure preset application mutates existing persisted AA fields so serialization/settings paths continue to work unchanged.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added one-click preset buttons (`Crisp`, `Balanced`, `Soft`) for each implemented AA mode section in the panel.
+- Presets directly write existing AA tuning fields:
+	- FXAA: `fxaaEdgeThreshold`, `fxaaSubpixelBlend`
+	- TAA: `taaBaseBlend`, `taaMotionBlend`, `taaDepthRejection`, `taaSharpness`
+	- SMAA: `smaaEdgeThreshold`, `smaaMaxSearchSteps`, `smaaCornerRounding`
+- Presets require no serializer/schema changes because they reuse already-persisted fields.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - FXAA + SMAA Quality Tuning (2026-03-16)
+
+## Plan
+- [x] Recalibrate FXAA and SMAA defaults toward sharper anti-aliasing with less softening.
+- [x] Tune FXAA resolve blending to avoid over-smoothing low-contrast detail.
+- [x] Tune SMAA corner behavior so corner rounding mostly affects true corners, not straight edges.
+- [x] Improve AA panel guidance for practical quality tuning.
+- [x] Build `GenesisEditor` and verify shader compile/link success.
+
+## Review
+- Updated defaults across scene + renderer + editor/runtime frame submission:
+	- FXAA: `edgeThreshold=0.10`, `subpixelBlend=0.55`.
+	- SMAA: `edgeThreshold=0.08`, `maxSearchSteps=24`, `cornerRounding=12`.
+- Updated FXAA shader with adaptive subpixel blending based on local edge strength to preserve detail where full blend is unnecessary.
+- Updated SMAA blend shader so corner rounding attenuation is weighted by a corner mask (`min(edge.r, edge.g)`), preserving straight-edge cleanup while keeping corners crisp.
+- Added explicit panel hints for FXAA and SMAA tuning to reduce blur and keep corner/edge quality predictable.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - TAA Quality Tuning (2026-03-15)
+
+## Plan
+- [x] Recalibrate TAA defaults toward a sharper baseline with lower ghosting risk.
+- [x] Tune shader-side temporal resolve (history clamp, reactive trigger, edge-aware blend) for corner preservation.
+- [x] Expand TAA panel slider ranges/guidance to support practical in-editor tuning.
+- [x] Build `GenesisEditor` and verify shader compile/link success.
+
+## Review
+- Updated default TAA values to a less blurry baseline (`baseBlend=0.16`, `motionBlend=0.55`, `depthRejection=0.002`, `sharpness=0.22`) in scene, renderer, runtime, and editor submission defaults.
+- Adjusted TAA resolve shader behavior for quality:
+	- tighter neighborhood history clamp expansion,
+	- earlier reactive blending on luminance disagreement,
+	- edge-aware blend boost so high-contrast corners keep more current-frame detail,
+	- slightly tighter final color clamp to reduce haloing.
+- Updated Post Process panel TAA ranges and helper text so ghosting/blurriness can be tuned faster during visual QA.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - TAA Implementation (2026-03-15)
+
+## Plan
+- [x] Add TAA tuning fields to scene + renderer post-process settings and wire editor/runtime submission/persistence.
+- [x] Add TAA controls to Post Process panel and keep AA mode-specific UX.
+- [x] Implement TAA shader pass with conservative anti-ghosting (depth rejection, neighborhood clipping, reactive blend) and mild sharpening.
+- [x] Integrate TAA pipelines/resources/history management in Vulkan renderer and route viewport output for TAA mode.
+- [x] Extend scene serialization with backward-compatible loading for new TAA settings.
+- [x] Update feature location docs and verify with `GenesisEditor` Debug build.
+
+## Review
+- Added TAA tuning parameters end-to-end in post-process settings contracts:
+	- `taaBaseBlend`, `taaMotionBlend`, `taaDepthRejection`, `taaSharpness`.
+- Added TAA controls in Post Process panel and replaced the previous TAA placeholder text with live tuning controls focused on balancing ghosting vs sharpness.
+- Implemented new fullscreen TAA resolve shader (`TAA.frag.glsl`) with conservative anti-ghosting strategy:
+	- depth-based history rejection,
+	- neighborhood min/max history clipping,
+	- reactive blend increase on luma disagreement,
+	- mild post-resolve sharpening with neighborhood clamp.
+- Integrated renderer-side TAA pass and resources:
+	- TAA shader module + pipeline,
+	- resolve target (`taaColor`), history color (`taaHistoryColor`), history depth (`taaHistoryDepth`),
+	- history validity tracking and per-frame history refresh via copy operations,
+	- viewport output routing to TAA result when TAA mode is selected.
+- Expanded bindless push constants to carry pass-specific indices/packed parameters needed for TAA without introducing a separate descriptor path.
+- Extended editor settings persistence keys (`Post.TAABaseBlend`, `Post.TAAMotionBlend`, `Post.TAADepthRejection`, `Post.TAASharpness`) and runtime/editor submission wiring.
+- Scene serialization updated to `GENESIS_SCENE 18` with backward-compatible loading for v17 and older scene formats.
+- Updated feature mapping documentation to include TAA pass and shader locations.
+- Verification: `cmake --build build --config Debug --target GenesisEditor` succeeded, including `TAA.frag.glsl -> TAA.frag.spv` and final `GenesisEditor.exe` link.
+
 # TODO - SMAA x2/x4 Modes (2026-03-15)
 
 ## Plan

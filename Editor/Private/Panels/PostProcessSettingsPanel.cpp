@@ -12,6 +12,109 @@
 namespace Genesis::Editor
 {
 
+namespace
+{
+
+void ApplyFxaaPreset(Scene::PostProcessSettingsComponent& settings, int presetIndex)
+{
+    switch (presetIndex)
+    {
+    case 0: // Crisp
+        settings.fxaaEdgeThreshold = 0.13f;
+        settings.fxaaSubpixelBlend = 0.40f;
+        break;
+    case 1: // Balanced
+        settings.fxaaEdgeThreshold = 0.10f;
+        settings.fxaaSubpixelBlend = 0.55f;
+        break;
+    case 2: // Soft
+        settings.fxaaEdgeThreshold = 0.07f;
+        settings.fxaaSubpixelBlend = 0.70f;
+        break;
+    default:
+        break;
+    }
+}
+
+void ApplyTaaPreset(Scene::PostProcessSettingsComponent& settings, int presetIndex)
+{
+    switch (presetIndex)
+    {
+    case 0: // Crisp
+        settings.taaBaseBlend = 0.20f;
+        settings.taaMotionBlend = 0.70f;
+        settings.taaDepthRejection = 0.0012f;
+        settings.taaSharpness = 0.30f;
+        break;
+    case 1: // Balanced
+        settings.taaBaseBlend = 0.16f;
+        settings.taaMotionBlend = 0.55f;
+        settings.taaDepthRejection = 0.0020f;
+        settings.taaSharpness = 0.22f;
+        break;
+    case 2: // Soft
+        settings.taaBaseBlend = 0.12f;
+        settings.taaMotionBlend = 0.40f;
+        settings.taaDepthRejection = 0.0032f;
+        settings.taaSharpness = 0.10f;
+        break;
+    default:
+        break;
+    }
+}
+
+void ApplySmaaPreset(Scene::PostProcessSettingsComponent& settings, int presetIndex)
+{
+    switch (presetIndex)
+    {
+    case 0: // Crisp
+        settings.smaaEdgeThreshold = 0.10f;
+        settings.smaaMaxSearchSteps = 16.0f;
+        settings.smaaCornerRounding = 8.0f;
+        break;
+    case 1: // Balanced
+        settings.smaaEdgeThreshold = 0.08f;
+        settings.smaaMaxSearchSteps = 24.0f;
+        settings.smaaCornerRounding = 12.0f;
+        break;
+    case 2: // Soft
+        settings.smaaEdgeThreshold = 0.06f;
+        settings.smaaMaxSearchSteps = 32.0f;
+        settings.smaaCornerRounding = 20.0f;
+        break;
+    default:
+        break;
+    }
+}
+
+bool DrawPresetButtons(const char* idSuffix, Scene::PostProcessSettingsComponent& settings, void (*applyPreset)(Scene::PostProcessSettingsComponent&, int))
+{
+    bool changed = false;
+    ImGui::PushID(idSuffix);
+    ImGui::TextDisabled("Presets");
+    if (ImGui::Button("Crisp"))
+    {
+        applyPreset(settings, 0);
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Balanced"))
+    {
+        applyPreset(settings, 1);
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Soft"))
+    {
+        applyPreset(settings, 2);
+        changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+} // namespace
+
 bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedEntity, bool* pOpen)
 {
     bool changed = false;
@@ -73,30 +176,38 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
 
         if (settings.antiAliasingMode == Scene::AntiAliasingMode::FXAA)
         {
+            changed |= DrawPresetButtons("FXAA", settings, ApplyFxaaPreset);
             changed |= ImGui::DragFloat("FXAA Edge Threshold", &settings.fxaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
             changed |= ImGui::DragFloat("FXAA Subpixel Blend", &settings.fxaaSubpixelBlend, 0.005f, 0.0f, 1.0f);
+            ImGui::TextDisabled("Lower subpixel blend keeps details crisper and reduces blur.");
         }
         else if (settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA
             || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA2x
             || settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA4x)
         {
+            changed |= DrawPresetButtons("SMAA", settings, ApplySmaaPreset);
             changed |= ImGui::DragFloat("SMAA Edge Threshold", &settings.smaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
             changed |= ImGui::DragFloat("SMAA Max Search Steps", &settings.smaaMaxSearchSteps, 1.0f, 4.0f, 64.0f);
             changed |= ImGui::DragFloat("SMAA Corner Rounding", &settings.smaaCornerRounding, 1.0f, 0.0f, 100.0f);
+            ImGui::TextDisabled("Lower corner rounding keeps corners sharper; raise search steps for cleaner edges.");
         }
         else if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA)
         {
-            ImGui::TextDisabled("TAA settings will appear when TAA is implemented.");
+            changed |= DrawPresetButtons("TAA", settings, ApplyTaaPreset);
+            changed |= ImGui::DragFloat("TAA Base Blend", &settings.taaBaseBlend, 0.005f, 0.05f, 0.60f);
+            changed |= ImGui::DragFloat("TAA Motion Blend", &settings.taaMotionBlend, 0.01f, 0.20f, 0.90f);
+            changed |= ImGui::DragFloat("TAA Depth Rejection", &settings.taaDepthRejection, 0.0001f, 0.0005f, 0.02f, "%.4f");
+            changed |= ImGui::DragFloat("TAA Sharpness", &settings.taaSharpness, 0.005f, 0.0f, 0.60f);
+            ImGui::TextDisabled("Higher blend/sharpness = crisper edges; lower depth rejection = less ghosting.");
         }
         else if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
         {
             ImGui::TextDisabled("MSAA settings will appear when MSAA is implemented.");
         }
 
-        if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA
-            || settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
+        if (settings.antiAliasingMode == Scene::AntiAliasingMode::MSAA)
         {
-            ImGui::TextDisabled("Only FXAA and SMAA variants are currently implemented.");
+            ImGui::TextDisabled("Implemented: FXAA, TAA, and SMAA variants.");
         }
     }
 

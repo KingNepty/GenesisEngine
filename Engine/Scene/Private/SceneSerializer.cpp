@@ -378,7 +378,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 17");
+    AppendLine(output, "GENESIS_SCENE 18");
 
     char line[4096] = {};
     std::snprintf(
@@ -436,7 +436,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             "%u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u "
             "%u %u %u "
             "%u %u %.9g %.9g %.9g %u %.9g %.9g %.9g %.9g "
-            "%u %u %.9g %u %u %.9g %u %.9g %u %.9g %.9g %.9g %.9g %.9g",
+            "%u %u %.9g %u %u %.9g %u %.9g %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
             rec.hasTransform ? 1u : 0u,
             rec.hasCamera ? 1u : 0u,
             (rec.hasPrimitive || rec.hasMesh) ? 1u : 0u,
@@ -521,7 +521,11 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pp.fxaaSubpixelBlend,
             pp.smaaEdgeThreshold,
             pp.smaaMaxSearchSteps,
-            pp.smaaCornerRounding);
+            pp.smaaCornerRounding,
+            pp.taaBaseBlend,
+            pp.taaMotionBlend,
+            pp.taaDepthRejection,
+            pp.taaSharpness);
 
         const usize lineLen = std::strlen(line);
         const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
@@ -735,12 +739,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion != 1u && sceneVersion != 2u && sceneVersion != 3u
-        && sceneVersion != 4u && sceneVersion != 5u && sceneVersion != 6u
-        && sceneVersion != 7u && sceneVersion != 8u && sceneVersion != 9u
-        && sceneVersion != 10u && sceneVersion != 11u && sceneVersion != 12u
-        && sceneVersion != 13u && sceneVersion != 14u && sceneVersion != 15u
-        && sceneVersion != 16u)
+    if (sceneVersion < 1u || sceneVersion > 18u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1206,7 +1205,42 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 ++suffix;
             }
 
-            if (sceneVersion >= 17u)
+            if (sceneVersion >= 18u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f %u %f %f %f %f %f %f %f %f %f%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &antiAliasingMode,
+                        &rec.postProcessSettings.fxaaEdgeThreshold,
+                        &rec.postProcessSettings.fxaaSubpixelBlend,
+                        &rec.postProcessSettings.smaaEdgeThreshold,
+                        &rec.postProcessSettings.smaaMaxSearchSteps,
+                        &rec.postProcessSettings.smaaCornerRounding,
+                        &rec.postProcessSettings.taaBaseBlend,
+                        &rec.postProcessSettings.taaMotionBlend,
+                        &rec.postProcessSettings.taaDepthRejection,
+                        &rec.postProcessSettings.taaSharpness,
+                        &postRead) != 18)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+            }
+            else if (sceneVersion >= 17u)
             {
                 int postRead = 0;
                 if (std::sscanf(

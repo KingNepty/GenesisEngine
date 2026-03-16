@@ -23,11 +23,15 @@ enum class AntiAliasingMode : int
 struct PostProcessSettingsComponent
 {
     AntiAliasingMode antiAliasingMode = AntiAliasingMode::None;
-    f32 fxaaEdgeThreshold = 0.125f;
-    f32 fxaaSubpixelBlend = 0.75f;
-    f32 smaaEdgeThreshold = 0.10f;
-    f32 smaaMaxSearchSteps = 16.0f;
-    f32 smaaCornerRounding = 25.0f;
+    f32 fxaaEdgeThreshold = 0.10f;
+    f32 fxaaSubpixelBlend = 0.55f;
+    f32 taaBaseBlend = 0.16f;
+    f32 taaMotionBlend = 0.55f;
+    f32 taaDepthRejection = 0.002f;
+    f32 taaSharpness = 0.22f;
+    f32 smaaEdgeThreshold = 0.08f;
+    f32 smaaMaxSearchSteps = 24.0f;
+    f32 smaaCornerRounding = 12.0f;
 
     bool enableSSAO = false;
     f32  ssaoRadius = 0.5f;

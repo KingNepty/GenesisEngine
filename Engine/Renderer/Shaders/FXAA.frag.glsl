@@ -76,5 +76,8 @@ void main()
         aaColor = rgbA;
     }
 
-    outColor = vec4(mix(rgbM, aaColor, subpixelBlend), 1.0);
+    float edgeStrength = clamp(range / max(lumaMax, 0.001), 0.0, 1.0);
+    float adaptiveBlend = subpixelBlend * mix(0.55, 1.0, smoothstep(0.08, 0.28, edgeStrength));
+
+    outColor = vec4(mix(rgbM, aaColor, adaptiveBlend), 1.0);
 }
