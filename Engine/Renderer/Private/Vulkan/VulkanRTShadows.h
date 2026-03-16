@@ -14,6 +14,7 @@
 #include <Genesis/Core/Math/Vec3.h>
 #include <Genesis/Core/Math/Mat4x4.h>
 #include "VulkanShader.h"
+#include "VulkanMemory.h"
 #include <vulkan/vulkan.h>
 
 // VMA forward declarations
@@ -61,13 +62,31 @@ struct RTShadowPushConstants
     u32 cullingFlags;               ///< Bitmask from RTShadowCullingFlags.
     f32 smallObjectScreenRadiusPx;  ///< Receiver/caster tiny-size cull threshold.
     f32 shadowLodDepthThreshold;    ///< Normalized depth threshold for shadow LOD skipping.
-    f32 reserved0;
+    u32 drawMetadataCount;          ///< Number of valid entries in draw metadata buffer.
 
     f32 invViewProj[16];      ///< Camera inverse view-projection (column-major).
 };
 
 static_assert(sizeof(RTShadowPushConstants) <= 128,
     "Push constants must fit within guaranteed 128-byte limit");
+
+/// @brief Per-draw metadata used for RT alpha-tested shadow intersections.
+struct RTShadowDrawMetadata
+{
+    u64 vertexAddress = 0;          ///< Device address of mesh vertex buffer.
+    u64 indexAddress = 0;           ///< Device address of mesh index buffer.
+    u32 vertexStride = 0;           ///< Bytes per vertex.
+    u32 indexOffset = 0;            ///< Base index offset for this draw.
+    u32 alphaType = 0;              ///< Scene::AlphaType value.
+    f32 alphaCutoff = 0.5f;         ///< Masked alpha threshold.
+    u32 albedoTextureIndex = 0;     ///< Bindless texture index for albedo alpha channel.
+    u32 uvOffsetBytes = 24;         ///< Byte offset of UV in vertex layout.
+    f32 baseColorAlpha = 1.0f;      ///< Material base color alpha multiplier.
+    u32 reserved0 = 0;
+};
+
+static_assert(sizeof(RTShadowDrawMetadata) == 48,
+    "RTShadowDrawMetadata must match RTShadow.comp.glsl layout");
 
 // ── RT Shadow Configuration ──────────────────────────────────────────────────
 
@@ -124,7 +143,9 @@ public:
         VulkanMemory*  memory,
         VulkanShader*  shader,
         u32            width,
-        u32            height);
+        u32            height,
+        VkDescriptorSetLayout bindlessTextureSetLayout,
+        VkDescriptorSet       bindlessTextureSet);
 
     /// @brief Destroys all RT shadow resources.
     void Shutdown();
@@ -142,6 +163,9 @@ public:
 
     /// @brief Sets shadow rendering configuration.
     void SetConfig(const RTShadowConfig& config);
+
+    /// @brief Uploads per-draw metadata used by RT alpha testing.
+    void SetDrawMetadata(u32 frameIndex, const RTShadowDrawMetadata* draws, u32 count);
 
     /// @brief Returns the current configuration (read-only).
     [[nodiscard]] const RTShadowConfig& Config() const { return m_config; }
@@ -187,6 +211,12 @@ private:
     /// @brief Creates the descriptor set layout and pool for RT shadow resources.
     bool CreateDescriptorResources();
 
+    /// @brief Creates per-frame draw metadata buffers.
+    bool CreateDrawMetadataBuffers();
+
+    /// @brief Destroys per-frame draw metadata buffers.
+    void DestroyDrawMetadataBuffers();
+
     /// @brief Creates the shadow mask output textures.
     bool CreateShadowMaskTextures(u32 width, u32 height);
 
@@ -198,6 +228,8 @@ private:
         VkAccelerationStructureKHR tlas,
         VkImageView                depthView,
         u32                        frameIndex);
+
+    static constexpr u32 kMaxRTShadowDrawMetadata = 4096;
 
     VulkanDevice*  m_device  = nullptr;
     VulkanMemory*  m_memory  = nullptr;
@@ -216,6 +248,14 @@ private:
     /// @brief One descriptor set per frame in flight.
     static constexpr u32 kMaxFramesInFlight = 3;
     VkDescriptorSet m_descSets[kMaxFramesInFlight]{};
+
+    // ── Draw metadata (alpha-tested RT shadow support) ─────────────────
+    VulkanBuffer m_drawMetadataBuffers[kMaxFramesInFlight]{};
+    u32          m_drawMetadataCount[kMaxFramesInFlight]{};
+
+    // Shared bindless texture descriptor set (set 0).
+    VkDescriptorSetLayout m_bindlessTextureSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSet       m_bindlessTextureSet       = VK_NULL_HANDLE;
 
     // ── Shadow mask output ───────────────────────────────────
     VulkanImage* m_shadowMask = nullptr;

@@ -115,7 +115,7 @@ bool VulkanBindless::CreateLayouts()
         b0.binding      = 0;
         b0.type         = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b0.count        = kMaxBindlessTextures;
-        b0.stageFlags   = VK_SHADER_STAGE_FRAGMENT_BIT;
+        b0.stageFlags   = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
         b0.bindingFlags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
                           VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
 

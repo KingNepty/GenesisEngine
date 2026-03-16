@@ -378,7 +378,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 18");
+    AppendLine(output, "GENESIS_SCENE 19");
 
     char line[4096] = {};
     std::snprintf(
@@ -549,6 +549,18 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 0u,
                 0u);
         }
+
+        const usize directionalOffset = std::strlen(line);
+        std::snprintf(
+            line + directionalOffset,
+            sizeof(line) - directionalOffset,
+            " %.9g %.9g %.9g %.9g %u %.9g",
+            l.shadowBias,
+            l.shadowNormalBias,
+            l.cascadeSplitLambda,
+            l.shadowDistance,
+            l.dynamicShadowDistanceScaling ? 1u : 0u,
+            l.rtShadowMaxDistanceOverride);
 
         const usize suffixOffset = std::strlen(line);
         std::snprintf(
@@ -739,7 +751,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 18u)
+    if (sceneVersion < 1u || sceneVersion > 19u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1384,6 +1396,32 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             while (*suffix == ' ' || *suffix == '\t')
             {
                 ++suffix;
+            }
+
+            if (sceneVersion >= 19u)
+            {
+                unsigned int dynamicDistanceScaling = 0;
+                int directionalRead = 0;
+                const int directionalParsed = std::sscanf(
+                    suffix,
+                    "%f %f %f %f %u %f%n",
+                    &rec.directionalLight.shadowBias,
+                    &rec.directionalLight.shadowNormalBias,
+                    &rec.directionalLight.cascadeSplitLambda,
+                    &rec.directionalLight.shadowDistance,
+                    &dynamicDistanceScaling,
+                    &rec.directionalLight.rtShadowMaxDistanceOverride,
+                    &directionalRead);
+                if (directionalParsed != 6)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+                rec.directionalLight.dynamicShadowDistanceScaling = (dynamicDistanceScaling != 0u);
+                suffix += static_cast<usize>(directionalRead);
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
             }
 
             if (sceneVersion >= 8u)

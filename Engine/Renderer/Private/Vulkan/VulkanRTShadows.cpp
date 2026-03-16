@@ -36,7 +36,9 @@ bool VulkanRTShadows::Initialize(
     VulkanMemory*  memory,
     VulkanShader*  shader,
     u32            width,
-    u32            height)
+    u32            height,
+    VkDescriptorSetLayout bindlessTextureSetLayout,
+    VkDescriptorSet       bindlessTextureSet)
 {
     GEN_ASSERT(device != nullptr, "Device required for RT shadows");
     GEN_ASSERT(memory != nullptr, "Memory required for RT shadows");
@@ -47,6 +49,8 @@ bool VulkanRTShadows::Initialize(
     m_shaderSystem = shader;
     m_renderWidth  = width;
     m_renderHeight = height;
+    m_bindlessTextureSetLayout = bindlessTextureSetLayout;
+    m_bindlessTextureSet = bindlessTextureSet;
 
     // Apply resolution scale
     m_shadowWidth  = static_cast<u32>(width * m_config.resolutionScale);
@@ -74,6 +78,14 @@ bool VulkanRTShadows::Initialize(
     if (!CreateDescriptorResources())
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "[RTShadow] Failed to create descriptor resources");
+        Shutdown();
+        return false;
+    }
+
+    if (!CreateDrawMetadataBuffers())
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "[RTShadow] Failed to create draw metadata buffers");
         Shutdown();
         return false;
     }
@@ -144,10 +156,14 @@ void VulkanRTShadows::Shutdown()
         m_shaderSystem->DestroyShader(m_computeShaderStorage);
     }
 
+    DestroyDrawMetadataBuffers();
+
     m_isReady = false;
     m_device  = nullptr;
     m_memory  = nullptr;
     m_shadowMaskInitialized = false;
+    m_bindlessTextureSetLayout = VK_NULL_HANDLE;
+    m_bindlessTextureSet = VK_NULL_HANDLE;
 }
 
 void VulkanRTShadows::Resize(u32 width, u32 height)
@@ -195,6 +211,27 @@ void VulkanRTShadows::SetConfig(const RTShadowConfig& config)
     {
         Resize(m_renderWidth, m_renderHeight);
     }
+}
+
+void VulkanRTShadows::SetDrawMetadata(u32 frameIndex, const RTShadowDrawMetadata* draws, u32 count)
+{
+    GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range for RT draw metadata");
+
+    const u32 clampedCount = std::min(count, kMaxRTShadowDrawMetadata);
+    m_drawMetadataCount[frameIndex] = clampedCount;
+
+    if (clampedCount == 0 || draws == nullptr)
+    {
+        return;
+    }
+
+    VulkanBuffer& dst = m_drawMetadataBuffers[frameIndex];
+    if (dst.mappedData == nullptr)
+    {
+        return;
+    }
+
+    std::memcpy(dst.mappedData, draws, sizeof(RTShadowDrawMetadata) * clampedCount);
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
@@ -328,7 +365,7 @@ void VulkanRTShadows::RecordDispatch(
     }
     pc.smallObjectScreenRadiusPx = std::max(m_config.smallObjectScreenRadiusPx, 0.0f);
     pc.shadowLodDepthThreshold = std::clamp(m_config.shadowLodDepthThreshold, 0.0f, 1.0f);
-    pc.reserved0 = 0.0f;
+    pc.drawMetadataCount = m_drawMetadataCount[frameIndex];
 
     std::memcpy(pc.invViewProj, m_invViewProj.Data(), sizeof(f32) * 16);
 
@@ -336,8 +373,9 @@ void VulkanRTShadows::RecordDispatch(
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
 
+    VkDescriptorSet sets[2] = { m_bindlessTextureSet, m_descSets[frameIndex] };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-        m_pipelineLayout, 0, 1, &m_descSets[frameIndex], 0, nullptr);
+        m_pipelineLayout, 0, 2, sets, 0, nullptr);
 
     vkCmdPushConstants(cmd, m_pipelineLayout,
         VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RTShadowPushConstants), &pc);
@@ -395,7 +433,7 @@ bool VulkanRTShadows::CreateComputePipeline()
     }
     m_computeShader = &m_computeShaderStorage;
 
-    // Pipeline layout: 1 descriptor set + push constants
+    // Pipeline layout: set 0 bindless textures + set 1 RT resources + push constants
     VkPushConstantRange pushRange{};
     pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pushRange.offset     = 0;
@@ -403,8 +441,9 @@ bool VulkanRTShadows::CreateComputePipeline()
 
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount         = 1;
-    layoutInfo.pSetLayouts            = &m_descSetLayout;
+    VkDescriptorSetLayout setLayouts[2] = { m_bindlessTextureSetLayout, m_descSetLayout };
+    layoutInfo.setLayoutCount         = 2;
+    layoutInfo.pSetLayouts            = setLayouts;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges    = &pushRange;
 
@@ -446,7 +485,8 @@ bool VulkanRTShadows::CreateDescriptorResources()
     //   binding 0: acceleration structure (TLAS)
     //   binding 1: storage image (shadow mask output, R8)
     //   binding 2: combined image sampler (depth buffer)
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    //   binding 3: storage buffer (draw metadata)
+    VkDescriptorSetLayoutBinding bindings[4]{};
 
     bindings[0].binding         = 0;
     bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
@@ -463,9 +503,14 @@ bool VulkanRTShadows::CreateDescriptorResources()
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
 
+    bindings[3].binding         = 3;
+    bindings[3].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 3;
+    layoutInfo.bindingCount = 4;
     layoutInfo.pBindings    = bindings;
 
     if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr,
@@ -479,13 +524,14 @@ bool VulkanRTShadows::CreateDescriptorResources()
         { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kMaxFramesInFlight },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              kMaxFramesInFlight },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     kMaxFramesInFlight },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             kMaxFramesInFlight },
     };
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     poolInfo.maxSets       = kMaxFramesInFlight;
-    poolInfo.poolSizeCount = 3;
+    poolInfo.poolSizeCount = 4;
     poolInfo.pPoolSizes    = poolSizes;
 
     if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &m_descPool) != VK_SUCCESS)
@@ -512,6 +558,42 @@ bool VulkanRTShadows::CreateDescriptorResources()
     }
 
     return true;
+}
+
+bool VulkanRTShadows::CreateDrawMetadataBuffers()
+{
+    const VkDeviceSize bufferSize = sizeof(RTShadowDrawMetadata) * kMaxRTShadowDrawMetadata;
+    for (u32 i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        m_drawMetadataBuffers[i] = m_memory->CreateBuffer(
+            bufferSize,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            MemoryLocation::HostCoherent);
+
+        if (m_drawMetadataBuffers[i].buffer == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+        m_drawMetadataCount[i] = 0;
+    }
+    return true;
+}
+
+void VulkanRTShadows::DestroyDrawMetadataBuffers()
+{
+    if (m_memory == nullptr)
+    {
+        return;
+    }
+
+    for (u32 i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        if (m_drawMetadataBuffers[i].buffer != VK_NULL_HANDLE)
+        {
+            m_memory->DestroyBuffer(m_drawMetadataBuffers[i]);
+        }
+        m_drawMetadataCount[i] = 0;
+    }
 }
 
 // ── Private: Shadow Mask Textures ────────────────────────────────────────────
@@ -607,7 +689,7 @@ void VulkanRTShadows::UpdateDescriptors(
     asWrite.accelerationStructureCount = 1;
     asWrite.pAccelerationStructures    = &tlas;
 
-    VkWriteDescriptorSet writes[3]{};
+    VkWriteDescriptorSet writes[4]{};
 
     writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].pNext           = &asWrite;
@@ -641,7 +723,20 @@ void VulkanRTShadows::UpdateDescriptors(
     writes[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[2].pImageInfo      = &depthInfo;
 
-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+    // Binding 3: Per-draw metadata for alpha-tested RT shadow hits.
+    VkDescriptorBufferInfo drawMetaInfo{};
+    drawMetaInfo.buffer = m_drawMetadataBuffers[frameIndex].buffer;
+    drawMetaInfo.offset = 0;
+    drawMetaInfo.range = sizeof(RTShadowDrawMetadata) * kMaxRTShadowDrawMetadata;
+
+    writes[3].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet          = m_descSets[frameIndex];
+    writes[3].dstBinding      = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo     = &drawMetaInfo;
+
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
 }
 
 } // namespace Genesis::Render

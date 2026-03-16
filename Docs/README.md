@@ -2,7 +2,7 @@
 - See Docs/ARCHITECTURE.md
 - See Docs/RT_SHADOWS_ARCHITECTURE.md
 ### 0.1. Verification
-- Check `tasks/lessons. md` to see if you have some mistakes to avoid during the process
+- Check `tasks/lessons. md` to see if you have some mistakes to avoid during the process of the task
 - If the user mentions that his request was previously fixed, or the issue 'came back' : analyze `tasks/lessons. md` to verify how the issue was fixed
 ### 1. Plan Mode Default
 - Enter plan mode for ANY non-trivial task (3+ steps or architectural decisions)

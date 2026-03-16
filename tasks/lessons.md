@@ -25,6 +25,8 @@
 - Startup safety rule: engine initialization must never rewrite an existing authored startup scene as part of fallback handling; only generate a new default scene when the startup file is missing.
 - Header/source contract rule: when extending parser return views (for example `GenaMeshView`), update both implementation and public struct declarations in the same change; otherwise builds can pass local edits but fail later in aggregate targets with missing-field errors.
 - Allocator-container rule: do not embed allocator-required containers (for example `Array<T>`) in default-constructed lightweight view structs unless an allocator is explicitly threaded through their constructors.
+- RT alpha-shadow correctness rule: if ray-query shadows operate on opaque AS geometry by default, add explicit candidate-hit confirmation logic for masked/transparent materials (alpha-type aware), otherwise foliage/cutout assets will cast solid blocky shadows.
+- Directional-light persistence rule: when extending directional RT shadow controls, update scene save and load formats in the same change (with version gate updates), or editor-adjusted values will silently reset on reload.
 
 - When mesh/material import bugs are reported as "some slots still wrong", verify auto-assignment logic overwrites stale-but-valid slot IDs, not only empty slots.
 - When assigning a new mesh asset in Inspector, clear old material slots first to avoid carrying stale slot mappings into the new mesh.

@@ -722,6 +722,8 @@ struct Renderer::Impl
     bool                  csmDebugEnabled = false;  ///< When true, use debug CSM path instead of RT.
     bool                  rtShadowStressMode = false;
     RTShadowFeatureToggles rtShadowFeatureToggles{};
+    RTShadowDrawMetadata  rtShadowDrawMetadata[kMaxSceneDrawsPerFrame]{};
+    u32                   rtShadowDrawMetadataCount = 0;
 
     // ── Offscreen Viewport (Phase 16.5) ──────────────────────────────────
     VulkanImage     viewportColor{};
@@ -2865,8 +2867,9 @@ void Renderer::SetupRTShadows()
     shadowH = std::max(shadowH, 1u);
 
     // Initialize RT shadow compute pipeline
-    if (!impl.rtShadows.Initialize(
-            &impl.device, &impl.memory, &impl.shader, m_width, m_height))
+        if (!impl.rtShadows.Initialize(
+            &impl.device, &impl.memory, &impl.shader, m_width, m_height,
+            impl.bindless.Set0Layout(), impl.bindless.Set0()))
     {
         GEN_LOG_WARN(Core::Log::Category::Renderer,
             "[RT Shadow] Failed to initialize RT shadow pipeline");
@@ -4614,6 +4617,26 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     ++newBlasBuiltThisFrame;
                 }
 
+                RTShadowDrawMetadata& drawMeta = m_impl->rtShadowDrawMetadata[i];
+                drawMeta = {};
+                drawMeta.vertexStride = mesh.vertexStride;
+                drawMeta.indexOffset = draw.indexOffset;
+                drawMeta.alphaType = draw.alphaType;
+                drawMeta.alphaCutoff = draw.alphaCutoff;
+                drawMeta.albedoTextureIndex = draw.textureIndex;
+                drawMeta.uvOffsetBytes = 24u;
+                drawMeta.baseColorAlpha = draw.baseColor.w;
+
+                VkBufferDeviceAddressInfo vbAddrInfo{};
+                vbAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+                vbAddrInfo.buffer = mesh.vertexBuffer.buffer;
+                drawMeta.vertexAddress = vkGetBufferDeviceAddress(m_impl->device.Device(), &vbAddrInfo);
+
+                VkBufferDeviceAddressInfo ibAddrInfo{};
+                ibAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+                ibAddrInfo.buffer = mesh.indexBuffer.buffer;
+                drawMeta.indexAddress = vkGetBufferDeviceAddress(m_impl->device.Device(), &ibAddrInfo);
+
                 // Add instance to TLAS with the mesh's model transform.
                 // Keep RT shadow visibility camera-independent.
                 TLASInstanceDesc inst{};
@@ -4623,6 +4646,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     : draw.model;
                 inst.customIndex = i;
                 inst.mask = 0xFF;
+                inst.castsShadow = true;
 
                 const f32 cameraPos[3] =
                 {
@@ -4646,6 +4670,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
             }
 
             rtTlasInstances = m_impl->accelStructure.InstanceCount();
+            m_impl->rtShadowDrawMetadataCount = m_impl->sceneDrawCount;
+            m_impl->rtShadows.SetDrawMetadata(
+                m_currentFrame,
+                m_impl->rtShadowDrawMetadata,
+                m_impl->rtShadowDrawMetadataCount);
         }
 
         const bool tlasBuilt = m_impl->accelStructure.BuildTLAS(vkCmd);

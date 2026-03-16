@@ -1,0 +1,10 @@
+GENESIS_GMAT 1
+materialType=0
+alphaType=0
+roughness=0.5
+specular=0.5
+metallic=0
+alphaCutoff=0.5
+baseColor=0.8 0.8 0.8 1
+textureIndex=0
+albedoTexture=HF_mat22_s00_sumi_01_74F00_albedo.png

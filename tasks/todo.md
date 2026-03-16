@@ -1,3 +1,33 @@
+# TODO - RT Alpha-Tested Shadows + Directional RT Persistence (2026-03-17)
+
+## Plan
+- [x] Implement RT shadow candidate alpha testing so masked materials are evaluated per-hit instead of treated as solid or skipped globally.
+- [x] Keep masked materials in TLAS and drive hit acceptance from material alpha type/cutoff + albedo alpha sampling.
+- [x] Persist directional light RT shadow fields in scene serialization (save/load) with a version bump.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- RT shadow compute now binds bindless textures (set 0) and a per-draw metadata SSBO (set 1) to evaluate candidate intersections.
+- `RTShadow.comp.glsl` now runs candidate-hit confirmation logic:
+	- Opaque: confirm intersection.
+	- Transparent: ignore intersection.
+	- Masked: fetch hit UV from vertex/index buffers + barycentrics and test sampled alpha against cutoff.
+- Renderer now uploads per-draw RT metadata (buffer device addresses, stride/index offsets, alpha mode/cutoff, texture index, base alpha) and keeps alpha materials in TLAS.
+- Scene serializer now writes/reads directional RT fields (`shadowBias`, `shadowNormalBias`, `cascadeSplitLambda`, `shadowDistance`, `dynamicShadowDistanceScaling`, `rtShadowMaxDistanceOverride`) in scene version 19.
+- Verification: `Build_CMakeTools` succeeded (Debug), producing `GenesisEditor.exe`.
+
+# TODO - RT Shadows Alpha Material Blocky Occlusion Fix (2026-03-16)
+
+## Plan
+- [x] Identify why alpha materials cast solid/blocky RT shadows.
+- [x] Apply a safe immediate fix in RT TLAS instance submission for non-opaque materials.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: RT shadow path currently treats acceleration-structure geometry as opaque; alpha-masked/transparent materials therefore cast fully solid occlusion.
+- Immediate fix: skip non-opaque materials from RT shadow TLAS submission (`inst.castsShadow = (draw.alphaType == 0u)`), preventing blocky solid shadows for alpha materials.
+- Verification: `Build_CMakeTools` succeeded (Debug) and produced `GenesisEditor.exe`.
+
 # TODO - RT Shadow Distance Cap Override Follow-up (2026-03-16)
 
 ## Plan

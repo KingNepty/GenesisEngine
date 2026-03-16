@@ -1,6 +1,10 @@
 #version 460
 #extension GL_EXT_ray_query : require
 #extension GL_NV_compute_shader_derivatives : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_scalar_block_layout : require
 
 /// @file RTShadow.comp.glsl
 /// @brief Ray-traced shadow compute shader.
@@ -23,14 +27,46 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // ── Descriptor set 0 ────────────────────────────────────────────────────────
 
-/// Binding 0: Top-Level Acceleration Structure (scene TLAS).
-layout(set = 0, binding = 0) uniform accelerationStructureEXT topLevelAS;
+/// Binding 0: Bindless texture array (shared with renderer bindless set).
+layout(set = 0, binding = 0) uniform sampler2D textures[1024];
+
+/// Binding 0 (set 1): Top-Level Acceleration Structure (scene TLAS).
+layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
 
 /// Binding 1: Shadow mask output/history (R8_UNORM, 1.0 = lit).
-layout(set = 0, binding = 1, r8) uniform image2D shadowMask;
+layout(set = 1, binding = 1, r8) uniform image2D shadowMask;
 
 /// Binding 2: Depth buffer (sampled, nearest).
-layout(set = 0, binding = 2) uniform sampler2D depthTex;
+layout(set = 1, binding = 2) uniform sampler2D depthTex;
+
+struct RTShadowDrawMetadata
+{
+    uvec2    vertexAddress;
+    uvec2    indexAddress;
+    uint     vertexStride;
+    uint     indexOffset;
+    uint     alphaType;
+    float    alphaCutoff;
+    uint     albedoTextureIndex;
+    uint     uvOffsetBytes;
+    float    baseColorAlpha;
+    uint     reserved0;
+};
+
+layout(set = 1, binding = 3, std430) readonly buffer DrawMetadataBuffer
+{
+    RTShadowDrawMetadata drawMeta[];
+};
+
+layout(buffer_reference, scalar) readonly buffer IndexBufferRef
+{
+    uint indices[];
+};
+
+layout(buffer_reference, scalar) readonly buffer VertexBufferRef
+{
+    float vertices[];
+};
 
 // ── Push Constants ───────────────────────────────────────────────────────────
 
@@ -54,7 +90,7 @@ layout(push_constant) uniform PushConstants
     uint  cullingFlags;             // RTShadowCullingFlags bitmask
     float smallObjectScreenRadiusPx;
     float shadowLodDepthThreshold;
-    float reserved0;
+    uint  drawMetadataCount;
 
     mat4  invViewProj;      // Inverse view-projection (column-major)
 } pc;
@@ -153,6 +189,74 @@ float saturate(float x)
     return clamp(x, 0.0, 1.0);
 }
 
+bool ConfirmCandidateIntersection(rayQueryEXT rayQuery)
+{
+    uint drawIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, false);
+    if (drawIndex >= pc.drawMetadataCount)
+    {
+        return true;
+    }
+
+    RTShadowDrawMetadata meta = drawMeta[drawIndex];
+
+    // Opaque material -> always occludes.
+    if (meta.alphaType == 0u)
+    {
+        return true;
+    }
+
+    // Transparent material -> never occludes shadow rays.
+    if (meta.alphaType == 2u)
+    {
+        return false;
+    }
+
+    // Masked material: evaluate albedo alpha at hit UV.
+    if (meta.alphaType == 1u)
+    {
+        if (all(equal(meta.vertexAddress, uvec2(0u))) ||
+            all(equal(meta.indexAddress, uvec2(0u))) ||
+            meta.vertexStride == 0u || meta.albedoTextureIndex >= 1024u)
+        {
+            return true;
+        }
+
+        uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false);
+        uint triBase = meta.indexOffset + primitiveIndex * 3u;
+
+        IndexBufferRef ib = IndexBufferRef(meta.indexAddress);
+        uint i0 = ib.indices[triBase + 0u];
+        uint i1 = ib.indices[triBase + 1u];
+        uint i2 = ib.indices[triBase + 2u];
+
+        uint uvOffsetFloats = meta.uvOffsetBytes / 4u;
+        uint strideFloats = meta.vertexStride / 4u;
+        if (strideFloats <= uvOffsetFloats + 1u)
+        {
+            return true;
+        }
+
+        VertexBufferRef vb = VertexBufferRef(meta.vertexAddress);
+        uint v0 = i0 * strideFloats + uvOffsetFloats;
+        uint v1 = i1 * strideFloats + uvOffsetFloats;
+        uint v2 = i2 * strideFloats + uvOffsetFloats;
+
+        vec2 uv0 = vec2(vb.vertices[v0 + 0u], vb.vertices[v0 + 1u]);
+        vec2 uv1 = vec2(vb.vertices[v1 + 0u], vb.vertices[v1 + 1u]);
+        vec2 uv2 = vec2(vb.vertices[v2 + 0u], vb.vertices[v2 + 1u]);
+
+        vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rayQuery, false);
+        float w0 = 1.0 - bary.x - bary.y;
+        vec2 uv = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
+
+        float alpha = textureLod(textures[nonuniformEXT(meta.albedoTextureIndex)], uv, 0.0).a;
+        alpha *= meta.baseColorAlpha;
+        return alpha >= meta.alphaCutoff;
+    }
+
+    return true;
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 void main()
@@ -245,7 +349,7 @@ void main()
         rayQuery,
         topLevelAS,
         gl_RayFlagsTerminateOnFirstHitEXT |
-        gl_RayFlagsOpaqueEXT |
+        gl_RayFlagsNoOpaqueEXT |
         gl_RayFlagsSkipClosestHitShaderEXT |
         (((pc.cullingFlags & kCullBackface) != 0u)
             ? gl_RayFlagsCullBackFacingTrianglesEXT
@@ -259,7 +363,14 @@ void main()
     // Traverse — early termination on first hit (shadow = binary test)
     while (rayQueryProceedEXT(rayQuery))
     {
-        // For opaque-only geometry, the query terminates on first hit automatically
+        if (rayQueryGetIntersectionTypeEXT(rayQuery, false) ==
+            gl_RayQueryCandidateIntersectionTriangleEXT)
+        {
+            if (ConfirmCandidateIntersection(rayQuery))
+            {
+                rayQueryConfirmIntersectionEXT(rayQuery);
+            }
+        }
     }
 
     float shadow = 1.0; // Lit by default
