@@ -84,7 +84,7 @@ void main()
     uv = clamp(uv, vec2(0.001), vec2(0.999));
 
     float depth = texture(textures[nonuniformEXT(depthTexIdx)], uv).r;
-    if (depth >= 0.99999)
+    if (depth <= 0.00001)
     {
         outColor = vec4(1.0);
         return;

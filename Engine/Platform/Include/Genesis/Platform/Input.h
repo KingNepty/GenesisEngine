@@ -130,6 +130,24 @@ public:
     /// @brief Returns true on the frame the key was released.
     [[nodiscard]] bool IsKeyReleased(Key key) const;
 
+    /// @brief Returns true if the physical key position (US key token) is currently held down.
+    /// @details Uses GLFW scancodes so bindings are layout-independent (AZERTY/QWERTY).
+    [[nodiscard]] bool IsPhysicalKeyDown(Key key) const;
+
+    /// @brief Returns true if the physical key position (US key token) is currently up.
+    [[nodiscard]] bool IsPhysicalKeyUp(Key key) const;
+
+    /// @brief Returns true on the frame the physical key position was first pressed.
+    [[nodiscard]] bool IsPhysicalKeyPressed(Key key) const;
+
+    /// @brief Returns true on the frame the physical key position was released.
+    [[nodiscard]] bool IsPhysicalKeyReleased(Key key) const;
+
+    /// @brief Returns true when a key producing the given letter was pressed this frame.
+    /// @details Uses current keyboard layout via GLFW key names (for example AZERTY/QWERTY).
+    ///          Expected input is ASCII letter ('a'..'z' or 'A'..'Z').
+    [[nodiscard]] bool IsLayoutLetterPressed(char letter) const;
+
     // ── Mouse ───────────────────────────────────────────────────────────────
 
     /// @brief Returns true if the mouse button is currently held down.
@@ -163,6 +181,8 @@ public:
     [[nodiscard]] f64 ScrollDeltaY() const;
 
 private:
+    static constexpr usize kMaxScancodes = 512;
+
     GLFWwindow* m_window = nullptr;
     bool        m_isInitialized = false;
 
@@ -187,9 +207,17 @@ private:
     // GLFW scroll callback (accumulated between frames)
     static void ScrollCallback(GLFWwindow* window, double xOffset, double yOffset);
 
+    // GLFW key callback (tracks scancode state for physical/layout-independent input)
+    static void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+
     // Accumulated scroll (reset each frame in Update())
     f64 m_scrollAccumX = 0.0;
     f64 m_scrollAccumY = 0.0;
+
+    // Physical key state (scancode): current, previous, and live event-fed state.
+    bool m_scancodeCurrent[kMaxScancodes]  = {};
+    bool m_scancodePrevious[kMaxScancodes] = {};
+    bool m_scancodeLive[kMaxScancodes]     = {};
 };
 
 } // namespace Genesis::Platform

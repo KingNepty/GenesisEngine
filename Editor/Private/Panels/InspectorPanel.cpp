@@ -874,6 +874,20 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         return;
     }
 
+    static ECS::Entity s_cachedImportedSlotsEntity = ECS::Entity::Invalid();
+    static Asset::AssetID s_cachedImportedSlotsMeshAssetId = Asset::AssetID::Invalid();
+    static const Asset::AssetDatabase* s_cachedImportedSlotsAssetDatabase = nullptr;
+    static std::string s_cachedImportedSlotsProjectRoot;
+    static std::vector<ImportedMaterialSlot> s_cachedImportedSlots;
+    static std::vector<i32> s_cachedImportedSlotLookup;
+    static u32 s_cachedImportedSlotCount = 0;
+    static bool s_importedSlotsCacheValid = false;
+
+    auto invalidateImportedSlotsCache = [&]()
+    {
+        s_importedSlotsCacheValid = false;
+    };
+
     i32 geometryType = static_cast<i32>(mesh->geometryType);
     if (ImGui::Combo("Geometry", &geometryType, kGeometryNames, static_cast<i32>(kGeometryCount)))
     {
@@ -884,17 +898,15 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
     auto resetAllMaterialSlots = [&]()
     {
-        for (u32 i = 0; i < Scene::MeshComponent::kMaxMaterialSlots; ++i)
-        {
-            mesh->materialSlots[i] = Asset::AssetID::Invalid();
-        }
-        mesh->materialSlotCount = 0;
+        mesh->materialSlots.clear();
         mesh->materialAssetId = Asset::AssetID::Invalid();
 
         if (registry.HasComponent<Scene::MaterialComponent>(entity))
         {
             registry.RemoveComponent<Scene::MaterialComponent>(entity);
         }
+
+        invalidateImportedSlotsCache();
     };
 
     char meshSlotLabel[256] = {};
@@ -936,6 +948,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (ImGui::Button("Clear Mesh"))
         {
             mesh->meshAssetId = Asset::AssetID::Invalid();
+            invalidateImportedSlotsCache();
         }
     }
 
@@ -960,7 +973,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
     auto syncLegacyMaterial = [&]()
     {
-        if (mesh->materialSlotCount > 0)
+        if (!mesh->materialSlots.empty())
         {
             mesh->materialAssetId = mesh->materialSlots[0];
         }
@@ -972,31 +985,21 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
     auto trimTrailingEmptySlots = [&]()
     {
-        while (mesh->materialSlotCount > 0)
+        while (!mesh->materialSlots.empty())
         {
-            const u32 lastIndex = mesh->materialSlotCount - 1;
-            if (mesh->materialSlots[lastIndex].IsValid())
+            if (mesh->materialSlots.back().IsValid())
             {
                 break;
             }
-            --mesh->materialSlotCount;
+            mesh->materialSlots.pop_back();
         }
     };
 
     auto assignSlotMaterial = [&](u32 slotIndex, Asset::AssetID materialAssetId)
     {
-        if (slotIndex >= Scene::MeshComponent::kMaxMaterialSlots)
+        if (mesh->materialSlots.size() <= slotIndex)
         {
-            return;
-        }
-
-        if (mesh->materialSlotCount <= slotIndex)
-        {
-            for (u32 i = mesh->materialSlotCount; i <= slotIndex; ++i)
-            {
-                mesh->materialSlots[i] = Asset::AssetID::Invalid();
-            }
-            mesh->materialSlotCount = slotIndex + 1;
+            mesh->materialSlots.resize(static_cast<usize>(slotIndex) + 1u, Asset::AssetID::Invalid());
         }
 
         mesh->materialSlots[slotIndex] = materialAssetId;
@@ -1032,27 +1035,18 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
     auto removeSlot = [&](u32 slotIndex)
     {
-        if (slotIndex >= mesh->materialSlotCount)
+        if (slotIndex >= mesh->materialSlots.size())
         {
             return;
         }
 
-        for (u32 i = slotIndex; i + 1 < mesh->materialSlotCount; ++i)
-        {
-            mesh->materialSlots[i] = mesh->materialSlots[i + 1];
-        }
-
-        if (mesh->materialSlotCount > 0)
-        {
-            mesh->materialSlots[mesh->materialSlotCount - 1] = Asset::AssetID::Invalid();
-            --mesh->materialSlotCount;
-        }
+        mesh->materialSlots.erase(mesh->materialSlots.begin() + slotIndex);
 
         trimTrailingEmptySlots();
         syncLegacyMaterial();
 
         const Asset::AssetID slot0Material =
-            (mesh->materialSlotCount > 0) ? mesh->materialSlots[0] : Asset::AssetID::Invalid();
+            (!mesh->materialSlots.empty()) ? mesh->materialSlots[0] : Asset::AssetID::Invalid();
 
         if (!slot0Material.IsValid())
         {
@@ -1074,59 +1068,78 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         }
     };
 
-    if (mesh->materialSlotCount == 0 && mesh->materialAssetId.IsValid())
+    if (mesh->materialSlots.empty() && mesh->materialAssetId.IsValid())
     {
+        mesh->materialSlots.resize(1, Asset::AssetID::Invalid());
         mesh->materialSlots[0] = mesh->materialAssetId;
-        mesh->materialSlotCount = 1;
     }
 
-    const std::vector<ImportedMaterialSlot> importedSlots =
-        GatherImportedMaterialSlots(assetDatabase, projectRoot, mesh->meshAssetId);
+    const std::string projectRootKey = (projectRoot != nullptr) ? std::string(projectRoot) : std::string();
+    const bool shouldRefreshImportedSlots =
+        !s_importedSlotsCacheValid ||
+        (s_cachedImportedSlotsEntity != entity) ||
+        (s_cachedImportedSlotsMeshAssetId != mesh->meshAssetId) ||
+        (s_cachedImportedSlotsAssetDatabase != assetDatabase) ||
+        (s_cachedImportedSlotsProjectRoot != projectRootKey);
 
-    for (const ImportedMaterialSlot& importedSlot : importedSlots)
+    if (shouldRefreshImportedSlots)
     {
-        if (!importedSlot.assetId.IsValid())
+        s_cachedImportedSlots = GatherImportedMaterialSlots(assetDatabase, projectRoot, mesh->meshAssetId);
+        s_cachedImportedSlotLookup.clear();
+        s_cachedImportedSlotCount = 0;
+
+        for (i32 i = 0; i < static_cast<i32>(s_cachedImportedSlots.size()); ++i)
         {
-            continue;
+            const ImportedMaterialSlot& slot = s_cachedImportedSlots[static_cast<usize>(i)];
+            const usize lookupSize = static_cast<usize>(slot.slotIndex) + 1u;
+            if (s_cachedImportedSlotLookup.size() < lookupSize)
+            {
+                s_cachedImportedSlotLookup.resize(lookupSize, -1);
+            }
+
+            s_cachedImportedSlotLookup[slot.slotIndex] = i;
+            const u32 candidateSlotCount = slot.slotIndex + 1;
+            if (candidateSlotCount > s_cachedImportedSlotCount)
+            {
+                s_cachedImportedSlotCount = candidateSlotCount;
+            }
+
+            if (!slot.assetId.IsValid())
+            {
+                continue;
+            }
+
+            bool needsAssign = false;
+            if (slot.slotIndex >= mesh->materialSlots.size())
+            {
+                needsAssign = true;
+            }
+            else if (!mesh->materialSlots[slot.slotIndex].IsValid())
+            {
+                needsAssign = true;
+            }
+            else if (mesh->materialSlots[slot.slotIndex] != slot.assetId)
+            {
+                needsAssign = true;
+            }
+
+            if (needsAssign)
+            {
+                assignSlotMaterial(slot.slotIndex, slot.assetId);
+            }
         }
 
-        const u32 slotIndex = importedSlot.slotIndex;
-        if (slotIndex >= Scene::MeshComponent::kMaxMaterialSlots)
-        {
-            continue;
-        }
-
-        bool needsAssign = false;
-        if (slotIndex >= mesh->materialSlotCount)
-        {
-            needsAssign = true;
-        }
-        else if (!mesh->materialSlots[slotIndex].IsValid())
-        {
-            needsAssign = true;
-        }
-        else if (mesh->materialSlots[slotIndex] != importedSlot.assetId)
-        {
-            needsAssign = true;
-        }
-
-        if (needsAssign)
-        {
-            assignSlotMaterial(slotIndex, importedSlot.assetId);
-        }
+        s_cachedImportedSlotsEntity = entity;
+        s_cachedImportedSlotsMeshAssetId = mesh->meshAssetId;
+        s_cachedImportedSlotsAssetDatabase = assetDatabase;
+        s_cachedImportedSlotsProjectRoot = projectRootKey;
+        s_importedSlotsCacheValid = true;
     }
 
-    u32 importedSlotCount = 0;
-    for (const ImportedMaterialSlot& slot : importedSlots)
-    {
-        const u32 candidate = slot.slotIndex + 1;
-        if (candidate > importedSlotCount)
-        {
-            importedSlotCount = candidate;
-        }
-    }
+    const std::vector<ImportedMaterialSlot>& importedSlots = s_cachedImportedSlots;
+    const u32 importedSlotCount = s_cachedImportedSlotCount;
 
-    u32 slotCountToShow = mesh->materialSlotCount;
+    u32 slotCountToShow = static_cast<u32>(mesh->materialSlots.size());
     if (importedSlotCount > slotCountToShow)
     {
         slotCountToShow = importedSlotCount;
@@ -1134,10 +1147,6 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     if (slotCountToShow == 0 && mesh->meshAssetId.IsValid())
     {
         slotCountToShow = 1;
-    }
-    if (slotCountToShow > Scene::MeshComponent::kMaxMaterialSlots)
-    {
-        slotCountToShow = Scene::MeshComponent::kMaxMaterialSlots;
     }
 
     const bool hasSelectedSubMesh =
@@ -1161,29 +1170,30 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
     if (ImGui::TreeNodeEx("Materials", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        if (ImGui::SmallButton("Refresh Imported Slots"))
+        {
+            invalidateImportedSlotsCache();
+        }
+
         if (hasSelectedSubMesh)
         {
             ImGui::TextDisabled("Selected SubMesh: %u", selectedSubMeshIndex);
         }
 
-        if (mesh->materialSlotCount < Scene::MeshComponent::kMaxMaterialSlots)
+        if (ImGui::Button("Add Slot"))
         {
-            if (ImGui::Button("Add Slot"))
-            {
-                mesh->materialSlots[mesh->materialSlotCount] = Asset::AssetID::Invalid();
-                ++mesh->materialSlotCount;
-                syncLegacyMaterial();
-                slotCountToShow = mesh->materialSlotCount;
-            }
-            ImGui::SameLine();
+            mesh->materialSlots.push_back(Asset::AssetID::Invalid());
+            syncLegacyMaterial();
+            slotCountToShow = static_cast<u32>(mesh->materialSlots.size());
         }
+        ImGui::SameLine();
 
-        if (mesh->materialSlotCount > 0)
+        if (!mesh->materialSlots.empty())
         {
             if (ImGui::Button("Remove Last Slot"))
             {
-                removeSlot(mesh->materialSlotCount - 1);
-                slotCountToShow = mesh->materialSlotCount;
+                removeSlot(static_cast<u32>(mesh->materialSlots.size() - 1u));
+                slotCountToShow = static_cast<u32>(mesh->materialSlots.size());
             }
         }
 
@@ -1196,12 +1206,12 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
             for (u32 slotIndex = 0; slotIndex < slotCountToShow; ++slotIndex)
             {
                 const ImportedMaterialSlot* importedSlotInfo = nullptr;
-                for (const ImportedMaterialSlot& candidate : importedSlots)
+                if (slotIndex < s_cachedImportedSlotLookup.size())
                 {
-                    if (candidate.slotIndex == slotIndex)
+                    const i32 importedIndex = s_cachedImportedSlotLookup[slotIndex];
+                    if (importedIndex >= 0)
                     {
-                        importedSlotInfo = &candidate;
-                        break;
+                        importedSlotInfo = &importedSlots[static_cast<usize>(importedIndex)];
                     }
                 }
 
@@ -1230,7 +1240,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                     }
 
                     Asset::AssetID assignedId = Asset::AssetID::Invalid();
-                    if (slotIndex < mesh->materialSlotCount)
+                    if (slotIndex < mesh->materialSlots.size())
                     {
                         assignedId = mesh->materialSlots[slotIndex];
                     }

@@ -1,3 +1,84 @@
+# TODO - Dynamic Mesh Material Slot Refactor (2026-03-17)
+
+# TODO - Camera Clipping + Reversed-Z Stability Upgrade (2026-03-17)
+
+## Plan
+- [x] Audit current camera projection near/far handling and depth conventions across runtime/editor/render passes.
+- [x] Implement reversed-Z projection path and align depth compare/clear behavior to far=0, near=1.
+- [x] Ensure depth resources remain floating-point and support large far distances (10,000+ units) without precision collapse.
+- [x] Add robust near/far handling policy (safe clamps + precision-preserving defaults; optional dynamic near/far fitting).
+- [x] Validate compatibility for frustum culling, shadow rendering, depth testing, and skybox rendering.
+- [x] Build `GenesisEditor` (Debug) and run a smoke verification pass.
+
+## Review
+- Root causes:
+	- Camera projection used forward-Z with finite far defaults (`1000`) and several scene passes still assumed depth-clear=`1.0` + `Less/LessOrEqual` depth tests.
+	- Multiple post/RT shadow shaders treated `depth ~= 1` as sky/far and used forward-Z depth-relative weighting, causing incorrect behavior once depth conventions are modernized.
+- Implemented changes:
+	- Added explicit reversed-Z projection factories (`PerspectiveReversedZ`, `OrthoReversedZ`) and switched camera projection to reversed-Z.
+	- Added clip-plane sanitization policy in camera/renderer (`near >= 0.01`, `far >= max(userFar, 10000, near+1)`), and raised default camera/fly-camera far to `20000`.
+	- Updated frustum extraction for reversed-Z (`near = row3-row2`, `far = row2`) to keep culling stable.
+	- Updated scene-depth graphics pipelines to `CompareOp::GreaterOrEqual` and camera-depth clears to `0.0` in prepass/gbuffer/selection-pick.
+	- Kept shadow-map depth path unchanged (still forward depth in shadow atlas with `LessOrEqual` and clear `1.0`) for compatibility.
+	- Updated depth-dependent shaders for reversed-Z semantics: `DepthDebug`, `SSAO`, `DeferredLighting`, `TAA`, `RTShadow`, `ShadowUpscale`, `ShadowSpatialDenoise`, `ShadowTemporalAccum`.
+- Verification:
+	- `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+	- Runtime smoke launch of `GenesisEditor.exe` succeeded; updated shaders compiled/loaded at startup without validation errors in captured output.
+
+## Plan
+- [x] Locate all fixed-size mesh material slot definitions/usages across scene, editor, runtime, and serializer.
+- [x] Replace fixed array-backed mesh material slots with dynamic storage.
+- [x] Update inspector slot editing and imported-slot cache logic to work with unbounded slot counts.
+- [x] Update runtime/editor submesh material indexing logic to use dynamic slot count checks.
+- [x] Validate scene serialization/deserialization and run Debug build for `GenesisEditor`.
+
+## Review
+- Root cause: `MeshComponent` stored material slots in a compile-time fixed array plus capped count handling in serializer/editor paths, which hard-limited complex meshes.
+- Core refactor: replaced mesh slot storage with `std::vector<Asset::AssetID>` and removed fixed-cap assumptions in serializer, hierarchy, inspector, editor runtime, and main runtime loop checks.
+- Inspector updates: slot operations now resize/erase dynamic vectors directly; imported material-slot lookup cache is dynamic (`std::vector<i32>`) and no longer capped.
+- Serialization updates: `MS` slot blocks now write/read the full dynamic slot list without `kMaxMaterialSlots` clipping.
+- Verification: `build-genesiseditor` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Editor Keyboard Input Context Refactor + Layout Independence (2026-03-17)
+
+## Plan
+- [x] Trace editor keyboard handling order and identify shortcut/camera conflicts.
+- [x] Add layout-independent physical-key (scancode-backed) queries to platform input.
+- [x] Refactor editor input routing with explicit context priority: UI > shortcuts > camera.
+- [x] Move editor fly camera movement from WASD to arrow-key controls (plus PageUp/PageDown vertical).
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root causes:
+	- Editor camera used WASD continuously while viewport was active, conflicting with gizmo and editor shortcuts.
+	- Shortcut and camera paths were initially unified around physical key positions, which made shortcut letters semantic-mismatch on non-QWERTY layouts (for example AZERTY users needing physical `W` for undo).
+	- Input routing had no explicit context layer to prevent camera keyboard movement while UI wanted keyboard input.
+- Implemented changes:
+	- Added physical/scancode-aware input APIs in platform input: `IsPhysicalKeyDown/Up/Pressed/Released`.
+	- Added GLFW key callback-based scancode tracking in `Input` while preserving existing logical-key polling API.
+	- Added layout-aware letter shortcut API (`IsLayoutLetterPressed`) and updated editor shortcut/gizmo handling to semantic letter checks so shortcut labels match the active keyboard layout.
+	- Added input-context gating in editor loop so camera keyboard movement is disabled when UI captures keyboard and while shortcut chords are active.
+	- Switched editor fly camera movement to arrow keys (`Up/Down/Left/Right`) with vertical movement on `PageUp/PageDown`.
+- Verification:
+	- `Build_CMakeTools` succeeded (Debug), producing `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Inspector Material Slot FPS Regression Fix (2026-03-17)
+
+## Plan
+- [x] Identify per-frame heavy work in Inspector for selected mesh entities.
+- [x] Remove per-frame imported-material discovery from steady-state Inspector draw path.
+- [x] Cache imported slot metadata and only refresh on relevant invalidation events.
+- [x] Verify no UI-panel GPU sync calls (`WaitIdle`, queue/fence waits) are present.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: `InspectorPanel::DrawMeshComponent(...)` executed imported material discovery every frame via filesystem iteration + sort + dedupe in `GatherImportedMaterialSlots(...)`, then re-ran slot reconciliation loops while Inspector was visible.
+- Added an Inspector-local imported-slot cache keyed by selected entity, mesh AssetID, asset database pointer, and project root path.
+- Imported slot scan and auto-assignment now execute only on cache refresh (selection/mesh/context change or explicit refresh), eliminating steady-state per-frame filesystem churn.
+- Added `Refresh Imported Slots` control in Materials UI for manual invalidation when external files change during a live session.
+- Verified no GPU synchronization calls are present under `Editor/**` panel code paths.
+- Verification: `Build_CMakeTools` succeeded (Debug), producing `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - RT Alpha-Tested Shadows + Directional RT Persistence (2026-03-17)
 
 ## Plan

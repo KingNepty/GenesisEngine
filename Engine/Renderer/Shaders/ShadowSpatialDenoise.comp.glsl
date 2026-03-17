@@ -40,7 +40,8 @@ layout(push_constant) uniform PushConstants
 float DepthWeight(float centerDepth, float sampleDepth)
 {
     float diff = abs(centerDepth - sampleDepth);
-    float relDiff = diff / max(centerDepth, 0.001);
+    float centerDepthDistance = max(1.0 - centerDepth, 0.001);
+    float relDiff = diff / centerDepthDistance;
     return exp(-relDiff * relDiff / (2.0 * pc.depthSigma * pc.depthSigma));
 }
 
@@ -61,7 +62,7 @@ void main()
     float centerShadow = textureLod(inputMask, uv, 0).r;
     float centerDepth  = textureLod(depthTex, uv, 0).r;
     // Sky / far plane — skip denoising
-    if (centerDepth >= 1.0)
+    if (centerDepth <= 0.00001)
     {
         imageStore(outputMask, ivec2(pixelCoord), vec4(1.0));
         return;

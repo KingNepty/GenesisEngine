@@ -81,7 +81,8 @@ float ValidateHistory(vec2 uv, float currDepth)
         }
     }
 
-    float edgeRelDiff = edgeDepthDiff / max(currDepth, 0.001);
+    float currDepthDistance = max(1.0 - currDepth, 0.001);
+    float edgeRelDiff = edgeDepthDiff / currDepthDistance;
 
     float edgeAccept = 1.0 - smoothstep(pc.depthThreshold * 0.5, pc.depthThreshold, edgeRelDiff);
     return edgeAccept;
@@ -128,7 +129,8 @@ void main()
     // Additional stability gate: if depth at the reprojected location differs
     // significantly from the current pixel depth, history is likely invalid.
     float historyDepth = textureLod(depthTex, historyUV, 0).r;
-    float reprojDepthDiff = abs(currDepth - historyDepth) / max(currDepth, 0.001);
+    float currDepthDistance = max(1.0 - currDepth, 0.001);
+    float reprojDepthDiff = abs(currDepth - historyDepth) / currDepthDistance;
     bool historyDepthMismatch = reprojDepthDiff > (pc.depthThreshold * 2.0);
 
     // Previous frame's accumulated value at reprojected position

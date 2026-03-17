@@ -161,12 +161,31 @@ struct Mat4x4 : public glm::mat4
         return Mat4x4(p);
     }
 
+    /// @brief Creates a right-handed reversed-Z perspective projection for Vulkan.
+    /// @details Maps near plane to depth 1 and far plane to depth 0.
+    [[nodiscard]] static Mat4x4 PerspectiveReversedZ(f32 fovY, f32 aspect, f32 nearPlane, f32 farPlane)
+    {
+        glm::mat4 p = glm::perspectiveRH_ZO(fovY, aspect, farPlane, nearPlane);
+        p[1][1] *= -1.0f;   // Vulkan Y-flip
+        return Mat4x4(p);
+    }
+
     /// @brief Creates a right-handed orthographic projection for Vulkan.
     /// @details Uses depth range [0, 1] and flips Y for Vulkan clip space.
     [[nodiscard]] static Mat4x4 Ortho(f32 left, f32 right, f32 bottom, f32 top,
                                        f32 nearPlane, f32 farPlane)
     {
         glm::mat4 o = glm::orthoRH_ZO(left, right, bottom, top, nearPlane, farPlane);
+        o[1][1] *= -1.0f;   // Vulkan Y-flip
+        return Mat4x4(o);
+    }
+
+    /// @brief Creates a right-handed reversed-Z orthographic projection for Vulkan.
+    /// @details Maps near plane to depth 1 and far plane to depth 0.
+    [[nodiscard]] static Mat4x4 OrthoReversedZ(f32 left, f32 right, f32 bottom, f32 top,
+                                               f32 nearPlane, f32 farPlane)
+    {
+        glm::mat4 o = glm::orthoRH_ZO(left, right, bottom, top, farPlane, nearPlane);
         o[1][1] *= -1.0f;   // Vulkan Y-flip
         return Mat4x4(o);
     }

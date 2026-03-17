@@ -5,6 +5,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Asset/AssetID.h>
+#include <vector>
 
 namespace Genesis::Scene
 {
@@ -23,8 +24,6 @@ enum class MeshGeometryType : u32
 /// @brief Mesh-specific metadata for entities with renderable mesh geometry.
 struct MeshComponent
 {
-    static constexpr u32 kMaxMaterialSlots = 32;
-
     /// @brief Built-in geometry selection used when meshAssetId is not set.
     MeshGeometryType geometryType = MeshGeometryType::Cube;
 
@@ -37,11 +36,13 @@ struct MeshComponent
     /// @brief Optional material asset reference (.gmat logical asset).
     Asset::AssetID materialAssetId{};
 
-    /// @brief Number of active material slots in materialSlots.
-    u32 materialSlotCount = 0;
-
     /// @brief Per-slot material asset references.
-    Asset::AssetID materialSlots[kMaxMaterialSlots] = {};
+    std::vector<Asset::AssetID> materialSlots{};
+
+    [[nodiscard]] u32 GetMaterialSlotCount() const
+    {
+        return static_cast<u32>(materialSlots.size());
+    }
 };
 
 } // namespace Genesis::Scene

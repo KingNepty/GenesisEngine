@@ -608,7 +608,7 @@ struct Renderer::Impl
     bool   taaCameraStateValid = false;
     Vec3   cameraPosition;
     f32    cameraNearZ = 0.1f;
-    f32    cameraFarZ  = 100.0f;
+    f32    cameraFarZ  = 20000.0f;
 
     // ── Scene bindless mesh submission (Phase 14) ───────────────────────
     SceneMeshCacheEntry sceneMeshCache[kMaxCachedSceneMeshes]{};
@@ -1652,6 +1652,7 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
     gbufferPipeDesc.raster.frontFace = FrontFace::CounterClockwise;
     gbufferPipeDesc.depthStencil.depthTestEnable = true;
     gbufferPipeDesc.depthStencil.depthWriteEnable = true;
+    gbufferPipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     gbufferPipeDesc.blend.blendEnable = false;
     gbufferPipeDesc.colorAttachmentCount = 5;
     gbufferPipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
@@ -1993,6 +1994,7 @@ bool Renderer::SetupBindlessDemo()
     pipeDesc.raster.frontFace      = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable  = true;
     pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     pipeDesc.blend.blendEnable     = false;
     pipeDesc.colorFormat           = m_impl->swapchain.ImageFormat();
     pipeDesc.depthFormat           = VK_FORMAT_D32_SFLOAT;
@@ -2079,7 +2081,7 @@ bool Renderer::SetupBindlessDemo()
     selectionMaskPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
     selectionMaskPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
     selectionMaskPipeDesc.depthStencil.depthWriteEnable = false;
-    selectionMaskPipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    selectionMaskPipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     m_impl->selectionMaskPipeline = pipeline.CreateGraphicsPipeline(selectionMaskPipeDesc);
     if (m_impl->selectionMaskPipeline.pipeline == VK_NULL_HANDLE)
     {
@@ -2263,7 +2265,7 @@ bool Renderer::SetupBindlessDemo()
     editorBoundsPipeDesc.raster.lineWidth = 1.0f;
     editorBoundsPipeDesc.depthStencil.depthTestEnable = true;
     editorBoundsPipeDesc.depthStencil.depthWriteEnable = false;
-    editorBoundsPipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    editorBoundsPipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     editorBoundsPipeDesc.blend.blendEnable = false;
     editorBoundsPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
     editorBoundsPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
@@ -3209,10 +3211,16 @@ void Renderer::SetCameraData(const Mat4x4& view, const Mat4x4& proj,
                              f32 nearZ, f32 farZ, const Vec3& position)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+    constexpr f32 kMinNearPlane = 0.01f;
+    constexpr f32 kMinFarRange = 1.0f;
+    constexpr f32 kFarPlaneFloor = 10000.0f;
+    const f32 sanitizedNear = std::max(nearZ, kMinNearPlane);
+    const f32 sanitizedFar = std::max(std::max(farZ, kFarPlaneFloor), sanitizedNear + kMinFarRange);
+
     m_impl->viewMatrix     = view;
     m_impl->projMatrix     = proj;
-    m_impl->cameraNearZ    = nearZ;
-    m_impl->cameraFarZ     = farZ;
+    m_impl->cameraNearZ    = sanitizedNear;
+    m_impl->cameraFarZ     = sanitizedFar;
     m_impl->cameraPosition = position;
 }
 
@@ -3422,6 +3430,7 @@ bool Renderer::EnsureBindlessStridePipeline(u32 vertexStride)
     pipeDesc.raster.frontFace      = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable  = true;
     pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     pipeDesc.blend.blendEnable     = false;
     pipeDesc.colorFormat           = m_impl->swapchain.ImageFormat();
     pipeDesc.depthFormat           = VK_FORMAT_D32_SFLOAT;
@@ -3481,6 +3490,7 @@ bool Renderer::EnsureGBufferStridePipeline(u32 vertexStride)
     pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable = true;
     pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     pipeDesc.blend.blendEnable = false;
     pipeDesc.colorAttachmentCount = 5;
     pipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
@@ -3604,6 +3614,7 @@ bool Renderer::EnsureSelectionIdStridePipeline(u32 vertexStride)
     pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable = true;
     pipeDesc.depthStencil.depthWriteEnable = true;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     pipeDesc.blend.blendEnable = false;
     pipeDesc.colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
     pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
@@ -3663,7 +3674,7 @@ bool Renderer::EnsureSelectionMaskStridePipeline(u32 vertexStride)
     pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable = true;
     pipeDesc.depthStencil.depthWriteEnable = false;
-    pipeDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
     pipeDesc.blend.blendEnable = false;
     pipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
     pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
@@ -4392,7 +4403,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             prepassDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
             prepassDepthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
             prepassDepthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-            prepassDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+            prepassDepthAtt.clearValue.depthStencil = { 0.0f, 0 };
 
             VkRenderingInfo prepassInfo{};
             prepassInfo.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -4949,7 +4960,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             selectionPickDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
             selectionPickDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             selectionPickDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            selectionPickDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+            selectionPickDepthAtt.clearValue.depthStencil = { 0.0f, 0 };
 
             VkRenderingInfo selectionPickRenderInfo{};
             selectionPickRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -5192,7 +5203,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
         gbufferDepthAtt.resolveMode = gbufferMsaaEnabled ? m_impl->depthResolveMode : VK_RESOLVE_MODE_NONE;
         gbufferDepthAtt.resolveImageView = gbufferMsaaEnabled ? m_impl->viewportDepth.view : VK_NULL_HANDLE;
         gbufferDepthAtt.resolveImageLayout = gbufferMsaaEnabled ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        gbufferDepthAtt.clearValue.depthStencil = { 1.0f, 0 };
+        gbufferDepthAtt.clearValue.depthStencil = { 0.0f, 0 };
 
         VkRenderingInfo gbufferRenderInfo{};
         gbufferRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;

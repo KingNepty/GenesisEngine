@@ -16,7 +16,7 @@ namespace Genesis::Editor
 /// @brief Camera mode for editor navigation.
 enum class CameraMode : u8
 {
-    Fly,        ///< FPS-style: WASD + right-mouse look.
+    Fly,        ///< FPS-style: arrow-key movement + right-mouse look.
     Orbit,      ///< Orbit around a focus point: middle-mouse drag.
 };
 
@@ -43,7 +43,8 @@ public:
     /// @param deltaTime Frame delta time in seconds.
     /// @param viewportHovered Whether the mouse is over the viewport.
     /// @param viewportFocused Whether the viewport panel is focused.
-    void Update(f32 deltaTime, bool viewportHovered, bool viewportFocused);
+    /// @param allowKeyboardInput Whether camera keyboard movement is currently allowed.
+    void Update(f32 deltaTime, bool viewportHovered, bool viewportFocused, bool allowKeyboardInput);
 
     /// @brief Returns a reference to the underlying camera.
     [[nodiscard]] Scene::Camera& GetCamera() { return m_camera; }
@@ -76,7 +77,7 @@ public:
     [[nodiscard]] bool IsInitialized() const { return m_isInitialized; }
 
 private:
-    void UpdateFlyMode(f32 dt);
+    void UpdateFlyMode(f32 dt, bool allowKeyboardInput);
     void UpdateOrbitMode(f32 dt);
 
     Scene::Camera    m_camera;

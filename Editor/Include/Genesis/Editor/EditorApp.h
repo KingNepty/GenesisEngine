@@ -120,6 +120,9 @@ private:
     /// @brief Saves current scene to current path or prompts Save As when unset.
     [[nodiscard]] bool SaveCurrentScene();
 
+    /// @brief Returns true when path targets immutable shipped default scene.
+    [[nodiscard]] bool IsProtectedDefaultScenePath(const char* scenePath) const;
+
     /// @brief Duplicates the selected entity and its core components.
     void DuplicateSelectedEntity();
 

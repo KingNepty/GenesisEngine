@@ -169,7 +169,7 @@ vec3 VarianceClip(vec3 history, vec3 mean, vec3 sigma, float motionFactor)
 vec3 TemporalResolve(vec3 current, vec3 history, float motionLen, float depthValue)
 {
     float blend = mix(0.05, 0.7, smoothstep(0.001, 0.02, motionLen));
-    float farFactor = smoothstep(0.6, 1.0, depthValue);
+    float farFactor = smoothstep(0.6, 1.0, 1.0 - depthValue);
     blend = mix(blend, 0.04, farFactor);
     blend = clamp(blend, 0.0, 1.0);
     return mix(history, current, blend);
@@ -221,7 +221,7 @@ void main()
     {
         float historyDepth = SampleDepth(pc.histDepthTex, historyUV);
         float reprojectedDepth = prevClip.z / max(prevClip.w, 1e-6);
-        float depthThreshold = depthReject * mix(1.0, 4.0, smoothstep(0.6, 1.0, currDepth));
+        float depthThreshold = depthReject * mix(1.0, 4.0, smoothstep(0.6, 1.0, 1.0 - currDepth));
         validHistory = abs(reprojectedDepth - historyDepth) <= depthThreshold;
     }
 
@@ -250,7 +250,7 @@ void main()
     float reactive = smoothstep(0.02, 0.12, lumaDelta);
 
     float blend = mix(baseBlend, motionBlend, motionFactor);
-    float farFactor = smoothstep(0.6, 1.0, currDepth);
+    float farFactor = smoothstep(0.6, 1.0, 1.0 - currDepth);
     blend = mix(blend, 0.04, farFactor);
     blend = max(blend, reactive * 0.85);
     blend = clamp(blend, 0.02, 0.98);

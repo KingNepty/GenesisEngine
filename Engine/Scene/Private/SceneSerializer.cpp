@@ -419,7 +419,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const SkyboxComponent skb = rec.hasSkybox ? rec.skybox : SkyboxComponent{};
 
         Asset::AssetID legacyMaterialAssetId = mesh.materialAssetId;
-        if (mesh.materialSlotCount > 0 && mesh.materialSlotCount <= MeshComponent::kMaxMaterialSlots)
+        if (!mesh.materialSlots.empty())
         {
             legacyMaterialAssetId = mesh.materialSlots[0];
         }
@@ -640,9 +640,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             skb.ambientColor.z,
             skb.ambientIntensity);
 
-        const u32 slotCountToWrite = (mesh.materialSlotCount <= MeshComponent::kMaxMaterialSlots)
-            ? mesh.materialSlotCount
-            : MeshComponent::kMaxMaterialSlots;
+        const u32 slotCountToWrite = static_cast<u32>(mesh.materialSlots.size());
         const usize msStart = std::strlen(line);
         std::snprintf(
             line + msStart,
@@ -1616,13 +1614,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     int slotsPrefixChars = 0;
                     if (std::sscanf(slotsSuffix, "MS %u%n", &slotCount, &slotsPrefixChars) == 1)
                     {
-                        rec.mesh.materialSlotCount =
-                            (slotCount <= MeshComponent::kMaxMaterialSlots)
-                                ? static_cast<u32>(slotCount)
-                                : MeshComponent::kMaxMaterialSlots;
+                        rec.mesh.materialSlots.clear();
+                        rec.mesh.materialSlots.reserve(static_cast<usize>(slotCount));
 
                         const char* slotValues = slotsSuffix + static_cast<usize>(slotsPrefixChars);
-                        for (u32 slotIndex = 0; slotIndex < rec.mesh.materialSlotCount; ++slotIndex)
+                        for (u32 slotIndex = 0; slotIndex < slotCount; ++slotIndex)
                         {
                             unsigned long long slotHigh = 0;
                             unsigned long long slotLow = 0;
@@ -1635,13 +1631,12 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                 &slotChars);
                             if (slotParsed != 2)
                             {
-                                rec.mesh.materialSlotCount = slotIndex;
                                 break;
                             }
 
-                            rec.mesh.materialSlots[slotIndex] = Asset::AssetID{
+                            rec.mesh.materialSlots.push_back(Asset::AssetID{
                                 static_cast<u64>(slotHigh),
-                                static_cast<u64>(slotLow)};
+                                static_cast<u64>(slotLow)});
                             slotValues += static_cast<usize>(slotChars);
                         }
                     }
@@ -2113,11 +2108,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         rec.mesh.materialAssetId = meshHasMaterialAssetId != 0
             ? Asset::AssetID{static_cast<u64>(meshMaterialAssetHigh), static_cast<u64>(meshMaterialAssetLow)}
             : Asset::AssetID::Invalid();
-        if (rec.mesh.materialSlotCount == 0)
+        if (rec.mesh.materialSlots.empty())
         {
-            rec.mesh.materialSlotCount = rec.mesh.materialAssetId.IsValid() ? 1u : 0u;
-            if (rec.mesh.materialSlotCount > 0)
+            if (rec.mesh.materialAssetId.IsValid())
             {
+                rec.mesh.materialSlots.resize(1);
                 rec.mesh.materialSlots[0] = rec.mesh.materialAssetId;
             }
         }

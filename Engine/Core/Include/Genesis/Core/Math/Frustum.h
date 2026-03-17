@@ -92,12 +92,12 @@ struct Frustum
         Vec4 top = r3 - r1;
         planes[3] = Plane(Vec3(top.x, top.y, top.z), top.w);
 
-        // Near: Vulkan clip-space depth is [0,1], so near plane is row2.
-        Vec4 near = r2;
+        // Near: reversed-Z in Vulkan maps near to z=w, so near plane is row3 - row2.
+        Vec4 near = r3 - r2;
         planes[4] = Plane(Vec3(near.x, near.y, near.z), near.w);
 
-        // Far:    row3 - row2
-        Vec4 far = r3 - r2;
+        // Far: reversed-Z maps far to z=0, so far plane is row2.
+        Vec4 far = r2;
         planes[5] = Plane(Vec3(far.x, far.y, far.z), far.w);
 
         // Normalize all planes

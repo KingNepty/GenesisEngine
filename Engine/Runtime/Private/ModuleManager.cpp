@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <thread>
 #include <cstring>
+#include <filesystem>
 
 namespace Genesis::Runtime
 {
@@ -47,6 +48,58 @@ namespace Genesis::Runtime
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Core;
+
+[[nodiscard]] std::filesystem::path DetectProjectRootPath()
+{
+    std::error_code ec;
+    std::filesystem::path current = std::filesystem::current_path(ec);
+    if (ec)
+    {
+        return {};
+    }
+
+    while (!current.empty())
+    {
+        const bool hasCMake = std::filesystem::exists(current / "CMakeLists.txt", ec);
+        const bool hasEngineDir = std::filesystem::exists(current / "Engine", ec);
+        const bool hasEditorDir = std::filesystem::exists(current / "Editor", ec);
+        if (hasCMake && hasEngineDir && hasEditorDir)
+        {
+            return current;
+        }
+
+        const std::filesystem::path parent = current.parent_path();
+        if (parent == current)
+        {
+            break;
+        }
+        current = parent;
+    }
+
+    return {};
+}
+
+[[nodiscard]] std::string ResolveStartupScenePath(const char* configuredPath)
+{
+    if (configuredPath == nullptr || configuredPath[0] == '\0')
+    {
+        return {};
+    }
+
+    std::filesystem::path path(configuredPath);
+    if (path.is_absolute())
+    {
+        return path.lexically_normal().string();
+    }
+
+    const std::filesystem::path projectRoot = DetectProjectRootPath();
+    if (!projectRoot.empty())
+    {
+        return (projectRoot / path).lexically_normal().string();
+    }
+
+    return path.lexically_normal().string();
+}
 
 struct TextureAssetTag
 {
@@ -575,7 +628,8 @@ bool LoadStartupSceneToRegistry(
     GEN_LOG_INFO(kLogCategory, "[7/11] ECS Registry ready");
 
     // Phase 14: startup scene load/fallback.
-    const StringView startupScenePath(config.startupScenePath);
+    const std::string resolvedStartupScenePath = ResolveStartupScenePath(config.startupScenePath);
+    const StringView startupScenePath(resolvedStartupScenePath.c_str());
     bool startupSceneExists = false;
     bool loadedStartupScene = false;
     if (!startupScenePath.IsEmpty())
@@ -598,11 +652,11 @@ bool LoadStartupSceneToRegistry(
             auto saveResult = serializer.SaveWorld(defaultWorld, startupScenePath);
             if (saveResult.IsError())
             {
-                GEN_LOG_WARN(kLogCategory, "[7/11] Failed to save default startup scene: %s", config.startupScenePath);
+                GEN_LOG_WARN(kLogCategory, "[7/11] Failed to save default startup scene: %s", startupScenePath.Data());
             }
             else
             {
-                GEN_LOG_INFO(kLogCategory, "[7/11] Wrote default startup scene: %s", config.startupScenePath);
+                GEN_LOG_INFO(kLogCategory, "[7/11] Wrote default startup scene: %s", startupScenePath.Data());
             }
         }
         else if (!startupScenePath.IsEmpty())
@@ -610,7 +664,7 @@ bool LoadStartupSceneToRegistry(
             GEN_LOG_WARN(
                 kLogCategory,
                 "[7/11] Startup scene exists but failed to load; using in-memory defaults without modifying file: %s",
-                config.startupScenePath);
+                startupScenePath.Data());
         }
     }
     else
@@ -625,7 +679,7 @@ bool LoadStartupSceneToRegistry(
             AddDefaultSkybox(*m_registry);
             GEN_LOG_WARN(kLogCategory, "[7/11] Startup scene had no skybox; added default gradient skybox");
         }
-        GEN_LOG_INFO(kLogCategory, "[7/11] Loaded startup scene: %s", config.startupScenePath);
+        GEN_LOG_INFO(kLogCategory, "[7/11] Loaded startup scene: %s", startupScenePath.Data());
     }
 
     // ── 8. System Scheduler ─────────────────────────────────────────────

@@ -67,7 +67,7 @@ void main()
     float hiResDepth = textureLod(depthTexHiRes, hiResUV, 0).r;
 
     // Sky pixels — always lit
-    if (hiResDepth >= 1.0)
+    if (hiResDepth <= 0.00001)
     {
         imageStore(hiResMask, ivec2(hiResCoord), vec4(1.0));
         return;
@@ -100,7 +100,8 @@ void main()
 
             // Depth-based weight (close depths = high weight)
             float depthDiff = abs(hiResDepth - sampleDepth);
-            float relDiff = depthDiff / max(hiResDepth, 0.001);
+            float hiResDepthDistance = max(1.0 - hiResDepth, 0.001);
+            float relDiff = depthDiff / hiResDepthDistance;
             float depthW = exp(-relDiff * relDiff / (2.0 * pc.depthSigma * pc.depthSigma));
 
             float totalW = bilinearW * depthW;

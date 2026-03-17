@@ -41,21 +41,28 @@ Mat4x4 Camera::GetViewMatrix() const
 
 Mat4x4 Camera::GetProjectionMatrix() const
 {
+    constexpr f32 kMinNearPlane = 0.01f;
+    constexpr f32 kMinFarRange = 1.0f;
+    constexpr f32 kFarPlaneFloor = 10000.0f;
+
+    const f32 sanitizedNear = std::max(nearPlane, kMinNearPlane);
+    const f32 sanitizedFar = std::max(std::max(farPlane, kFarPlaneFloor), sanitizedNear + kMinFarRange);
+
     switch (projectionMode)
     {
         case ProjectionMode::Perspective:
         {
-            return Mat4x4::Perspective(fovY, aspectRatio, nearPlane, farPlane);
+            return Mat4x4::PerspectiveReversedZ(fovY, aspectRatio, sanitizedNear, sanitizedFar);
         }
         case ProjectionMode::Orthographic:
         {
             f32 halfW = orthoSize * aspectRatio;
             f32 halfH = orthoSize;
-            return Mat4x4::Ortho(-halfW, halfW, -halfH, halfH, nearPlane, farPlane);
+            return Mat4x4::OrthoReversedZ(-halfW, halfW, -halfH, halfH, sanitizedNear, sanitizedFar);
         }
         default:
         {
-            return Mat4x4::Perspective(fovY, aspectRatio, nearPlane, farPlane);
+            return Mat4x4::PerspectiveReversedZ(fovY, aspectRatio, sanitizedNear, sanitizedFar);
         }
     }
 }

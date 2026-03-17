@@ -56,7 +56,7 @@ struct Camera
     f32 fovY        = 1.0472f;    ///< Vertical field of view in radians (~60°).
     f32 aspectRatio = 16.0f / 9.0f; ///< Width / height.
     f32 nearPlane   = 0.1f;       ///< Near clipping plane distance.
-    f32 farPlane    = 1000.0f;    ///< Far clipping plane distance.
+    f32 farPlane    = 20000.0f;   ///< Far clipping plane distance.
 
     f32 orthoSize   = 10.0f;      ///< Half-height for orthographic projection.
 

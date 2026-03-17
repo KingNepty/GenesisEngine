@@ -131,10 +131,10 @@ vec3 ReconstructReceiverNormal(vec2 uv, vec3 worldPos, float centerDepth, vec3 l
     float dU = textureLod(depthTex, uvU, 0).r;
     float dD = textureLod(depthTex, uvD, 0).r;
 
-    vec3 pR = (dR < 1.0) ? ReconstructWorldPos(uvR, dR) : worldPos;
-    vec3 pL = (dL < 1.0) ? ReconstructWorldPos(uvL, dL) : worldPos;
-    vec3 pU = (dU < 1.0) ? ReconstructWorldPos(uvU, dU) : worldPos;
-    vec3 pD = (dD < 1.0) ? ReconstructWorldPos(uvD, dD) : worldPos;
+    vec3 pR = (dR > 0.00001) ? ReconstructWorldPos(uvR, dR) : worldPos;
+    vec3 pL = (dL > 0.00001) ? ReconstructWorldPos(uvL, dL) : worldPos;
+    vec3 pU = (dU > 0.00001) ? ReconstructWorldPos(uvU, dU) : worldPos;
+    vec3 pD = (dD > 0.00001) ? ReconstructWorldPos(uvD, dD) : worldPos;
 
     // Avoid crossing geometric discontinuities by selecting the closer-depth
     // neighbor per axis, which stabilizes normal reconstruction on triangle edges.
@@ -147,7 +147,8 @@ vec3 ReconstructReceiverNormal(vec2 uv, vec3 worldPos, float centerDepth, vec3 l
     vec3 dy = (diffU <= diffD) ? (pU - worldPos) : (worldPos - pD);
 
     float maxDepthDiff = max(max(diffR, diffL), max(diffU, diffD));
-    float relativeDepthDiff = maxDepthDiff / max(centerDepth, 0.1);
+    float centerDepthDistance = max(1.0 - centerDepth, 0.1);
+    float relativeDepthDiff = maxDepthDiff / centerDepthDistance;
     if (relativeDepthDiff > 0.25)
     {
         // At depth discontinuities, blend edge direction with light direction
@@ -287,15 +288,17 @@ void main()
     float depth = textureLod(depthTex, uv, 0).r;
 
     // Sky / far plane — write fully lit
-    if (depth >= 1.0)
+    if (depth <= 0.00001)
     {
         imageStore(shadowMask, ivec2(pixelCoord), vec4(1.0));
         return;
     }
 
+    float depthDistance = 1.0 - depth;
+
     if ((pc.cullingFlags & kCullCheckerboard) != 0u &&
         (pc.cullingFlags & kCullShadowLod) != 0u &&
-        depth >= clamp(pc.shadowLodDepthThreshold, 0.0, 1.0) &&
+        depthDistance >= clamp(pc.shadowLodDepthThreshold, 0.0, 1.0) &&
         (((pixelCoord.x ^ pixelCoord.y ^ pc.frameIndex) & 1u) != 0u))
     {
         if (pc.frameIndex <= 1u)
@@ -333,7 +336,7 @@ void main()
 
     float baseBias = max(pc.shadowBias, 0.0001);
     float slope = 1.0 - abs(dot(receiverNormal, lightDir));
-    float farDepthScale = 1.0 + 3.0 * depth * depth;
+    float farDepthScale = 1.0 + 3.0 * depthDistance * depthDistance;
     float normalBias = max(pc.normalBias, 0.0) * (0.25 + 1.75 * slope);
     float bias = max((baseBias * (1.0 + 1.5 * slope) + normalBias) * farDepthScale, 0.0001);
 

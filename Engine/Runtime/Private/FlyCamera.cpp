@@ -30,7 +30,7 @@ void FlyCamera::Initialize(EngineContext& ctx)
     m_camera.position    = Vec3(0.0f, 1.0f, 5.0f);
     m_camera.fovY        = 1.0472f;   // 60° in radians
     m_camera.nearPlane   = 0.1f;
-    m_camera.farPlane    = 1000.0f;
+    m_camera.farPlane    = 20000.0f;
 
     // Update aspect ratio from current window dimensions.
     u32 fbW = ctx.platform->GetWindow().FramebufferWidth();

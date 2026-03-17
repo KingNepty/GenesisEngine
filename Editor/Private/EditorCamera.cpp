@@ -57,7 +57,10 @@ void EditorCamera::Shutdown()
     GEN_LOG_INFO(kLogCategory, "[EditorCamera] Shutdown");
 }
 
-void EditorCamera::Update(f32 deltaTime, bool viewportHovered, bool viewportFocused)
+void EditorCamera::Update(f32 deltaTime,
+                          bool viewportHovered,
+                          bool viewportFocused,
+                          bool allowKeyboardInput)
 {
     if (!m_isInitialized || m_input == nullptr)
     {
@@ -72,7 +75,7 @@ void EditorCamera::Update(f32 deltaTime, bool viewportHovered, bool viewportFocu
     switch (m_mode)
     {
     case CameraMode::Fly:
-        UpdateFlyMode(deltaTime);
+        UpdateFlyMode(deltaTime, allowKeyboardInput);
         break;
     case CameraMode::Orbit:
         UpdateOrbitMode(deltaTime);
@@ -80,7 +83,7 @@ void EditorCamera::Update(f32 deltaTime, bool viewportHovered, bool viewportFocu
     }
 }
 
-void EditorCamera::UpdateFlyMode(f32 dt)
+void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
 {
     using Genesis::Platform::Key;
     using Genesis::Platform::MouseButton;
@@ -111,19 +114,22 @@ void EditorCamera::UpdateFlyMode(f32 dt)
 
     // Keyboard movement.
     f32 speed = m_moveSpeed;
-    if (m_input->IsKeyDown(Key::LeftShift))
+    if (m_input->IsPhysicalKeyDown(Key::LeftShift) || m_input->IsPhysicalKeyDown(Key::RightShift))
     {
         speed *= m_sprintMultiplier;
     }
 
     Vec3 moveDir = Vec3::Zero();
 
-    if (m_input->IsKeyDown(Key::W)) { moveDir = moveDir + m_camera.Forward(); }
-    if (m_input->IsKeyDown(Key::S)) { moveDir = moveDir - m_camera.Forward(); }
-    if (m_input->IsKeyDown(Key::A)) { moveDir = moveDir - m_camera.Right(); }
-    if (m_input->IsKeyDown(Key::D)) { moveDir = moveDir + m_camera.Right(); }
-    if (m_input->IsKeyDown(Key::E)) { moveDir = moveDir + Vec3::Up(); }
-    if (m_input->IsKeyDown(Key::Q)) { moveDir = moveDir - Vec3::Up(); }
+    if (allowKeyboardInput)
+    {
+        if (m_input->IsPhysicalKeyDown(Key::Up)) { moveDir = moveDir + m_camera.Forward(); }
+        if (m_input->IsPhysicalKeyDown(Key::Down)) { moveDir = moveDir - m_camera.Forward(); }
+        if (m_input->IsPhysicalKeyDown(Key::Left)) { moveDir = moveDir - m_camera.Right(); }
+        if (m_input->IsPhysicalKeyDown(Key::Right)) { moveDir = moveDir + m_camera.Right(); }
+        if (m_input->IsPhysicalKeyDown(Key::PageUp)) { moveDir = moveDir + Vec3::Up(); }
+        if (m_input->IsPhysicalKeyDown(Key::PageDown)) { moveDir = moveDir - Vec3::Up(); }
+    }
 
     if (moveDir.LengthSquared() > kEpsilon)
     {
@@ -148,7 +154,7 @@ void EditorCamera::UpdateOrbitMode(f32 dt)
     }
 
     bool middleMouseDown = m_input->IsMouseButtonDown(MouseButton::Middle);
-    bool altHeld = m_input->IsKeyDown(Key::LeftAlt);
+    bool altHeld = m_input->IsPhysicalKeyDown(Key::LeftAlt) || m_input->IsPhysicalKeyDown(Key::RightAlt);
 
     if (middleMouseDown && altHeld)
     {

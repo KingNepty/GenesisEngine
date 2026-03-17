@@ -972,7 +972,7 @@ void MainLoop::Run()
                             const u32 subMeshCount = cachedMesh.subMeshCount > 0
                                 ? cachedMesh.subMeshCount
                                 : 1u;
-                            if (cachedMesh.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlotCount > 1)
+                            if (cachedMesh.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
                             {
                                 static u64 s_lastNoSubmeshWarnMeshKey = 0;
                                 if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
@@ -982,7 +982,7 @@ void MainLoop::Run()
                                         kLogCategory,
                                         "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; rendering single material range. Reimport mesh to regenerate .gena with submeshes.",
                                         static_cast<unsigned long long>(draw.meshKey),
-                                        mesh.materialSlotCount);
+                                        static_cast<unsigned int>(mesh.materialSlots.size()));
                                 }
                             }
 
@@ -1076,7 +1076,7 @@ void MainLoop::Run()
                         const u32 subMeshCount = meshView.subMeshCount > 0
                             ? meshView.subMeshCount
                             : 1u;
-                        if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlotCount > 1)
+                        if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
                         {
                             static u64 s_lastNoSubmeshWarnMeshKey = 0;
                             if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
@@ -1086,7 +1086,7 @@ void MainLoop::Run()
                                     kLogCategory,
                                     "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; rendering single material range. Reimport mesh to regenerate .gena with submeshes.",
                                     static_cast<unsigned long long>(draw.meshKey),
-                                    mesh.materialSlotCount);
+                                    static_cast<unsigned int>(mesh.materialSlots.size()));
                             }
                         }
 

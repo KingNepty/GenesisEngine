@@ -16,6 +16,13 @@ namespace Genesis::Editor
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
+
+[[nodiscard]] bool CanMutateTransform(ECS::Registry* registry, ECS::Entity entity)
+{
+    return registry != nullptr
+        && registry->IsAlive(entity)
+        && registry->HasComponent<Scene::TransformComponent>(entity);
+}
 } // anonymous namespace
 
 // ── UndoRedoSystem ──────────────────────────────────────────────────────────
@@ -30,23 +37,20 @@ void UndoRedoSystem::Execute(EditorCommand* cmd)
     GEN_ASSERT(cmd != nullptr, "UndoRedoSystem::Execute: null command");
 
     // Discard any redo history beyond the current position.
-    for (u32 i = m_current; i < m_current + m_redoCount && i < kMaxHistory; ++i)
+    for (u32 i = 0; i < m_redoCount; ++i)
     {
-        u32 idx = i % kMaxHistory;
-        delete m_commands[idx];
-        m_commands[idx] = nullptr;
+        const u32 idx = (m_current + i) % kMaxHistory;
+        m_commands[idx].reset();
     }
     m_redoCount = 0;
 
     // If we've hit the ring buffer limit, the oldest entry is overwritten.
     if (m_totalCount >= kMaxHistory)
     {
-        u32 oldest = m_current;
-        delete m_commands[oldest];
-        m_commands[oldest] = nullptr;
+        m_commands[m_current].reset();
     }
 
-    m_commands[m_current] = cmd;
+    m_commands[m_current].reset(cmd);
     cmd->Execute();
 
     m_current = (m_current + 1) % kMaxHistory;
@@ -68,9 +72,19 @@ void UndoRedoSystem::Undo()
     }
 
     m_current = (m_current + kMaxHistory - 1) % kMaxHistory;
-    GEN_ASSERT(m_commands[m_current] != nullptr, "UndoRedoSystem::Undo: null command slot");
+    EditorCommand* const cmd = m_commands[m_current].get();
+    if (cmd == nullptr)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[UndoRedo] Skipped null undo command at slot %u (undo=%u redo=%u)",
+                     m_current,
+                     m_undoCount,
+                     m_redoCount);
+        --m_undoCount;
+        return;
+    }
 
-    m_commands[m_current]->Undo();
+    cmd->Undo();
     --m_undoCount;
     ++m_redoCount;
 
@@ -84,9 +98,20 @@ void UndoRedoSystem::Redo()
         return;
     }
 
-    GEN_ASSERT(m_commands[m_current] != nullptr, "UndoRedoSystem::Redo: null command slot");
+    EditorCommand* const cmd = m_commands[m_current].get();
+    if (cmd == nullptr)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[UndoRedo] Skipped null redo command at slot %u (undo=%u redo=%u)",
+                     m_current,
+                     m_undoCount,
+                     m_redoCount);
+        m_current = (m_current + 1) % kMaxHistory;
+        --m_redoCount;
+        return;
+    }
 
-    m_commands[m_current]->Execute();
+    cmd->Execute();
     m_current = (m_current + 1) % kMaxHistory;
     ++m_undoCount;
     --m_redoCount;
@@ -98,8 +123,7 @@ void UndoRedoSystem::Clear()
 {
     for (u32 i = 0; i < kMaxHistory; ++i)
     {
-        delete m_commands[i];
-        m_commands[i] = nullptr;
+        m_commands[i].reset();
     }
     m_current    = 0;
     m_undoCount  = 0;
@@ -113,7 +137,10 @@ void UndoRedoSystem::Clear()
 
 void SetPositionCommand::Execute()
 {
-    GEN_ASSERT(registry != nullptr, "SetPositionCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localPosition = newValue;
     tx.dirty = true;
@@ -121,7 +148,10 @@ void SetPositionCommand::Execute()
 
 void SetPositionCommand::Undo()
 {
-    GEN_ASSERT(registry != nullptr, "SetPositionCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localPosition = oldValue;
     tx.dirty = true;
@@ -131,7 +161,10 @@ void SetPositionCommand::Undo()
 
 void SetRotationCommand::Execute()
 {
-    GEN_ASSERT(registry != nullptr, "SetRotationCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localRotation = newValue;
     tx.dirty = true;
@@ -139,7 +172,10 @@ void SetRotationCommand::Execute()
 
 void SetRotationCommand::Undo()
 {
-    GEN_ASSERT(registry != nullptr, "SetRotationCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localRotation = oldValue;
     tx.dirty = true;
@@ -149,7 +185,10 @@ void SetRotationCommand::Undo()
 
 void SetScaleCommand::Execute()
 {
-    GEN_ASSERT(registry != nullptr, "SetScaleCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localScale = newValue;
     tx.dirty = true;
@@ -157,7 +196,10 @@ void SetScaleCommand::Execute()
 
 void SetScaleCommand::Undo()
 {
-    GEN_ASSERT(registry != nullptr, "SetScaleCommand: null registry");
+    if (!CanMutateTransform(registry, entity))
+    {
+        return;
+    }
     auto& tx = registry->GetComponent<Scene::TransformComponent>(entity);
     tx.localScale = oldValue;
     tx.dirty = true;

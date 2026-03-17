@@ -13,6 +13,8 @@
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 
+#include <memory>
+
 namespace Genesis::ECS { class Registry; }
 
 namespace Genesis::Editor
@@ -364,7 +366,7 @@ public:
 
 private:
     static constexpr u32 kMaxHistory = 256;
-    EditorCommand* m_commands[kMaxHistory] = {};
+    std::unique_ptr<EditorCommand> m_commands[kMaxHistory] = {};
     u32 m_current    = 0;
     u32 m_undoCount  = 0;
     u32 m_redoCount  = 0;

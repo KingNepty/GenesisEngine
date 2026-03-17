@@ -134,14 +134,10 @@ static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> 
 {
     ResolvedSubMeshHierarchy out{};
 
-    out.count = mesh.materialSlotCount;
+    out.count = static_cast<u32>(mesh.materialSlots.size());
     if (out.count == 0 && mesh.meshAssetId.IsValid())
     {
         out.count = 1;
-    }
-    if (out.count > Scene::MeshComponent::kMaxMaterialSlots)
-    {
-        out.count = Scene::MeshComponent::kMaxMaterialSlots;
     }
 
     out.names.resize(out.count);

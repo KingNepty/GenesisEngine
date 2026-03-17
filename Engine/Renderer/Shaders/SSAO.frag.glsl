@@ -98,7 +98,7 @@ void main()
     vec2 uv = (gl_FragCoord.xy * 2.0) / depthSize;
     uv = clamp(uv, vec2(0.001), vec2(0.999));
     float centerDepth = texture(textures[nonuniformEXT(depthTexIdx)], uv).r;
-    if (centerDepth >= 0.9999)
+    if (centerDepth <= 0.0001)
     {
         outColor = vec4(1.0);
         return;

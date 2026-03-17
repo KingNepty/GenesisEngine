@@ -56,6 +56,7 @@
 #include <string>
 #include <array>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
@@ -2155,10 +2156,23 @@ void EditorApp::RunFrame()
         }
     }
 
+    // ── Input contexts (UI > shortcuts > camera) ───────────────────────
+    const Platform::Input& input = m_ctx->GetInput();
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool uiWantsKeyboardForText = io.WantTextInput || ImGui::IsAnyItemActive();
+    const bool shortcutChordActive =
+        (input.IsPhysicalKeyDown(Platform::Key::LeftControl) || input.IsPhysicalKeyDown(Platform::Key::RightControl)) ||
+        (input.IsPhysicalKeyDown(Platform::Key::LeftSuper) || input.IsPhysicalKeyDown(Platform::Key::RightSuper));
+    const bool allowCameraKeyboardInput =
+        (m_state.viewportHovered || m_state.viewportFocused) && !uiWantsKeyboardForText && !shortcutChordActive;
+
     // ── Editor camera update ────────────────────────────────────────────
     m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
     m_camera.SetLookSensitivity(m_preferences.cameraSensitivity);
-    m_camera.Update(dtF, m_state.viewportHovered, m_state.viewportFocused);
+    m_camera.Update(dtF,
+                    m_state.viewportHovered,
+                    m_state.viewportFocused,
+                    allowCameraKeyboardInput);
 
     // ── Camera -> Renderer ──────────────────────────────────────────────
     {
@@ -2705,7 +2719,7 @@ void EditorApp::RunFrame()
                 const u32 subMeshCount = meshView.subMeshCount > 0 ? meshView.subMeshCount : 1u;
                 const bool applyEditorSubMeshProxy =
                     (m_state.mode == EditorMode::Edit) && meshView.subMeshCount > 0;
-                if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlotCount > 1)
+                if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
                 {
                     static u64 s_lastNoSubmeshWarnMeshKey = 0;
                     if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
@@ -2715,7 +2729,7 @@ void EditorApp::RunFrame()
                             kLogCategory,
                             "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; viewport will render as single material range. Reimport mesh to regenerate .gena with submeshes.",
                             static_cast<unsigned long long>(draw.meshKey),
-                            mesh.materialSlotCount);
+                            static_cast<unsigned int>(mesh.materialSlots.size()));
                     }
                 }
                 for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
@@ -2758,7 +2772,7 @@ void EditorApp::RunFrame()
                             subDraw.hasRayTracingModelOverride = true;
                         }
 
-                        if (subMesh.materialIndex < mesh.materialSlotCount)
+                        if (subMesh.materialIndex < mesh.materialSlots.size())
                         {
                             slotMaterialAssetId = mesh.materialSlots[subMesh.materialIndex];
                         }
@@ -3652,13 +3666,21 @@ void EditorApp::ProcessShortcuts()
 
     const Platform::Input& input = m_ctx->GetInput();
 
-    const bool ctrl  = input.IsKeyDown(Platform::Key::LeftControl) ||
-                       input.IsKeyDown(Platform::Key::RightControl);
-    const bool shift = input.IsKeyDown(Platform::Key::LeftShift) ||
-                       input.IsKeyDown(Platform::Key::RightShift);
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput)
+    {
+        return;
+    }
 
-    // Ctrl+Z: Undo
-    if (ctrl && input.IsKeyPressed(Platform::Key::Z))
+    const bool ctrl  = input.IsPhysicalKeyDown(Platform::Key::LeftControl) ||
+                       input.IsPhysicalKeyDown(Platform::Key::RightControl) ||
+                       input.IsPhysicalKeyDown(Platform::Key::LeftSuper) ||
+                       input.IsPhysicalKeyDown(Platform::Key::RightSuper);
+    const bool shift = input.IsPhysicalKeyDown(Platform::Key::LeftShift) ||
+                       input.IsPhysicalKeyDown(Platform::Key::RightShift);
+
+    // Ctrl+Z: Undo (layout-aware letter).
+    if (ctrl && input.IsLayoutLetterPressed('z'))
     {
         if (shift)
         {
@@ -3670,20 +3692,20 @@ void EditorApp::ProcessShortcuts()
         }
     }
 
-    // Ctrl+Y: Redo
-    if (ctrl && input.IsKeyPressed(Platform::Key::Y))
+    // Ctrl+Y: Redo (layout-aware letter).
+    if (ctrl && input.IsLayoutLetterPressed('y'))
     {
         m_undoRedo.Redo();
     }
 
-    // Ctrl+D: Duplicate selected entity.
-    if (ctrl && input.IsKeyPressed(Platform::Key::D))
+    // Ctrl+D: Duplicate selected entity (layout-aware letter).
+    if (ctrl && input.IsLayoutLetterPressed('d'))
     {
         DuplicateSelectedEntity();
     }
 
-    // Ctrl+O: Open scene.
-    if (ctrl && input.IsKeyPressed(Platform::Key::O))
+    // Ctrl+O: Open scene (layout-aware letter).
+    if (ctrl && input.IsLayoutLetterPressed('o'))
     {
         std::vector<std::string> paths;
         if (OpenNativeOpenFileDialog(
@@ -3697,8 +3719,8 @@ void EditorApp::ProcessShortcuts()
         }
     }
 
-    // Ctrl+Shift+S: Save Scene As.
-    if (ctrl && shift && input.IsKeyPressed(Platform::Key::S))
+    // Ctrl+Shift+S: Save Scene As (layout-aware letter).
+    if (ctrl && shift && input.IsLayoutLetterPressed('s'))
     {
         std::string savePath;
         if (OpenNativeSaveFileDialog(
@@ -3712,23 +3734,23 @@ void EditorApp::ProcessShortcuts()
     }
 
     // Gizmo shortcuts (only when viewport is focused and not in text input).
-    if (m_state.viewportFocused && !ImGui::GetIO().WantTextInput)
+    if (m_state.viewportFocused && !io.WantTextInput)
     {
-        if (input.IsKeyPressed(Platform::Key::W))
+        if (input.IsLayoutLetterPressed('w'))
         {
             m_state.gizmoOp = GizmoOperation::Translate;
         }
-        if (input.IsKeyPressed(Platform::Key::E))
+        if (input.IsLayoutLetterPressed('e'))
         {
             m_state.gizmoOp = GizmoOperation::Rotate;
         }
-        if (input.IsKeyPressed(Platform::Key::R))
+        if (input.IsLayoutLetterPressed('r'))
         {
             m_state.gizmoOp = GizmoOperation::Scale;
         }
 
         // F: Focus on selected entity.
-        if (input.IsKeyPressed(Platform::Key::F) && m_state.HasSelection())
+        if (input.IsLayoutLetterPressed('f') && m_state.HasSelection())
         {
             if (m_ctx->registry != nullptr)
             {
@@ -3743,17 +3765,17 @@ void EditorApp::ProcessShortcuts()
             }
         }
 
-        if (input.IsKeyPressed(Platform::Key::F9))
+        if (input.IsPhysicalKeyPressed(Platform::Key::F9))
         {
             m_selectionSystem.ToggleIdBufferDebug();
         }
 
-        if (input.IsKeyPressed(Platform::Key::F10))
+        if (input.IsPhysicalKeyPressed(Platform::Key::F10))
         {
             m_selectionSystem.ToggleMaskDebug();
         }
 
-        if (input.IsKeyPressed(Platform::Key::F11))
+        if (input.IsPhysicalKeyPressed(Platform::Key::F11))
         {
             m_selectionSystem.ToggleProjectedAabbs();
         }
@@ -3841,11 +3863,50 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
     return true;
 }
 
+bool EditorApp::IsProtectedDefaultScenePath(const char* scenePath) const
+{
+    if (scenePath == nullptr || scenePath[0] == '\0')
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path inputPath = std::filesystem::absolute(scenePath, ec);
+    if (ec)
+    {
+        return false;
+    }
+
+    const std::filesystem::path defaultPath = std::filesystem::absolute(m_ProjectRoot / "default.gscene", ec);
+    if (ec)
+    {
+        return false;
+    }
+
+    std::string inputNorm = inputPath.lexically_normal().string();
+    std::string defaultNorm = defaultPath.lexically_normal().string();
+    NormalizeSlashes(inputNorm);
+    NormalizeSlashes(defaultNorm);
+    std::transform(inputNorm.begin(), inputNorm.end(), inputNorm.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(defaultNorm.begin(), defaultNorm.end(), defaultNorm.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return inputNorm == defaultNorm;
+}
+
 bool EditorApp::SaveSceneToPath(const char* scenePath)
 {
     if (scenePath == nullptr || scenePath[0] == '\0' ||
         m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr)
     {
+        return false;
+    }
+
+    if (IsProtectedDefaultScenePath(scenePath))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Refusing to overwrite protected default scene: %s",
+                     scenePath);
         return false;
     }
 
@@ -3881,6 +3942,20 @@ bool EditorApp::SaveCurrentScene()
 {
     if (!m_currentScenePath.empty())
     {
+        if (IsProtectedDefaultScenePath(m_currentScenePath.c_str()))
+        {
+            std::string savePath;
+            if (!OpenNativeSaveFileDialog(
+                    "Save Scene As",
+                    "Genesis Scene (*.gscene)|*.gscene|All Files (*.*)|*.*",
+                    "gscene",
+                    savePath))
+            {
+                return false;
+            }
+            return SaveSceneToPath(savePath.c_str());
+        }
+
         return SaveSceneToPath(m_currentScenePath.c_str());
     }
 

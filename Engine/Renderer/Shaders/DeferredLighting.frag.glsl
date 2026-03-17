@@ -468,7 +468,7 @@ void main()
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(textures[nonuniformEXT(depthIndex)], 0));
     float depth = texture(textures[nonuniformEXT(depthIndex)], uv).r;
 
-    if (depth >= 0.99999)
+    if (depth <= 0.00001)
     {
         outColor = vec4(0.0, 0.0, 0.0, 0.0);
         return;
