@@ -67,6 +67,14 @@ private:
     void DrawCameraComponent(ECS::Entity entity,
                              ECS::Registry& registry,
                              UndoRedoSystem& undoRedo);
+
+    void DrawCharacterControllerComponent(ECS::Entity entity,
+                                          ECS::Registry& registry,
+                                          UndoRedoSystem& undoRedo);
+
+    void DrawColliderComponent(ECS::Entity entity,
+                               ECS::Registry& registry,
+                               UndoRedoSystem& undoRedo);
 };
 
 } // namespace Genesis::Editor

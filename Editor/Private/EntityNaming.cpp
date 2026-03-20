@@ -24,6 +24,7 @@ const char* GetGeometryTypeName(Scene::MeshGeometryType type)
         case Scene::MeshGeometryType::Sphere:   return "Sphere";
         case Scene::MeshGeometryType::Cylinder: return "Cylinder";
         case Scene::MeshGeometryType::Cone:     return "Cone";
+        case Scene::MeshGeometryType::Capsule:  return "Capsule";
         case Scene::MeshGeometryType::Grid:     return "Grid";
     }
     return "Mesh";

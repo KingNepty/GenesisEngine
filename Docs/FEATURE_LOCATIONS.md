@@ -97,6 +97,22 @@ This document maps every major engine feature to its source files. All paths are
 
 ---
 
+### Physics
+| Feature | Header | Source |
+|---------|--------|--------|
+| Physics Components (`PhysicsBodyComponent`, `ColliderComponent`) | `Engine/Physics/Include/Genesis/Physics/PhysicsComponents.h` | — |
+| Uniform Grid Broadphase | `Engine/Physics/Include/Genesis/Physics/PhysicsBroadphase.h` | `Engine/Physics/Private/PhysicsBroadphase.cpp` |
+| Primitive Narrowphase Contacts (Box/Sphere/Capsule/Plane broad support) | `Engine/Physics/Include/Genesis/Physics/PhysicsNarrowphase.h` | `Engine/Physics/Private/PhysicsNarrowphase.cpp` |
+| Physics Queries (`Raycast`, `OverlapSphere`, `SweepCapsule`) | `Engine/Physics/Include/Genesis/Physics/PhysicsQueries.h` | `Engine/Physics/Private/PhysicsQueries.cpp` |
+| Physics Fixed-Step Resolution System | `Engine/Physics/Include/Genesis/Physics/PhysicsSystem.h` | `Engine/Physics/Private/PhysicsSystem.cpp` |
+| Gameplay Character Controller Physics System | `Engine/Physics/Include/Genesis/Physics/CharacterControllerSystem.h` | `Engine/Physics/Private/CharacterControllerSystem.cpp` |
+| Vertical Slice Runtime Gameplay Bridge (auto-player bootstrap, interact/damage/zone event emission, camera follow drive) | `Engine/Physics/Include/Genesis/Physics/CharacterControllerSystem.h` | `Engine/Physics/Private/CharacterControllerSystem.cpp` |
+| Primitive Default Collider Authoring (auto-attach collider on primitive creation) | `Engine/Physics/Include/Genesis/Physics/PhysicsComponents.h` | `Editor/Private/EditorApp.cpp`, `Editor/Private/Panels/HierarchyPanel.cpp` |
+| Collider Inspector Authoring UI | `Engine/Physics/Include/Genesis/Physics/PhysicsComponents.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
+| Collider Scene Persistence (`COL` suffix, scene v21) | `Engine/Physics/Include/Genesis/Physics/PhysicsComponents.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
+
+---
+
 ### Platform
 | Feature | Header | Source |
 |---------|--------|--------|
@@ -149,6 +165,20 @@ This document maps every major engine feature to its source files. All paths are
 | Swapchain | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.h` | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.cpp` |
 | Synchronisation (poll-first bounded fence waits) | `Engine/Renderer/Private/Vulkan/VulkanSync.h` | `Engine/Renderer/Private/Vulkan/VulkanSync.cpp` |
 | Swapchain Present Mode Selection (VSync on/off preference) | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.h` | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.cpp` |
+
+---
+
+### Gameplay
+| Feature | Header | Source |
+|---------|--------|--------|
+| Gameplay World Layer (`GameplayWorld`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayWorld.h` | `Engine/Gameplay/Private/GameplayWorld.cpp` |
+| Gameplay Subsystem Interface (`GameplaySystem`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplaySystem.h` | — |
+| Gameplay Subsystem Registry | `Engine/Gameplay/Include/Genesis/Gameplay/GameplaySubsystemRegistry.h` | `Engine/Gameplay/Private/GameplaySubsystemRegistry.cpp` |
+| Input Action Mapping Definitions | `Engine/Gameplay/Include/Genesis/Gameplay/InputActionMap.h` | — |
+| Input Action Runtime Evaluation (`Pressed/Held/Released`, axis values, context filtering, dead zones) | `Engine/Gameplay/Include/Genesis/Gameplay/InputActionRuntime.h` | `Engine/Gameplay/Private/InputActionRuntime.cpp` |
+| Gameplay Event Queue (frame/fixed/deferred double buffers) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayEventQueue.h` | `Engine/Gameplay/Private/GameplayEventQueue.cpp` |
+| Gameplay Tags (`GameplayTag`, `GameplayTagRegistry`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayTag.h` | `Engine/Gameplay/Private/GameplayTag.cpp` |
+| Basic Gameplay Components (`CharacterController`, `CameraFollow`, `Health`, `Team`, `Interactable`, `DamageOnContact`, `Lifetime`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | — |
 
 ---
 
@@ -207,6 +237,8 @@ This document maps every major engine feature to its source files. All paths are
 | Editor Selection Visualization Settings (outline/bounds mode, color, thickness, padding) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` |
 | Editor Selection System (stable click pick, box selection, projected AABB debug) | `Editor/Include/Genesis/Editor/EditorSelectionSystem.h` | `Editor/Private/EditorSelectionSystem.cpp` |
 | Editor Reusable Assets (unit wire cube for bounds rendering) | `Editor/Include/Genesis/Editor/EditorAssets.h` | `Editor/Private/EditorAssets.cpp` |
+| Play Mode Runtime World Split (editor registry authoritative, runtime clone on Play/Stop discard) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Runtime Play Startup Pipeline (clone -> gameplay-world configure -> action-map bind -> `OnBeginPlay`) | `Editor/Include/Genesis/Editor/EditorApp.h` / `Engine/Gameplay/Include/Genesis/Gameplay/GameplayWorld.h` | `Editor/Private/EditorApp.cpp` / `Engine/Gameplay/Private/GameplayWorld.cpp` |
 | Entity Naming Utility | `Editor/Include/Genesis/Editor/EntityNaming.h` | `Editor/Private/EntityNaming.cpp` |
 | Editor State | `Editor/Include/Genesis/Editor/EditorState.h` | `Editor/Private/EditorState.cpp` |
 | Gizmos | `Editor/Include/Genesis/Editor/Gizmos.h` | `Editor/Private/Gizmos.cpp` |

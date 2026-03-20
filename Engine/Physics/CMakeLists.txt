@@ -7,10 +7,24 @@
 
 genesis_add_module(
     NAME Physics
-    # SOURCES and HEADERS listed as files are created
+    SOURCES
+        Private/PhysicsBroadphase.cpp
+        Private/PhysicsNarrowphase.cpp
+        Private/PhysicsQueries.cpp
+        Private/PhysicsSystem.cpp
+        Private/CharacterControllerSystem.cpp
+    HEADERS
+        Include/Genesis/Physics/PhysicsComponents.h
+        Include/Genesis/Physics/PhysicsBroadphase.h
+        Include/Genesis/Physics/PhysicsNarrowphase.h
+        Include/Genesis/Physics/PhysicsQueries.h
+        Include/Genesis/Physics/PhysicsSystem.h
+        Include/Genesis/Physics/CharacterControllerSystem.h
     PUBLIC_DEPS
         Genesis::Core
         Genesis::ECS
+        Genesis::Scene
+        Genesis::Gameplay
     PRIVATE_DEPS
         Genesis::JobSystem
 )

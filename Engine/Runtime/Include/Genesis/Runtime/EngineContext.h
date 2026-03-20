@@ -114,6 +114,7 @@ struct EngineContext
     Asset::AssetHandleBase                sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                coneMeshHandle = Asset::AssetHandleBase::Invalid();
+    Asset::AssetHandleBase                capsuleMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                gridMeshHandle = Asset::AssetHandleBase::Invalid();
     bool                                  demoTextureParsed = false;
     bool                                  demoMeshParsed = false;

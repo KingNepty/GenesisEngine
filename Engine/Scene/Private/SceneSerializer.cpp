@@ -19,6 +19,8 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Physics/PhysicsComponents.h>
 
 #include <cstdio>
 #include <cstring>
@@ -67,6 +69,10 @@ struct SerializedEntity
     SkylightComponent          skylight{};
     bool                       hasSkybox = false;
     SkyboxComponent            skybox{};
+    bool                                   hasCharacterController = false;
+    Gameplay::CharacterControllerComponent characterController{};
+    bool                         hasCollider = false;
+    Physics::ColliderComponent   collider{};
 };
 
 void AppendLine(String& dst, const char* text)
@@ -365,6 +371,49 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<Gameplay::CharacterControllerComponent>> characterControllerQuery(registry);
+    characterControllerQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Gameplay::CharacterControllerComponent& characterController)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasCharacterController = true;
+            records[*existing].characterController = characterController;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasCharacterController = true;
+        rec.characterController = characterController;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<Physics::ColliderComponent>> colliderQuery(registry);
+    colliderQuery.ForEachWithEntity([&](ECS::Entity entity, const Physics::ColliderComponent& collider)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasCollider = true;
+            records[*existing].collider = collider;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasCollider = true;
+        rec.collider = collider;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     for (usize i = 0; i < records.Size(); ++i)
     {
         if (!records[i].hasTransform || !records[i].transform.parent.IsValid())
@@ -378,7 +427,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 19");
+    AppendLine(output, "GENESIS_SCENE 21");
 
     char line[4096] = {};
     std::snprintf(
@@ -417,6 +466,12 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const SpotLightComponent sl = rec.hasSpotLight ? rec.spotLight : SpotLightComponent{};
         const SkylightComponent skl = rec.hasSkylight ? rec.skylight : SkylightComponent{};
         const SkyboxComponent skb = rec.hasSkybox ? rec.skybox : SkyboxComponent{};
+        const Gameplay::CharacterControllerComponent cc = rec.hasCharacterController
+            ? rec.characterController
+            : Gameplay::CharacterControllerComponent{};
+        const Physics::ColliderComponent col = rec.hasCollider
+            ? rec.collider
+            : Physics::ColliderComponent{};
 
         Asset::AssetID legacyMaterialAssetId = mesh.materialAssetId;
         if (!mesh.materialSlots.empty())
@@ -659,6 +714,47 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 static_cast<unsigned long long>(mesh.materialSlots[slotIndex].low));
         }
 
+        const usize ccStart = std::strlen(line);
+        std::snprintf(
+            line + ccStart,
+            sizeof(line) - ccStart,
+            " CC %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u",
+            rec.hasCharacterController ? 1u : 0u,
+            cc.radius,
+            cc.height,
+            cc.moveSpeed,
+            cc.jumpVelocity,
+            cc.gravity,
+            cc.velocity.x,
+            cc.velocity.y,
+            cc.velocity.z,
+            cc.grounded ? 1u : 0u);
+
+        const usize colStart = std::strlen(line);
+        std::snprintf(
+            line + colStart,
+            sizeof(line) - colStart,
+            " COL %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+            rec.hasCollider ? 1u : 0u,
+            static_cast<u32>(col.type),
+            col.isTrigger ? 1u : 0u,
+            col.layerMask,
+            col.useMeshBounds ? 1u : 0u,
+            col.halfExtents.x,
+            col.halfExtents.y,
+            col.halfExtents.z,
+            col.radius,
+            col.height,
+            col.centerOffset.x,
+            col.centerOffset.y,
+            col.centerOffset.z,
+            col.planeExtents.x,
+            col.planeExtents.y,
+            col.planeExtents.z,
+            col.meshBoundsHalfExtents.x,
+            col.meshBoundsHalfExtents.y,
+            col.meshBoundsHalfExtents.z);
+
         AppendLine(output, line);
     }
 
@@ -749,7 +845,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 19u)
+    if (sceneVersion < 1u || sceneVersion > 21u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1639,6 +1735,74 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                 static_cast<u64>(slotLow)});
                             slotValues += static_cast<usize>(slotChars);
                         }
+
+                        if (sceneVersion >= 20u)
+                        {
+                            unsigned int hasCharacterController = 0;
+                            unsigned int grounded = 0;
+                            int ccChars = 0;
+                            const int ccParsed = std::sscanf(
+                                slotValues,
+                                " CC %u %f %f %f %f %f %f %f %f %u%n",
+                                &hasCharacterController,
+                                &rec.characterController.radius,
+                                &rec.characterController.height,
+                                &rec.characterController.moveSpeed,
+                                &rec.characterController.jumpVelocity,
+                                &rec.characterController.gravity,
+                                &rec.characterController.velocity.x,
+                                &rec.characterController.velocity.y,
+                                &rec.characterController.velocity.z,
+                                &grounded,
+                                &ccChars);
+                            if (ccParsed == 10)
+                            {
+                                rec.hasCharacterController = (hasCharacterController != 0u);
+                                rec.characterController.grounded = (grounded != 0u);
+                            }
+
+                            if (sceneVersion >= 21u)
+                            {
+                                unsigned int hasCollider = 0;
+                                unsigned int colliderType = 0;
+                                unsigned int isTrigger = 0;
+                                unsigned int layerMask = 0xFFFFFFFFu;
+                                unsigned int useMeshBounds = 0;
+                                int colChars = 0;
+                                const int colParsed = std::sscanf(
+                                    slotValues + static_cast<usize>(ccChars),
+                                    " COL %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f%n",
+                                    &hasCollider,
+                                    &colliderType,
+                                    &isTrigger,
+                                    &layerMask,
+                                    &useMeshBounds,
+                                    &rec.collider.halfExtents.x,
+                                    &rec.collider.halfExtents.y,
+                                    &rec.collider.halfExtents.z,
+                                    &rec.collider.radius,
+                                    &rec.collider.height,
+                                    &rec.collider.centerOffset.x,
+                                    &rec.collider.centerOffset.y,
+                                    &rec.collider.centerOffset.z,
+                                    &rec.collider.planeExtents.x,
+                                    &rec.collider.planeExtents.y,
+                                    &rec.collider.planeExtents.z,
+                                    &rec.collider.meshBoundsHalfExtents.x,
+                                    &rec.collider.meshBoundsHalfExtents.y,
+                                    &rec.collider.meshBoundsHalfExtents.z,
+                                    &colChars);
+                                if (colParsed == 19)
+                                {
+                                    rec.hasCollider = (hasCollider != 0u);
+                                    const u32 typeValue = std::min(colliderType, 3u);
+                                    rec.collider.type = static_cast<Physics::ColliderType>(typeValue);
+                                    rec.collider.isTrigger = (isTrigger != 0u);
+                                    rec.collider.layerMask = layerMask;
+                                    rec.collider.useMeshBounds = (useMeshBounds != 0u);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2250,6 +2414,16 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasPostProcessSettings)
         {
             registry.AddComponent<PostProcessSettingsComponent>(entity, rec.postProcessSettings);
+        }
+
+        if (rec.hasCharacterController)
+        {
+            registry.AddComponent<Gameplay::CharacterControllerComponent>(entity, rec.characterController);
+        }
+
+        if (rec.hasCollider)
+        {
+            registry.AddComponent<Physics::ColliderComponent>(entity, rec.collider);
         }
     }
 

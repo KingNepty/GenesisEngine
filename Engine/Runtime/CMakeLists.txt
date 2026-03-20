@@ -41,6 +41,8 @@ genesis_add_module(
         Genesis::Renderer
         Genesis::Asset
         Genesis::Scene
+        Genesis::Gameplay
+        Genesis::Physics
     PRIVATE_DEPS
         imgui_impl
 )

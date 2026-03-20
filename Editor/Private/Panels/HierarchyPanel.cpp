@@ -18,6 +18,7 @@
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/String/StringId.h>
 #include <imgui.h>
 #include <cstdio>
@@ -126,6 +127,37 @@ static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> 
     }
 
     return runtimePath;
+}
+
+[[nodiscard]] static Physics::ColliderComponent BuildDefaultPrimitiveCollider(Scene::MeshGeometryType type)
+{
+    Physics::ColliderComponent collider{};
+    switch (type)
+    {
+        case Scene::MeshGeometryType::Cube:
+            collider.type = Physics::ColliderType::Box;
+            collider.halfExtents = Vec3(0.5f);
+            break;
+        case Scene::MeshGeometryType::Sphere:
+            collider.type = Physics::ColliderType::Sphere;
+            collider.radius = 0.5f;
+            break;
+        case Scene::MeshGeometryType::Capsule:
+            collider.type = Physics::ColliderType::Capsule;
+            collider.radius = 0.5f;
+            collider.height = 2.0f;
+            break;
+        case Scene::MeshGeometryType::Plane:
+            collider.type = Physics::ColliderType::Plane;
+            collider.planeExtents = Vec3(5.0f, 0.05f, 5.0f);
+            break;
+        default:
+            collider.type = Physics::ColliderType::Box;
+            collider.halfExtents = Vec3(0.5f);
+            break;
+    }
+
+    return collider;
 }
 
 [[nodiscard]] static ResolvedSubMeshHierarchy ResolveSubMeshHierarchy(
@@ -293,6 +325,7 @@ static ECS::Entity CreatePrimitive(ECS::Registry& registry, Scene::MeshGeometryT
     registry.AddComponent<Scene::TransformComponent>(e);
     auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
     mesh.geometryType = type;
+    registry.AddComponent<Physics::ColliderComponent>(e, BuildDefaultPrimitiveCollider(type));
     char baseName[64] = {};
     BuildDefaultEntityBaseName(e, registry, baseName, sizeof(baseName));
     AssignUniqueEntityName(e, registry, baseName);
@@ -564,6 +597,11 @@ void HierarchyPanel::DrawContextMenu(EditorState& state,
     if (ImGui::MenuItem("Create Cone"))
     {
         state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cone);
+        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    }
+    if (ImGui::MenuItem("Create Capsule"))
+    {
+        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Capsule);
         state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
 

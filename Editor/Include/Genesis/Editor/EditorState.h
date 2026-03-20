@@ -16,6 +16,15 @@ enum class EditorMode : u8
     Play,       ///< Simulating the scene.
 };
 
+/// @brief Simulation clock state while editor is in play mode.
+enum class SimulationClockState : u8
+{
+    Stopped,    ///< Not in play mode.
+    Playing,    ///< Continuous fixed-step simulation.
+    Paused,     ///< Simulation paused; advances only through explicit step.
+    Stepping,   ///< Executing one or more queued single fixed steps.
+};
+
 /// @brief Active gizmo operation.
 enum class GizmoOperation : u8
 {
@@ -37,6 +46,7 @@ struct EditorState
     static constexpr u32 kInvalidSubMeshIndex = 0xFFFFFFFFu;
 
     EditorMode      mode           = EditorMode::Edit;
+    SimulationClockState simClockState = SimulationClockState::Stopped;
     ECS::Entity     selectedEntity = ECS::Entity::Invalid();
     u32             selectedSubMeshIndex = kInvalidSubMeshIndex;
     GizmoOperation  gizmoOp        = GizmoOperation::Translate;

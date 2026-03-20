@@ -1,498 +1,230 @@
-# Genesis Engine — Development Roadmap
+# Genesis Engine — Gameplay-Centric Development Roadmap
 
-> Version: 1.0.0  
-> Last Updated: 2026-02-28
-
----
-
-## Core Principle: Linear Architecture Evolution
-
-Every phase builds **strictly** on the previous one. No phase requires future work to compile and run. Every checkpoint produces a working, testable artifact.
+> Version: 2.0.0  
+> Last Updated: 2026-03-20
 
 ---
 
-## Phase 0: Foundation Setup - DONE
-**Goal:** Build system, project structure, and tooling are fully operational.
+## Baseline (Already Implemented, Preserved)
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 0.1 | Root CMakeLists.txt + cmake/ infrastructure | Project configures and generates | — |
-| 0.2 | Engine/Core/CMakeLists.txt (empty lib) | Genesis::Core target exists | 0.1 |
-| 0.3 | All module CMakeLists.txt (empty libs) | All Genesis:: targets link | 0.2 |
-| 0.4 | Sandbox CMakeLists.txt + Main.cpp (hello world) | Sandbox.exe prints + returns 0 | 0.3 |
-| 0.5 | `.cursorrules`, `.clang-format`, `.clang-tidy` | Tooling configured | 0.1 |
-| 0.6 | `.gitignore`, initial git commit | Version control established | 0.5 |
+All completed systems remain in-place and are now treated as a stable platform for gameplay-first evolution.
 
-**Validation:** `cmake --build build --target Sandbox` succeeds. Hello world runs.
+| Legacy Phase | System | Status |
+|---|---|---|
+| 0-5 | Foundation, Core, Platform, Job System | ✅ Done |
+| 6-9 | Vulkan Bootstrap, Pipeline, Bindless, Frame Graph | ✅ Done |
+| 10-11 | ECS Core, Runtime/Main Loop | ✅ Done |
+| 12-13 | Asset System, Scene System | ✅ Done |
+| 14-16 | Primitives, Shadows, Editor Core | ✅ Done |
+| 18 | Asset Browser + Hot Reload | ✅ Done |
 
----
-
-## Phase 1: Core Types & Memory - DONE
-**Goal:** Foundation types and allocators that every other system will use.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 1.1 | `Types.h` — u8..u64, f32, f64, usize, isize | Type aliases available | Phase 0 |
-| 1.2 | `Assert.h` — GEN_ASSERT, GEN_VERIFY, GEN_FATAL | Debug assertions working | 1.1 |
-| 1.3 | `Result.h` — Result<T,E> type | Error handling pattern | 1.1 |
-| 1.4 | `Allocator.h` — Base allocator interface | Allocator abstraction | 1.1 |
-| 1.5 | `LinearAllocator.h/.cpp` | Bump allocator tested | 1.4 |
-| 1.6 | `StackAllocator.h/.cpp` | LIFO allocator tested | 1.4 |
-| 1.7 | `PoolAllocator.h/.cpp` | Fixed-size pool tested | 1.4 |
-| 1.8 | `FrameAllocator.h/.cpp` (double-buffered linear) | Frame temp allocator tested | 1.5 |
-| 1.9 | `SystemAllocator.h/.cpp` (wraps mimalloc/malloc) | Debug-tracked system alloc | 1.4 |
-
-**Validation:** Unit tests for each allocator. Leak detection works in debug.
+Current gaps to close for shippable gameplay loop: gameplay framework, gameplay-oriented physics, animation runtime, runtime/editor world split maturity, and world streaming.
 
 ---
 
-## Phase 2: Core Containers & Utilities - DONE
-**Goal:** Engine's own data structures, all allocator-aware.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 2.1 | `Array<T>` — dynamic array (allocator-aware) | Replace std::vector usage | Phase 1 |
-| 2.2 | `FixedArray<T,N>` — stack-allocated array | Fixed-capacity container | 1.1 |
-| 2.3 | `Span<T>` — non-owning view | Array parameter type | 1.1 |
-| 2.4 | `HashMap<K,V>` — open-addressing hash map | Replace std::unordered_map | 1.4 |
-| 2.5 | `SparseSet<T>` — dense+sparse array | ECS prep | 1.4 |
-| 2.6 | `RingBuffer<T>` — circular buffer | Event queue prep | 1.4 |
-| 2.7 | `StringView` — non-owning string slice | String parameter type | 1.1 |
-| 2.8 | `StringId` — hashed string (FNV-1a or xxHash) | Fast string comparison | 2.7 |
-| 2.9 | `String` — owning, allocator-aware string | Engine string type | 1.4, 2.7 |
-
-**Validation:** Unit tests for each container. Performance benchmarks vs std equivalents.
+## Architecture Direction (Applies to All New Phases)
+- Make each phases IN ORDER. DO NOT SKIP any steps.
+- Keep ECS as source of truth; avoid object-side state duplication.
+- Keep frame graph as renderer orchestration layer; gameplay systems only emit render-relevant data/components.
+- Use job system for streaming, broadphase rebuilds, animation evaluation, and async scene chunk prep.
+- Favor deterministic fixed-step simulation (`SimTick`) decoupled from variable render tick.
+- Keep editor world and runtime world isolated with explicit data-copy/snapshot boundaries.
 
 ---
 
-## Phase 3: Logging & Math - DONE
-**Goal:** Diagnostic output and mathematical primitives.
+## Phase 1: Immediate (Make It Playable)
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 3.1 | `Log.h/.cpp` — category-based, severity-filtered | GEN_LOG_* macros working | Phase 2 |
-| 3.2 | `Vec2.h`, `Vec3.h`, `Vec4.h` | 2D/3D/4D vectors (SIMD) | Phase 1 |
-| 3.3 | `Mat4x4.h` (column-major) | 4x4 matrix (SIMD) | 3.2 |
-| 3.4 | `Quat.h` — quaternion | Rotation representation | 3.2 |
-| 3.5 | `MathCommon.h` — AlignUp, IsPowerOfTwo, Lerp, etc. | Math utilities | 1.1 |
-| 3.6 | `AABB.h`, `Frustum.h`, `Ray.h`, `Plane.h` | Geometric primitives | 3.2 |
+**Primary Outcome:** a small third-person or first-person prototype is playable in editor (Play/Pause/Step), with character movement, interaction, and basic win/lose gameplay state.
 
-**Validation:** Math correctness tests. SIMD vs scalar benchmark. Log output visible.
+### 1.1 Gameplay Framework (on top of ECS)
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Gameplay module split | ✅ Done - added `Engine/Gameplay/` with `GameplayWorld`, `GameplaySystem`, and `GameplaySubsystemRegistry` layered above ECS world/scheduler. | ECS Core, Runtime |
+| Input Action Mapping | ✅ Done - added `InputActionMap` definitions + runtime evaluator with contexts, dead zones, and `Pressed/Held/Released` + axis values. | Platform Input, Asset System |
+| ECS-friendly event/message bus | ✅ Done - added per-world double-buffered `EventQueue` for frame/fixed/deferred channels with typed `StringId` events. | Core Containers, ECS |
+| Gameplay tags | ✅ Done - added compact `GameplayTag` + hierarchical `GameplayTagRegistry` with parent-child checks (`Character.Player` style). | Core Types/Containers |
+| Basic gameplay components | ✅ Done - added `CharacterControllerComponent`, `HealthComponent`, `TeamComponent`, `InteractableComponent`, `DamageOnContactComponent`, `LifetimeComponent`. | Gameplay module |
 
-## Phase 4: Platform Abstraction - DONE
-**Goal:** OS-independent window, input, file I/O, timer, and threading.
+### 1.2 Play Mode / Runtime Loop Maturity
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 4.1 | `Timer.h/.cpp` — high-precision clock | DeltaTime working | Phase 1 |
-| 4.2 | `Threading.h/.cpp` — thread, mutex, atomics | Thread primitives | Phase 1 |
-| 4.3 | `FileSystem.h/.cpp` — sync read/write/exists | File operations | Phase 2 |
-| 4.4 | `Window.h/.cpp` — window creation (SDL3,Win32 or GLFW) | Window opens on screen | Phase 1 |
-| 4.5 | `Input.h/.cpp` — keyboard/mouse polling + events | Input state readable | 4.4 |
-| 4.6 | `Platform.h/.cpp` — facade composing 4.1-4.5 | Single Platform object | 4.1-4.5 |
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Play / Pause / Step | ✅ Done - explicit sim clock state machine implemented (`Stopped`, `Playing`, `Paused`, `Stepping`). | Editor Core, Runtime |
+| Editor World vs Runtime World | ✅ Done - editor registry remains authoritative; runtime registry clone is created on Play, becomes active for simulation, and is discarded on Stop with editor world restored untouched. | Scene System, ECS |
+| Runtime startup pipeline | ✅ Done - deterministic play boot order added: clone registry -> configure gameplay world -> bind action map/context -> run `OnBeginPlay`. | Asset + Scene + Gameplay |
 
-**Validation:** Sandbox opens window. Input events logged. Timer measures frame time.
+### 1.3 Gameplay-Oriented Physics (Minimum Viable)
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Broadphase | ✅ Done - implemented uniform grid broadphase (`UniformGridBroadphase`) with per-tick candidate pair rebuild. | ECS, Job System |
+| Narrowphase | ✅ Done - implemented primitive narrowphase contacts for AABB-AABB, sphere-sphere, capsule-AABB, capsule-capsule. | Math, Physics Core |
+| Resolution | ✅ Done - implemented kinematic/impulse-lite contact resolution with positional correction and velocity projection. | Narrowphase |
+| Queries | ✅ Done - implemented `Raycast`, `OverlapSphere`, `SweepCapsule` with layer-mask and trigger filtering. | Broadphase + Narrowphase |
+| Character controller | ✅ Done - implemented gameplay-driven capsule sweep/slide + ground probe + jump integration via `CharacterControllerSystem`. | Queries + Input Actions |
 
-## Phase 5: Job System - DONE
-**Goal:** Multi-threaded work execution.
+### 1.4 Playable Vertical Slice Unlock
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 5.1 | `Job.h` — Job struct (64 bytes, cache-line) | Job definition | Phase 1 |
-| 5.2 | `WorkStealingQueue.h/.cpp` — lock-free deque | Per-worker queue | 4.2 |
-| 5.3 | `Counter.h` — AtomicCounter | Job completion tracking | 4.2 |
-| 5.4 | `WorkerThread.h/.cpp` — worker loop | Workers execute jobs | 5.2, 5.3 |
-| 5.5 | `JobSystem.h/.cpp` — init, submit, wait | Full job system API | 5.1-5.4 |
-| 5.6 | `ParallelFor.h/.cpp` — range splitting | Parallel iteration | 5.5 |
+- ✅ Done - runtime play bootstrap now ensures a player entity exists with `CharacterControllerComponent`, `CameraFollowComponent`, and `HealthComponent`.
+- ✅ Done - runtime action map drives move/jump/interact (`Move.Forward`, `Move.Right`, `Jump`, `Interact`) in play mode.
+- ✅ Done - gameplay contact/interaction path now emits `DamageEvent`, `EnterZoneEvent`, and `InteractEvent` through the gameplay event queue.
+- ✅ Done - Pause/Step remains usable in editor play mode for deterministic gameplay debugging.
 
-**Validation:** ParallelFor over 1M elements. Correctness + speedup measured.
+**Playable Game Unlock (Phase 1):** ✅ YES
 
 ---
 
-## Phase 6: Vulkan Bootstrap - DONE
-**Goal:** Vulkan device, swapchain, and basic rendering.
+## Phase 2: Core Gameplay Systems
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 6.1 | `VulkanDevice.h/.cpp` — instance, device, queues | Vulkan initialized | Phase 4 |
-| 6.2 | `VulkanSwapchain.h/.cpp` — swapchain, image views | Swapchain created | 6.1, 4.4 |
-| 6.3 | `VulkanSync.h/.cpp` — fences, semaphores | Frame sync objects | 6.1 |
-| 6.4 | `VulkanCommands.h/.cpp` — cmd pool/buffer | Command recording | 6.1 |
-| 6.5 | `VulkanMemory.h/.cpp` — VMA init, buffer/image | GPU memory management | 6.1 |
-| 6.6 | Clear-screen render loop | Window clears to color | 6.1-6.5 |
-| 6.7 | `Renderer.h/.cpp` — public API (Init, BeginFrame, EndFrame, Present) | RHI facade | 6.1-6.6 |
+**Primary Outcome:** gameplay authoring becomes scalable; animation and gameplay logic are production-usable for small games.
 
-**Validation:** Sandbox shows a colored window. No validation layer errors.
+### 2.1 Animation Runtime
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Skeleton + joints | Runtime `Skeleton` asset: parent indices, inverse bind poses, joint names hashed to `StringId`. | Asset System |
+| Clip format | Compressed clips: per-joint tracks, keyframe time arrays, optional curve compression. | Skeleton |
+| Animator component | `AnimatorComponent` references controller asset + runtime graph instance state. | ECS, Asset |
+| State machine + blend tree (basic) | State nodes, transition conditions, blend by speed/direction; event notifies on state enter/exit. | Gameplay Event Bus |
+| GPU skinning integration | Upload final joint matrices to SSBO; skinning in vertex/compute path integrated with existing bindless/descriptor model. | Renderer (Bindless), Frame Graph |
 
-## Phase 7: Shader & Pipeline System - DONE
-**Goal:** Load shaders, create pipelines, draw a triangle.
+### 2.2 Gameplay Framework Expansion
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 7.1 | SPIR-V shader loading | Shader modules created | Phase 6 |
-| 7.2 | SPIRV-Reflect integration | Reflection data extracted | 7.1 |
-| 7.3 | Pipeline layout auto-generation | Layouts from reflection | 7.2 |
-| 7.4 | `VulkanPipeline.h/.cpp` — PSO creation + cache | Pipeline hash cache | 7.3 |
-| 7.5 | Vertex buffer creation + upload | Triangle vertex data on GPU | 6.5 |
-| 7.6 | Draw a hardcoded triangle | Triangle rendered to screen | 7.1-7.5 |
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Ability/action execution layer | Lightweight ability model (`CanActivate`, `Activate`, `Tick`, `End`) using tags + events. | Gameplay Tags, Event Bus |
+| Prefab/archetype gameplay templates | Reusable entity templates with component overrides for rapid content iteration. | Scene + Asset |
+| Damage/faction rules | Systems for damage routing, team checks, invulnerability windows, death events. | Event Bus, Tags |
 
-**Validation:** Colored triangle on screen. Pipeline cache works across runs.
+### 2.3 Runtime Iteration / Hot Reload (Pragmatic)
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Script-first hot reload | Start with Lua/Wren layer hot reload; C++ gameplay DLL hot reload optional and isolated behind ABI-safe boundary. | Runtime World Split |
+| Safe reload points | Reload only at frame boundaries; invalidate script instances via generation IDs. | Main Loop |
+| Stateful rebind | Preserve component data, rebuild behavior bindings on reload. | ECS + Scripting bridge |
 
-## Phase 8: Descriptor System & Bindless - DONE
-**Goal:** Bindless descriptor management.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 8.1 | `VulkanDescriptors.h/.cpp` — pool, set, layout | Descriptor management | Phase 7 |
-| 8.2 | Bindless texture array | All textures in one set | 8.1 |
-| 8.3 | Transform SSBO | Entity matrices on GPU | 8.1 |
-| 8.4 | Material SSBO | Material data on GPU | 8.1 |
-| 8.5 | Push constants for per-draw data | Draw with material index | 8.1-8.4 |
-| 8.6 | Draw textured mesh with bindless | Textured quad on screen | 8.1-8.5 |
-
-**Validation:** Textured mesh with multiple materials. One descriptor bind per frame.
+**Playable Game Unlock (Phase 2):** ✅ Better feel and iteration speed; not first unlock, but first production-feasible gameplay stack.
 
 ---
 
-## Phase 9: Frame Graph - DONE
-**Goal:** Declarative render pass management.
+## Phase 3: Scalability & Production Features
 
-| Step | Task | Deliverable | Depends On | Status |
-|------|------|-------------|------------|--------|
-| 9.1 | `FrameGraphBuilder.h/.cpp` — pass/resource declaration | Passes declared | Phase 8 | ✅ Done |
-| 9.2 | Graph compilation — topological sort + barrier insertion | Execution order computed | 9.1 | ✅ Done |
-| 9.3 | `FrameGraphExecutor` (integrated in FrameGraph.cpp) — execute compiled graph | Passes recorded + submitted | 9.2 | ✅ Done |
-| 9.4 | Transient resource management | Memory aliasing works | 9.2 | ✅ Done |
-| 9.5 | Migrate hardcoded rendering to frame graph | Same visual, declarative backend | 9.1-9.4 | ✅ Done |
+**Primary Outcome:** supports larger levels, streaming, and stable frame pacing for longer play sessions.
 
-**Validation:** Same triangle/mesh rendered via frame graph. Barriers auto-inserted.
+### 3.1 World Streaming / Large World Support
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Region/chunk model | Partition world into `WorldChunkId` (grid or authored regions). Chunk metadata in lightweight streaming DB. | Scene System |
+| Scene streaming | Stream chunk scenes in/out with dependency graph (`terrain`, `props`, `AI`, `audio`). | Asset + Scene |
+| Background asset streaming | Integrate with job system: IO jobs -> decode jobs -> GPU upload jobs -> main-thread finalize. | Job System, Asset Loader |
+| Distance-based activation | ECS activation states: `Loaded`, `Active`, `Simulating`, `Dormant`. Tick filters by state and camera/player proximity. | ECS Scheduler |
+| LOD integration | Mesh/material/animation LOD driven by distance and screen size; tie into renderer resource residency. | Renderer + Asset |
 
-## Phase 10: ECS Core ✅
-**Goal:** Entity-component-system with archetype storage.
+### 3.2 Simulation and Performance Hardening
 
-| Step | Task | Deliverable | Depends On | Status |
-|------|------|-------------|------------|--------|
-| 10.1 | `Entity.h` — generational index | Entity creation/destruction | Phase 2 | DONE |
-| 10.2 | `Archetype.h/.cpp` — SoA chunk storage | Component storage | 10.1 | DONE |
-| 10.3 | `Registry.h/.cpp` — entity + component management | Add/remove/get components | 10.2 | DONE |
-| 10.4 | `Query.h` — type-safe component queries | ForEach iteration | 10.3 | DONE |
-| 10.5 | `CommandBuffer.h/.cpp` — deferred structural changes | Thread-safe mutations | 10.3 | DONE |
-| 10.6 | `System.h` — system base with access declarations | Read/Write declarations | 10.4 | DONE |
-| 10.7 | `SystemScheduler.h/.cpp` — dependency graph + parallel exec | Auto-parallel systems | 10.6, Phase 5 | DONE |
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Fixed-step budget control | Clamp catch-up steps; expose sim budget warnings in editor overlay. | Main Loop |
+| Multi-threaded physics and animation jobs | Parallel broadphase updates, animation sampling batches, culling pre-pass data prep. | Job System |
+| Streaming-safe gameplay lifecycle | `OnChunkLoaded`, `OnChunkActivated`, `OnChunkDeactivated`, `OnChunkUnloaded` events to avoid invalid refs. | Event Bus |
 
-**Validation:** 100K entities, 3 systems, parallel execution. No data races. ✅
+### 3.3 Shipping Path Foundation
 
----
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Packaging + startup profile | Build runtime-only executable profile, startup map list, and cook manifest. | Build Pipeline |
+| Save/load runtime state | Serialize gameplay state deltas separate from authored scene data. | Scene + Gameplay |
 
-## Phase 11: Runtime & Main Loop ✅
-**Goal:** Engine startup, main loop, clean shutdown.
-
-| Step | Task | Deliverable | Depends On | Status |
-|------|------|-------------|------------|--------|
-| 11.1 | `EngineConfig.h/.cpp` — config loading | Startup config | Phase 3 | ✅ Done |
-| 11.2 | `EngineContext.h` — system container | All systems owned | All prior | ✅ Done |
-| 11.3 | `MainLoop.h/.cpp` — fixed + variable timestep | Main loop running | 11.2 | ✅ Done |
-| 11.4 | `ModuleManager.h/.cpp` — init/shutdown ordering | Clean lifecycle | 11.2 | ✅ Done |
-| 11.5 | Render prep system — ECS → RenderList bridge | Data flows ECS→Renderer | 10.4, Phase 9 | ✅ Done |
-| 11.5a | `Camera.h/.cpp` — projection, view matrix, frustum extraction | Camera data type | Phase 3 | ✅ Reimplemented |
-| 11.5b | `CameraComponent` + `CameraSystem` — ECS camera, active camera query | Camera as entity | 11.5a, Phase 10 | ✅ Reimplemented |
-| 11.5c | `FlyCamera.h/.cpp` — debug fly camera (WASD + mouse) | Scene navigation | 11.5a, 4.5 | ✅ Reimplemented |
-| 11.5d | Render prep reads active camera → sets view/proj on RenderList | Camera drives rendering | 11.5b, 11.5 | ✅ Reimplemented |
-| 11.6 | Sandbox uses EngineContext API | Game separated from engine | 11.1-11.5d | ✅ Done |
-| 11.7 | `ImGuiBackend.h/.cpp` — ImGui (docking) init, Vulkan backend, Frame Graph pass | Debug UI renders | 11.3, Phase 9 | ✅ Done |
-| 11.8 | Debug overlay — FPS, memory stats, ECS stats, log viewer | Live diagnostics | 11.7 | ✅ Done |
-
-**Validation:** Full startup → loop → shutdown cycle. No leaks. Clean exit. ✅
+**Playable Game Unlock (Phase 3):** ✅ Scales from prototype to small/medium shipped levels.
 
 ---
 
-## Phase 12: Asset System - DONE
-**Goal:** Async asset loading with handles. Offline import pipeline.
+## Phase 4: Advanced / Optional
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 12.1 | `AssetHandle<T>` — generational type-safe handle | Handle type defined | Phase 2 |
-| 12.2 | `AssetRegistry.h/.cpp` — asset catalog + state tracking | Assets registered + tracked | 12.1 |
-| 12.3 | `AssetLoader.h/.cpp` — async loading via JobSystem | Assets load from disk | 12.2, Phase 5 |
-| 12.4 | Binary asset format (`.gena`) — header + blob layout | Runtime format spec defined | 12.3 |
-| 12.5 | `.gena` reader — mesh + texture runtime loading | Fast binary loading | 12.4 |
-| 12.6 | `GenesisImporter` tool — Assimp + stb_image → `.gena` | Offline conversion pipeline | 12.4 |
-| 12.7 | Mesh + texture loading through asset system | Meshes/textures via handles | 12.5, 12.6 |
+**Primary Outcome:** extensibility and feature completeness for broader game genres.
 
-**Dependencies:**
-- **stb_image** (header-only) — used by GenesisImporter for texture import
-- **Assimp** — used by GenesisImporter only (NOT linked into engine runtime)
+### 4.1 Scripting Layer (Optional but High Value)
 
-**Validation:** Import .gltf + .png → .gena via tool. Load .gena at runtime. Handle state transitions correct.
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Lua or C#-like abstraction | Start with Lua (fast integration) or managed host bridge for C#-style API surface. | Gameplay Framework |
+| ECS bridge | Expose safe component access wrappers, query iterators, event publish/subscribe API. | ECS + Event Bus |
+| Editor tooling | Script inspector, live variable editing, reload diagnostics. | Editor Core |
 
----
+### 4.2 Audio System (Optional, Recommended)
 
-## Phase 13: Scene System - DONE
-**Goal:** Scene serialization, entity hierarchy, and scene management.
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| 3D audio backend | `miniaudio` integration with listener/source ECS components. | Runtime |
+| Streaming clips | Stream large clips via asset loader background IO. | Asset Streaming |
+| Gameplay hooks | Trigger audio via gameplay events/tags (`Footstep`, `Explosion`, `UI.Click`). | Event Bus |
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 13.1 | `GuidComponent` + `GuidRegistry` — persistent entity identity | Entities have stable IDs | Phase 10, Phase 2 |
-| 13.2 | `HierarchyComponent` — parent/child relationships | Entity parenting works | Phase 10 |
-| 13.3 | `TransformSystem` — propagate local → world transforms through hierarchy | Hierarchy transforms correct | 13.2 |
-| 13.4 | Scene serialization — save scene to `.gena` (entities + components) | Scenes save to disk | 13.1, Phase 12 |
-| 13.5 | Scene deserialization — load scene from `.gena`, recreate entities | Scenes load from disk | 13.4 |
-| 13.6 | `SceneManager` — load, unload, switch scenes | Multiple scenes supported | 13.5 |
+### 4.3 AI / Navigation (Optional)
 
-**Validation:** Create scene with entities. Save. Reload. All entities, components, hierarchy, GUIDs restored correctly.
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Navigation mesh + queries | Offline navmesh generation + runtime path query API. | Scene + Physics Queries |
+| Steering/movement layer | Path-following, simple obstacle avoidance, arrival/seek behaviors. | Character Controller |
+| ECS AI components | `NavAgentComponent`, `BehaviorStateComponent`, blackboard-lite data component. | ECS + Gameplay |
 
----
+### 4.4 Advanced Rendering and Environment (from legacy backlog)
 
-## Phase 14: Primitives & Default Scene - DONE
-**Goal:** Procedural mesh primitives and a default startup scene. Every subsequent phase has something visible to work with.
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| SSAO/SSR/Bloom/Tonemap/AA | Keep as frame-graph post stack modules with quality tiers for scalability. | Renderer |
+| Terrain/sky/fog/water | Integrate with chunk streaming and LOD residency. | World Streaming |
+| Game UI stack | Game-facing UI separate from editor ImGui with input action routing. | Input Actions |
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 14.1 | `MeshPrimitives.h/.cpp` — procedural vertex/index generation | Primitive factory functions | Phase 7 |
-| 14.2 | Cube primitive — positions, normals, UVs, tangents | `MeshPrimitives::CreateCube()` | 14.1 |
-| 14.3 | Plane primitive — configurable subdivisions | `MeshPrimitives::CreatePlane()` | 14.1 |
-| 14.4 | Sphere primitive — UV sphere with configurable segments | `MeshPrimitives::CreateSphere()` | 14.1 |
-| 14.5 | Cylinder primitive — configurable segments and caps | `MeshPrimitives::CreateCylinder()` | 14.1 |
-| 14.6 | Cone primitive | `MeshPrimitives::CreateCone()` | 14.1 |
-| 14.7 | Register primitives as built-in engine assets | Primitives available via AssetHandle<Mesh> | 14.2-14.6, Phase 12 |
-| 14.8 | Default scene — camera + directional light + cube on plane + grid | Engine boots into visible scene | 14.7, 11.5b, Phase 13 |
-| 14.9 | Default scene saved as `.gscene` — startup scene configurable | Engine loads saved default scene | 14.8 |
-
-**Validation:** Engine starts. Camera looks at a lit cube on a plane. Grid visible. Fly camera navigates. Scene saves and reloads correctly.
+**Playable Game Unlock (Phase 4):** Not required for first shipped small 3D game; improves production scope and genre flexibility.
 
 ---
 
-## Phase 15: Shadows - DONE
-**Goal:** Shadow mapping for directional, point, and spot lights. Essential for editor scene readability.
+## Cross-System Dependencies (Critical Paths)
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 15.1 | Shadow map atlas — shared depth texture for all shadow casters | Shadow atlas allocated | Phase 9 |
-| 15.2 | Directional light shadows — Cascaded Shadow Maps (CSM) | Directional shadows render | 15.1 |
-| 15.3 | Shadow pass in Frame Graph — depth-only render for shadow casters | Shadows integrated in pipeline | 15.2, Phase 9 |
-| 15.4 | PCF / shadow filtering — soft shadow edges | Shadows not aliased | 15.3 |
-| 15.5 | Spot light shadows — single frustum shadow map | Spot shadows render | 15.1 |
-| 15.6 | Point light shadows — cubemap or dual-paraboloid | Omnidirectional shadows | 15.1 |
-| 15.7 | Shadow debug view (ImGui) — visualize shadow cascades and atlas | Debug shadow issues | 15.2, 11.7 |
-
-**Validation:** Default scene cube casts shadow on plane. Directional + point + spot lights all cast shadows. Cascade splits visible in debug view.
+1. Input Action Mapping -> Character Controller -> Gameplay Events -> Playable Loop.
+2. Runtime World Split -> Play/Pause/Step -> Deterministic Fixed Tick -> Reliable Debugging.
+3. Physics Queries -> Character/AI/Game Interactions -> Animation State Changes.
+4. Asset Streaming + Job System -> World Streaming -> LOD Activation -> Large Level Stability.
+5. Animation Graph -> GPU Skinning -> Renderer Bindless/FrameGraph -> Character Visual Fidelity.
 
 ---
 
-## Phase 16: Editor Core - DONE
-**Goal:** Scene editor with play/stop mode. All editor UI built with ImGui (dockable version) 
+## Recommended Data Structures and ECS Patterns
 
-| Step | Task | Deliverable | Depends On | Status |
-|------|------|-------------|------------|--------|
-| 16.1 | Editor application — separate executable from Sandbox | Editor.exe runs standalone | Phase 11 | Done |
-| 16.2 | ImGui docking layout — viewport, hierarchy, inspector, console panels | Persistent dockable layout | 16.1, 11.7 (ImGui) | Done |
-| 16.3 | Scene hierarchy panel (ImGui) — entity tree, create/delete/reparent | Entity tree view | Phase 13, 16.2 | Done |
-| 16.4 | Inspector panel (ImGui) — component editing, property drawers | Edit transforms, materials, etc. | 16.3 | Done |
-| 16.5 | Viewport panel (ImGui) — render scene to offscreen framebuffer, display in ImGui::Image | Scene visible inside editor | 16.2 | Done |
-| 16.6 | Editor camera — orbit + fly modes, independent from game camera | Navigate scene freely | 11.5c, 16.5 | Done |
-| 16.7 | Console panel (ImGui) — log viewer with severity filtering | Logs visible in editor | 3.1, 16.2 | Done |
-| 16.8 | Play/Stop mode — snapshot scene state → simulate → restore on stop | Safe simulation loop | Phase 13 | Done |
-| 16.9 | Gizmos — translate/rotate/scale handles (rendered in viewport) | Visual entity manipulation | 16.5 | Done |
-| 16.10 | Entity picking — click in viewport to select entity (color ID or raycast) | Select entities visually | 16.5, 16.3 | Done |
-| 16.11 | Undo/Redo system — command pattern for all editor actions | Reversible editing | 16.4 | Done |
-| 16.12 | Editor preferences — ImGui style, camera speed, grid settings | Configurable editor | 16.2 | Done |
-| 16.13 | Create primitives from editor — right-click hierarchy → Add Cube/Sphere/etc. | Spawn primitives in editor | 14.7, 16.3 | Done |
-
-**ImGui Panels:**
-- **Viewport** — offscreen render target displayed via `ImGui::Image()`
-- **Hierarchy** — `ImGui::TreeNode()` per entity, drag-drop for reparenting
-- **Inspector** — `ImGui::DragFloat3()`, `ImGui::ColorEdit4()`, etc. per component
-- **Console** — `ImGui::TextUnformatted()` with severity color coding
-- **Asset Browser** — (deferred to Phase 18, depends on asset hot-reload)
-
-**Validation:** Open editor. Create entities via primitives. Edit transforms in inspector. See changes in viewport with shadows. Press Play — objects simulate. Press Stop — scene restores. Undo/Redo works.
+- **Action map runtime state:** packed SoA arrays by action ID (`float value`, `u8 flags`, `u8 frameStampDelta`).
+- **Event bus:** lock-free MPSC producers per worker, single consumer merge at sync points; double-buffered for deterministic frame boundaries.
+- **Broadphase grid:** `HashMap<CellKey, SmallVector<Entity, N>>` with temporal coherence cache for moving bodies.
+- **Physics contacts:** transient contact manifolds in frame allocator; persistent pair cache keyed by `(EntityA, EntityB)` generations.
+- **Animation:** per-skeleton remap tables (`clipJointIndex -> skeletonJointIndex`) and SIMD-friendly transform arrays.
+- **Streaming:** chunk residency table with atomic state transitions and ref-counted asset residency handles.
 
 ---
 
-## Phase 17: Physics
-**Goal:** Rigid body simulation with collision detection. Runs only in play mode (Phase 16.8).
+## Milestone Exit Criteria
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 17.1 | Jolt Physics integration — init, shutdown, world creation | Physics engine linked | Phase 16.8 (play mode) |
-| 17.2 | `RigidBodyComponent` — mass, type (static/dynamic/kinematic) | Physics as ECS component | Phase 10 |
-| 17.3 | `ColliderComponent` — box, sphere, capsule, mesh shapes | Collision shapes defined | 17.2 |
-| 17.4 | `PhysicsSystem` — step simulation, sync transforms, play mode only | Simulation runs during play | 17.1, 16.8 |
-| 17.5 | Inspector integration (ImGui) — edit rigid body & collider properties | Tweak physics in editor | 17.2, 17.3, 16.4 |
-| 17.6 | Collider gizmos — wireframe shapes rendered in editor viewport | Visualize collision shapes | 17.3, 16.9 |
-| 17.7 | Physics debug draw (ImGui overlay) — contact points, broadphase | Debug physics visually | 17.4, 11.7 |
-| 17.8 | Raycasting API — `PhysicsWorld::Raycast()` | Physics queries available | 17.1 |
-| 17.9 | Collision callbacks — `OnCollisionEnter/Stay/Exit` via ECS events | Gameplay collision response | 17.4 |
+### M1 (End of Phase 1)
+- Editor Play/Pause/Step stable.
+- One playable character, one objective loop, one fail state.
+- Input actions and gameplay events replace direct raw input in gameplay code.
 
-**Validation:** Play mode: objects fall with gravity, collide, bounce. Stop mode: scene restores. Collider wireframes visible in editor. Raycast picks physics objects.
+### M2 (End of Phase 2)
+- Animator + blend tree driving gameplay character.
+- Gameplay framework supports reusable abilities/components.
+- Optional scripting hot reload path operational (script layer at minimum).
 
----
+### M3 (End of Phase 3)
+- Streamed multi-region level with stable frame pacing.
+- Background asset streaming and LOD activation verified under stress.
+- Runtime packaging path validated for standalone game build.
 
-## Phase 18: Asset Browser & Hot-Reload - DONE
-**Goal:** Editor asset management with live reloading.
-
-| Step | Task | Deliverable | Depends On | Status |
-|------|------|-------------|------------|--------|
-| 18.1 | Asset browser panel (ImGui) — directory tree, thumbnails, drag-drop | Browse project assets | Phase 12, 16.2 | ✅ Done |
-| 18.2 | File watcher — detect source asset changes on disk | Change detection working | Phase 4 | ✅ Done |
-| 18.3 | Auto re-import — source change triggers GenesisImporter → `.gena` update | Assets auto-reimport | 18.2, 12.6 | ✅ Done |
-| 18.4 | Hot-reload — runtime swaps asset data via AssetHandle<T> | Live asset updates | 18.3, 12.3 | ✅ Done |
-| 18.5 | Drag-drop from asset browser to viewport/inspector | Assign meshes, textures, materials | 18.1, 16.4 | ✅ Done |
-| 18.6 | Asset import settings panel (ImGui) — per-asset config | Configure import options | 18.1, 12.6 | ✅ Done |
-
-**Validation:** Modify a .png in external editor. Asset browser detects change. Texture re-imports. Viewport updates live without restart.
+### M4 (Phase 4 Ongoing)
+- Optional systems integrated based on product needs (scripting depth, audio richness, AI complexity, advanced rendering).
 
 ---
 
-## Phase 19: Animation
-**Goal:** Skeletal animation system with blending.
+## Executive Summary
 
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 19.1 | Skeleton data — bone hierarchy, bind pose | Skeleton type defined | Phase 12 |
-| 19.2 | AnimationClip — keyframe data, sampling | Clips load and sample | 19.1 |
-| 19.3 | AnimationPlayer — play, pause, blend between clips | Animation playback | 19.2 |
-| 19.4 | Skinning compute shader — GPU bone transforms | Meshes deform on GPU | 19.3, Phase 8 |
-| 19.5 | `AnimationComponent` + ECS integration | Animation as component | 19.3, Phase 10 |
-| 19.6 | Animation import — Assimp skeleton/clip → `.gena` | Import animated meshes | 19.1, 12.6 |
-| 19.7 | Animation inspector (ImGui) — preview, timeline scrub | Edit animations in editor | 19.5, 16.4 |
-
-**Validation:** Import animated FBX. Play animation in editor. Blending works between idle/walk clips.
-
----
-
-## Phase 20: Audio
-**Goal:** Spatial audio system.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 20.1 | Audio backend — miniaudio or FMOD integration | Audio device init/shutdown | Phase 11 |
-| 20.2 | AudioClip asset — load .wav/.ogg via asset system | Audio files load | 20.1, Phase 12 |
-| 20.3 | `AudioSourceComponent` — play, stop, volume, loop | Sound as ECS component | 20.2, Phase 10 |
-| 20.4 | `AudioListenerComponent` — 3D audio relative to listener | Spatial audio works | 20.3 |
-| 20.5 | AudioSystem — mix, spatialize, update per frame | Audio runs in main loop | 20.3, 20.4 |
-| 20.6 | Audio inspector (ImGui) — preview clips, tweak properties | Edit audio in editor | 20.3, 16.4 |
-
-**Validation:** Place audio source in scene. Enter play mode. Sound plays. Move camera — spatialization changes.
-
----
-
-## Phase 21: Scripting
-**Goal:** Gameplay scripting layer.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 21.1 | Scripting API design — C++ native scripting interface | Script interface defined | Phase 10, Phase 11 |
-| 21.2 | `ScriptComponent` — binds script to entity | Scripts as components | 21.1 |
-| 21.3 | Script lifecycle — `OnCreate`, `OnUpdate`, `OnDestroy` | Script callbacks run | 21.2, 16.8 |
-| 21.4 | Script ↔ ECS bridge — scripts read/write components | Scripts access engine | 21.3 |
-| 21.5 | Optional: Lua/Wren VM integration | Hot-reloadable scripting | 21.4 |
-| 21.6 | Script inspector (ImGui) — exposed properties in editor | Tweak script values | 21.2, 16.4 |
-
-**Validation:** Attach script to entity. Play mode runs script. Script moves entity. Stop mode resets.
-
----
-
-## Phase 22: UI System
-**Goal:** Game-facing immediate-mode UI (distinct from ImGui editor UI).
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 22.1 | UI render pass — screen-space quads, text rendering | UI renders on screen | Phase 8, Phase 9 |
-| 22.2 | Font loading — SDF or bitmap font atlas via asset system | Text renders | 22.1, Phase 12 |
-| 22.3 | UI widget library — button, label, slider, panel | Basic UI elements | 22.1 |
-| 22.4 | UI layout — anchors, flex, stacking | UI responsive to resolution | 22.3 |
-| 22.5 | UI input — mouse/keyboard/gamepad navigation | UI interactive | 22.3, Phase 4.5 |
-| 22.6 | UI editor panel (ImGui) — preview and edit game UI | Design UI in editor | 22.3, 16.4 |
-
-**Validation:** Game HUD renders. Buttons respond to clicks. UI scales with resolution. Editor previews game UI.
-
----
-
-## Phase 23: Terrain & Environment
-**Goal:** Outdoor rendering systems.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 23.1 | Heightmap terrain — LOD mesh, GPU tessellation | Terrain renders | Phase 8 |
-| 23.2 | Terrain texturing — multi-layer splatmap blending | Terrain textured | 23.1 |
-| 23.3 | Skybox / procedural sky | Sky renders | Phase 8 |
-| 23.4 | Fog — distance + height fog | Atmospheric fog | 23.3 |
-| 23.5 | Water — planar reflection, refraction | Water surface renders | Phase 8 |
-| 23.6 | Vegetation — instanced grass, tree billboards | Foliage renders | 23.1 |
-| 23.7 | Terrain editor tools (ImGui) — brush sculpt, paint layers | Edit terrain in editor | 23.1, 16.9 |
-
-**Validation:** Open terrain scene. Sculpt terrain in editor. Terrain renders with textures, sky, fog, water.
-
----
-
-## Phase 24: Advanced Rendering
-**Goal:** Production-quality visual features.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 24.1 | Screen-space ambient occlusion (SSAO/GTAO) | AO post-process | Phase 9 |
-| 24.2 | Screen-space reflections (SSR) | Reflections | Phase 9 |
-| 24.3 | Bloom — compute-based downsample/upsample | HDR bloom | Phase 9 |
-| 24.4 | Tone mapping + color grading | Final color output | 24.3 |
-| 24.5 | Anti-aliasing — TAA or FXAA | Edge smoothing | Phase 9 |
-| 24.6 | Render settings panel (ImGui) — toggle features, tweak params | Debug rendering | 24.1-24.5, 16.4 |
-
-**Validation:** Scene renders with AO, reflections, bloom, tonemapping. Toggle each feature in editor.
-
----
-
-## Phase 25: Build & Packaging
-**Goal:** Ship standalone game builds.
-
-| Step | Task | Deliverable | Depends On |
-|------|------|-------------|------------|
-| 25.1 | Asset packing — all `.gena` files into archive (`.pak`) | Assets bundled | Phase 12 |
-| 25.2 | Build pipeline — strip editor code, configure release | Release build compiles | All phases |
-| 25.3 | Startup scene config — game launches into specified scene | Game starts correctly | Phase 13 |
-| 25.4 | Platform packaging — Windows executable + assets | Distributable game | 25.1-25.3 |
-
-**Validation:** Build standalone game. Game launches without editor. Loads startup scene. Runs at target framerate.
-
----
-
-## Phase Summary
-
-| Phase | Name | Status |
-|-------|------|--------|
-| 0 | Foundation Setup | ✅ DONE |
-| 1 | Core Types & Memory | ✅ DONE |
-| 2 | Core Containers & Utilities | ✅ DONE |
-| 3 | Logging & Math | ✅ DONE |
-| 4 | Platform Abstraction | ✅ DONE |
-| 5 | Job System | ✅ DONE |
-| 6 | Vulkan Bootstrap | ✅ DONE |
-| 7 | Geometry Pipeline | ✅ DONE |
-| 8 | Bindless & Textures | ✅ DONE |
-| 9 | Frame Graph | ✅ DONE |
-| 10 | ECS | ✅ DONE |
-| 11 | Runtime & Main Loop | ✅ DONE |
-| 12 | Asset System | ✅ DONE |
-| 13 | Scene System | ✅ DONE |
-| 14 | Primitives & Default Scene | ✅ DONE |
-| 15 | Shadows | ✅ DONE |
-| 16 | Editor Core | ✅ DONE |
-| 17 | Physics | ⬜ |
-| 18 | Asset Browser & Hot-Reload | ✅ DONE |
-| 19 | Animation | ⬜ |
-| 20 | Audio | ⬜ |
-| 21 | Scripting | ⬜ |
-| 22 | UI System | ⬜ |
-| 23 | Terrain & Environment | ⬜ |
-| 24 | Advanced Rendering | ⬜ |
-| 25 | Build & Packaging | ⬜ |
+This roadmap keeps all completed rendering/editor infrastructure intact, then pivots execution order toward gameplay viability first, production scalability second. The first hard ship target is a small 3D game vertical slice by end of Phase 1, followed by animation/gameplay depth in Phase 2 and large-world stability in Phase 3.

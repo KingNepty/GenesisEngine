@@ -34,4 +34,6 @@ genesis_add_module(
         Genesis::ECS
     PRIVATE_DEPS
         Genesis::Asset
+        Genesis::Gameplay
+        Genesis::Physics
 )

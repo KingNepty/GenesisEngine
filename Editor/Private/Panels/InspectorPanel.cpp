@@ -16,6 +16,8 @@
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Core/Math/Vec3.h>
 #include <Genesis/Core/Math/Quat.h>
@@ -36,7 +38,7 @@ namespace Genesis::Editor
 
 static const char* kGeometryNames[] =
 {
-    "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Grid"
+    "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Grid", "Capsule"
 };
 static constexpr u32 kGeometryCount = static_cast<u32>(sizeof(kGeometryNames) / sizeof(kGeometryNames[0]));
 
@@ -647,6 +649,8 @@ void InspectorPanel::Draw(EditorState& state,
                       pShowMaterialEditor);
     DrawLightComponent(entity, registry, undoRedo);
     DrawCameraComponent(entity, registry, undoRedo);
+    DrawCharacterControllerComponent(entity, registry, undoRedo);
+    DrawColliderComponent(entity, registry, undoRedo);
 
     ImGui::End();
 }
@@ -675,6 +679,8 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasSkybox = registry.HasComponent<Scene::SkyboxComponent>(entity);
     const bool hasCamera = registry.HasComponent<Scene::CameraComponent>(entity);
     const bool hasMaterial = registry.HasComponent<Scene::MaterialComponent>(entity);
+    const bool hasCharacterController = registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
+    const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
 
     if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
     {
@@ -748,7 +754,20 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
-    if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox && hasCamera && hasMaterial)
+    if (!hasCharacterController && ImGui::MenuItem("Character Controller"))
+    {
+        registry.AddComponent<Gameplay::CharacterControllerComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasCollider && ImGui::MenuItem("Collider"))
+    {
+        registry.AddComponent<Physics::ColliderComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
+        && hasCamera && hasMaterial && hasCharacterController && hasCollider)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -882,6 +901,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     static std::vector<i32> s_cachedImportedSlotLookup;
     static u32 s_cachedImportedSlotCount = 0;
     static bool s_importedSlotsCacheValid = false;
+    static bool s_showAllMaterialSlots = false;
 
     auto invalidateImportedSlotsCache = [&]()
     {
@@ -1153,6 +1173,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         (state.selectedEntity == entity) &&
         (state.selectedSubMeshIndex != EditorState::kInvalidSubMeshIndex);
     const u32 selectedSubMeshIndex = hasSelectedSubMesh ? state.selectedSubMeshIndex : 0u;
+    const bool showSubMeshContextOnly = hasSelectedSubMesh && !s_showAllMaterialSlots;
     const u32 focusedSlotIndex =
         (slotCountToShow > 0)
             ? ((selectedSubMeshIndex < slotCountToShow) ? selectedSubMeshIndex : (slotCountToShow - 1))
@@ -1180,6 +1201,12 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
             ImGui::TextDisabled("Selected SubMesh: %u", selectedSubMeshIndex);
         }
 
+        ImGui::Checkbox("Show All Material Slots", &s_showAllMaterialSlots);
+        if (showSubMeshContextOnly)
+        {
+            ImGui::TextDisabled("Filtered to selected submesh slot.");
+        }
+
         if (ImGui::Button("Add Slot"))
         {
             mesh->materialSlots.push_back(Asset::AssetID::Invalid());
@@ -1203,8 +1230,11 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         }
         else
         {
-            for (u32 slotIndex = 0; slotIndex < slotCountToShow; ++slotIndex)
+            const u32 firstSlotToDraw = showSubMeshContextOnly ? focusedSlotIndex : 0u;
+            const u32 slotDrawCount = showSubMeshContextOnly ? 1u : slotCountToShow;
+            for (u32 drawIndex = 0; drawIndex < slotDrawCount; ++drawIndex)
             {
+                const u32 slotIndex = firstSlotToDraw + drawIndex;
                 const ImportedMaterialSlot* importedSlotInfo = nullptr;
                 if (slotIndex < s_cachedImportedSlotLookup.size())
                 {
@@ -1631,6 +1661,122 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
         cmd->entity = entity;
         undoRedo.Execute(cmd);
         return;
+    }
+}
+
+void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
+                                                      ECS::Registry& registry,
+                                                      UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* controller = registry.TryGetComponent<Gameplay::CharacterControllerComponent>(entity);
+    if (controller == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Character Controller", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::DragFloat("Radius", &controller->radius, 0.01f, 0.05f, 2.0f, "%.2f");
+    ImGui::DragFloat("Height", &controller->height, 0.01f, 0.10f, 4.0f, "%.2f");
+    ImGui::DragFloat("Move Speed", &controller->moveSpeed, 0.05f, 0.0f, 50.0f, "%.2f");
+    ImGui::DragFloat("Jump Velocity", &controller->jumpVelocity, 0.05f, 0.0f, 50.0f, "%.2f");
+    ImGui::DragFloat("Gravity", &controller->gravity, 0.05f, 0.0f, 100.0f, "%.2f");
+
+    ImGui::Text("Velocity: (%.2f, %.2f, %.2f)",
+                controller->velocity.x,
+                controller->velocity.y,
+                controller->velocity.z);
+    ImGui::Checkbox("Grounded", &controller->grounded);
+
+    controller->radius = std::max(controller->radius, 0.01f);
+    controller->height = std::max(controller->height, controller->radius * 2.0f + 0.01f);
+    controller->moveSpeed = std::max(controller->moveSpeed, 0.0f);
+    controller->jumpVelocity = std::max(controller->jumpVelocity, 0.0f);
+    controller->gravity = std::max(controller->gravity, 0.0f);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##CharacterController"))
+    {
+        if (registry.HasComponent<Gameplay::CharacterControllerComponent>(entity))
+        {
+            registry.RemoveComponent<Gameplay::CharacterControllerComponent>(entity);
+        }
+        return;
+    }
+}
+
+void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
+                                           ECS::Registry& registry,
+                                           UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+    if (collider == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Collider", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    const char* typeNames[] = { "Box", "Sphere", "Capsule", "Plane" };
+    i32 colliderType = static_cast<i32>(collider->type);
+    colliderType = std::clamp(colliderType, 0, 3);
+    if (ImGui::Combo("Type", &colliderType, typeNames, 4))
+    {
+        collider->type = static_cast<Physics::ColliderType>(colliderType);
+    }
+
+    ImGui::Checkbox("Is Trigger", &collider->isTrigger);
+    ImGui::InputScalar("Layer Mask", ImGuiDataType_U32, &collider->layerMask);
+    ImGui::DragFloat3("Center Offset", &collider->centerOffset.x, 0.01f);
+
+    switch (collider->type)
+    {
+        case Physics::ColliderType::Box:
+            ImGui::DragFloat3("Half Extents", &collider->halfExtents.x, 0.01f, 0.01f, 1000.0f, "%.2f");
+            ImGui::Checkbox("Use Mesh Bounds", &collider->useMeshBounds);
+            if (collider->useMeshBounds)
+            {
+                ImGui::DragFloat3("Mesh Bounds Half Extents", &collider->meshBoundsHalfExtents.x,
+                                  0.01f, 0.01f, 1000.0f, "%.2f");
+            }
+            break;
+        case Physics::ColliderType::Sphere:
+            ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
+            break;
+        case Physics::ColliderType::Capsule:
+            ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
+            ImGui::DragFloat("Height", &collider->height, 0.01f, 0.02f, 1000.0f, "%.2f");
+            break;
+        case Physics::ColliderType::Plane:
+            ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");
+            break;
+        default:
+            break;
+    }
+
+    collider->halfExtents = Vec3::Max(collider->halfExtents, Vec3(0.001f));
+    collider->meshBoundsHalfExtents = Vec3::Max(collider->meshBoundsHalfExtents, Vec3(0.001f));
+    collider->planeExtents = Vec3::Max(collider->planeExtents, Vec3(0.001f));
+    collider->radius = std::max(collider->radius, 0.001f);
+    collider->height = std::max(collider->height, collider->radius * 2.0f + 0.001f);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Collider"))
+    {
+        if (registry.HasComponent<Physics::ColliderComponent>(entity))
+        {
+            registry.RemoveComponent<Physics::ColliderComponent>(entity);
+        }
     }
 }
 

@@ -19,6 +19,7 @@ add_subdirectory(Asset)
 # Layer 3: High-Level Systems
 add_subdirectory(Scene)
 add_subdirectory(Physics)
+add_subdirectory(Gameplay)
 
 # Layer 2: Orchestrator (depends on all above)
 add_subdirectory(Runtime)

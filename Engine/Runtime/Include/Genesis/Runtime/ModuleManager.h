@@ -102,6 +102,7 @@ private:
     Asset::AssetHandleBase m_sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_coneMeshHandle = Asset::AssetHandleBase::Invalid();
+    Asset::AssetHandleBase m_capsuleMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_gridMeshHandle = Asset::AssetHandleBase::Invalid();
 
     // Renderer

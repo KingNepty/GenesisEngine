@@ -60,6 +60,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Core;
         case Scene::MeshGeometryType::Sphere:   return ctx.sphereMeshHandle;
         case Scene::MeshGeometryType::Cylinder: return ctx.cylinderMeshHandle;
         case Scene::MeshGeometryType::Cone:     return ctx.coneMeshHandle;
+        case Scene::MeshGeometryType::Capsule:  return ctx.capsuleMeshHandle;
         case Scene::MeshGeometryType::Grid:     return ctx.gridMeshHandle;
         default:                             return Asset::AssetHandleBase::Invalid();
     }

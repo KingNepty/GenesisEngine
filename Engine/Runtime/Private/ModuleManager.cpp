@@ -521,12 +521,13 @@ bool LoadStartupSceneToRegistry(
         auto sphere = Asset::CreateSpherePrimitive(Asset::SpherePrimitiveDesc{}, &m_systemAllocator);
         auto cylinder = Asset::CreateCylinderPrimitive(Asset::CylinderPrimitiveDesc{}, &m_systemAllocator);
         auto cone = Asset::CreateConePrimitive(Asset::ConePrimitiveDesc{}, &m_systemAllocator);
+        auto capsule = Asset::CreateCapsulePrimitive(Asset::CapsulePrimitiveDesc{}, &m_systemAllocator);
         auto plane = Asset::CreatePlanePrimitive(Asset::PlanePrimitiveDesc{.width = 1.0f, .depth = 1.0f}, &m_systemAllocator);
         auto grid = Asset::CreatePlanePrimitive(
             Asset::PlanePrimitiveDesc{.width = 1.0f, .depth = 1.0f, .subdivisionsX = 20, .subdivisionsZ = 20},
             &m_systemAllocator);
 
-        if (cube.IsError() || sphere.IsError() || cylinder.IsError() || cone.IsError() || plane.IsError() || grid.IsError())
+        if (cube.IsError() || sphere.IsError() || cylinder.IsError() || cone.IsError() || capsule.IsError() || plane.IsError() || grid.IsError())
         {
             primitivesOk = false;
         }
@@ -546,6 +547,8 @@ bool LoadStartupSceneToRegistry(
                 &m_systemAllocator);
             primitivesOk &= RegisterBuiltInMesh(
                 *m_assetRegistry, "builtin://cone.gena", cone.Value(), m_coneMeshHandle, &m_systemAllocator);
+            primitivesOk &= RegisterBuiltInMesh(
+                *m_assetRegistry, "builtin://capsule.gena", capsule.Value(), m_capsuleMeshHandle, &m_systemAllocator);
             primitivesOk &= RegisterBuiltInMesh(
                 *m_assetRegistry, "builtin://grid.gena", grid.Value(), m_gridMeshHandle, &m_systemAllocator);
         }
@@ -588,6 +591,7 @@ bool LoadStartupSceneToRegistry(
     ctx.sphereMeshHandle = m_sphereMeshHandle;
     ctx.cylinderMeshHandle = m_cylinderMeshHandle;
     ctx.coneMeshHandle = m_coneMeshHandle;
+    ctx.capsuleMeshHandle = m_capsuleMeshHandle;
     ctx.gridMeshHandle = m_gridMeshHandle;
 
     GEN_LOG_INFO(kLogCategory, "[5/11] Asset system ready (async loader + built-in primitive meshes)");
@@ -779,6 +783,7 @@ void ModuleManager::Shutdown()
     m_sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     m_cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     m_coneMeshHandle = Asset::AssetHandleBase::Invalid();
+    m_capsuleMeshHandle = Asset::AssetHandleBase::Invalid();
     m_gridMeshHandle = Asset::AssetHandleBase::Invalid();
     GEN_LOG_INFO(kLogCategory, "[6/12] Asset system shutdown");
 

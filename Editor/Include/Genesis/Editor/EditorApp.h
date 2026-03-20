@@ -21,6 +21,8 @@
 #include <Genesis/Editor/Panels/RenderSettingsPanel.h>
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
 #include <Genesis/Editor/Panels/ProfilerPanel.h>
+#include <Genesis/Gameplay/GameplayWorld.h>
+#include <Genesis/Gameplay/InputActionMap.h>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -40,6 +42,7 @@ namespace Genesis::Asset { class AssetImporter; }
 namespace Genesis::Platform { class FileWatcher; }
 namespace Genesis::Render { class Renderer; }
 namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
+namespace Genesis::Physics { class CharacterControllerSystem; }
 
 namespace Genesis::Editor
 {
@@ -101,6 +104,24 @@ private:
 
     /// @brief Exits play mode — restores snapshotted scene state.
     void ExitPlayMode();
+
+    /// @brief Pauses fixed-step simulation while remaining in play mode.
+    void PausePlayMode();
+
+    /// @brief Resumes fixed-step simulation in play mode.
+    void ResumePlayMode();
+
+    /// @brief Queues a single fixed simulation step while paused.
+    void StepPlayMode();
+
+    /// @brief Clones editor state into a dedicated runtime world and boots play pipeline.
+    [[nodiscard]] bool BeginRuntimePlaySession();
+
+    /// @brief Ends runtime play pipeline and restores editor world as active.
+    void EndRuntimePlaySession();
+
+    /// @brief Builds a default gameplay action map used by runtime play sessions.
+    void BuildDefaultRuntimeActionMap();
 
     /// @brief Snapshots the entire scene state for play/stop restoration.
     void SnapshotScene();
@@ -222,17 +243,25 @@ private:
 
     u32 m_lastFbWidth  = 0;
     u32 m_lastFbHeight = 0;
+    f64 m_playFixedAccumulator = 0.0;
+    u32 m_pendingStepTicks = 0;
 
     // ── Play Mode Snapshot ───────────────────────────────────────────────
     bool  m_hasSnapshot = false;
     u8*   m_snapshotData = nullptr;
     usize m_snapshotSize = 0;
 
+    ECS::Registry* m_editorRegistry = nullptr;
+    ECS::Registry* m_runtimeRegistry = nullptr;
+    Gameplay::GameplayWorld m_gameplayWorld{};
+    Gameplay::InputActionMap m_runtimeActionMap{};
+
     // ── Asset Hot-Reload ─────────────────────────────────────────────────
     Runtime::AssetManager*   m_assetManager = nullptr;
     Asset::AssetDatabase*    m_assetDatabase = nullptr;
     Asset::AssetImporter*    m_assetImporter = nullptr;
     Platform::FileWatcher*   m_fileWatcher   = nullptr;
+    Physics::CharacterControllerSystem* m_characterControllerSystem = nullptr;
 
     std::filesystem::path m_ProjectRoot;
     std::filesystem::path m_ProjectAssetsRoot;

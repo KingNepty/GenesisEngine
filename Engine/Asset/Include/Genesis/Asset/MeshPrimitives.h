@@ -89,6 +89,16 @@ struct ConePrimitiveDesc
     bool capBottom = true;
 };
 
+/// @brief Capsule generation parameters.
+/// @details `height` is total tip-to-tip height (including hemispheres).
+struct CapsulePrimitiveDesc
+{
+    f32 radius = 0.5f;
+    f32 height = 2.0f;
+    u32 segments = 24;
+    u32 hemiRings = 8;
+};
+
 /// @brief Creates a unit cube centered at origin.
 [[nodiscard]] Result<MeshPrimitiveData, MeshPrimitiveError>
 CreateCubePrimitive(Core::Memory::Allocator* allocator);
@@ -108,6 +118,10 @@ CreateCylinderPrimitive(const CylinderPrimitiveDesc& desc, Core::Memory::Allocat
 /// @brief Creates a Y-up cone centered at origin.
 [[nodiscard]] Result<MeshPrimitiveData, MeshPrimitiveError>
 CreateConePrimitive(const ConePrimitiveDesc& desc, Core::Memory::Allocator* allocator);
+
+/// @brief Creates a Y-up capsule centered at origin.
+[[nodiscard]] Result<MeshPrimitiveData, MeshPrimitiveError>
+CreateCapsulePrimitive(const CapsulePrimitiveDesc& desc, Core::Memory::Allocator* allocator);
 
 /// @brief Serializes primitive mesh data as a `.gena` mesh byte buffer.
 [[nodiscard]] Result<Array<u8>, MeshPrimitiveError>

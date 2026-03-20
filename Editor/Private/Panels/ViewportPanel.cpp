@@ -50,6 +50,8 @@ namespace
             return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
         case Genesis::Scene::MeshGeometryType::Cone:
             return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Capsule:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
         case Genesis::Scene::MeshGeometryType::Grid:
             return Genesis::AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
         case Genesis::Scene::MeshGeometryType::Cube:

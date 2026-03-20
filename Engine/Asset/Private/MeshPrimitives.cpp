@@ -7,6 +7,8 @@
 #include <Genesis/Core/Math/MathCommon.h>
 #include <Genesis/Core/Memory/Allocator.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Genesis::Asset
@@ -421,6 +423,102 @@ CreateConePrimitive(const ConePrimitiveDesc& desc, Core::Memory::Allocator* allo
             mesh.indices.PushBack(center);
             mesh.indices.PushBack(ringStart + i);
             mesh.indices.PushBack(ringStart + i + 1);
+        }
+    }
+
+    return Result<MeshPrimitiveData, MeshPrimitiveError>::Ok(static_cast<MeshPrimitiveData&&>(mesh));
+}
+
+Result<MeshPrimitiveData, MeshPrimitiveError>
+CreateCapsulePrimitive(const CapsulePrimitiveDesc& desc, Core::Memory::Allocator* allocator)
+{
+    if (allocator == nullptr || desc.radius <= 0.0f || desc.height <= 0.0f || desc.segments < 3 || desc.hemiRings < 2)
+    {
+        return Result<MeshPrimitiveData, MeshPrimitiveError>::Err(MeshPrimitiveError::InvalidParameter);
+    }
+
+    MeshPrimitiveData mesh(allocator);
+
+    const f32 halfHeight = 0.5f * desc.height;
+    const f32 halfCylinder = std::max(0.0f, halfHeight - desc.radius);
+    const f32 actualHeight = (halfCylinder + desc.radius) * 2.0f;
+    const bool sphereLike = halfCylinder <= kEpsilon;
+
+    const u32 topStartRing = sphereLike ? 1u : 0u;
+    const u32 ringCount = (desc.hemiRings + 1u) + (desc.hemiRings + 1u - topStartRing);
+    const u32 ringVerts = desc.segments + 1u;
+
+    mesh.vertices.Reserve(static_cast<usize>(ringCount) * static_cast<usize>(ringVerts));
+    mesh.indices.Reserve(static_cast<usize>(ringCount - 1u) * static_cast<usize>(desc.segments) * 6u);
+
+    auto appendRing = [&](f32 y, f32 ringRadius)
+    {
+        for (u32 i = 0; i <= desc.segments; ++i)
+        {
+            const f32 u = static_cast<f32>(i) / static_cast<f32>(desc.segments);
+            const f32 phi = u * kTwoPi;
+            const f32 c = Cos(phi);
+            const f32 s = Sin(phi);
+
+            const f32 px = c * ringRadius;
+            const f32 pz = s * ringRadius;
+
+            const f32 centerY = std::clamp(y, -halfCylinder, halfCylinder);
+            f32 nxRaw = px / desc.radius;
+            f32 nyRaw = (y - centerY) / desc.radius;
+            f32 nzRaw = pz / desc.radius;
+
+            f32 lenSq = nxRaw * nxRaw + nyRaw * nyRaw + nzRaw * nzRaw;
+            if (lenSq <= kEpsilon)
+            {
+                nxRaw = 0.0f;
+                nyRaw = (y >= 0.0f) ? 1.0f : -1.0f;
+                nzRaw = 0.0f;
+                lenSq = 1.0f;
+            }
+
+            const f32 invLen = InvSqrt(lenSq);
+            const f32 nx = nxRaw * invLen;
+            const f32 ny = nyRaw * invLen;
+            const f32 nz = nzRaw * invLen;
+
+            const f32 v = 1.0f - ((y + 0.5f * actualHeight) / actualHeight);
+            PushVertex(mesh.vertices, px, y, pz, nx, ny, nz, u, v, -s, 0.0f, c, 1.0f);
+        }
+    };
+
+    // Bottom hemisphere: -90 -> 0 degrees.
+    for (u32 ring = 0; ring <= desc.hemiRings; ++ring)
+    {
+        const f32 t = static_cast<f32>(ring) / static_cast<f32>(desc.hemiRings);
+        const f32 theta = -0.5f * kPi + t * (0.5f * kPi);
+        const f32 ringRadius = Cos(theta) * desc.radius;
+        const f32 y = Sin(theta) * desc.radius - halfCylinder;
+        appendRing(y, ringRadius);
+    }
+
+    // Top hemisphere: 0 -> +90 degrees.
+    for (u32 ring = topStartRing; ring <= desc.hemiRings; ++ring)
+    {
+        const f32 t = static_cast<f32>(ring) / static_cast<f32>(desc.hemiRings);
+        const f32 theta = t * (0.5f * kPi);
+        const f32 ringRadius = Cos(theta) * desc.radius;
+        const f32 y = Sin(theta) * desc.radius + halfCylinder;
+        appendRing(y, ringRadius);
+    }
+
+    for (u32 ring = 0; ring + 1u < ringCount; ++ring)
+    {
+        const u32 row0 = ring * ringVerts;
+        const u32 row1 = (ring + 1u) * ringVerts;
+        for (u32 i = 0; i < desc.segments; ++i)
+        {
+            const u32 i0 = row0 + i;
+            const u32 i1 = row0 + i + 1u;
+            const u32 i2 = row1 + i + 1u;
+            const u32 i3 = row1 + i;
+            // Rings are emitted bottom->top; flip winding so outward faces survive backface culling.
+            AddQuadIndices(mesh.indices, i0, i3, i2, i1);
         }
     }
 

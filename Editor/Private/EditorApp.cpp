@@ -16,6 +16,12 @@
 #include <Genesis/Runtime/RenderPrepSystem.h>
 #include <Genesis/Runtime/Profiling/CPUTimer.h>
 #include <Genesis/Runtime/Profiling/ProfilerManager.h>
+#include <Genesis/Gameplay/GameplayWorld.h>
+#include <Genesis/Gameplay/InputActionMap.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Physics/PhysicsSystem.h>
+#include <Genesis/Physics/CharacterControllerSystem.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Math/Frustum.h>
 #include <Genesis/Core/Log/Log.h>
@@ -138,6 +144,37 @@ static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
         }
     });
     return entity;
+}
+
+[[nodiscard]] static Physics::ColliderComponent BuildDefaultPrimitiveCollider(Scene::MeshGeometryType type)
+{
+    Physics::ColliderComponent collider{};
+    switch (type)
+    {
+        case Scene::MeshGeometryType::Cube:
+            collider.type = Physics::ColliderType::Box;
+            collider.halfExtents = Vec3(0.5f);
+            break;
+        case Scene::MeshGeometryType::Sphere:
+            collider.type = Physics::ColliderType::Sphere;
+            collider.radius = 0.5f;
+            break;
+        case Scene::MeshGeometryType::Capsule:
+            collider.type = Physics::ColliderType::Capsule;
+            collider.radius = 0.5f;
+            collider.height = 2.0f;
+            break;
+        case Scene::MeshGeometryType::Plane:
+            collider.type = Physics::ColliderType::Plane;
+            collider.planeExtents = Vec3(5.0f, 0.05f, 5.0f);
+            break;
+        default:
+            collider.type = Physics::ColliderType::Box;
+            collider.halfExtents = Vec3(0.5f);
+            break;
+    }
+
+    return collider;
 }
 
 [[nodiscard]] bool TryParseMeshViewFromOwnedBytes(std::vector<u8>& ownedBytes,
@@ -294,6 +331,7 @@ struct EditorRuntimeTextureAssetTag {};
         case Scene::MeshGeometryType::Sphere:   return ctx.sphereMeshHandle;
         case Scene::MeshGeometryType::Cylinder: return ctx.cylinderMeshHandle;
         case Scene::MeshGeometryType::Cone:     return ctx.coneMeshHandle;
+        case Scene::MeshGeometryType::Capsule:  return ctx.capsuleMeshHandle;
         case Scene::MeshGeometryType::Grid:     return ctx.gridMeshHandle;
         default:                             return Asset::AssetHandleBase::Invalid();
     }
@@ -317,6 +355,7 @@ struct EditorRuntimeTextureAssetTag {};
         case Scene::MeshGeometryType::Sphere:
         case Scene::MeshGeometryType::Cylinder:
         case Scene::MeshGeometryType::Cone:
+        case Scene::MeshGeometryType::Capsule:
         case Scene::MeshGeometryType::Cube:
             return AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
         case Scene::MeshGeometryType::Grid:
@@ -942,6 +981,38 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Scene::PostProcessSettingsComponent>(*dstEntity, *post);
         }
+        if (const auto* collider = src.TryGetComponent<Physics::ColliderComponent>(srcEntity))
+        {
+            dst.AddComponent<Physics::ColliderComponent>(*dstEntity, *collider);
+        }
+        if (const auto* controller = src.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::CharacterControllerComponent>(*dstEntity, *controller);
+        }
+        if (const auto* cameraFollow = src.TryGetComponent<Gameplay::CameraFollowComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::CameraFollowComponent>(*dstEntity, *cameraFollow);
+        }
+        if (const auto* health = src.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::HealthComponent>(*dstEntity, *health);
+        }
+        if (const auto* team = src.TryGetComponent<Gameplay::TeamComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::TeamComponent>(*dstEntity, *team);
+        }
+        if (const auto* interactable = src.TryGetComponent<Gameplay::InteractableComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::InteractableComponent>(*dstEntity, *interactable);
+        }
+        if (const auto* damageOnContact = src.TryGetComponent<Gameplay::DamageOnContactComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::DamageOnContactComponent>(*dstEntity, *damageOnContact);
+        }
+        if (const auto* lifetime = src.TryGetComponent<Gameplay::LifetimeComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::LifetimeComponent>(*dstEntity, *lifetime);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -983,6 +1054,7 @@ void CopyRegistryToRegistry(ECS::Registry& src,
     registry.AddComponent<Scene::TransformComponent>(e);
     auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
     mesh.geometryType = type;
+    registry.AddComponent<Physics::ColliderComponent>(e, BuildDefaultPrimitiveCollider(type));
     char baseName[64] = {};
     BuildDefaultEntityBaseName(e, registry, baseName, sizeof(baseName));
     AssignUniqueEntityName(e, registry, baseName);
@@ -1044,6 +1116,38 @@ void CopyRegistryToRegistry(ECS::Registry& src,
     if (const auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(srcEntity))
     {
         registry.AddComponent<Scene::SpotLightComponent>(dstEntity, *spot);
+    }
+    if (const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(srcEntity))
+    {
+        registry.AddComponent<Physics::ColliderComponent>(dstEntity, *collider);
+    }
+    if (const auto* controller = registry.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::CharacterControllerComponent>(dstEntity, *controller);
+    }
+    if (const auto* cameraFollow = registry.TryGetComponent<Gameplay::CameraFollowComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::CameraFollowComponent>(dstEntity, *cameraFollow);
+    }
+    if (const auto* health = registry.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::HealthComponent>(dstEntity, *health);
+    }
+    if (const auto* team = registry.TryGetComponent<Gameplay::TeamComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::TeamComponent>(dstEntity, *team);
+    }
+    if (const auto* interactable = registry.TryGetComponent<Gameplay::InteractableComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::InteractableComponent>(dstEntity, *interactable);
+    }
+    if (const auto* damageOnContact = registry.TryGetComponent<Gameplay::DamageOnContactComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::DamageOnContactComponent>(dstEntity, *damageOnContact);
+    }
+    if (const auto* lifetime = registry.TryGetComponent<Gameplay::LifetimeComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::LifetimeComponent>(dstEntity, *lifetime);
     }
 
     return dstEntity;
@@ -1171,10 +1275,14 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     Runtime::EngineContext ctx = m_modules->Initialize(config);
 
     m_ctx = new Runtime::EngineContext(ctx);
+    m_editorRegistry = m_ctx->registry;
 
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Engine modules initialized");
 
     // Register ECS systems.
+    Physics::PhysicsSystem* physicsSystem = new Physics::PhysicsSystem();
+    physicsSystem->Initialize();
+
     Scene::TransformSystem* transformSystem = new Scene::TransformSystem();
     transformSystem->Initialize();
 
@@ -1182,10 +1290,13 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     renderPrepSystem->Initialize();
     m_ctx->renderPrepSystem = renderPrepSystem;
 
+    m_ctx->scheduler->RegisterSystem(physicsSystem);
     m_ctx->scheduler->RegisterSystem(transformSystem);
     m_ctx->scheduler->RegisterSystem(renderPrepSystem);
     m_ctx->scheduler->RegisterSystem(m_ctx->cameraSystem);
     m_ctx->scheduler->Build();
+
+    m_characterControllerSystem = new Physics::CharacterControllerSystem();
 
     // Offscreen viewport for editor scene rendering.
     u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
@@ -1302,6 +1413,8 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_defaultSceneCameraState = CaptureEditorCameraState();
     m_hasDefaultSceneCameraState = true;
 
+    BuildDefaultRuntimeActionMap();
+
     // Panel visibility preferences.
     LoadPanelLayoutPreferences();
     LoadRecentScenes();
@@ -1328,6 +1441,14 @@ void EditorApp::Shutdown()
     SavePanelLayoutPreferences();
     SaveRecentScenes();
     SaveEditorSettings();
+
+    EndRuntimePlaySession();
+
+    if (m_characterControllerSystem != nullptr)
+    {
+        delete m_characterControllerSystem;
+        m_characterControllerSystem = nullptr;
+    }
 
     // ── Clean up asset hot-reload systems ────────────────────────────────
     if (m_assetManager != nullptr)
@@ -2135,25 +2256,52 @@ void EditorApp::RunFrame()
     }
 
     // ── Fixed update (ECS scheduler — only in play mode) ────────────────
-    if (m_state.mode == EditorMode::Play && ctx.scheduler != nullptr)
+    if (m_state.mode == EditorMode::Play)
     {
         const f64 fixedDt       = ctx.config->fixedTimestep;
         const u32 maxFixedSteps = ctx.config->maxFixedStepsPerFrame;
-        static f64 accumulator  = 0.0;
-
-        accumulator += dt;
-        u32 fixedSteps = 0;
-        while (accumulator >= fixedDt && fixedSteps < maxFixedSteps)
+        if (m_state.simClockState == SimulationClockState::Playing)
         {
-            ctx.scheduler->Execute(static_cast<f32>(fixedDt), *ctx.registry);
-            accumulator -= fixedDt;
-            ++fixedSteps;
+            m_playFixedAccumulator += dt;
+            u32 fixedSteps = 0;
+            while (m_playFixedAccumulator >= fixedDt && fixedSteps < maxFixedSteps)
+            {
+                m_gameplayWorld.TickFixed(static_cast<f32>(fixedDt), &ctx.GetInput());
+                m_playFixedAccumulator -= fixedDt;
+                ++fixedSteps;
+            }
+
+            if (m_playFixedAccumulator > fixedDt * 2.0)
+            {
+                m_playFixedAccumulator = 0.0;
+            }
+        }
+        else if (m_state.simClockState == SimulationClockState::Paused
+                 || m_state.simClockState == SimulationClockState::Stepping)
+        {
+            if (m_pendingStepTicks > 0)
+            {
+                m_state.simClockState = SimulationClockState::Stepping;
+            }
+
+            u32 stepped = 0;
+            while (m_pendingStepTicks > 0 && stepped < maxFixedSteps)
+            {
+                m_gameplayWorld.TickFixed(static_cast<f32>(fixedDt), &ctx.GetInput());
+                --m_pendingStepTicks;
+                ++stepped;
+            }
+
+            if (m_pendingStepTicks == 0)
+            {
+                m_state.simClockState = SimulationClockState::Paused;
+            }
+
+            // If user queued a lot of steps, keep work bounded this frame.
+            m_playFixedAccumulator = 0.0;
         }
 
-        if (accumulator > fixedDt * 2.0)
-        {
-            accumulator = 0.0;
-        }
+        m_gameplayWorld.TickUpdate(dtF);
     }
 
     // ── Input contexts (UI > shortcuts > camera) ───────────────────────
@@ -2585,7 +2733,8 @@ void EditorApp::RunFrame()
             Asset::GenaMeshView mesh{};
         };
 
-        CachedPrimitiveMesh primitiveMeshCache[6]{};
+        constexpr u32 kBuiltInPrimitiveCount = static_cast<u32>(Scene::MeshGeometryType::Capsule) + 1u;
+        CachedPrimitiveMesh primitiveMeshCache[kBuiltInPrimitiveCount]{};
 
         // ── PERF: Hoist project root string once per frame ────────────
         // m_ProjectRoot.string() heap-allocates each call.  For a dense
@@ -2648,7 +2797,7 @@ void EditorApp::RunFrame()
                 if (!meshValid && usingBuiltInPrimitiveMesh)
                 {
                     const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
-                    if (primitiveIndex >= 6)
+                    if (primitiveIndex >= kBuiltInPrimitiveCount)
                     {
                         return;
                     }
@@ -3546,6 +3695,7 @@ void EditorApp::DrawMenuBar()
             if (ImGui::MenuItem("Sphere"))   { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Sphere)); }
             if (ImGui::MenuItem("Cylinder")) { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cylinder)); }
             if (ImGui::MenuItem("Cone"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cone)); }
+            if (ImGui::MenuItem("Capsule"))  { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Capsule)); }
             if (ImGui::MenuItem("Grid"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Grid)); }
             ImGui::EndMenu();
         }
@@ -3566,6 +3716,8 @@ void EditorApp::DrawMenuBar()
     if (ImGui::BeginMenu("Play"))
     {
         const bool isPlaying = (m_state.mode == EditorMode::Play);
+        const bool isPaused = (m_state.simClockState == SimulationClockState::Paused);
+        const bool canStep = isPaused || (m_state.simClockState == SimulationClockState::Stepping);
         if (ImGui::MenuItem(isPlaying ? "Stop" : "Play"))
         {
             if (isPlaying)
@@ -3575,6 +3727,26 @@ void EditorApp::DrawMenuBar()
             else
             {
                 EnterPlayMode();
+            }
+        }
+
+        if (isPlaying)
+        {
+            if (ImGui::MenuItem(isPaused ? "Resume" : "Pause"))
+            {
+                if (isPaused)
+                {
+                    ResumePlayMode();
+                }
+                else
+                {
+                    PausePlayMode();
+                }
+            }
+
+            if (ImGui::MenuItem("Step", nullptr, false, canStep))
+            {
+                StepPlayMode();
             }
         }
         ImGui::EndMenu();
@@ -4265,9 +4437,17 @@ void EditorApp::EnterPlayMode()
         return;
     }
 
+    if (!BeginRuntimePlaySession())
+    {
+        GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to enter play mode (runtime world boot failed)");
+        return;
+    }
+
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Entering play mode");
-    SnapshotScene();
     m_state.mode = EditorMode::Play;
+    m_state.simClockState = SimulationClockState::Playing;
+    m_playFixedAccumulator = 0.0;
+    m_pendingStepTicks = 0;
 }
 
 void EditorApp::ExitPlayMode()
@@ -4278,8 +4458,211 @@ void EditorApp::ExitPlayMode()
     }
 
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Exiting play mode");
-    RestoreScene();
+    EndRuntimePlaySession();
     m_state.mode = EditorMode::Edit;
+    m_state.simClockState = SimulationClockState::Stopped;
+    m_playFixedAccumulator = 0.0;
+    m_pendingStepTicks = 0;
+}
+
+bool EditorApp::BeginRuntimePlaySession()
+{
+    if (m_ctx == nullptr || m_ctx->systemAllocator == nullptr || m_editorRegistry == nullptr)
+    {
+        return false;
+    }
+
+    EndRuntimePlaySession();
+
+    m_runtimeRegistry = new ECS::Registry(m_ctx->systemAllocator);
+    CopyRegistryToRegistry(*m_editorRegistry, *m_runtimeRegistry, m_ctx->systemAllocator);
+
+    // Deterministic startup order:
+    // 1) Activate runtime world registry clone.
+    // 2) Configure gameplay world dependencies.
+    // 3) Bind action map/context.
+    // 4) Dispatch OnBeginPlay.
+    m_ctx->registry = m_runtimeRegistry;
+
+    m_gameplayWorld.Configure(m_runtimeRegistry, m_ctx->scheduler);
+    m_gameplayWorld.SetInputActionMap(&m_runtimeActionMap);
+    m_gameplayWorld.SetInputContext(StringId("Game"));
+    if (m_characterControllerSystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_characterControllerSystem);
+    }
+    m_gameplayWorld.BeginPlay();
+
+    m_state.ClearSelection();
+    m_selectionSystem.Clear();
+    m_subMeshProxyStore.Clear();
+    return true;
+}
+
+void EditorApp::EndRuntimePlaySession()
+{
+    m_gameplayWorld.EndPlay();
+
+    if (m_ctx != nullptr)
+    {
+        m_ctx->registry = m_editorRegistry;
+    }
+
+    if (m_runtimeRegistry != nullptr)
+    {
+        delete m_runtimeRegistry;
+        m_runtimeRegistry = nullptr;
+    }
+}
+
+void EditorApp::BuildDefaultRuntimeActionMap()
+{
+    m_runtimeActionMap.actions.clear();
+    m_runtimeActionMap.bindings.clear();
+    m_runtimeActionMap.defaultContext = StringId("Game");
+
+    m_runtimeActionMap.actions.push_back(Gameplay::InputActionDefinition{
+        .action = StringId("Move.Forward"),
+        .valueType = Gameplay::InputActionValueType::Axis1D,
+        .deadZone = 0.05f,
+    });
+    m_runtimeActionMap.actions.push_back(Gameplay::InputActionDefinition{
+        .action = StringId("Move.Right"),
+        .valueType = Gameplay::InputActionValueType::Axis1D,
+        .deadZone = 0.05f,
+    });
+    m_runtimeActionMap.actions.push_back(Gameplay::InputActionDefinition{
+        .action = StringId("Jump"),
+        .valueType = Gameplay::InputActionValueType::Button,
+        .deadZone = 0.0f,
+    });
+    m_runtimeActionMap.actions.push_back(Gameplay::InputActionDefinition{
+        .action = StringId("Interact"),
+        .valueType = Gameplay::InputActionValueType::Button,
+        .deadZone = 0.0f,
+    });
+
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Forward"),
+        .context = StringId("Game"),
+        .key = Platform::Key::W,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisPositive,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Forward"),
+        .context = StringId("Game"),
+        .key = Platform::Key::S,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisNegative,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Right"),
+        .context = StringId("Game"),
+        .key = Platform::Key::D,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisPositive,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Right"),
+        .context = StringId("Game"),
+        .key = Platform::Key::A,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisNegative,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Forward"),
+        .context = StringId("Game"),
+        .key = Platform::Key::Up,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisPositive,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Forward"),
+        .context = StringId("Game"),
+        .key = Platform::Key::Down,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisNegative,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Right"),
+        .context = StringId("Game"),
+        .key = Platform::Key::Right,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisPositive,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Move.Right"),
+        .context = StringId("Game"),
+        .key = Platform::Key::Left,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::AxisNegative,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Jump"),
+        .context = StringId("Game"),
+        .key = Platform::Key::Space,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::Button,
+        .scale = 1.0f,
+    });
+    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+        .action = StringId("Interact"),
+        .context = StringId("Game"),
+        .key = Platform::Key::E,
+        .physicalKey = true,
+        .type = Gameplay::InputBindingType::Button,
+        .scale = 1.0f,
+    });
+}
+
+void EditorApp::PausePlayMode()
+{
+    if (m_state.mode != EditorMode::Play || m_state.simClockState != SimulationClockState::Playing)
+    {
+        return;
+    }
+
+    m_state.simClockState = SimulationClockState::Paused;
+    m_playFixedAccumulator = 0.0;
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Play mode paused");
+}
+
+void EditorApp::ResumePlayMode()
+{
+    if (m_state.mode != EditorMode::Play || m_state.simClockState != SimulationClockState::Paused)
+    {
+        return;
+    }
+
+    m_state.simClockState = SimulationClockState::Playing;
+    m_playFixedAccumulator = 0.0;
+    m_pendingStepTicks = 0;
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Play mode resumed");
+}
+
+void EditorApp::StepPlayMode()
+{
+    if (m_state.mode != EditorMode::Play)
+    {
+        return;
+    }
+    if (m_state.simClockState != SimulationClockState::Paused
+        && m_state.simClockState != SimulationClockState::Stepping)
+    {
+        return;
+    }
+
+    m_state.simClockState = SimulationClockState::Stepping;
+    ++m_pendingStepTicks;
 }
 
 void EditorApp::SnapshotScene()

@@ -19,6 +19,7 @@ enum class MeshGeometryType : u32
     Cylinder = 3,
     Cone = 4,
     Grid = 5,
+    Capsule = 6,
 };
 
 /// @brief Mesh-specific metadata for entities with renderable mesh geometry.

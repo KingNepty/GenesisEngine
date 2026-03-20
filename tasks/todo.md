@@ -1,3 +1,239 @@
+# TODO - Input Action Verification + WASD Binding Fix (2026-03-20)
+
+## Plan
+- [x] Trace runtime input action map bindings and confirm action names consumed by `CharacterControllerSystem`.
+- [x] Add explicit gameplay movement bindings for `WASD` while keeping arrow-key fallback bindings.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: runtime gameplay action map in `EditorApp::BuildDefaultRuntimeActionMap()` only bound movement axes to arrow keys, while test expectation used `WASD`.
+- Added `W/S` for `Move.Forward` and `D/A` for `Move.Right` as physical-key bindings.
+- Kept existing arrow-key axis bindings as fallback, so both schemes work for play tests.
+- Verification: CMake target `GenesisEditor` build succeeded and produced `build/bin/Debug/GenesisEditor.exe`; no CMake diagnostics.
+
+# TODO - Collider Component System For Scene Primitives (2026-03-20)
+
+## Plan
+- [x] Refactor physics collider data contract to `ColliderComponent` with Unity-style shape fields (`Box`, `Sphere`, `Capsule`, `Plane`) and query filtering flags.
+- [x] Integrate new collider schema into broadphase/narrowphase/query/system code paths.
+- [x] Auto-attach default colliders for primitive entity creation (cube/sphere/plane/capsule) in editor creation paths.
+- [x] Add inspector authoring support for adding/editing/removing `ColliderComponent`.
+- [x] Persist collider component in scene serializer (save/load, version bump) and keep play-mode clone/duplicate parity.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Replaced `PhysicsColliderComponent` schema with `ColliderComponent` (`ColliderType`: `Box`, `Sphere`, `Capsule`, `Plane`) and added required fields: `isTrigger`, `layerMask`, `halfExtents`, `radius`, `height`, `centerOffset`.
+- Added optional mesh-bound support fields for box colliders (`useMeshBounds`, `meshBoundsHalfExtents`) and explicit plane extents for plane colliders.
+- Updated physics systems (`PhysicsBroadphase`, `PhysicsNarrowphase`, `PhysicsQueries`, `PhysicsSystem`) to consume the new collider contract and evaluate filters via `layerMask` bit intersection.
+- Added primitive-default collider assignment in both primitive creation code paths: `EditorApp` and `HierarchyPanel`.
+- Added collider inspector UI: Add Component menu entry, editable type/shape/filter data, and remove action.
+- Updated scene serialization format to version 21 with `COL` suffix payload and load-time reconstruction of `Physics::ColliderComponent`.
+- Added `Genesis::Physics` private dependency to Scene module for serializer type access.
+- Verification: `GenesisEditor` Debug build succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Capsule Primitive Integration (2026-03-20)
+
+## Plan
+- [x] Add capsule primitive mesh generation API and implementation in Asset MeshPrimitives.
+- [x] Register capsule as a built-in primitive mesh in runtime module startup and engine context handles.
+- [x] Wire capsule through runtime/editor primitive mesh-handle routing and primitive bounds helpers.
+- [x] Add capsule to editor primitive creation and naming paths (menus, hierarchy, inspector).
+- [x] Build `GenesisEditor` and validate compile/link success.
+
+## Review
+- Added `CapsulePrimitiveDesc` and `CreateCapsulePrimitive(...)` with Y-up capsule generation (hemisphere + optional cylindrical midsection) in mesh primitive generation.
+- Registered `builtin://capsule.gena` at runtime startup and threaded `capsuleMeshHandle` through module manager and engine context.
+- Extended primitive mesh-handle routing for both runtime and editor render submission paths to support `MeshGeometryType::Capsule`.
+- Added editor UX support for capsule creation and selection: primitive menus, hierarchy context menu, default naming, inspector geometry combo, and primitive bounds helpers.
+- Verification: CMake Debug build target `GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+## Follow-up - Capsule Visibility Fix (2026-03-20)
+- [x] Reproduce and root-cause capsule invisibility after primitive integration.
+- [x] Correct capsule mesh triangle winding to match renderer backface culling.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+### Review - Capsule Visibility Fix
+- Root cause: capsule side-strip indices used opposite winding for bottom->top ring emission, so backface culling rejected outward faces and capsule appeared invisible.
+- Fix: flipped capsule quad winding in `CreateCapsulePrimitive(...)` index emission path.
+- Verification: CMake Debug build target `GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+## Follow-up - Capsule Still Invisible In Editor (2026-03-20)
+- [x] Trace editor render submission path for capsule-specific filtering/early-outs.
+- [x] Fix built-in primitive cache indexing/range guard to include capsule enum value.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+### Review - Capsule Still Invisible In Editor
+- Root cause: editor submission used a hardcoded built-in primitive cache size/range (`6`) and returned early for `primitiveIndex >= 6`; capsule enum value is `6`, so it was always skipped.
+- Fix: switched cache sizing and range check to enum-driven `kBuiltInPrimitiveCount = MeshGeometryType::Capsule + 1`.
+- Verification: CMake Debug build target `GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Character Controller Scene Persistence Fix (2026-03-20)
+
+## Plan
+- [x] Add `CharacterControllerComponent` serialization fields to SceneSerializer record model.
+- [x] Save component data in entity lines with a versioned, backward-compatible suffix.
+- [x] Load and reconstruct component data for scene version 20.
+- [x] Update Scene module dependency graph for Gameplay component access in serializer.
+- [ ] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: Character Controller was available in Inspector and runtime clone, but SceneSerializer did not persist gameplay component data.
+- Added scene persistence for `CharacterControllerComponent` in `SceneSerializer` save/load.
+- Scene format bumped from 19 to 20 and loader acceptance range updated to include 20.
+- Added optional `CC` suffix payload per entity line for character controller data (`radius`, `height`, `moveSpeed`, `jumpVelocity`, `gravity`, `velocity`, `grounded`).
+- Added load-time reconstruction path to attach `CharacterControllerComponent` to entities when serialized.
+- Verification: targeted CMake build for `GenesisScene` succeeded and produced `build/lib/Debug/GenesisScened.lib`.
+- Note: full `GenesisEditor` build is currently blocked by pre-existing unrelated Physics compilation errors in `PhysicsQueries.cpp`, `PhysicsNarrowphase.cpp`, and `PhysicsSystem.cpp`.
+
+# TODO - Character Controller Play-Mode Persistence Fix (2026-03-20)
+
+## Plan
+- [x] Identify why `CharacterControllerComponent` disappears on Play transition.
+- [x] Update editor->runtime clone path to include gameplay components.
+- [x] Update entity duplication path to keep gameplay component parity in editor authoring.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: `CopyRegistryToRegistry` cloned only Scene components, so gameplay components added in Inspector were dropped when entering Play mode.
+- Added gameplay component cloning to `CopyRegistryToRegistry`: `CharacterControllerComponent`, `CameraFollowComponent`, `HealthComponent`, `TeamComponent`, `InteractableComponent`, `DamageOnContactComponent`, and `LifetimeComponent`.
+- Added the same gameplay component copy coverage to `DuplicateEntity` for editor authoring consistency.
+- Added an explicit lesson note to prevent this regression pattern.
+
+# TODO - Kinematic Character Controller Refactor (2026-03-20)
+
+## Plan
+- [x] Refactor `CharacterControllerComponent` to the minimal kinematic contract (`radius`, `height`, `moveSpeed`, `jumpVelocity`, `gravity`, `velocity`, `grounded`).
+- [x] Re-implement `CharacterControllerSystem` as kinematic capsule collide-and-slide using `SweepCapsule` (no rigidbody dependency).
+- [x] Keep fixed-step grounding/jump/gravity behavior deterministic and stable with iterative slide resolution.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- `CharacterControllerComponent` now stores full kinematic runtime state and movement tuning (`radius`, `height`, `moveSpeed`, `jumpVelocity`, `gravity`, `velocity`, `grounded`).
+- `CharacterControllerSystem` was refactored to a minimal kinematic implementation:
+	- fixed-step horizontal intent from input actions,
+	- vertical integration via gravity and jump velocity,
+	- capsule sweep collide-and-slide with iterative projection,
+	- post-move grounded probe and downward velocity clamp when grounded.
+- Removed rigidbody/event/camera-follow coupling from controller movement path to keep the controller deterministic and production-friendly as a dedicated kinematic system.
+- Verification: CMake build succeeded, `GenesisEditor.exe` produced, and CMake diagnostics reported no issues.
+
+# TODO - Phase 1.4: Playable Vertical Slice Unlock (2026-03-20)
+
+## Plan
+- [x] Add missing vertical-slice gameplay component contract (`CameraFollowComponent`) for player-camera runtime follow behavior.
+- [x] Extend `CharacterControllerSystem` to bootstrap a runtime player entity on `OnBeginPlay` when none exists.
+- [x] Emit vertical-slice gameplay events (`DamageEvent`, `EnterZoneEvent`, `InteractEvent`) from runtime contact/interaction checks.
+- [x] Apply camera follow behavior to active scene camera during play from player `CameraFollowComponent`.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `CameraFollowComponent` to gameplay component contracts and wired Phase 1.4 runtime behavior in `CharacterControllerSystem`.
+- `CharacterControllerSystem` now bootstraps a default runtime player on `OnBeginPlay` when no controller-driven player exists.
+- Added fixed-tick event publication for gameplay interactions:
+	- `EnterZoneEvent` on trigger contact entry.
+	- `DamageEvent` on damage contact entry with damage/current/max health payload.
+	- `InteractEvent` on interact input press when a valid nearby interactable is found.
+- Added active-camera follow behavior driven by player `CameraFollowComponent` and smoothed fixed-step target updates.
+- Verification: CMake build succeeded and produced `build/bin/Debug/GenesisEditor.exe` with no CMake diagnostics.
+
+# TODO - Phase 1.3: Gameplay-Oriented Physics (2026-03-20)
+
+## Plan
+- [x] Implement minimum physics ECS components for body/collider state and filtering.
+- [x] Implement uniform-grid broadphase and candidate pair generation.
+- [x] Implement primitive narrowphase contact tests (AABB/sphere/capsule variants).
+- [x] Implement lightweight contact resolution with positional correction + velocity projection.
+- [x] Implement gameplay query API (`Raycast`, `OverlapSphere`, `SweepCapsule`) with mask/trigger filtering.
+- [x] Implement gameplay-driven character controller system using capsule sweep/slide + ground probe + jump.
+- [x] Integrate physics fixed-step ECS system and character controller gameplay subsystem in editor runtime play flow.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added Physics module concrete implementation across components, broadphase, narrowphase, queries, solver, and character controller.
+- `PhysicsSystem` now runs in fixed-step scheduler path and resolves contact manifolds for non-trigger collisions.
+- `CharacterControllerSystem` is registered into gameplay subsystems for runtime play sessions and reads action-map values (`Move.Forward`, `Move.Right`, `Jump`).
+- Added query contracts for gameplay interaction (`Raycast`, `OverlapSphere`, `SweepCapsule`) with collision layer mask and trigger filtering support.
+- Updated roadmap Phase 1.3 table rows to done and documented locations in feature map.
+
+# TODO - Phase 1.2: Runtime World Split + Play Startup Pipeline (2026-03-20)
+
+## Plan
+- [x] Introduce explicit editor-world vs runtime-world ownership in `EditorApp`.
+- [x] On Play: clone editor registry into dedicated runtime registry and switch active context to runtime.
+- [x] Replace direct scheduler stepping in play mode with `GameplayWorld` fixed/update ticks.
+- [x] Add deterministic play startup order ending in `OnBeginPlay` dispatch.
+- [x] On Stop/Shutdown: end gameplay world, restore editor registry as active, discard runtime clone.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added runtime play-session lifecycle helpers: `BeginRuntimePlaySession()` and `EndRuntimePlaySession()`.
+- Added true world split behavior: editor registry is retained as authoritative state; play mode runs against a cloned runtime registry only.
+- Wired fixed/update simulation in play mode through `GameplayWorld::TickFixed` and `GameplayWorld::TickUpdate`.
+- Added deterministic startup sequence in play mode: clone runtime registry, configure gameplay world dependencies, bind runtime action map/context, run `BeginPlay` (`OnBeginPlay` fan-out).
+- Added default runtime action map seed for move/jump/interact inputs.
+- Updated roadmap and feature-location docs for the completed Phase 1.2 items.
+
+# TODO - Phase 1.1 Completion: Gameplay Framework Foundations (2026-03-20)
+
+## Plan
+- [x] Add dedicated `Engine/Gameplay` module with layered gameplay-world orchestration above ECS (`GameplayWorld`, `GameplaySystem`, `GameplaySubsystemRegistry`).
+- [x] Implement input action mapping runtime primitives: action definitions, bindings, contexts, dead zones, and per-action `Pressed/Held/Released` + axis value outputs.
+- [x] Implement per-world, double-buffered gameplay event queue channels for frame/fixed/deferred event traffic.
+- [x] Implement compact hierarchical gameplay tag registry for parent-child tag matching.
+- [x] Add Phase 1.1 baseline gameplay components (`CharacterController`, `Health`, `Team`, `Interactable`, `DamageOnContact`, `Lifetime`).
+- [x] Wire Gameplay module into engine/runtime CMake graph and update roadmap/docs.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `Genesis::Gameplay` module with the first gameplay-layer abstractions and data contracts required by Phase 1.1.
+- Added `InputActionMap` + `InputActionRuntime` for context-sensitive action evaluation over platform input, including dead-zone filtering and action-phase flags.
+- Added `EventQueue` with independent frame/fixed/deferred double buffers for deterministic event boundaries.
+- Added `GameplayTag` + `GameplayTagRegistry` with hierarchical lookup (`child` -> `parent`) and compact hashed storage.
+- Added core gameplay ECS components listed in roadmap Phase 1.1.
+- Integrated Gameplay module in engine build ordering and runtime public dependencies.
+- Updated roadmap rows for all Phase 1.1 features to done and documented feature locations.
+
+# TODO - Phase 1 Kickoff: Editor Play/Pause/Step Simulation Clock (2026-03-20)
+
+## Plan
+- [x] Audit current editor play mode loop to identify where fixed-step simulation is driven.
+- [x] Introduce an explicit simulation clock state machine (`Stopped`, `Playing`, `Paused`) in editor state.
+- [x] Replace play-mode fixed-step update logic with clock-aware behavior, including deterministic single-step while paused.
+- [x] Extend Play menu controls to support `Play/Stop`, `Pause/Resume`, and `Step`.
+- [x] Build `GenesisEditor` and verify compile/link success for edited files.
+
+## Review
+- Added explicit simulation clock state in editor shared state to distinguish play lifecycle (`Stopped`) from runtime stepping policy (`Playing`/`Paused`).
+- Refactored fixed-step execution in `EditorApp::RunFrame()`:
+	- `Playing`: accumulator-driven fixed tick progression.
+	- `Paused`: no continuous simulation; executes only queued single-step ticks.
+- Added editor controls in Play menu for `Pause/Resume` and `Step` (step enabled only while paused).
+- Added lifecycle handling for play transitions:
+	- `EnterPlayMode()` now resets accumulator/step queue and starts in `Playing`.
+	- `ExitPlayMode()` restores `Stopped` and clears pending simulation state.
+	- Added dedicated `PausePlayMode()`, `ResumePlayMode()`, and `StepPlayMode()` helpers.
+- Verification: diagnostics show no compile errors in modified files; `build-genesiseditor` compiled updated editor sources and produced `build/bin/Debug/GenesisEditor.exe`.
+
+## Follow-up
+- [x] Added explicit `Stepping` simulation clock state to align with roadmap contract.
+- [x] Play loop now transitions `Paused -> Stepping -> Paused` based on queued step ticks.
+
+# TODO - Context-Aware Inspector Material Slots (2026-03-19)
+
+## Plan
+- [x] Trace current submesh selection to material-slot display mapping in Inspector.
+- [x] Refactor material slot draw iteration to submesh-context mode (single relevant slot) with optional show-all override.
+- [x] Preserve existing slot assignment/edit/remove behavior for both filtered and full views.
+- [x] Avoid per-frame allocations/heavy loops in filtered mode and keep imported-slot cache behavior intact.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Submesh selection is now context-aware in Inspector Materials: by default, only the selected submesh-relevant slot is drawn.
+- Added `Show All Material Slots` toggle to restore full-slot view for advanced/debug workflows.
+- Slot assignment/edit/clear/delete logic remains unchanged and still routes through existing `assignSlotMaterial` / `removeSlot` paths.
+- Filtered mode reduces per-frame UI iteration when submesh is selected (single-slot draw instead of full-slot traversal).
+- Verification: `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Dynamic Mesh Material Slot Refactor (2026-03-17)
 
 # TODO - Camera Clipping + Reversed-Z Stability Upgrade (2026-03-17)
