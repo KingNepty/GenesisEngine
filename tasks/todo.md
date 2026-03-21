@@ -1,3 +1,28 @@
+# TODO - Skeletal Mesh + Animation System (2026-03-21)
+
+## Plan
+- [x] Add Scene data structures for Skeleton, SkeletalMesh, AnimationClip, and AnimationPlayerComponent.
+- [x] Implement AnimationSystem clip sampling (lerp/slerp), global pose build, and final bone matrix computation.
+- [x] Extend Renderer/Vulkan bindless resources with per-frame bone matrix SSBO upload.
+- [x] Add skinned vertex shader path (scene + shadow) with up to 4 bone influences per vertex.
+- [x] Integrate Runtime and Editor scene submission so skinned meshes upload palettes and render through RenderPrep flow.
+- [x] Register AnimationSystem in ECS scheduling and preserve deterministic update order.
+- [x] Update shader build list and feature-location documentation.
+- [x] Build `GenesisEditor` and resolve integration errors.
+
+## Review
+- Added Scene skeletal animation model/types in `SkeletalAnimationComponent.h` (skeleton hierarchy, skeletal vertex layout with `boneIndices[4]`/`boneWeights[4]`, clips/tracks, player state, and pose output buffers).
+- Implemented `AnimationSystem` to evaluate clip time, do per-bone lerp/slerp interpolation, compute global bone matrices via parent hierarchy, and produce final skinning matrices (`global * inverseBindPose`) every update.
+- Extended Vulkan bindless set-1 layout with a dedicated bones SSBO (`binding=6`) and per-frame upload path (`UpdateBoneMatrices`).
+- Extended renderer draw API with skinned draw metadata (`enableSkinning`, `bonePaletteOffset`, `boneCount`) and a per-frame `UploadBoneMatrices(...)` allocator.
+- Added dedicated skinned vertex shaders for main scene and shadow passes (`BindlessSkinned.vert.glsl`, `ShadowSkinned.vert.glsl`) with 4-influence GPU skinning and normalized weights.
+- Updated rigid vertex shaders (`Bindless.vert.glsl`, `Shadow.vert.glsl`) to consume the updated structured transform SSBO layout.
+- Added skinned pipeline variants for bindless forward scene, GBuffer, selection ID/mask, and shadow rendering; runtime/editor loops now select skinned pipelines per draw when skinning is enabled.
+- Integrated runtime and editor submission paths to upload `SkeletalPoseComponent::finalBoneMatrices` and tag draws as skinned, while preserving frustum culling and existing material flow.
+- Registered `AnimationSystem` in editor and sandbox scheduler setup before render prep to guarantee pose updates happen before draw submission.
+- Updated shader compilation list and feature-location documentation for the new skeletal animation/GPU skinning paths.
+- Verification: `Build_CMakeTools` succeeded for the workspace and produced `GenesisEditor.exe` and `Sandbox.exe` with shader compilation + C++ modules compiling cleanly.
+
 # TODO - Bloom Post Process + Debug View (2026-03-21)
 
 ## Plan

@@ -142,15 +142,25 @@ ParseGenaMesh(const GenaDocument& document)
     }
 
     if (document.typeMetadata.Size() != sizeof(GenaMeshMetadata)
-        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx))
+        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx)
+        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx2))
     {
         return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
     }
 
     GenaMeshMetadata metadata{};
     GenaMeshMetadataEx metadataEx{};
-    const bool hasExtendedMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx);
-    if (hasExtendedMetadata)
+    GenaMeshMetadataEx2 metadataEx2{};
+    const bool hasExtendedMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx)
+        || document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2);
+    const bool hasAnimationMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2);
+    if (hasAnimationMetadata)
+    {
+        std::memcpy(&metadataEx2, document.typeMetadata.Data(), sizeof(GenaMeshMetadataEx2));
+        metadataEx = metadataEx2.baseEx;
+        metadata = metadataEx.base;
+    }
+    else if (hasExtendedMetadata)
     {
         std::memcpy(&metadataEx, document.typeMetadata.Data(), sizeof(GenaMeshMetadataEx));
         metadata = metadataEx.base;
@@ -196,6 +206,39 @@ ParseGenaMesh(const GenaDocument& document)
         }
     }
 
+    if (hasAnimationMetadata)
+    {
+        if (metadataEx2.skeletonBoneCount > 0)
+        {
+            const usize expectedSkeletonBytes =
+                static_cast<usize>(metadataEx2.skeletonBoneCount) * sizeof(GenaSkeletonBone);
+            if (metadataEx2.skeletonDataSize < expectedSkeletonBytes)
+            {
+                return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+            }
+
+            if (!IsRangeValid(metadataEx2.skeletonDataOffset, metadataEx2.skeletonDataSize, document.payload.Size()))
+            {
+                return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidPayloadRange);
+            }
+        }
+
+        if (metadataEx2.animationClipCount > 0)
+        {
+            const usize minimumAnimationBytes =
+                static_cast<usize>(metadataEx2.animationClipCount) * sizeof(GenaAnimationClip);
+            if (metadataEx2.animationDataSize < minimumAnimationBytes)
+            {
+                return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+            }
+
+            if (!IsRangeValid(metadataEx2.animationDataOffset, metadataEx2.animationDataSize, document.payload.Size()))
+            {
+                return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidPayloadRange);
+            }
+        }
+    }
+
     GenaMeshView view{};
     view.vertexCount = metadata.vertexCount;
     view.indexCount = metadata.indexCount;
@@ -216,6 +259,23 @@ ParseGenaMesh(const GenaDocument& document)
         view.subMeshData = Span<const u8>(
             document.payload.Data() + metadataEx.subMeshDataOffset,
             metadataEx.subMeshDataSize);
+    }
+
+    if (hasAnimationMetadata && metadataEx2.skeletonBoneCount > 0)
+    {
+        view.skeletonBoneCount = metadataEx2.skeletonBoneCount;
+        view.skeletonBoneStride = sizeof(GenaSkeletonBone);
+        view.skeletonData = Span<const u8>(
+            document.payload.Data() + metadataEx2.skeletonDataOffset,
+            metadataEx2.skeletonDataSize);
+    }
+
+    if (hasAnimationMetadata && metadataEx2.animationClipCount > 0)
+    {
+        view.animationClipCount = metadataEx2.animationClipCount;
+        view.animationData = Span<const u8>(
+            document.payload.Data() + metadataEx2.animationDataOffset,
+            metadataEx2.animationDataSize);
     }
 
     return Result<GenaMeshView, GenaReadError>::Ok(view);

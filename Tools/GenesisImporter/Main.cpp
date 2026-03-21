@@ -14,8 +14,10 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <unordered_map>
@@ -38,6 +40,49 @@ struct MeshVertex
     float nz;
     float u;
     float v;
+    float tx;
+    float ty;
+    float tz;
+    float tw;
+    std::uint32_t boneIndices[4] = {0, 0, 0, 0};
+    float boneWeights[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+};
+
+struct ImportedBone
+{
+    std::string name{};
+    std::int32_t parentIndex = -1;
+    aiMatrix4x4 inverseBindPose{};
+    aiVector3D bindTranslation{0.0f, 0.0f, 0.0f};
+    aiQuaternion bindRotation{};
+    aiVector3D bindScale{1.0f, 1.0f, 1.0f};
+};
+
+struct ImportedVec3Key
+{
+    float timeSeconds = 0.0f;
+    aiVector3D value{0.0f, 0.0f, 0.0f};
+};
+
+struct ImportedQuatKey
+{
+    float timeSeconds = 0.0f;
+    aiQuaternion value{};
+};
+
+struct ImportedBoneTrack
+{
+    std::uint32_t boneIndex = 0;
+    std::vector<ImportedVec3Key> translations{};
+    std::vector<ImportedQuatKey> rotations{};
+    std::vector<ImportedVec3Key> scales{};
+};
+
+struct ImportedAnimationClip
+{
+    std::string name{};
+    float durationSeconds = 0.0f;
+    std::vector<ImportedBoneTrack> channels{};
 };
 
 struct ImportedSubMesh
@@ -189,6 +234,283 @@ struct ResolvedTextureRef
     return det < 0.0f;
 }
 
+[[nodiscard]] std::string ToNodeName(const aiString& name)
+{
+    return std::string(name.C_Str() != nullptr ? name.C_Str() : "");
+}
+
+void CollectSceneNodes(
+    const aiNode* node,
+    std::unordered_map<std::string, const aiNode*>& outByName,
+    std::unordered_map<std::string, std::string>& outParentByName)
+{
+    if (node == nullptr)
+    {
+        return;
+    }
+
+    const std::string nodeName = ToNodeName(node->mName);
+    outByName[nodeName] = node;
+    if (node->mParent != nullptr)
+    {
+        outParentByName[nodeName] = ToNodeName(node->mParent->mName);
+    }
+
+    for (unsigned int i = 0; i < node->mNumChildren; ++i)
+    {
+        CollectSceneNodes(node->mChildren[i], outByName, outParentByName);
+    }
+}
+
+[[nodiscard]] bool ExtractSkeleton(
+    const aiScene* scene,
+    std::vector<ImportedBone>& outBones,
+    std::unordered_map<std::string, std::uint32_t>& outBoneIndexByName)
+{
+    outBones.clear();
+    outBoneIndexByName.clear();
+
+    if (scene == nullptr || scene->mRootNode == nullptr)
+    {
+        return false;
+    }
+
+    std::unordered_map<std::string, const aiNode*> nodeByName;
+    std::unordered_map<std::string, std::string> parentByName;
+    CollectSceneNodes(scene->mRootNode, nodeByName, parentByName);
+
+    std::unordered_set<std::string> included;
+    std::unordered_map<std::string, aiMatrix4x4> inverseBindByName;
+
+    for (unsigned int meshIndex = 0; meshIndex < scene->mNumMeshes; ++meshIndex)
+    {
+        const aiMesh* mesh = scene->mMeshes[meshIndex];
+        if (mesh == nullptr || !mesh->HasBones())
+        {
+            continue;
+        }
+
+        for (unsigned int boneIdx = 0; boneIdx < mesh->mNumBones; ++boneIdx)
+        {
+            const aiBone* bone = mesh->mBones[boneIdx];
+            if (bone == nullptr)
+            {
+                continue;
+            }
+
+            const std::string boneName = ToNodeName(bone->mName);
+            if (boneName.empty())
+            {
+                continue;
+            }
+
+            included.insert(boneName);
+            inverseBindByName[boneName] = bone->mOffsetMatrix;
+
+            std::string cursor = boneName;
+            while (true)
+            {
+                const auto parentIt = parentByName.find(cursor);
+                if (parentIt == parentByName.end() || parentIt->second.empty())
+                {
+                    break;
+                }
+
+                const std::string& parentName = parentIt->second;
+                if (!included.insert(parentName).second)
+                {
+                    break;
+                }
+                cursor = parentName;
+            }
+        }
+    }
+
+    if (included.empty())
+    {
+        return false;
+    }
+
+    std::vector<std::string> ordered;
+    ordered.reserve(included.size());
+
+    std::function<void(const aiNode*)> walk = [&](const aiNode* node)
+    {
+        if (node == nullptr)
+        {
+            return;
+        }
+
+        const std::string nodeName = ToNodeName(node->mName);
+        if (!nodeName.empty() && included.find(nodeName) != included.end())
+        {
+            ordered.push_back(nodeName);
+        }
+
+        for (unsigned int i = 0; i < node->mNumChildren; ++i)
+        {
+            walk(node->mChildren[i]);
+        }
+    };
+    walk(scene->mRootNode);
+
+    if (ordered.empty())
+    {
+        return false;
+    }
+
+    outBones.resize(ordered.size());
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(ordered.size()); ++i)
+    {
+        outBoneIndexByName[ordered[i]] = i;
+    }
+
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(ordered.size()); ++i)
+    {
+        ImportedBone bone{};
+        bone.name = ordered[i];
+
+        const auto parentIt = parentByName.find(bone.name);
+        if (parentIt != parentByName.end())
+        {
+            const auto parentIndexIt = outBoneIndexByName.find(parentIt->second);
+            if (parentIndexIt != outBoneIndexByName.end())
+            {
+                bone.parentIndex = static_cast<std::int32_t>(parentIndexIt->second);
+            }
+        }
+
+        const auto invIt = inverseBindByName.find(bone.name);
+        bone.inverseBindPose = (invIt != inverseBindByName.end()) ? invIt->second : aiMatrix4x4();
+
+        const auto nodeIt = nodeByName.find(bone.name);
+        if (nodeIt != nodeByName.end() && nodeIt->second != nullptr)
+        {
+            nodeIt->second->mTransformation.Decompose(
+                bone.bindScale,
+                bone.bindRotation,
+                bone.bindTranslation);
+        }
+
+        outBones[i] = bone;
+    }
+
+    return true;
+}
+
+void AddInfluence(MeshVertex& vertex, std::uint32_t boneIndex, float weight)
+{
+    if (weight <= 0.0f)
+    {
+        return;
+    }
+
+    int insertSlot = -1;
+    float minWeight = std::numeric_limits<float>::max();
+    int minSlot = 0;
+
+    for (int i = 0; i < 4; ++i)
+    {
+        if (vertex.boneWeights[i] == 0.0f)
+        {
+            insertSlot = i;
+            break;
+        }
+
+        if (vertex.boneWeights[i] < minWeight)
+        {
+            minWeight = vertex.boneWeights[i];
+            minSlot = i;
+        }
+    }
+
+    if (insertSlot < 0)
+    {
+        if (weight <= minWeight)
+        {
+            return;
+        }
+        insertSlot = minSlot;
+    }
+
+    vertex.boneIndices[insertSlot] = boneIndex;
+    vertex.boneWeights[insertSlot] = weight;
+}
+
+void NormalizeInfluences(MeshVertex& vertex)
+{
+    float sum = 0.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        sum += vertex.boneWeights[i];
+    }
+
+    if (sum <= 1e-6f)
+    {
+        vertex.boneIndices[0] = 0;
+        vertex.boneWeights[0] = 1.0f;
+        vertex.boneIndices[1] = 0;
+        vertex.boneWeights[1] = 0.0f;
+        vertex.boneIndices[2] = 0;
+        vertex.boneWeights[2] = 0.0f;
+        vertex.boneIndices[3] = 0;
+        vertex.boneWeights[3] = 0.0f;
+        return;
+    }
+
+    const float inv = 1.0f / sum;
+    for (int i = 0; i < 4; ++i)
+    {
+        vertex.boneWeights[i] *= inv;
+    }
+}
+
+[[nodiscard]] float ResolveTicksPerSecond(const aiAnimation* animation)
+{
+    if (animation != nullptr && animation->mTicksPerSecond > 0.0)
+    {
+        return static_cast<float>(animation->mTicksPerSecond);
+    }
+    return 25.0f;
+}
+
+[[nodiscard]] float ResolveClipDurationSeconds(const aiAnimation* animation, float ticksPerSecond)
+{
+    if (animation == nullptr)
+    {
+        return 0.0f;
+    }
+
+    double durationTicks = animation->mDuration;
+    if (durationTicks <= 0.0)
+    {
+        for (unsigned int i = 0; i < animation->mNumChannels; ++i)
+        {
+            const aiNodeAnim* channel = animation->mChannels[i];
+            if (channel == nullptr)
+            {
+                continue;
+            }
+
+            if (channel->mNumPositionKeys > 0)
+            {
+                durationTicks = std::max(durationTicks, channel->mPositionKeys[channel->mNumPositionKeys - 1].mTime);
+            }
+            if (channel->mNumRotationKeys > 0)
+            {
+                durationTicks = std::max(durationTicks, channel->mRotationKeys[channel->mNumRotationKeys - 1].mTime);
+            }
+            if (channel->mNumScalingKeys > 0)
+            {
+                durationTicks = std::max(durationTicks, channel->mScalingKeys[channel->mNumScalingKeys - 1].mTime);
+            }
+        }
+    }
+
+    return static_cast<float>(durationTicks / static_cast<double>(ticksPerSecond));
+}
+
+
 [[nodiscard]] bool ImportTexture(
     const std::filesystem::path& inputPath,
     const std::filesystem::path& outputPath);
@@ -217,6 +539,7 @@ void AppendNodeMeshes(
     bool flipUvV,
     std::vector<MeshVertex>& outVertices,
     std::vector<std::uint32_t>& outIndices,
+    const std::unordered_map<std::string, std::uint32_t>* boneIndexByName,
     std::vector<ImportedSubMesh>* outSubMeshes,
     std::unordered_set<unsigned int>* outMaterialSlots)
 {
@@ -290,7 +613,78 @@ void AppendNodeMeshes(
                 vertex.v = flipUvV ? (1.0f - sourceV) : sourceV;
             }
 
+            if (mesh->HasTangentsAndBitangents())
+            {
+                const aiVector3D tangent = mesh->mTangents[vertexIndex];
+                const aiVector3D bitangent = mesh->mBitangents[vertexIndex];
+                vertex.tx = tangent.x;
+                vertex.ty = tangent.y;
+                vertex.tz = tangent.z;
+
+                const aiVector3D n(vertex.nx, vertex.ny, vertex.nz);
+                const aiVector3D c = n ^ tangent;
+                const float handedness = ((c * bitangent) < 0.0f) ? -1.0f : 1.0f;
+                vertex.tw = handedness;
+            }
+            else
+            {
+                vertex.tx = 1.0f;
+                vertex.ty = 0.0f;
+                vertex.tz = 0.0f;
+                vertex.tw = 1.0f;
+            }
+
             outVertices.push_back(vertex);
+        }
+
+        if (mesh->HasBones() && boneIndexByName != nullptr)
+        {
+            for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
+            {
+                MeshVertex& vertex = outVertices[baseVertex + static_cast<std::uint32_t>(vertexIndex)];
+                vertex.boneIndices[0] = 0;
+                vertex.boneIndices[1] = 0;
+                vertex.boneIndices[2] = 0;
+                vertex.boneIndices[3] = 0;
+                vertex.boneWeights[0] = 0.0f;
+                vertex.boneWeights[1] = 0.0f;
+                vertex.boneWeights[2] = 0.0f;
+                vertex.boneWeights[3] = 0.0f;
+            }
+
+            for (unsigned int boneIdx = 0; boneIdx < mesh->mNumBones; ++boneIdx)
+            {
+                const aiBone* bone = mesh->mBones[boneIdx];
+                if (bone == nullptr)
+                {
+                    continue;
+                }
+
+                const std::string boneName = ToNodeName(bone->mName);
+                const auto mapIt = boneIndexByName->find(boneName);
+                if (mapIt == boneIndexByName->end())
+                {
+                    continue;
+                }
+
+                const std::uint32_t skeletonBoneIndex = mapIt->second;
+                for (unsigned int weightIdx = 0; weightIdx < bone->mNumWeights; ++weightIdx)
+                {
+                    const aiVertexWeight& influence = bone->mWeights[weightIdx];
+                    if (influence.mVertexId >= mesh->mNumVertices)
+                    {
+                        continue;
+                    }
+
+                    MeshVertex& vertex = outVertices[baseVertex + static_cast<std::uint32_t>(influence.mVertexId)];
+                    AddInfluence(vertex, skeletonBoneIndex, influence.mWeight);
+                }
+            }
+
+            for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
+            {
+                NormalizeInfluences(outVertices[baseVertex + static_cast<std::uint32_t>(vertexIndex)]);
+            }
         }
 
         outIndices.reserve(outIndices.size() + (mesh->mNumFaces * 3u));
@@ -381,6 +775,7 @@ void AppendNodeMeshes(
             flipUvV,
             outVertices,
             outIndices,
+            boneIndexByName,
             outSubMeshes,
             outMaterialSlots);
     }
@@ -1072,6 +1467,98 @@ void ImportMaterialSlotsAndTextures(
     }
 }
 
+void ExtractAnimationClips(
+    const aiScene* scene,
+    const std::unordered_map<std::string, std::uint32_t>& boneIndexByName,
+    std::vector<ImportedAnimationClip>& outClips)
+{
+    outClips.clear();
+
+    if (scene == nullptr || scene->mNumAnimations == 0 || boneIndexByName.empty())
+    {
+        return;
+    }
+
+    outClips.reserve(scene->mNumAnimations);
+    for (unsigned int animIndex = 0; animIndex < scene->mNumAnimations; ++animIndex)
+    {
+        const aiAnimation* animation = scene->mAnimations[animIndex];
+        if (animation == nullptr)
+        {
+            continue;
+        }
+
+        ImportedAnimationClip clip{};
+        clip.name = ToNodeName(animation->mName);
+        if (clip.name.empty())
+        {
+            clip.name = std::string("Anim_") + std::to_string(animIndex);
+        }
+
+        const float ticksPerSecond = ResolveTicksPerSecond(animation);
+        clip.durationSeconds = std::max(ResolveClipDurationSeconds(animation, ticksPerSecond), 0.0f);
+
+        clip.channels.reserve(animation->mNumChannels);
+        for (unsigned int channelIndex = 0; channelIndex < animation->mNumChannels; ++channelIndex)
+        {
+            const aiNodeAnim* channel = animation->mChannels[channelIndex];
+            if (channel == nullptr)
+            {
+                continue;
+            }
+
+            const std::string boneName = ToNodeName(channel->mNodeName);
+            const auto boneIt = boneIndexByName.find(boneName);
+            if (boneIt == boneIndexByName.end())
+            {
+                continue;
+            }
+
+            ImportedBoneTrack track{};
+            track.boneIndex = boneIt->second;
+
+            track.translations.reserve(channel->mNumPositionKeys);
+            for (unsigned int i = 0; i < channel->mNumPositionKeys; ++i)
+            {
+                ImportedVec3Key key{};
+                key.timeSeconds = static_cast<float>(channel->mPositionKeys[i].mTime / ticksPerSecond);
+                key.value = channel->mPositionKeys[i].mValue;
+                track.translations.push_back(key);
+            }
+
+            track.rotations.reserve(channel->mNumRotationKeys);
+            for (unsigned int i = 0; i < channel->mNumRotationKeys; ++i)
+            {
+                ImportedQuatKey key{};
+                key.timeSeconds = static_cast<float>(channel->mRotationKeys[i].mTime / ticksPerSecond);
+                key.value = channel->mRotationKeys[i].mValue;
+                track.rotations.push_back(key);
+            }
+
+            track.scales.reserve(channel->mNumScalingKeys);
+            for (unsigned int i = 0; i < channel->mNumScalingKeys; ++i)
+            {
+                ImportedVec3Key key{};
+                key.timeSeconds = static_cast<float>(channel->mScalingKeys[i].mTime / ticksPerSecond);
+                key.value = channel->mScalingKeys[i].mValue;
+                track.scales.push_back(key);
+            }
+
+            clip.channels.push_back(std::move(track));
+        }
+
+        std::sort(
+            clip.channels.begin(),
+            clip.channels.end(),
+            [](const ImportedBoneTrack& a, const ImportedBoneTrack& b)
+            {
+                return a.boneIndex < b.boneIndex;
+            });
+
+        outClips.push_back(std::move(clip));
+    }
+}
+
 [[nodiscard]] bool WriteGenaFile(
     const std::filesystem::path& outputPath,
     GenaAssetType type,
@@ -1200,9 +1687,27 @@ void ImportMaterialSlotsAndTextures(
     std::vector<std::uint32_t> indices;
     std::vector<ImportedSubMesh> subMeshes;
     std::unordered_set<unsigned int> usedMaterialSlots;
+    std::vector<ImportedBone> skeletonBones;
+    std::unordered_map<std::string, std::uint32_t> boneIndexByName;
+    const bool hasSkeleton = ExtractSkeleton(scene, skeletonBones, boneIndexByName);
+
+    std::vector<ImportedAnimationClip> animationClips;
+    if (hasSkeleton)
+    {
+        ExtractAnimationClips(scene, boneIndexByName, animationClips);
+    }
 
     const aiMatrix4x4 identity;
-    AppendNodeMeshes(scene, scene->mRootNode, identity, flipUvV, vertices, indices, &subMeshes, &usedMaterialSlots);
+    AppendNodeMeshes(
+        scene,
+        scene->mRootNode,
+        identity,
+        flipUvV,
+        vertices,
+        indices,
+        hasSkeleton ? &boneIndexByName : nullptr,
+        &subMeshes,
+        &usedMaterialSlots);
 
     if (vertices.empty() || indices.empty())
     {
@@ -1240,9 +1745,47 @@ void ImportMaterialSlotsAndTextures(
 
     const std::size_t vertexBytes = vertices.size() * sizeof(MeshVertex);
     const std::size_t indexBytes = indices.size() * sizeof(std::uint32_t);
-
     const std::size_t subMeshBytes = subMeshes.size() * sizeof(GenaMeshSubMeshNamedEx);
-    std::vector<std::uint8_t> payload(vertexBytes + indexBytes + subMeshBytes);
+
+    std::vector<std::string> skeletonNames;
+    skeletonNames.reserve(skeletonBones.size());
+    std::size_t skeletonStringBytes = 0;
+    for (const ImportedBone& bone : skeletonBones)
+    {
+        skeletonNames.push_back(bone.name);
+        skeletonStringBytes += bone.name.size() + 1u;
+    }
+    const std::size_t skeletonBytes = hasSkeleton
+        ? (skeletonBones.size() * sizeof(GenaSkeletonBone) + skeletonStringBytes)
+        : 0u;
+
+    std::size_t totalChannelCount = 0;
+    std::size_t totalVec3TranslationCount = 0;
+    std::size_t totalQuatRotationCount = 0;
+    std::size_t totalVec3ScaleCount = 0;
+    std::size_t animationStringBytes = 0;
+    for (const ImportedAnimationClip& clip : animationClips)
+    {
+        totalChannelCount += clip.channels.size();
+        animationStringBytes += clip.name.size() + 1u;
+        for (const ImportedBoneTrack& channel : clip.channels)
+        {
+            totalVec3TranslationCount += channel.translations.size();
+            totalQuatRotationCount += channel.rotations.size();
+            totalVec3ScaleCount += channel.scales.size();
+        }
+    }
+
+    const std::size_t animationBytes = animationClips.empty()
+        ? 0u
+        : (animationClips.size() * sizeof(GenaAnimationClip)
+            + totalChannelCount * sizeof(GenaAnimationChannel)
+            + totalVec3TranslationCount * sizeof(GenaVec3Keyframe)
+            + totalQuatRotationCount * sizeof(GenaQuatKeyframe)
+            + totalVec3ScaleCount * sizeof(GenaVec3Keyframe)
+            + animationStringBytes);
+
+    std::vector<std::uint8_t> payload(vertexBytes + indexBytes + subMeshBytes + skeletonBytes + animationBytes);
     if (vertexBytes > 0)
     {
         std::memcpy(payload.data(), vertices.data(), vertexBytes);
@@ -1274,19 +1817,173 @@ void ImportMaterialSlotsAndTextures(
             sizeof(GenaMeshSubMeshNamedEx));
     }
 
-    GenaMeshMetadataEx meshMetadata{};
-    meshMetadata.base.vertexCount = static_cast<std::uint32_t>(vertices.size());
-    meshMetadata.base.indexCount = static_cast<std::uint32_t>(indices.size());
-    meshMetadata.base.vertexStride = static_cast<std::uint32_t>(sizeof(MeshVertex));
-    meshMetadata.base.indexElementSize = static_cast<std::uint32_t>(sizeof(std::uint32_t));
-    meshMetadata.base.vertexDataOffset = 0;
-    meshMetadata.base.vertexDataSize = static_cast<std::uint32_t>(vertexBytes);
-    meshMetadata.base.indexDataOffset = static_cast<std::uint32_t>(vertexBytes);
-    meshMetadata.base.indexDataSize = static_cast<std::uint32_t>(indexBytes);
-    meshMetadata.subMeshCount = static_cast<std::uint32_t>(subMeshes.size());
-    meshMetadata.subMeshDataOffset = static_cast<std::uint32_t>(subMeshDataOffset);
-    meshMetadata.subMeshDataSize = static_cast<std::uint32_t>(subMeshBytes);
-    meshMetadata.reserved0 = 0;
+    const std::size_t skeletonDataOffset = subMeshDataOffset + subMeshBytes;
+    std::size_t skeletonStringCursor = 0;
+    if (hasSkeleton)
+    {
+        const std::size_t skeletonStringBase = skeletonDataOffset + (skeletonBones.size() * sizeof(GenaSkeletonBone));
+        for (std::size_t i = 0; i < skeletonBones.size(); ++i)
+        {
+            GenaSkeletonBone packed{};
+            packed.parentIndex = skeletonBones[i].parentIndex;
+            packed.nameOffset = static_cast<std::uint32_t>(skeletonStringCursor);
+
+            const aiMatrix4x4& ibp = skeletonBones[i].inverseBindPose;
+            packed.inverseBindPose[0] = ibp.a1; packed.inverseBindPose[1] = ibp.a2; packed.inverseBindPose[2] = ibp.a3; packed.inverseBindPose[3] = ibp.a4;
+            packed.inverseBindPose[4] = ibp.b1; packed.inverseBindPose[5] = ibp.b2; packed.inverseBindPose[6] = ibp.b3; packed.inverseBindPose[7] = ibp.b4;
+            packed.inverseBindPose[8] = ibp.c1; packed.inverseBindPose[9] = ibp.c2; packed.inverseBindPose[10] = ibp.c3; packed.inverseBindPose[11] = ibp.c4;
+            packed.inverseBindPose[12] = ibp.d1; packed.inverseBindPose[13] = ibp.d2; packed.inverseBindPose[14] = ibp.d3; packed.inverseBindPose[15] = ibp.d4;
+
+            packed.bindTranslation[0] = skeletonBones[i].bindTranslation.x;
+            packed.bindTranslation[1] = skeletonBones[i].bindTranslation.y;
+            packed.bindTranslation[2] = skeletonBones[i].bindTranslation.z;
+
+            packed.bindRotation[0] = skeletonBones[i].bindRotation.x;
+            packed.bindRotation[1] = skeletonBones[i].bindRotation.y;
+            packed.bindRotation[2] = skeletonBones[i].bindRotation.z;
+            packed.bindRotation[3] = skeletonBones[i].bindRotation.w;
+
+            packed.bindScale[0] = skeletonBones[i].bindScale.x;
+            packed.bindScale[1] = skeletonBones[i].bindScale.y;
+            packed.bindScale[2] = skeletonBones[i].bindScale.z;
+
+            std::memcpy(
+                payload.data() + skeletonDataOffset + (i * sizeof(GenaSkeletonBone)),
+                &packed,
+                sizeof(GenaSkeletonBone));
+
+            const std::string& boneName = skeletonNames[i];
+            std::memcpy(
+                payload.data() + skeletonStringBase + skeletonStringCursor,
+                boneName.c_str(),
+                boneName.size() + 1u);
+            skeletonStringCursor += boneName.size() + 1u;
+        }
+    }
+
+    const std::size_t animationDataOffset = skeletonDataOffset + skeletonBytes;
+    if (!animationClips.empty())
+    {
+        const std::size_t clipTableOffset = animationDataOffset;
+        const std::size_t channelTableOffset = clipTableOffset + (animationClips.size() * sizeof(GenaAnimationClip));
+        const std::size_t translationKeysOffset = channelTableOffset + (totalChannelCount * sizeof(GenaAnimationChannel));
+        const std::size_t rotationKeysOffset = translationKeysOffset + (totalVec3TranslationCount * sizeof(GenaVec3Keyframe));
+        const std::size_t scaleKeysOffset = rotationKeysOffset + (totalQuatRotationCount * sizeof(GenaQuatKeyframe));
+        const std::size_t stringTableOffset = scaleKeysOffset + (totalVec3ScaleCount * sizeof(GenaVec3Keyframe));
+
+        std::size_t channelCursor = 0;
+        std::size_t translationCursor = 0;
+        std::size_t rotationCursor = 0;
+        std::size_t scaleCursor = 0;
+        std::size_t stringCursor = 0;
+
+        for (std::size_t clipIndex = 0; clipIndex < animationClips.size(); ++clipIndex)
+        {
+            const ImportedAnimationClip& srcClip = animationClips[clipIndex];
+
+            GenaAnimationClip clipMeta{};
+            clipMeta.nameOffset = static_cast<std::uint32_t>(stringCursor);
+            clipMeta.durationSeconds = srcClip.durationSeconds;
+            clipMeta.channelOffset = static_cast<std::uint32_t>(
+                (channelTableOffset - animationDataOffset) + (channelCursor * sizeof(GenaAnimationChannel)));
+            clipMeta.channelCount = static_cast<std::uint32_t>(srcClip.channels.size());
+
+            std::memcpy(
+                payload.data() + clipTableOffset + (clipIndex * sizeof(GenaAnimationClip)),
+                &clipMeta,
+                sizeof(GenaAnimationClip));
+
+            std::memcpy(
+                payload.data() + stringTableOffset + stringCursor,
+                srcClip.name.c_str(),
+                srcClip.name.size() + 1u);
+            stringCursor += srcClip.name.size() + 1u;
+
+            for (const ImportedBoneTrack& srcChannel : srcClip.channels)
+            {
+                GenaAnimationChannel channelMeta{};
+                channelMeta.boneIndex = srcChannel.boneIndex;
+                channelMeta.translationOffset = static_cast<std::uint32_t>(
+                    (translationKeysOffset - animationDataOffset) + (translationCursor * sizeof(GenaVec3Keyframe)));
+                channelMeta.translationCount = static_cast<std::uint32_t>(srcChannel.translations.size());
+                channelMeta.rotationOffset = static_cast<std::uint32_t>(
+                    (rotationKeysOffset - animationDataOffset) + (rotationCursor * sizeof(GenaQuatKeyframe)));
+                channelMeta.rotationCount = static_cast<std::uint32_t>(srcChannel.rotations.size());
+                channelMeta.scaleOffset = static_cast<std::uint32_t>(
+                    (scaleKeysOffset - animationDataOffset) + (scaleCursor * sizeof(GenaVec3Keyframe)));
+                channelMeta.scaleCount = static_cast<std::uint32_t>(srcChannel.scales.size());
+
+                std::memcpy(
+                    payload.data() + channelTableOffset + (channelCursor * sizeof(GenaAnimationChannel)),
+                    &channelMeta,
+                    sizeof(GenaAnimationChannel));
+                ++channelCursor;
+
+                for (const ImportedVec3Key& key : srcChannel.translations)
+                {
+                    GenaVec3Keyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    std::memcpy(
+                        payload.data() + translationKeysOffset + (translationCursor * sizeof(GenaVec3Keyframe)),
+                        &packed,
+                        sizeof(GenaVec3Keyframe));
+                    ++translationCursor;
+                }
+
+                for (const ImportedQuatKey& key : srcChannel.rotations)
+                {
+                    GenaQuatKeyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    packed.w = key.value.w;
+                    std::memcpy(
+                        payload.data() + rotationKeysOffset + (rotationCursor * sizeof(GenaQuatKeyframe)),
+                        &packed,
+                        sizeof(GenaQuatKeyframe));
+                    ++rotationCursor;
+                }
+
+                for (const ImportedVec3Key& key : srcChannel.scales)
+                {
+                    GenaVec3Keyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    std::memcpy(
+                        payload.data() + scaleKeysOffset + (scaleCursor * sizeof(GenaVec3Keyframe)),
+                        &packed,
+                        sizeof(GenaVec3Keyframe));
+                    ++scaleCursor;
+                }
+            }
+        }
+    }
+
+    GenaMeshMetadataEx2 meshMetadata{};
+    meshMetadata.baseEx.base.vertexCount = static_cast<std::uint32_t>(vertices.size());
+    meshMetadata.baseEx.base.indexCount = static_cast<std::uint32_t>(indices.size());
+    meshMetadata.baseEx.base.vertexStride = static_cast<std::uint32_t>(sizeof(MeshVertex));
+    meshMetadata.baseEx.base.indexElementSize = static_cast<std::uint32_t>(sizeof(std::uint32_t));
+    meshMetadata.baseEx.base.vertexDataOffset = 0;
+    meshMetadata.baseEx.base.vertexDataSize = static_cast<std::uint32_t>(vertexBytes);
+    meshMetadata.baseEx.base.indexDataOffset = static_cast<std::uint32_t>(vertexBytes);
+    meshMetadata.baseEx.base.indexDataSize = static_cast<std::uint32_t>(indexBytes);
+    meshMetadata.baseEx.subMeshCount = static_cast<std::uint32_t>(subMeshes.size());
+    meshMetadata.baseEx.subMeshDataOffset = static_cast<std::uint32_t>(subMeshDataOffset);
+    meshMetadata.baseEx.subMeshDataSize = static_cast<std::uint32_t>(subMeshBytes);
+    meshMetadata.baseEx.reserved0 = 0;
+    meshMetadata.skeletonBoneCount = static_cast<std::uint32_t>(skeletonBones.size());
+    meshMetadata.skeletonDataOffset = static_cast<std::uint32_t>(skeletonDataOffset);
+    meshMetadata.skeletonDataSize = static_cast<std::uint32_t>(skeletonBytes);
+    meshMetadata.animationClipCount = static_cast<std::uint32_t>(animationClips.size());
+    meshMetadata.animationDataOffset = static_cast<std::uint32_t>(animationDataOffset);
+    meshMetadata.animationDataSize = static_cast<std::uint32_t>(animationBytes);
 
     if (!WriteGenaFile(outputPath, GenaAssetType::Mesh, &meshMetadata, sizeof(meshMetadata), payload))
     {
@@ -1304,9 +2001,12 @@ void ImportMaterialSlotsAndTextures(
         sourceMaterialSlots);
 
     std::cout << "Imported mesh: " << inputPath.string() << " -> " << outputPath.string() << "\n";
-    std::cout << "  Vertices: " << meshMetadata.base.vertexCount << ", Indices: " << meshMetadata.base.indexCount << "\n";
-    std::cout << "  Submeshes: " << meshMetadata.subMeshCount << "\n";
+    std::cout << "  Vertices: " << meshMetadata.baseEx.base.vertexCount << ", Indices: " << meshMetadata.baseEx.base.indexCount << "\n";
+    std::cout << "  Vertex stride: " << meshMetadata.baseEx.base.vertexStride << " bytes\n";
+    std::cout << "  Submeshes: " << meshMetadata.baseEx.subMeshCount << "\n";
     std::cout << "  Material slots: " << sourceMaterialSlots.size() << "\n";
+    std::cout << "  Skeleton bones: " << meshMetadata.skeletonBoneCount << "\n";
+    std::cout << "  Animation clips: " << meshMetadata.animationClipCount << "\n";
     std::cout << "  UV V flip: " << (flipUvV ? "enabled" : "disabled") << " (extension: " << meshExt << ")\n";
     return true;
 }

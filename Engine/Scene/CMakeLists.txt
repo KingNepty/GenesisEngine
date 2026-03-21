@@ -8,6 +8,7 @@
 genesis_add_module(
     NAME Scene
     SOURCES
+        Private/AnimationSystem.cpp
         Private/Camera.cpp
         Private/CameraSystem.cpp
         Private/World.cpp
@@ -16,9 +17,11 @@ genesis_add_module(
         Private/SceneSerializer.cpp
         Private/SceneManager.cpp
     HEADERS
+        Include/Genesis/Scene/AnimationSystem.h
         Include/Genesis/Scene/Camera.h
         Include/Genesis/Scene/CameraComponent.h
         Include/Genesis/Scene/CameraSystem.h
+        Include/Genesis/Scene/SkeletalAnimationComponent.h
         Include/Genesis/Scene/World.h
         Include/Genesis/Scene/TransformSystem.h
         Include/Genesis/Scene/MeshComponent.h

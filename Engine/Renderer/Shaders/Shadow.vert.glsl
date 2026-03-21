@@ -6,9 +6,16 @@
 /// view-projection from the scene data SSBO. The cascade index is passed
 /// via the materialIndex push constant field (repurposed for shadow pass).
 
+struct GpuTransform
+{
+    mat4 mvp;
+    mat4 model;
+    uvec4 skinning;
+};
+
 layout(set = 1, binding = 0) readonly buffer TransformBuffer
 {
-    mat4 transforms[];
+    GpuTransform transforms[];
 };
 
 layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
@@ -40,6 +47,6 @@ layout(location = 3) in vec4 inTangent;
 void main()
 {
     uint drawIndex = pc.transformIndex + gl_InstanceIndex;
-    mat4 model = transforms[drawIndex * 2 + 1];
+    mat4 model = transforms[drawIndex].model;
     gl_Position = scene.cascadeViewProj[pc.cascadeIndex] * model * vec4(inPosition, 1.0);
 }

@@ -19,6 +19,7 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 
@@ -69,6 +70,10 @@ struct SerializedEntity
     SkylightComponent          skylight{};
     bool                       hasSkybox = false;
     SkyboxComponent            skybox{};
+    bool                       hasSkeletalMesh = false;
+    bool                       hasSkeletalPose = false;
+    bool                       hasAnimationPlayer = false;
+    AnimationPlayerComponent   animationPlayer{};
     bool                                   hasCharacterController = false;
     Gameplay::CharacterControllerComponent characterController{};
     bool                         hasCollider = false;
@@ -329,6 +334,65 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<SkeletalMeshComponent>> skeletalMeshQuery(registry);
+    skeletalMeshQuery.ForEachWithEntity([&](ECS::Entity entity, const SkeletalMeshComponent&)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasSkeletalMesh = true;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasSkeletalMesh = true;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<SkeletalPoseComponent>> skeletalPoseQuery(registry);
+    skeletalPoseQuery.ForEachWithEntity([&](ECS::Entity entity, const SkeletalPoseComponent&)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasSkeletalPose = true;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasSkeletalPose = true;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<AnimationPlayerComponent>> animationPlayerQuery(registry);
+    animationPlayerQuery.ForEachWithEntity([&](ECS::Entity entity, const AnimationPlayerComponent& animationPlayer)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasAnimationPlayer = true;
+            records[*existing].animationPlayer = animationPlayer;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasAnimationPlayer = true;
+        rec.animationPlayer = animationPlayer;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     ECS::Query<ECS::Read<RenderSettingsComponent>> renderSettingsQuery(registry);
     renderSettingsQuery.ForEachWithEntity([&](ECS::Entity entity, const RenderSettingsComponent& renderSettings)
     {
@@ -427,7 +491,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 23");
+    AppendLine(output, "GENESIS_SCENE 24");
 
     char line[4096] = {};
     std::snprintf(
@@ -472,6 +536,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Physics::ColliderComponent col = rec.hasCollider
             ? rec.collider
             : Physics::ColliderComponent{};
+        const AnimationPlayerComponent ap = rec.hasAnimationPlayer
+            ? rec.animationPlayer
+            : AnimationPlayerComponent{};
 
         Asset::AssetID legacyMaterialAssetId = mesh.materialAssetId;
         if (!mesh.materialSlots.empty())
@@ -762,6 +829,19 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             col.meshBoundsHalfExtents.y,
             col.meshBoundsHalfExtents.z);
 
+        const usize animStart = std::strlen(line);
+        std::snprintf(
+            line + animStart,
+            sizeof(line) - animStart,
+            " AN %u %u %u %u %.9g %d %.9g",
+            rec.hasSkeletalMesh ? 1u : 0u,
+            rec.hasSkeletalPose ? 1u : 0u,
+            rec.hasAnimationPlayer ? 1u : 0u,
+            ap.playing ? 1u : 0u,
+            ap.speed,
+            ap.selectedClipIndex,
+            ap.currentTime);
+
         AppendLine(output, line);
     }
 
@@ -852,7 +932,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 23u)
+    if (sceneVersion < 1u || sceneVersion > 24u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -940,6 +1020,13 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int skyboxMode = 0;
         unsigned int hasSpotLight = 0;
         unsigned int spotCastShadows = 0;
+        unsigned int hasSkeletalMesh = 0;
+        unsigned int hasSkeletalPose = 0;
+        unsigned int hasAnimationPlayer = 0;
+        unsigned int animationPlaying = 1;
+        f32 animationSpeed = 1.0f;
+        int animationClipIndex = 0;
+        f32 animationCurrentTime = 0.0f;
         int charsRead = 0;
 
         int parsed = 0;
@@ -1888,6 +1975,40 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                     rec.collider.layerMask = layerMask;
                                     rec.collider.useMeshBounds = (useMeshBounds != 0u);
                                 }
+
+                                if (sceneVersion >= 24u)
+                                {
+                                    const char* animSuffix = slotValues + static_cast<usize>(ccChars + colChars);
+                                    while (*animSuffix == ' ' || *animSuffix == '\t')
+                                    {
+                                        ++animSuffix;
+                                    }
+
+                                    const int animParsed = std::sscanf(
+                                        animSuffix,
+                                        "AN %u %u %u %u %f %d %f",
+                                        &hasSkeletalMesh,
+                                        &hasSkeletalPose,
+                                        &hasAnimationPlayer,
+                                        &animationPlaying,
+                                        &animationSpeed,
+                                        &animationClipIndex,
+                                        &animationCurrentTime);
+                                    if (animParsed == 7)
+                                    {
+                                        rec.hasSkeletalMesh = (hasSkeletalMesh != 0u);
+                                        rec.hasSkeletalPose = (hasSkeletalPose != 0u);
+                                        rec.hasAnimationPlayer = (hasAnimationPlayer != 0u);
+                                        rec.animationPlayer.playing = (animationPlaying != 0u);
+                                        rec.animationPlayer.speed = animationSpeed;
+                                        rec.animationPlayer.selectedClipIndex = std::max(animationClipIndex, 0);
+                                        rec.animationPlayer.currentTime = std::max(animationCurrentTime, 0.0f);
+                                        rec.animationPlayer.currentClip = nullptr;
+                                        rec.animationPlayer.nextClip = nullptr;
+                                        rec.animationPlayer.blendDuration = 0.0f;
+                                        rec.animationPlayer.blendTime = 0.0f;
+                                    }
+                                }
                             }
                         }
                     }
@@ -2424,6 +2545,16 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 : AntiAliasingMode::None;
         }
 
+        if (sceneVersion < 24u && rec.hasMesh && rec.mesh.meshAssetId.IsValid())
+        {
+            // Backward compatibility: older scene versions did not serialize
+            // skeletal/playback components, so restore the expected defaults.
+            rec.hasSkeletalMesh = true;
+            rec.hasSkeletalPose = true;
+            rec.hasAnimationPlayer = true;
+            rec.animationPlayer = AnimationPlayerComponent{};
+        }
+
         records.PushBack(rec);
     }
 
@@ -2457,6 +2588,26 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasMesh)
         {
             registry.AddComponent<MeshComponent>(entity, rec.mesh);
+        }
+
+        if (rec.hasSkeletalMesh)
+        {
+            registry.AddComponent<SkeletalMeshComponent>(entity);
+        }
+
+        if (rec.hasSkeletalPose)
+        {
+            registry.AddComponent<SkeletalPoseComponent>(entity);
+        }
+
+        if (rec.hasAnimationPlayer)
+        {
+            AnimationPlayerComponent animationPlayer = rec.animationPlayer;
+            animationPlayer.currentClip = nullptr;
+            animationPlayer.nextClip = nullptr;
+            animationPlayer.selectedClipIndex = std::max(animationPlayer.selectedClipIndex, 0);
+            animationPlayer.currentTime = std::max(animationPlayer.currentTime, 0.0f);
+            registry.AddComponent<AnimationPlayerComponent>(entity, animationPlayer);
         }
 
         if (rec.hasDirectionalLight)

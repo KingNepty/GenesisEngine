@@ -57,7 +57,9 @@ static constexpr u32 kMaxSceneDrawsPerFrame = 4096;
 static constexpr u32 kMaxEditorBoundsDraws = 2048;
 static constexpr u32 kEditorWirePrimitiveCount = 4;
 static constexpr u32 kBindlessVertexStride = 48;
+static constexpr u32 kSkinnedVertexStride = 80;
 static constexpr u32 kMaxStridePipelineVariants = 16;
+static constexpr u32 kMaxBoneMatricesPerFrame = kMaxBoneMatrices;
 static constexpr u32 kMaxRuntimeTextures = 512;
 static constexpr bool kEnableSubmeshDebugLogs = false;
 static constexpr u32 kRTHeavySceneDrawThreshold = 80;
@@ -509,6 +511,9 @@ struct Renderer::Impl
         u32   meshCacheIndex = 0;
         u32   indexOffset = 0;
         u32   indexCount = 0;
+        bool  enableSkinning = false;
+        u32   bonePaletteOffset = 0;
+        u32   boneCount = 0;
         Mat4x4 model = Mat4x4::Identity();
         Mat4x4 rayTracingModel = Mat4x4::Identity();
         bool  hasRayTracingModelOverride = false;
@@ -567,16 +572,21 @@ struct Renderer::Impl
 
     // ── Bindless quad resources (Phase 8) ─────────────────────────────────
     ShaderModule    bindlessVert{};
+    ShaderModule    bindlessSkinnedVert{};
     ShaderModule    bindlessFrag{};
     CachedPipeline  bindlessPipeline{};
+    CachedPipeline  bindlessSkinnedPipeline{};
     ShaderModule    gbufferFrag{};
     CachedPipeline  gbufferPipeline{};
+    CachedPipeline  gbufferSkinnedPipeline{};
     ShaderModule    deferredLightingFrag{};
     CachedPipeline  deferredLightingPipeline{};
     ShaderModule    selectionIdFrag{};
     CachedPipeline  selectionIdPipeline{};
+    CachedPipeline  selectionIdSkinnedPipeline{};
     ShaderModule    selectionMaskFrag{};
     CachedPipeline  selectionMaskPipeline{};
+    CachedPipeline  selectionMaskSkinnedPipeline{};
     ShaderModule    fullscreenTriVert{};
     ShaderModule    selectionEdgeFrag{};
     CachedPipeline  selectionEdgePipeline{};
@@ -651,6 +661,8 @@ struct Renderer::Impl
     GpuTransform        sceneGpuTransforms[kMaxSceneDrawsPerFrame]{};
     GpuMaterial         sceneGpuMaterials[kMaxSceneDrawsPerFrame]{};
     GpuSelectionMetadata sceneGpuSelection[kMaxSceneDrawsPerFrame]{};
+    Mat4x4              sceneGpuBoneMatrices[kMaxBoneMatricesPerFrame]{};
+    u32                 sceneGpuBoneMatrixCount = 0;
     StridePipelineEntry bindlessStridePipelines[kMaxStridePipelineVariants]{};
     u32                 bindlessStridePipelineCount = 0;
     StridePipelineEntry gbufferStridePipelines[kMaxStridePipelineVariants]{};
@@ -671,8 +683,10 @@ struct Renderer::Impl
     VkSampler       shadowSampler = VK_NULL_HANDLE;
     u32             shadowAtlasTexIndex = kInvalidIndex;
     ShaderModule    shadowVert{};
+    ShaderModule    shadowSkinnedVert{};
     ShaderModule    shadowFrag{};
     CachedPipeline  shadowPipeline{};
+    CachedPipeline  shadowSkinnedPipeline{};
     bool            shadowReady = false;
     VkImageLayout   shadowAtlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     StridePipelineEntry shadowStridePipelines[kMaxStridePipelineVariants]{};
@@ -1303,6 +1317,7 @@ bool Renderer::BeginFrame()
     pushBeginFrameTimingToTracy();
 
     m_impl->sceneDrawCount = 0;
+    m_impl->sceneGpuBoneMatrixCount = 0;
     m_impl->selectedSceneDrawCount = 0;
     m_impl->editorBoundsDrawCount = 0;
     m_impl->sceneDrawQueueOverflowWarned = false;
@@ -1706,9 +1721,24 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
         return;
     }
 
+    GraphicsPipelineDesc gbufferSkinnedDesc = gbufferPipeDesc;
+    gbufferSkinnedDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    gbufferSkinnedDesc.vertexBindingStride = kSkinnedVertexStride;
+    CachedPipeline newGbufferSkinnedPipeline = m_impl->pipeline.CreateGraphicsPipeline(gbufferSkinnedDesc);
+    if (newGbufferSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        m_impl->pipeline.DestroyPipeline(newGbufferPipeline);
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create skinned GBuffer pipeline for MSAA sample count %u",
+            static_cast<u32>(resolvedSamples));
+        return;
+    }
+
     m_impl->device.WaitIdle();
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->gbufferSkinnedPipeline);
     m_impl->gbufferPipeline = newGbufferPipeline;
+    m_impl->gbufferSkinnedPipeline = newGbufferSkinnedPipeline;
 
     for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
     {
@@ -1995,6 +2025,13 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    m_impl->bindlessSkinnedVert = shader.LoadShader("Shaders/BindlessSkinned.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    if (m_impl->bindlessSkinnedVert.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load skinned Bindless vertex shader");
+        return false;
+    }
+
     m_impl->bindlessFrag = shader.LoadShader("Shaders/LightingPass.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     if (m_impl->bindlessFrag.module == VK_NULL_HANDLE)
     {
@@ -2040,6 +2077,16 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    GraphicsPipelineDesc skinnedPipeDesc = pipeDesc;
+    skinnedPipeDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    skinnedPipeDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->bindlessSkinnedPipeline = pipeline.CreateGraphicsPipeline(skinnedPipeDesc);
+    if (m_impl->bindlessSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned bindless pipeline");
+        return false;
+    }
+
     GraphicsPipelineDesc gbufferPipeDesc = pipeDesc;
     gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
     gbufferPipeDesc.colorAttachmentCount = 5;
@@ -2054,6 +2101,16 @@ bool Renderer::SetupBindlessDemo()
     if (m_impl->gbufferPipeline.pipeline == VK_NULL_HANDLE)
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create GBuffer pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc gbufferSkinnedDesc = gbufferPipeDesc;
+    gbufferSkinnedDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    gbufferSkinnedDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->gbufferSkinnedPipeline = pipeline.CreateGraphicsPipeline(gbufferSkinnedDesc);
+    if (m_impl->gbufferSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned GBuffer pipeline");
         return false;
     }
 
@@ -2112,6 +2169,16 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    GraphicsPipelineDesc selectionIdSkinnedDesc = selectionIdPipeDesc;
+    selectionIdSkinnedDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    selectionIdSkinnedDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->selectionIdSkinnedPipeline = pipeline.CreateGraphicsPipeline(selectionIdSkinnedDesc);
+    if (m_impl->selectionIdSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned editor selection ID pipeline");
+        return false;
+    }
+
     GraphicsPipelineDesc selectionMaskPipeDesc = pipeDesc;
     selectionMaskPipeDesc.fragmentShader = &m_impl->selectionMaskFrag;
     selectionMaskPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
@@ -2122,6 +2189,16 @@ bool Renderer::SetupBindlessDemo()
     if (m_impl->selectionMaskPipeline.pipeline == VK_NULL_HANDLE)
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create editor selection mask pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc selectionMaskSkinnedDesc = selectionMaskPipeDesc;
+    selectionMaskSkinnedDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    selectionMaskSkinnedDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->selectionMaskSkinnedPipeline = pipeline.CreateGraphicsPipeline(selectionMaskSkinnedDesc);
+    if (m_impl->selectionMaskSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned editor selection mask pipeline");
         return false;
     }
 
@@ -2596,10 +2673,14 @@ void Renderer::TeardownBindlessDemo()
     // DestroyPipeline checks the layout field before destroying, so it is safe to call:
     // it destroys the VkPipeline, removes it from the cached list, and skips the layout.
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->gbufferSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->deferredLightingPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionIdPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionIdSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionMaskPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->selectionMaskSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionEdgePipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionCompositePipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->skyboxPipeline);
@@ -2637,6 +2718,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->selectionIdFrag);
     m_impl->shader.DestroyShader(m_impl->deferredLightingFrag);
     m_impl->shader.DestroyShader(m_impl->gbufferFrag);
+    m_impl->shader.DestroyShader(m_impl->bindlessSkinnedVert);
     m_impl->shader.DestroyShader(m_impl->bindlessFrag);
     m_impl->shader.DestroyShader(m_impl->bindlessVert);
 }
@@ -2799,9 +2881,11 @@ bool Renderer::SetupShadowMapping()
     }
 
     impl.shadowVert = impl.shader.LoadShader("Shaders/Shadow.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    impl.shadowSkinnedVert = impl.shader.LoadShader("Shaders/ShadowSkinned.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
     impl.shadowFrag = impl.shader.LoadShader("Shaders/Shadow.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
 
     if (impl.shadowVert.module == VK_NULL_HANDLE ||
+        impl.shadowSkinnedVert.module == VK_NULL_HANDLE ||
         impl.shadowFrag.module == VK_NULL_HANDLE)
     {
         GEN_LOG_WARN(Core::Log::Category::Renderer, "Shadow shaders not found — shadows disabled");
@@ -2826,6 +2910,17 @@ bool Renderer::SetupShadowMapping()
     if (impl.shadowPipeline.pipeline == VK_NULL_HANDLE)
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create shadow pipeline");
+        TeardownShadowMapping();
+        return false;
+    }
+
+    GraphicsPipelineDesc shadowSkinnedDesc = shadowDesc;
+    shadowSkinnedDesc.vertexShader = &impl.shadowSkinnedVert;
+    shadowSkinnedDesc.vertexBindingStride = kSkinnedVertexStride;
+    impl.shadowSkinnedPipeline = impl.pipeline.CreateGraphicsPipeline(shadowSkinnedDesc);
+    if (impl.shadowSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned shadow pipeline");
         TeardownShadowMapping();
         return false;
     }
@@ -2861,6 +2956,11 @@ void Renderer::TeardownShadowMapping()
         impl.pipeline.DestroyPipeline(impl.shadowPipeline);
     }
 
+    if (impl.shadowSkinnedPipeline.pipeline != VK_NULL_HANDLE)
+    {
+        impl.pipeline.DestroyPipeline(impl.shadowSkinnedPipeline);
+    }
+
     if (impl.shadowFrag.module != VK_NULL_HANDLE)
     {
         impl.shader.DestroyShader(impl.shadowFrag);
@@ -2868,6 +2968,10 @@ void Renderer::TeardownShadowMapping()
     if (impl.shadowVert.module != VK_NULL_HANDLE)
     {
         impl.shader.DestroyShader(impl.shadowVert);
+    }
+    if (impl.shadowSkinnedVert.module != VK_NULL_HANDLE)
+    {
+        impl.shader.DestroyShader(impl.shadowSkinnedVert);
     }
 
     if (impl.shadowSampler != VK_NULL_HANDLE)
@@ -3210,8 +3314,9 @@ void Renderer::RecordShadowPass()
             const auto& mesh = impl.sceneMeshCache[draw.meshCacheIndex];
             if (!mesh.valid) { continue; }
 
-            const CachedPipeline* selectedPipeline = &impl.shadowPipeline;
-            if (mesh.vertexStride != kBindlessVertexStride)
+            const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+            const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &impl.shadowSkinnedPipeline : &impl.shadowPipeline;
+            if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
             {
                 for (u32 i = 0; i < impl.shadowStridePipelineCount; ++i)
                 {
@@ -3759,6 +3864,35 @@ bool Renderer::EnsureSelectionMaskStridePipeline(u32 vertexStride)
     return true;
 }
 
+u32 Renderer::UploadBoneMatrices(Span<const Mat4x4> boneMatrices)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->bindlessReady || boneMatrices.IsEmpty())
+    {
+        return kInvalidBonePaletteOffset;
+    }
+
+    const u32 count = static_cast<u32>(boneMatrices.Size());
+    if (count > kMaxBoneMatricesPerFrame)
+    {
+        return kInvalidBonePaletteOffset;
+    }
+
+    if (m_impl->sceneGpuBoneMatrixCount > kMaxBoneMatricesPerFrame - count)
+    {
+        return kInvalidBonePaletteOffset;
+    }
+
+    const u32 offset = m_impl->sceneGpuBoneMatrixCount;
+    std::memcpy(
+        &m_impl->sceneGpuBoneMatrices[offset],
+        boneMatrices.Data(),
+        sizeof(Mat4x4) * count);
+    m_impl->sceneGpuBoneMatrixCount += count;
+    return offset;
+}
+
 void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
@@ -3778,6 +3912,13 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     {
         return;
     }
+
+    const bool useSkinning = draw.enableSkinning
+        && draw.vertexStride >= kSkinnedVertexStride
+        && draw.boneCount > 0
+        && draw.boneCount <= kMaxBoneMatricesPerFrame
+        && draw.bonePaletteOffset != kInvalidBonePaletteOffset
+        && draw.bonePaletteOffset <= (kMaxBoneMatricesPerFrame - draw.boneCount);
 
     u32 cacheIndex = kInvalidIndex;
 
@@ -3964,6 +4105,9 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.meshCacheIndex = cacheIndex;
     queued.indexOffset = draw.indexOffset;
     queued.indexCount = draw.indexCount;
+    queued.enableSkinning = useSkinning;
+    queued.bonePaletteOffset = useSkinning ? draw.bonePaletteOffset : 0u;
+    queued.boneCount = useSkinning ? draw.boneCount : 0u;
     queued.model = draw.model;
     queued.rayTracingModel = draw.rayTracingModel;
     queued.hasRayTracingModelOverride = draw.hasRayTracingModelOverride;
@@ -4098,6 +4242,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
         std::memcpy(m_impl->sceneGpuTransforms[i].mvp,   mvp.Data(),        64);
         std::memcpy(m_impl->sceneGpuTransforms[i].model, draw.model.Data(), 64);
+        m_impl->sceneGpuTransforms[i].skinning[0] = draw.enableSkinning ? draw.bonePaletteOffset : 0u;
+        m_impl->sceneGpuTransforms[i].skinning[1] = draw.enableSkinning ? draw.boneCount : 0u;
+        m_impl->sceneGpuTransforms[i].skinning[2] = draw.enableSkinning ? 1u : 0u;
+        m_impl->sceneGpuTransforms[i].skinning[3] = 0u;
 
         auto& mat = m_impl->sceneGpuMaterials[i];
         mat.textureIndex = draw.textureIndex;
@@ -4125,6 +4273,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
         m_currentFrame, m_impl->sceneGpuMaterials, m_impl->sceneDrawCount);
     m_impl->bindless.UpdateSelectionMetadata(
         m_currentFrame, m_impl->sceneGpuSelection, m_impl->sceneDrawCount);
+    m_impl->bindless.UpdateBoneMatrices(
+        m_currentFrame, m_impl->sceneGpuBoneMatrices, m_impl->sceneGpuBoneMatrixCount);
 
     // ── Build & upload scene data (camera, lighting, shadows) ────────────
 
@@ -4513,8 +4663,9 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
                 if (!mesh.valid) { continue; }
 
-                const CachedPipeline* selectedPipeline = &m_impl->bindlessPipeline;
-                if (mesh.vertexStride != kBindlessVertexStride)
+                const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->bindlessSkinnedPipeline : &m_impl->bindlessPipeline;
+                if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                 {
                     for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
                     {
@@ -5063,8 +5214,9 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     continue;
                 }
 
-                const CachedPipeline* selectedPipeline = &m_impl->selectionIdPipeline;
-                if (mesh.vertexStride != kBindlessVertexStride)
+                const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->selectionIdSkinnedPipeline : &m_impl->selectionIdPipeline;
+                if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                 {
                     for (u32 i = 0; i < m_impl->selectionIdStridePipelineCount; ++i)
                     {
@@ -5300,8 +5452,9 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
                 if (!mesh.valid) { continue; }
 
-                const CachedPipeline* selectedPipeline = &m_impl->gbufferPipeline;
-                if (mesh.vertexStride != kBindlessVertexStride)
+                const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->gbufferSkinnedPipeline : &m_impl->gbufferPipeline;
+                if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                 {
                     for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
                     {
@@ -5688,8 +5841,9 @@ void Renderer::DrawSubmittedBindlessMeshes()
                         continue;
                     }
 
-                    const CachedPipeline* selectedPipeline = &m_impl->selectionMaskPipeline;
-                    if (mesh.vertexStride != kBindlessVertexStride)
+                    const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                    const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->selectionMaskSkinnedPipeline : &m_impl->selectionMaskPipeline;
+                    if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                     {
                         for (u32 i = 0; i < m_impl->selectionMaskStridePipelineCount; ++i)
                         {
@@ -7275,8 +7429,9 @@ void Renderer::DrawSubmittedBindlessMeshes()
                             m_impl->sceneMeshCache[draw.meshCacheIndex];
                         if (!mesh.valid) { continue; }
 
-                        const CachedPipeline* selectedPipeline = &m_impl->bindlessPipeline;
-                        if (mesh.vertexStride != kBindlessVertexStride)
+                        const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                        const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->bindlessSkinnedPipeline : &m_impl->bindlessPipeline;
+                        if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                         {
                             for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
                             {

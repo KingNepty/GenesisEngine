@@ -118,6 +118,66 @@ struct GenaMeshSubMeshNamedEx
     char name[64];
 };
 
+/// @brief Serialized skeleton bone entry for skinned mesh assets.
+struct GenaSkeletonBone
+{
+    i32 parentIndex = -1;
+    u32 nameOffset = 0;   ///< Byte offset into skeleton string table.
+
+    f32 inverseBindPose[16] = {};
+
+    f32 bindTranslation[3] = {0.0f, 0.0f, 0.0f};
+    f32 reserved0 = 0.0f;
+
+    f32 bindRotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+    f32 bindScale[3] = {1.0f, 1.0f, 1.0f};
+    f32 reserved1 = 0.0f;
+};
+
+/// @brief Serialized animation clip descriptor.
+struct GenaAnimationClip
+{
+    u32 nameOffset = 0;   ///< Byte offset into animation string table.
+    f32 durationSeconds = 0.0f;
+    u32 channelOffset = 0;   ///< Byte offset into animation payload.
+    u32 channelCount = 0;
+};
+
+/// @brief Per-bone channel metadata inside an animation clip.
+struct GenaAnimationChannel
+{
+    u32 boneIndex = 0;
+
+    u32 translationOffset = 0;
+    u32 translationCount = 0;
+
+    u32 rotationOffset = 0;
+    u32 rotationCount = 0;
+
+    u32 scaleOffset = 0;
+    u32 scaleCount = 0;
+};
+
+/// @brief Packed Vec3 keyframe used in animation payload.
+struct GenaVec3Keyframe
+{
+    f32 timeSeconds = 0.0f;
+    f32 x = 0.0f;
+    f32 y = 0.0f;
+    f32 z = 0.0f;
+};
+
+/// @brief Packed quaternion keyframe used in animation payload.
+struct GenaQuatKeyframe
+{
+    f32 timeSeconds = 0.0f;
+    f32 x = 0.0f;
+    f32 y = 0.0f;
+    f32 z = 0.0f;
+    f32 w = 1.0f;
+};
+
 /// @brief Extended mesh metadata with optional submesh table.
 /// @details Backward-compatible extension of GenaMeshMetadata.
 struct GenaMeshMetadataEx
@@ -127,6 +187,21 @@ struct GenaMeshMetadataEx
     u32              subMeshDataOffset = 0;   ///< Offset from payload start.
     u32              subMeshDataSize = 0;
     u32              reserved0 = 0;
+};
+
+/// @brief Extended mesh metadata with optional skeleton and animation tables.
+/// @details Backward-compatible extension of GenaMeshMetadataEx.
+struct GenaMeshMetadataEx2
+{
+    GenaMeshMetadataEx baseEx{};
+
+    u32 skeletonBoneCount = 0;
+    u32 skeletonDataOffset = 0;   ///< Offset from payload start.
+    u32 skeletonDataSize = 0;
+
+    u32 animationClipCount = 0;
+    u32 animationDataOffset = 0;   ///< Offset from payload start.
+    u32 animationDataSize = 0;
 };
 
 /// @brief Texture-specific type metadata block.
@@ -148,7 +223,13 @@ static_assert(sizeof(GenaMeshMetadata) == 32, "GenaMeshMetadata must be 32 bytes
 static_assert(sizeof(GenaMeshSubMesh) == 16, "GenaMeshSubMesh must be 16 bytes");
 static_assert(sizeof(GenaMeshSubMeshEx) == 40, "GenaMeshSubMeshEx must be 40 bytes");
 static_assert(sizeof(GenaMeshSubMeshNamedEx) == 104, "GenaMeshSubMeshNamedEx must be 104 bytes");
+static_assert(sizeof(GenaSkeletonBone) == 120, "GenaSkeletonBone must be 120 bytes");
+static_assert(sizeof(GenaAnimationClip) == 16, "GenaAnimationClip must be 16 bytes");
+static_assert(sizeof(GenaAnimationChannel) == 28, "GenaAnimationChannel must be 28 bytes");
+static_assert(sizeof(GenaVec3Keyframe) == 16, "GenaVec3Keyframe must be 16 bytes");
+static_assert(sizeof(GenaQuatKeyframe) == 20, "GenaQuatKeyframe must be 20 bytes");
 static_assert(sizeof(GenaMeshMetadataEx) == 48, "GenaMeshMetadataEx must be 48 bytes");
+static_assert(sizeof(GenaMeshMetadataEx2) == 72, "GenaMeshMetadataEx2 must be 72 bytes");
 static_assert(sizeof(GenaTextureMetadata) == 32, "GenaTextureMetadata must be 32 bytes");
 
 } // namespace Genesis::Asset

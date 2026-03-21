@@ -11,9 +11,16 @@
 // GpuTransform { mat4 mvp; mat4 model; } -> stored contiguously as mat4 array.
 // Entry N: transforms[N*2] = mvp, transforms[N*2+1] = model.
 
+struct GpuTransform
+{
+    mat4 mvp;
+    mat4 model;
+    uvec4 skinning;
+};
+
 layout(set = 1, binding = 0) readonly buffer TransformBuffer
 {
-    mat4 transforms[];
+    GpuTransform transforms[];
 };
 
 // ── Push constants ───────────────────────────────────────────────────────────
@@ -44,8 +51,8 @@ void main()
 {
     uint drawIndex = pc.transformIndex + gl_InstanceIndex;
 
-    mat4 mvp   = transforms[drawIndex * 2];
-    mat4 model = transforms[drawIndex * 2 + 1];
+    mat4 mvp   = transforms[drawIndex].mvp;
+    mat4 model = transforms[drawIndex].model;
 
     vec4 worldPos = model * vec4(inPosition, 1.0);
 

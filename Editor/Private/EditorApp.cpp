@@ -34,6 +34,7 @@
 #include <Genesis/Renderer/Renderer.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/SystemScheduler.h>
 #include <Genesis/JobSystem/JobSystem.h>
 #include <Genesis/Asset/AssetDatabase.h>
@@ -44,7 +45,9 @@
 #include <Genesis/Platform/FileWatcher.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/AnimationSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
@@ -114,6 +117,9 @@ struct CachedMeshView
 {
     std::vector<u8>    ownedBytes{};
     Asset::GenaMeshView mesh{};
+    Scene::Skeleton    skeleton{};
+    std::vector<Scene::AnimationClip> clips{};
+    bool               hasSkeletalData = false;
     bool               valid = false;
 };
 
@@ -205,6 +211,247 @@ static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
 
     outMesh = meshResult.Value();
     outValid = true;
+    return true;
+}
+
+[[nodiscard]] Mat4x4 BuildMat4FromArray(const float* values)
+{
+    if (values == nullptr)
+    {
+        return Mat4x4::Identity();
+    }
+
+    return Mat4x4(
+        values[0], values[1], values[2], values[3],
+        values[4], values[5], values[6], values[7],
+        values[8], values[9], values[10], values[11],
+        values[12], values[13], values[14], values[15]);
+}
+
+[[nodiscard]] bool ReadCStringAtOffset(
+    Span<const u8> table,
+    u32 offset,
+    std::string& outText)
+{
+    outText.clear();
+    if (table.Data() == nullptr || offset >= table.Size())
+    {
+        return false;
+    }
+
+    const char* start = reinterpret_cast<const char*>(table.Data() + offset);
+    const usize maxLen = table.Size() - static_cast<usize>(offset);
+    usize len = 0;
+    while (len < maxLen && start[len] != '\0')
+    {
+        ++len;
+    }
+
+    if (len == maxLen)
+    {
+        return false;
+    }
+
+    outText.assign(start, len);
+    return true;
+}
+
+[[nodiscard]] bool TryParseSkeletalDataFromMeshView(
+    const Asset::GenaMeshView& mesh,
+    Scene::Skeleton& outSkeleton,
+    std::vector<Scene::AnimationClip>& outClips)
+{
+    outSkeleton = Scene::Skeleton{};
+    outClips.clear();
+
+    if (!mesh.HasSkeleton())
+    {
+        return false;
+    }
+
+    const usize boneTableBytes = static_cast<usize>(mesh.skeletonBoneCount) * sizeof(Asset::GenaSkeletonBone);
+    if (mesh.skeletonData.Size() < boneTableBytes)
+    {
+        return false;
+    }
+
+    const Span<const u8> skeletonStrings(
+        mesh.skeletonData.Data() + boneTableBytes,
+        mesh.skeletonData.Size() - boneTableBytes);
+
+    outSkeleton.bones.resize(mesh.skeletonBoneCount);
+    for (u32 i = 0; i < mesh.skeletonBoneCount; ++i)
+    {
+        Asset::GenaSkeletonBone packed{};
+        std::memcpy(
+            &packed,
+            mesh.skeletonData.Data() + (static_cast<usize>(i) * sizeof(Asset::GenaSkeletonBone)),
+            sizeof(Asset::GenaSkeletonBone));
+
+        std::string boneName;
+        if (!ReadCStringAtOffset(skeletonStrings, packed.nameOffset, boneName))
+        {
+            boneName = std::string("Bone_") + std::to_string(i);
+        }
+
+        Scene::SkeletonBone bone{};
+        bone.name = boneName;
+        bone.parentIndex = packed.parentIndex;
+        bone.inverseBindPose = BuildMat4FromArray(packed.inverseBindPose);
+        outSkeleton.bones[i] = std::move(bone);
+    }
+
+    if (!mesh.HasAnimations())
+    {
+        return true;
+    }
+
+    const usize clipTableBytes = static_cast<usize>(mesh.animationClipCount) * sizeof(Asset::GenaAnimationClip);
+    if (mesh.animationData.Size() < clipTableBytes)
+    {
+        return true;
+    }
+
+    std::vector<Asset::GenaAnimationClip> clipMetas(mesh.animationClipCount);
+    std::memcpy(clipMetas.data(), mesh.animationData.Data(), clipTableBytes);
+
+    u32 maxChannelByte = 0;
+    for (const Asset::GenaAnimationClip& clipMeta : clipMetas)
+    {
+        const u64 clipEnd = static_cast<u64>(clipMeta.channelOffset)
+            + static_cast<u64>(clipMeta.channelCount) * sizeof(Asset::GenaAnimationChannel);
+        if (clipEnd > maxChannelByte)
+        {
+            maxChannelByte = static_cast<u32>(clipEnd);
+        }
+    }
+
+    if (maxChannelByte > mesh.animationData.Size())
+    {
+        return true;
+    }
+
+    const Span<const u8> animationStrings(
+        mesh.animationData.Data() + maxChannelByte,
+        mesh.animationData.Size() - maxChannelByte);
+
+    outClips.reserve(mesh.animationClipCount);
+    for (const Asset::GenaAnimationClip& clipMeta : clipMetas)
+    {
+        if (clipMeta.channelOffset > mesh.animationData.Size())
+        {
+            continue;
+        }
+
+        const usize channelTableSize = static_cast<usize>(clipMeta.channelCount) * sizeof(Asset::GenaAnimationChannel);
+        if ((mesh.animationData.Size() - clipMeta.channelOffset) < channelTableSize)
+        {
+            continue;
+        }
+
+        std::vector<Asset::GenaAnimationChannel> channels(clipMeta.channelCount);
+        if (!channels.empty())
+        {
+            std::memcpy(
+                channels.data(),
+                mesh.animationData.Data() + clipMeta.channelOffset,
+                channelTableSize);
+        }
+
+        std::string clipName;
+        if (!ReadCStringAtOffset(animationStrings, clipMeta.nameOffset, clipName))
+        {
+            clipName = "Clip";
+        }
+
+        Scene::AnimationClip clip{};
+        clip.name = clipName;
+        clip.duration = clipMeta.durationSeconds;
+        clip.loop = true;
+        clip.perBone.resize(outSkeleton.BoneCount());
+
+        for (const Asset::GenaAnimationChannel& channel : channels)
+        {
+            if (channel.boneIndex >= clip.perBone.size())
+            {
+                continue;
+            }
+
+            Scene::BoneAnimation& dstBone = clip.perBone[channel.boneIndex];
+
+            if (channel.translationOffset <= mesh.animationData.Size())
+            {
+                const usize bytes = static_cast<usize>(channel.translationCount) * sizeof(Asset::GenaVec3Keyframe);
+                if ((mesh.animationData.Size() - channel.translationOffset) >= bytes)
+                {
+                    dstBone.translations.reserve(channel.translationCount);
+                    for (u32 i = 0; i < channel.translationCount; ++i)
+                    {
+                        Asset::GenaVec3Keyframe packed{};
+                        std::memcpy(
+                            &packed,
+                            mesh.animationData.Data() + channel.translationOffset
+                                + (static_cast<usize>(i) * sizeof(Asset::GenaVec3Keyframe)),
+                            sizeof(Asset::GenaVec3Keyframe));
+
+                        Scene::Vec3Keyframe key{};
+                        key.time = packed.timeSeconds;
+                        key.value = Vec3(packed.x, packed.y, packed.z);
+                        dstBone.translations.push_back(key);
+                    }
+                }
+            }
+
+            if (channel.rotationOffset <= mesh.animationData.Size())
+            {
+                const usize bytes = static_cast<usize>(channel.rotationCount) * sizeof(Asset::GenaQuatKeyframe);
+                if ((mesh.animationData.Size() - channel.rotationOffset) >= bytes)
+                {
+                    dstBone.rotations.reserve(channel.rotationCount);
+                    for (u32 i = 0; i < channel.rotationCount; ++i)
+                    {
+                        Asset::GenaQuatKeyframe packed{};
+                        std::memcpy(
+                            &packed,
+                            mesh.animationData.Data() + channel.rotationOffset
+                                + (static_cast<usize>(i) * sizeof(Asset::GenaQuatKeyframe)),
+                            sizeof(Asset::GenaQuatKeyframe));
+
+                        Scene::QuatKeyframe key{};
+                        key.time = packed.timeSeconds;
+                        key.value = Quat(packed.x, packed.y, packed.z, packed.w).Normalized();
+                        dstBone.rotations.push_back(key);
+                    }
+                }
+            }
+
+            if (channel.scaleOffset <= mesh.animationData.Size())
+            {
+                const usize bytes = static_cast<usize>(channel.scaleCount) * sizeof(Asset::GenaVec3Keyframe);
+                if ((mesh.animationData.Size() - channel.scaleOffset) >= bytes)
+                {
+                    dstBone.scales.reserve(channel.scaleCount);
+                    for (u32 i = 0; i < channel.scaleCount; ++i)
+                    {
+                        Asset::GenaVec3Keyframe packed{};
+                        std::memcpy(
+                            &packed,
+                            mesh.animationData.Data() + channel.scaleOffset
+                                + (static_cast<usize>(i) * sizeof(Asset::GenaVec3Keyframe)),
+                            sizeof(Asset::GenaVec3Keyframe));
+
+                        Scene::Vec3Keyframe key{};
+                        key.time = packed.timeSeconds;
+                        key.value = Vec3(packed.x, packed.y, packed.z);
+                        dstBone.scales.push_back(key);
+                    }
+                }
+            }
+        }
+
+        outClips.push_back(std::move(clip));
+    }
+
     return true;
 }
 
@@ -942,6 +1189,18 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
         }
+        if (const auto* skelMesh = src.TryGetComponent<Scene::SkeletalMeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkeletalMeshComponent>(*dstEntity, *skelMesh);
+        }
+        if (const auto* animPlayer = src.TryGetComponent<Scene::AnimationPlayerComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::AnimationPlayerComponent>(*dstEntity, *animPlayer);
+        }
+        if (const auto* skelPose = src.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkeletalPoseComponent>(*dstEntity, *skelPose);
+        }
         if (const auto* material = src.TryGetComponent<Scene::MaterialComponent>(srcEntity))
         {
             dst.AddComponent<Scene::MaterialComponent>(*dstEntity, *material);
@@ -1085,6 +1344,18 @@ void CopyRegistryToRegistry(ECS::Registry& src,
     if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(srcEntity))
     {
         registry.AddComponent<Scene::MeshComponent>(dstEntity, *mesh);
+    }
+    if (const auto* skelMesh = registry.TryGetComponent<Scene::SkeletalMeshComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::SkeletalMeshComponent>(dstEntity, *skelMesh);
+    }
+    if (const auto* animPlayer = registry.TryGetComponent<Scene::AnimationPlayerComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::AnimationPlayerComponent>(dstEntity, *animPlayer);
+    }
+    if (const auto* skelPose = registry.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::SkeletalPoseComponent>(dstEntity, *skelPose);
     }
     if (const auto* material = registry.TryGetComponent<Scene::MaterialComponent>(srcEntity))
     {
@@ -1287,12 +1558,17 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     Scene::TransformSystem* transformSystem = new Scene::TransformSystem();
     transformSystem->Initialize();
 
+    Scene::AnimationSystem* animationSystem = new Scene::AnimationSystem();
+    animationSystem->Initialize();
+    m_animationSystem = animationSystem;
+
     Runtime::RenderPrepSystem* renderPrepSystem = new Runtime::RenderPrepSystem();
     renderPrepSystem->Initialize();
     m_ctx->renderPrepSystem = renderPrepSystem;
 
     m_ctx->scheduler->RegisterSystem(physicsSystem);
     m_ctx->scheduler->RegisterSystem(transformSystem);
+    m_ctx->scheduler->RegisterSystem(animationSystem);
     m_ctx->scheduler->RegisterSystem(renderPrepSystem);
     m_ctx->scheduler->RegisterSystem(m_ctx->cameraSystem);
     m_ctx->scheduler->Build();
@@ -1483,6 +1759,7 @@ void EditorApp::Shutdown()
         delete m_characterControllerSystem;
         m_characterControllerSystem = nullptr;
     }
+    m_animationSystem = nullptr;
 
     // ── Clean up asset hot-reload systems ────────────────────────────────
     if (m_assetManager != nullptr)
@@ -2324,6 +2601,16 @@ void EditorApp::RunFrame()
                 transform.dirty = false;
             }
         });
+
+        if (m_animationSystem != nullptr && ctx.systemAllocator != nullptr)
+        {
+            ECS::CommandBuffer commandBuffer(ctx.systemAllocator, 1024);
+            m_animationSystem->Update(dtF, *ctx.registry, commandBuffer);
+            if (!commandBuffer.IsEmpty())
+            {
+                commandBuffer.Playback(*ctx.registry);
+            }
+        }
     }
 
     // ── Fixed update (ECS scheduler — only in play mode) ────────────────
@@ -2951,6 +3238,10 @@ void EditorApp::RunFrame()
                                 cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
                                 if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
                                 {
+                                    cached.hasSkeletalData = TryParseSkeletalDataFromMeshView(
+                                        cached.mesh,
+                                        cached.skeleton,
+                                        cached.clips);
                                     meshView = cached.mesh;
                                     meshValid = true;
                                     s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
@@ -2973,6 +3264,76 @@ void EditorApp::RunFrame()
                 draw.indexElementSize = meshView.indexElementSize;
                 draw.model            = transform.worldMatrix;
 
+                const CachedMeshView* cachedSkeletalAsset = nullptr;
+                {
+                    const auto cacheIt = s_meshViewCache.find(meshKey);
+                    if (cacheIt != s_meshViewCache.end() && cacheIt->second.hasSkeletalData)
+                    {
+                        cachedSkeletalAsset = &cacheIt->second;
+                    }
+                }
+
+                Scene::SkeletalMeshComponent* skeletalMeshComp =
+                    m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+                const Scene::SkeletalPoseComponent* skeletalPoseComp =
+                    m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+                Scene::AnimationPlayerComponent* animationPlayerComp =
+                    m_ctx->registry->TryGetComponent<Scene::AnimationPlayerComponent>(entity);
+
+                if (cachedSkeletalAsset != nullptr && skeletalMeshComp != nullptr)
+                {
+                    skeletalMeshComp->skeleton = &cachedSkeletalAsset->skeleton;
+                    if (animationPlayerComp != nullptr && !cachedSkeletalAsset->clips.empty())
+                    {
+                        i32 currentClipIndex = -1;
+                        for (u32 clipIndex = 0; clipIndex < static_cast<u32>(cachedSkeletalAsset->clips.size()); ++clipIndex)
+                        {
+                            const Scene::AnimationClip& clip = cachedSkeletalAsset->clips[clipIndex];
+                            if (&clip == animationPlayerComp->currentClip)
+                            {
+                                currentClipIndex = static_cast<i32>(clipIndex);
+                                break;
+                            }
+                        }
+
+                        const i32 maxClipIndex = static_cast<i32>(cachedSkeletalAsset->clips.size() - 1u);
+                        animationPlayerComp->selectedClipIndex = std::clamp(
+                            animationPlayerComp->selectedClipIndex,
+                            0,
+                            maxClipIndex);
+
+                        if (currentClipIndex != animationPlayerComp->selectedClipIndex)
+                        {
+                            animationPlayerComp->currentClip =
+                                &cachedSkeletalAsset->clips[static_cast<usize>(animationPlayerComp->selectedClipIndex)];
+                            animationPlayerComp->nextClip = nullptr;
+                            animationPlayerComp->currentTime = 0.0f;
+                            animationPlayerComp->blendDuration = 0.0f;
+                            animationPlayerComp->blendTime = 0.0f;
+                        }
+                    }
+                }
+
+                bool entityEnableSkinning = false;
+                u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
+                u32 entityBoneCount = 0;
+                if (skeletalMeshComp != nullptr
+                    && skeletalMeshComp->IsValid()
+                    && skeletalPoseComp != nullptr
+                    && skeletalPoseComp->poseValid
+                    && !skeletalPoseComp->finalBoneMatrices.empty())
+                {
+                    entityBonePaletteOffset = renderer.UploadBoneMatrices(
+                        Span<const Mat4x4>(
+                            skeletalPoseComp->finalBoneMatrices.data(),
+                            skeletalPoseComp->finalBoneMatrices.size()));
+                    if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
+                    {
+                        entityEnableSkinning = true;
+                        entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
+                    }
+                }
+
                 const auto* entityMaterial = m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
                 const u32 subMeshCount = meshView.subMeshCount > 0 ? meshView.subMeshCount : 1u;
                 const bool applyEditorSubMeshProxy =
@@ -2993,6 +3354,9 @@ void EditorApp::RunFrame()
                 for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                 {
                     Render::BindlessMeshDrawDesc subDraw = draw;
+                    subDraw.enableSkinning = entityEnableSkinning;
+                    subDraw.bonePaletteOffset = entityBonePaletteOffset;
+                    subDraw.boneCount = entityBoneCount;
                     Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
                     AABB localBounds{};
                     bool hasLocalBounds = false;

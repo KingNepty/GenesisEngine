@@ -39,6 +39,7 @@ set(SHADER_SOURCES
     Triangle.vert.glsl
     Triangle.frag.glsl
     Bindless.vert.glsl
+    BindlessSkinned.vert.glsl
     Bindless.frag.glsl
     GBuffer.frag.glsl
     LightingPass.frag.glsl
@@ -56,6 +57,7 @@ set(SHADER_SOURCES
     SMAABlend.frag.glsl
     SMAA.frag.glsl
     Shadow.vert.glsl
+    ShadowSkinned.vert.glsl
     Shadow.frag.glsl
     RTShadow.comp.glsl
     ShadowTemporalAccum.comp.glsl

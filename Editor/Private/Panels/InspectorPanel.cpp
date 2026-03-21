@@ -12,6 +12,7 @@
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
@@ -649,6 +650,7 @@ void InspectorPanel::Draw(EditorState& state,
                       pShowMaterialEditor);
     DrawLightComponent(entity, registry, undoRedo);
     DrawCameraComponent(entity, registry, undoRedo);
+    DrawAnimationPlayerComponent(entity, registry, undoRedo);
     DrawCharacterControllerComponent(entity, registry, undoRedo);
     DrawColliderComponent(entity, registry, undoRedo);
 
@@ -897,6 +899,12 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         return;
     }
 
+    auto refreshMeshPointer = [&]() -> bool
+    {
+        mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+        return mesh != nullptr;
+    };
+
     if (!ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
@@ -933,6 +941,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (registry.HasComponent<Scene::MaterialComponent>(entity))
         {
             registry.RemoveComponent<Scene::MaterialComponent>(entity);
+            if (!refreshMeshPointer())
+            {
+                return;
+            }
         }
 
         invalidateImportedSlotsCache();
@@ -964,6 +976,23 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                         resetAllMaterialSlots();
                     }
                     mesh->meshAssetId = dropped->assetId;
+                    if (!registry.HasComponent<Scene::SkeletalMeshComponent>(entity))
+                    {
+                        registry.AddComponent<Scene::SkeletalMeshComponent>(entity);
+                    }
+                    if (!registry.HasComponent<Scene::SkeletalPoseComponent>(entity))
+                    {
+                        registry.AddComponent<Scene::SkeletalPoseComponent>(entity);
+                    }
+                    if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+                    {
+                        registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+                    }
+
+                    if (!refreshMeshPointer())
+                    {
+                        return;
+                    }
                     GEN_LOG_INFO(Core::Log::Category::Editor,
                                  "[Inspector] Assigned mesh AssetID to mesh component");
                 }
@@ -977,6 +1006,22 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (ImGui::Button("Clear Mesh"))
         {
             mesh->meshAssetId = Asset::AssetID::Invalid();
+            if (registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+            {
+                registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
+            }
+            if (registry.HasComponent<Scene::SkeletalPoseComponent>(entity))
+            {
+                registry.RemoveComponent<Scene::SkeletalPoseComponent>(entity);
+            }
+            if (registry.HasComponent<Scene::SkeletalMeshComponent>(entity))
+            {
+                registry.RemoveComponent<Scene::SkeletalMeshComponent>(entity);
+            }
+            if (!refreshMeshPointer())
+            {
+                return;
+            }
             invalidateImportedSlotsCache();
         }
     }
@@ -995,6 +1040,26 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         {
             resetAllMaterialSlots();
             mesh->meshAssetId = selectedMeshAssetId;
+            if (selectedMeshAssetId.IsValid())
+            {
+                if (!registry.HasComponent<Scene::SkeletalMeshComponent>(entity))
+                {
+                    registry.AddComponent<Scene::SkeletalMeshComponent>(entity);
+                }
+                if (!registry.HasComponent<Scene::SkeletalPoseComponent>(entity))
+                {
+                    registry.AddComponent<Scene::SkeletalPoseComponent>(entity);
+                }
+                if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+                {
+                    registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+                }
+
+                if (!refreshMeshPointer())
+                {
+                    return;
+                }
+            }
         }
         GEN_LOG_INFO(Core::Log::Category::Editor,
                      "[Inspector] Assigned mesh AssetID via built-in asset dialog");
@@ -1042,6 +1107,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                 if (registry.HasComponent<Scene::MaterialComponent>(entity))
                 {
                     registry.RemoveComponent<Scene::MaterialComponent>(entity);
+                    if (!refreshMeshPointer())
+                    {
+                        return;
+                    }
                 }
                 return;
             }
@@ -1049,6 +1118,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
             if (!registry.HasComponent<Scene::MaterialComponent>(entity))
             {
                 registry.AddComponent<Scene::MaterialComponent>(entity);
+                if (!refreshMeshPointer())
+                {
+                    return;
+                }
             }
 
             if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
@@ -1082,6 +1155,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
             if (registry.HasComponent<Scene::MaterialComponent>(entity))
             {
                 registry.RemoveComponent<Scene::MaterialComponent>(entity);
+                if (!refreshMeshPointer())
+                {
+                    return;
+                }
             }
             return;
         }
@@ -1089,6 +1166,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (!registry.HasComponent<Scene::MaterialComponent>(entity))
         {
             registry.AddComponent<Scene::MaterialComponent>(entity);
+            if (!refreshMeshPointer())
+            {
+                return;
+            }
         }
 
         if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
@@ -1376,6 +1457,11 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                         if (!registry.HasComponent<Scene::MaterialComponent>(entity))
                         {
                             registry.AddComponent<Scene::MaterialComponent>(entity);
+                            if (!refreshMeshPointer())
+                            {
+                                ImGui::TreePop();
+                                break;
+                            }
                         }
 
                         if (auto* material = registry.TryGetComponent<Scene::MaterialComponent>(entity))
@@ -1669,6 +1755,56 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
         cmd->registry = &registry;
         cmd->entity = entity;
         undoRedo.Execute(cmd);
+        return;
+    }
+}
+
+void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
+                                                  ECS::Registry& registry,
+                                                  UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* player = registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity);
+    if (player == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Animation Player", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::Checkbox("Playing", &player->playing);
+    ImGui::DragFloat("Speed", &player->speed, 0.01f, -4.0f, 4.0f, "%.2f");
+
+    i32 selectedClipIndex = player->selectedClipIndex;
+    if (ImGui::InputInt("Selected Clip Index", &selectedClipIndex))
+    {
+        player->selectedClipIndex = std::max(selectedClipIndex, 0);
+    }
+
+    ImGui::DragFloat("Time", &player->currentTime, 0.01f, 0.0f, 3600.0f, "%.3f");
+    if (ImGui::Button("Restart Clip"))
+    {
+        player->currentTime = 0.0f;
+        player->nextClip = nullptr;
+        player->blendTime = 0.0f;
+        player->blendDuration = 0.0f;
+        player->playing = true;
+    }
+
+    const char* clipName = (player->currentClip != nullptr && !player->currentClip->name.empty())
+        ? player->currentClip->name.c_str()
+        : "<none>";
+    ImGui::Text("Current Clip: %s", clipName);
+    ImGui::Text("Blending: %s", player->IsBlending() ? "yes" : "no");
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##AnimationPlayer"))
+    {
+        registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
         return;
     }
 }

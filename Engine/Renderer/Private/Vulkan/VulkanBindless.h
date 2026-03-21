@@ -31,6 +31,7 @@
 #include "VulkanDescriptors.h"
 #include "VulkanMemory.h"
 #include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Mat4x4.h>
 #include <vulkan/vulkan.h>
 
 namespace Genesis::Render
@@ -50,6 +51,7 @@ struct GpuTransform
 {
     f32 mvp[16];     ///< Column-major viewProj * model.
     f32 model[16];   ///< Column-major model (world) matrix.
+    u32 skinning[4]; ///< x=bone palette offset, y=bone count, z=skinning enabled.
 };
 
 /// @brief Per-material data stored in the material SSBO.
@@ -175,6 +177,7 @@ static_assert(sizeof(BindlessPushConstants) == 32, "BindlessPushConstants must b
 static constexpr u32 kMaxBindlessTextures = 1024;   ///< Bindless texture array size.
 static constexpr u32 kMaxTransforms       = 4096;   ///< Max entities per frame.
 static constexpr u32 kMaxMaterials        = 4096;   ///< Max unique materials.
+static constexpr u32 kMaxBoneMatrices     = 16384;  ///< Max skinned bone matrices per frame.
 
 // ── VulkanBindless ───────────────────────────────────────────────────────────
 
@@ -229,6 +232,9 @@ public:
     /// @brief Uploads per-frame TAA reprojection data.
     void UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData);
 
+    /// @brief Uploads per-frame skinning bone matrices.
+    void UpdateBoneMatrices(u32 frameIndex, const Mat4x4* boneMatrices, u32 count);
+
     /// @brief Updates per-frame TLAS descriptor used by fragment ray queries.
     void UpdateRTAccelerationStructure(u32 frameIndex, VkAccelerationStructureKHR tlas);
 
@@ -278,6 +284,7 @@ private:
     VulkanBuffer m_sceneDataBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_selectionBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_taaDataBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_boneBuffers[kMaxFramesInFlight]{};
 
     // ── Default sampler ─────────────────────────────────────────────────────
     VkSampler m_defaultSampler = VK_NULL_HANDLE;

@@ -43,6 +43,7 @@ namespace Genesis::Platform { class FileWatcher; }
 namespace Genesis::Render { class Renderer; }
 namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
 namespace Genesis::Physics { class CharacterControllerSystem; }
+namespace Genesis::Scene { class AnimationSystem; }
 
 namespace Genesis::Editor
 {
@@ -263,6 +264,7 @@ private:
     Asset::AssetImporter*    m_assetImporter = nullptr;
     Platform::FileWatcher*   m_fileWatcher   = nullptr;
     Physics::CharacterControllerSystem* m_characterControllerSystem = nullptr;
+    Scene::AnimationSystem* m_animationSystem = nullptr;
 
     std::filesystem::path m_ProjectRoot;
     std::filesystem::path m_ProjectAssetsRoot;

@@ -29,6 +29,7 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
@@ -979,6 +980,30 @@ void MainLoop::Run()
                             draw.indexElementSize = cachedMesh.indexElementSize;
                             draw.model = model;
 
+                            const Scene::SkeletalMeshComponent* skeletalMeshComp =
+                                m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+                            const Scene::SkeletalPoseComponent* skeletalPoseComp =
+                                m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+                            bool entityEnableSkinning = false;
+                            u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
+                            u32 entityBoneCount = 0;
+                            if (skeletalMeshComp != nullptr
+                                && skeletalMeshComp->IsValid()
+                                && skeletalPoseComp != nullptr
+                                && skeletalPoseComp->poseValid
+                                && !skeletalPoseComp->finalBoneMatrices.empty())
+                            {
+                                entityBonePaletteOffset = renderer.UploadBoneMatrices(
+                                    Span<const Mat4x4>(
+                                        skeletalPoseComp->finalBoneMatrices.data(),
+                                        skeletalPoseComp->finalBoneMatrices.size()));
+                                if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
+                                {
+                                    entityEnableSkinning = true;
+                                    entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
+                                }
+                            }
+
                             const u32 subMeshCount = cachedMesh.subMeshCount > 0
                                 ? cachedMesh.subMeshCount
                                 : 1u;
@@ -1002,6 +1027,9 @@ void MainLoop::Run()
                             for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                             {
                                 Render::BindlessMeshDrawDesc subDraw = draw;
+                                subDraw.enableSkinning = entityEnableSkinning;
+                                subDraw.bonePaletteOffset = entityBonePaletteOffset;
+                                subDraw.boneCount = entityBoneCount;
                                 if (cachedMesh.subMeshCount > 0)
                                 {
                                     Asset::GenaMeshSubMesh subMesh{};
@@ -1083,6 +1111,30 @@ void MainLoop::Run()
                         draw.indexElementSize = meshView.indexElementSize;
                         draw.model = model;
 
+                        const Scene::SkeletalMeshComponent* skeletalMeshComp =
+                            m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+                        const Scene::SkeletalPoseComponent* skeletalPoseComp =
+                            m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+                        bool entityEnableSkinning = false;
+                        u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
+                        u32 entityBoneCount = 0;
+                        if (skeletalMeshComp != nullptr
+                            && skeletalMeshComp->IsValid()
+                            && skeletalPoseComp != nullptr
+                            && skeletalPoseComp->poseValid
+                            && !skeletalPoseComp->finalBoneMatrices.empty())
+                        {
+                            entityBonePaletteOffset = renderer.UploadBoneMatrices(
+                                Span<const Mat4x4>(
+                                    skeletalPoseComp->finalBoneMatrices.data(),
+                                    skeletalPoseComp->finalBoneMatrices.size()));
+                            if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
+                            {
+                                entityEnableSkinning = true;
+                                entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
+                            }
+                        }
+
                         const u32 subMeshCount = meshView.subMeshCount > 0
                             ? meshView.subMeshCount
                             : 1u;
@@ -1106,6 +1158,9 @@ void MainLoop::Run()
                         for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                         {
                             Render::BindlessMeshDrawDesc subDraw = draw;
+                            subDraw.enableSkinning = entityEnableSkinning;
+                            subDraw.bonePaletteOffset = entityBonePaletteOffset;
+                            subDraw.boneCount = entityBoneCount;
                             if (meshView.subMeshCount > 0)
                             {
                                 Asset::GenaMeshSubMesh subMesh{};

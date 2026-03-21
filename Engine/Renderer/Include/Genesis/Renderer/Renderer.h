@@ -133,6 +133,9 @@ struct BindlessMeshDrawDesc
     u32             indexElementSize = 0;
     u32             indexOffset = 0;
     u32             indexCount = 0;
+    bool            enableSkinning = false;
+    u32             bonePaletteOffset = 0;
+    u32             boneCount = 0;
     Mat4x4          model = Mat4x4::Identity();
     Mat4x4          rayTracingModel = Mat4x4::Identity();
     bool            hasRayTracingModelOverride = false;
@@ -325,6 +328,8 @@ struct PostProcessStageSettings
 class Renderer
 {
 public:
+    static constexpr u32 kInvalidBonePaletteOffset = 0xFFFFFFFFu;
+
     Renderer() = default;
     ~Renderer();
 
@@ -396,6 +401,10 @@ public:
     /// @details Uploads mesh buffers on first use and appends one draw item.
     ///          Call between BeginFrame/EndFrame.
     void SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw);
+
+    /// @brief Uploads one contiguous bone palette into the current frame skinning SSBO.
+    /// @return Palette start offset, or kInvalidBonePaletteOffset on overflow/failure.
+    [[nodiscard]] u32 UploadBoneMatrices(Span<const Mat4x4> boneMatrices);
 
     /// @brief Emits a single bindless scene pass for queued mesh draws.
     /// @details No-op when nothing has been submitted this frame.

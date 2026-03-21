@@ -7,6 +7,7 @@
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Log/Log.h>
 
@@ -315,6 +316,12 @@ void SpawnMeshEntityCommand::Execute()
     mesh.meshAssetId = meshAssetId;
     mesh.visible = true;
     registry->AddComponent<Scene::MeshComponent>(createdEntity, mesh);
+
+    // Mirror inspector mesh-assignment behavior so dropped mesh assets are
+    // immediately ready for skeletal pose evaluation and animation playback UI.
+    registry->AddComponent<Scene::SkeletalMeshComponent>(createdEntity);
+    registry->AddComponent<Scene::SkeletalPoseComponent>(createdEntity);
+    registry->AddComponent<Scene::AnimationPlayerComponent>(createdEntity);
 
     AssignUniqueEntityName(createdEntity, *registry, "Mesh");
 }

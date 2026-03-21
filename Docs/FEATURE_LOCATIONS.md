@@ -138,6 +138,7 @@ This document maps every major engine feature to its source files. All paths are
 | Renderer Frame Pacing Stats (presented FPS + avg/P95/P99/jitter + skip ratio) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Renderer Present-Interval Pacing Metrics (avg/p95/p99/jitter) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Runtime Bindless Texture Registration (RGBA8 uploads + GPU mip generation fallback) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanMemory.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp` |
+| Skeletal GPU Skinning (bone palette SSBO upload + skinned scene/shadow pipelines) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp` / `Engine/Renderer/Shaders/BindlessSkinned.vert.glsl` / `Engine/Renderer/Shaders/ShadowSkinned.vert.glsl` |
 | Multi-Light Submission (directional + bounded point/spot arrays) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` |
 | Skybox Rendering (Gradient/Cubemap modes with fullscreen pass + sky ambient fallback payload) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/Skybox.frag.glsl` |
 | SSAO Post Process (half-resolution gather + depth-aware blur + multiplicative composite) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Shaders/SSAO.frag.glsl` / `Engine/Renderer/Shaders/SSAOBlur.frag.glsl` / `Engine/Renderer/Shaders/SSAOComposite.frag.glsl` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` |
@@ -194,6 +195,7 @@ This document maps every major engine feature to its source files. All paths are
 | Runtime Scene Frustum Culling (Unity-style conservative per-submesh bounds/sphere test) | `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` / `Engine/Core/Include/Genesis/Core/Math/Frustum.h` | `Engine/Runtime/Private/MainLoop.cpp` / `Engine/Core/Include/Genesis/Core/Math/Frustum.h` |
 | Module Manager | `Engine/Runtime/Include/Genesis/Runtime/ModuleManager.h` | `Engine/Runtime/Private/ModuleManager.cpp` |
 | Render Prep System | `Engine/Runtime/Include/Genesis/Runtime/RenderPrepSystem.h` | `Engine/Runtime/Private/RenderPrepSystem.cpp` |
+| Runtime Skeletal Submission (per-entity pose upload + skinned draw metadata) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Engine/Runtime/Private/MainLoop.cpp` |
 | Tracy CPU/GPU Profiling Wrappers | `Engine/Runtime/Include/Genesis/Runtime/Profiling/CPUTimer.h` / `GPUTimer.h` / `ProfilerManager.h` | `Engine/Runtime/Private/Profiling/ProfilerManager.cpp` |
 | Profiler Frame Render Snapshot (Render FPS + Pacing in frame records) | `Engine/Runtime/Include/Genesis/Runtime/Profiling/ProfilerManager.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Tiled Light Culling (per-tile point/spot masks consumed by lighting shaders) | `Engine/Renderer/Private/Vulkan/VulkanBindless.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Shaders/Bindless.frag.glsl` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` |
@@ -214,6 +216,9 @@ This document maps every major engine feature to its source files. All paths are
 | Material Component | `Engine/Scene/Include/Genesis/Scene/MaterialComponent.h` | — |
 | Material Texture Fields (Albedo/Normal + Intensity) | `Engine/Scene/Include/Genesis/Scene/MaterialComponent.h` | `Editor/Private/MaterialFile.cpp` |
 | Mesh Component | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | — |
+| Skeletal Animation Data + Components (`Skeleton`, `SkeletalMesh`, `AnimationClip`, `AnimationPlayerComponent`, `SkeletalPoseComponent`) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
+| Animation System (clip sampling, interpolation, final bone matrices) | `Engine/Scene/Include/Genesis/Scene/AnimationSystem.h` | `Engine/Scene/Private/AnimationSystem.cpp` |
+| Animation Player Inspector Controls (play/pause, speed, selected clip index, runtime clip status) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/EditorApp.cpp` |
 | Mesh Material Slots (per-slot AssetIDs) | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render Settings Component | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` | — |
 | Post Process Settings Component | `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | — |

@@ -112,6 +112,11 @@ struct GenaMeshView
     Span<const u8>  subMeshData;
     u32             subMeshCount = 0;
     u32             subMeshStride = 0;
+    Span<const u8>  skeletonData;
+    u32             skeletonBoneCount = 0;
+    u32             skeletonBoneStride = 0;
+    Span<const u8>  animationData;
+    u32             animationClipCount = 0;
 
     [[nodiscard]] u64 GetDependency(usize index) const
     {
@@ -160,6 +165,18 @@ struct GenaMeshView
     [[nodiscard]] bool HasSubMeshNames() const
     {
         return subMeshStride >= sizeof(GenaMeshSubMeshNamedEx);
+    }
+
+    [[nodiscard]] bool HasSkeleton() const
+    {
+        return skeletonBoneCount > 0
+            && skeletonBoneStride >= sizeof(GenaSkeletonBone)
+            && skeletonData.Data() != nullptr;
+    }
+
+    [[nodiscard]] bool HasAnimations() const
+    {
+        return animationClipCount > 0 && animationData.Data() != nullptr;
     }
 
     [[nodiscard]] AABB GetSubMeshBounds(usize index) const

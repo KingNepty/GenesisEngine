@@ -66,6 +66,8 @@ void VulkanBindless::Shutdown()
             m_memory->DestroyBuffer(m_selectionBuffers[i]);
         if (m_taaDataBuffers[i].buffer != VK_NULL_HANDLE)
             m_memory->DestroyBuffer(m_taaDataBuffers[i]);
+        if (m_boneBuffers[i].buffer != VK_NULL_HANDLE)
+            m_memory->DestroyBuffer(m_boneBuffers[i]);
     }
 
     // Pools own the descriptor sets — destroying pools frees all sets.
@@ -127,9 +129,9 @@ bool VulkanBindless::CreateLayouts()
         }
     }
 
-    // ── Set 1: Transform SSBO (0) + Material SSBO (1) + SceneData SSBO (2) + TLAS (3) + Selection SSBO (4) + TAA data SSBO (5) ──
+    // ── Set 1: Transform SSBO (0) + Material SSBO (1) + SceneData SSBO (2) + TLAS (3) + Selection SSBO (4) + TAA data SSBO (5) + Bones SSBO (6) ──
     {
-        DescriptorLayoutBinding bindings[6]{};
+        DescriptorLayoutBinding bindings[7]{};
 
         bindings[0].binding    = 0;
         bindings[0].type       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -162,7 +164,12 @@ bool VulkanBindless::CreateLayouts()
         bindings[5].count      = 1;
         bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-        m_set1Layout = CreateDescriptorSetLayout(dev, bindings, 6);
+        bindings[6].binding    = 6;
+        bindings[6].type       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[6].count      = 1;
+        bindings[6].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+        m_set1Layout = CreateDescriptorSetLayout(dev, bindings, 7);
         if (m_set1Layout == VK_NULL_HANDLE)
         {
             GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create set 1 layout (SSBOs)");
@@ -221,7 +228,7 @@ bool VulkanBindless::CreatePools()
     {
         DescriptorPoolConfig cfg{};
         cfg.maxSets           = kMaxFramesInFlight;
-        cfg.maxStorageBuffers = kMaxFramesInFlight * 5;  // 5 SSBOs per frame
+        cfg.maxStorageBuffers = kMaxFramesInFlight * 6;  // 6 SSBOs per frame
         cfg.maxAccelerationStructures = kMaxFramesInFlight;
         cfg.updateAfterBind   = true;
         if (!m_ssboPool.Initialize(m_device, cfg))
@@ -267,6 +274,7 @@ bool VulkanBindless::CreateSsboBuffers()
     constexpr VkDeviceSize kSceneDataBufferSize = sizeof(GpuSceneData);
     constexpr VkDeviceSize kSelectionBufferSize = sizeof(GpuSelectionMetadata) * kMaxMaterials;
     constexpr VkDeviceSize kTaaDataBufferSize   = sizeof(GpuTaaData);
+    constexpr VkDeviceSize kBoneBufferSize      = sizeof(Mat4x4) * kMaxBoneMatrices;
 
     VkDevice dev = m_device->Device();
 
@@ -332,6 +340,18 @@ bool VulkanBindless::CreateSsboBuffers()
             return false;
         }
 
+        m_boneBuffers[i] = m_memory->CreateBuffer(
+            kBoneBufferSize,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            MemoryLocation::HostCoherent);
+
+        if (m_boneBuffers[i].buffer == VK_NULL_HANDLE)
+        {
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to create bone data SSBO for frame %u", i);
+            return false;
+        }
+
         VkDescriptorBufferInfo transformInfo{};
         transformInfo.buffer = m_transformBuffers[i].buffer;
         transformInfo.offset = 0;
@@ -357,7 +377,12 @@ bool VulkanBindless::CreateSsboBuffers()
         taaDataInfo.offset = 0;
         taaDataInfo.range  = kTaaDataBufferSize;
 
-        VkWriteDescriptorSet writes[5]{};
+        VkDescriptorBufferInfo boneDataInfo{};
+        boneDataInfo.buffer = m_boneBuffers[i].buffer;
+        boneDataInfo.offset = 0;
+        boneDataInfo.range  = kBoneBufferSize;
+
+        VkWriteDescriptorSet writes[6]{};
 
         writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet          = m_set1[i];
@@ -394,16 +419,24 @@ bool VulkanBindless::CreateSsboBuffers()
         writes[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[4].pBufferInfo     = &taaDataInfo;
 
-        vkUpdateDescriptorSets(dev, 5, writes, 0, nullptr);
+        writes[5].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[5].dstSet          = m_set1[i];
+        writes[5].dstBinding      = 6;
+        writes[5].descriptorCount = 1;
+        writes[5].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[5].pBufferInfo     = &boneDataInfo;
+
+        vkUpdateDescriptorSets(dev, 6, writes, 0, nullptr);
     }
 
     GEN_LOG_INFO(Core::Log::Category::Renderer,
-        "SSBO buffers created (transforms=%u B, materials=%u B, sceneData=%u B, selection=%u B, taaData=%u B per frame)",
+        "SSBO buffers created (transforms=%u B, materials=%u B, sceneData=%u B, selection=%u B, taaData=%u B, bones=%u B per frame)",
         static_cast<u32>(kTransformBufferSize),
         static_cast<u32>(kMaterialBufferSize),
         static_cast<u32>(kSceneDataBufferSize),
         static_cast<u32>(kSelectionBufferSize),
-        static_cast<u32>(kTaaDataBufferSize));
+        static_cast<u32>(kTaaDataBufferSize),
+        static_cast<u32>(kBoneBufferSize));
     return true;
 }
 
@@ -578,6 +611,23 @@ void VulkanBindless::UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData)
     GEN_ASSERT(buf.mappedData != nullptr, "TAA data buffer not persistently mapped");
 
     std::memcpy(buf.mappedData, &taaData, sizeof(GpuTaaData));
+}
+
+void VulkanBindless::UpdateBoneMatrices(u32 frameIndex, const Mat4x4* boneMatrices, u32 count)
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+    GEN_ASSERT(count <= kMaxBoneMatrices, "Bone matrix count exceeds maximum");
+
+    auto& buf = m_boneBuffers[frameIndex];
+    GEN_ASSERT(buf.mappedData != nullptr, "Bone matrix buffer not persistently mapped");
+
+    if (count == 0 || boneMatrices == nullptr)
+    {
+        return;
+    }
+
+    std::memcpy(buf.mappedData, boneMatrices, sizeof(Mat4x4) * count);
 }
 
 void VulkanBindless::UpdateRTAccelerationStructure(
