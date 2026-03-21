@@ -38,6 +38,8 @@ public:
     [[nodiscard]] const std::vector<BroadphaseCandidate>& Candidates() const { return m_candidates; }
 
 private:
+    static constexpr usize kMaxCellsPerEntityInGrid = 1024;
+
     struct CellKey
     {
         i32 x = 0;
@@ -48,6 +50,18 @@ private:
         {
             return x == other.x && y == other.y && z == other.z;
         }
+    };
+
+    struct CellRange
+    {
+        CellKey min{};
+        CellKey max{};
+    };
+
+    struct EntityBroadphaseState
+    {
+        CellRange range{};
+        bool isGlobal = false;
     };
 
     struct CellKeyHash
@@ -62,10 +76,18 @@ private:
     };
 
     [[nodiscard]] CellKey ToCell(const Vec3& worldPoint) const;
+    void AddEntityToRange(ECS::Entity entity, const CellRange& range);
+    void RemoveEntityFromRange(ECS::Entity entity, const CellRange& range);
+    [[nodiscard]] bool CellRangeEqual(const CellRange& a, const CellRange& b) const;
+    [[nodiscard]] usize CellRangeVolume(const CellRange& range) const;
 
     f32 m_cellSize = 2.0f;
     std::unordered_map<CellKey, std::vector<ECS::Entity>, CellKeyHash> m_cells{};
+    std::unordered_map<ECS::Entity, EntityBroadphaseState, ECS::EntityHash> m_entityStates{};
     std::vector<BroadphaseCandidate> m_candidates{};
+    std::vector<ECS::Entity> m_globalEntities{};
+    std::vector<ECS::Entity> m_staleEntities{};
+    std::unordered_set<u64> m_emittedPairs{};
 };
 
 } // namespace Genesis::Physics

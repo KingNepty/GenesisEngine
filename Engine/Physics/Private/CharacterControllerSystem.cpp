@@ -19,7 +19,7 @@ namespace
 static constexpr f32 kGroundProbeDistance = 0.08f;
 static constexpr f32 kSkinWidth = 0.02f;
 static constexpr f32 kMinMoveDistance = 0.0001f;
-static constexpr i32 kMaxSlideIterations = 4;
+static constexpr i32 kMaxSlideIterations = 3;
 
 [[nodiscard]] static f32 ComputeCapsuleHalfHeight(const Gameplay::CharacterControllerComponent& controller)
 {

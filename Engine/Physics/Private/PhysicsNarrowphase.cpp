@@ -1,8 +1,10 @@
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 
 #include <Genesis/Core/Math/MathCommon.h>
+#include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace Genesis::Physics
@@ -10,6 +12,43 @@ namespace Genesis::Physics
 
 namespace
 {
+static constexpr auto kLogCategory = Core::Log::Category::Physics;
+
+[[nodiscard]] static Vec3 AbsVec3(Vec3 v)
+{
+    return Vec3(std::fabs(v.x), std::fabs(v.y), std::fabs(v.z));
+}
+
+[[nodiscard]] static f32 Max3(f32 a, f32 b, f32 c)
+{
+    return std::max(a, std::max(b, c));
+}
+
+[[nodiscard]] static Vec3 ComputeWorldCenter(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+{
+    const Vec3 scaledOffset = Vec3(collider.centerOffset.x * tx.localScale.x,
+                                   collider.centerOffset.y * tx.localScale.y,
+                                   collider.centerOffset.z * tx.localScale.z);
+    return tx.localPosition + tx.localRotation.RotateVector(scaledOffset);
+}
+
+[[nodiscard]] static Vec3 ComputeWorldBoxHalfExtents(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+{
+    const Vec3 localHalfExtents = collider.useMeshBounds ? collider.meshBoundsHalfExtents : collider.halfExtents;
+    const Vec3 scaledHalfExtents(std::fabs(localHalfExtents.x * tx.localScale.x),
+                                 std::fabs(localHalfExtents.y * tx.localScale.y),
+                                 std::fabs(localHalfExtents.z * tx.localScale.z));
+
+    const Vec3 xAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Right()));
+    const Vec3 yAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Up()));
+    const Vec3 zAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Forward()));
+
+    return Vec3(
+        xAxis.x * scaledHalfExtents.x + yAxis.x * scaledHalfExtents.y + zAxis.x * scaledHalfExtents.z,
+        xAxis.y * scaledHalfExtents.x + yAxis.y * scaledHalfExtents.y + zAxis.y * scaledHalfExtents.z,
+        xAxis.z * scaledHalfExtents.x + yAxis.z * scaledHalfExtents.y + zAxis.z * scaledHalfExtents.z);
+}
+
 [[nodiscard]] static Vec3 ClosestPointOnSegment(const Vec3& a, const Vec3& b, const Vec3& p)
 {
     const Vec3 ab = Vec3(b - a);
@@ -203,39 +242,138 @@ namespace
 }
 } // namespace
 
-AABB ComputeWorldAABB(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponent& collider)
 {
-    const Vec3 center = tx.localPosition + collider.centerOffset;
+    const auto startTime = std::chrono::high_resolution_clock::now();
+    static u32 s_syncCalls = 0;
+    static u32 s_syncRecompute = 0;
+    static f64 s_syncMs = 0.0;
+
+    ++s_syncCalls;
+    if (!collider.dirty && collider.syncedTransformVersion == tx.version)
+    {
+        s_syncMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
+        if (s_syncCalls >= 240u)
+        {
+            GEN_LOG_INFO(kLogCategory,
+                         "[ColliderSync] avg=%.4f ms, calls=%u, recompute=%u, skipped=%u",
+                         s_syncMs / static_cast<f64>(s_syncCalls),
+                         s_syncCalls,
+                         s_syncRecompute,
+                         s_syncCalls - s_syncRecompute);
+            s_syncCalls = 0;
+            s_syncRecompute = 0;
+            s_syncMs = 0.0;
+        }
+        return;
+    }
+    ++s_syncRecompute;
+
+    collider.worldCenter = ComputeWorldCenter(tx, collider);
+
     switch (collider.type)
     {
         case ColliderType::Box:
         {
-            const Vec3 extents = collider.useMeshBounds ? collider.meshBoundsHalfExtents : collider.halfExtents;
-            return AABB::FromCenterExtents(center, extents);
+            collider.worldHalfExtents = ComputeWorldBoxHalfExtents(tx, collider);
+            collider.worldRadius = Max3(collider.worldHalfExtents.x,
+                                        collider.worldHalfExtents.y,
+                                        collider.worldHalfExtents.z);
+            collider.worldHeight = collider.worldHalfExtents.y * 2.0f;
+            collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
+            break;
         }
         case ColliderType::Sphere:
-            return AABB::FromCenterExtents(center, Vec3(collider.radius));
+        {
+            const f32 radiusScale = Max3(std::fabs(tx.localScale.x),
+                                         std::fabs(tx.localScale.y),
+                                         std::fabs(tx.localScale.z));
+            collider.worldRadius = std::max(collider.radius * radiusScale, 0.0f);
+            collider.worldHalfExtents = Vec3(collider.worldRadius);
+            collider.worldHeight = collider.worldRadius * 2.0f;
+            collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
+            break;
+        }
         case ColliderType::Capsule:
         {
-            const f32 halfHeight = std::max(collider.height * 0.5f - collider.radius, 0.0f);
-            const Vec3 extents(collider.radius, halfHeight + collider.radius, collider.radius);
-            return AABB::FromCenterExtents(center, extents);
+            const f32 radiusScale = std::max(std::fabs(tx.localScale.x), std::fabs(tx.localScale.z));
+            const f32 heightScale = std::fabs(tx.localScale.y);
+            collider.worldRadius = std::max(collider.radius * radiusScale, 0.0f);
+            collider.worldHeight = std::max(collider.height * heightScale, collider.worldRadius * 2.0f);
+
+            const f32 segmentHalfHeight = std::max(collider.worldHeight * 0.5f - collider.worldRadius, 0.0f);
+            const Vec3 upAxis = tx.localRotation.GetUp().NormalizedSafe();
+            const Vec3 endA = collider.worldCenter - upAxis * segmentHalfHeight;
+            const Vec3 endB = collider.worldCenter + upAxis * segmentHalfHeight;
+            const Vec3 minP = Vec3::Min(endA, endB) - Vec3(collider.worldRadius);
+            const Vec3 maxP = Vec3::Max(endA, endB) + Vec3(collider.worldRadius);
+
+            collider.worldBounds = AABB(minP, maxP);
+            collider.worldHalfExtents = collider.worldBounds.Extents();
+            break;
         }
         case ColliderType::Plane:
-            return AABB::FromCenterExtents(center, collider.planeExtents);
+        {
+            const Vec3 scaledHalfExtents(std::fabs(collider.planeExtents.x * tx.localScale.x),
+                                         std::fabs(collider.planeExtents.y * tx.localScale.y),
+                                         std::fabs(collider.planeExtents.z * tx.localScale.z));
+            const Vec3 xAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Right()));
+            const Vec3 yAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Up()));
+            const Vec3 zAxis = AbsVec3(tx.localRotation.RotateVector(Vec3::Forward()));
+
+            collider.worldHalfExtents = Vec3(
+                xAxis.x * scaledHalfExtents.x + yAxis.x * scaledHalfExtents.y + zAxis.x * scaledHalfExtents.z,
+                xAxis.y * scaledHalfExtents.x + yAxis.y * scaledHalfExtents.y + zAxis.y * scaledHalfExtents.z,
+                xAxis.z * scaledHalfExtents.x + yAxis.z * scaledHalfExtents.y + zAxis.z * scaledHalfExtents.z);
+            collider.worldRadius = Max3(collider.worldHalfExtents.x,
+                                        collider.worldHalfExtents.y,
+                                        collider.worldHalfExtents.z);
+            collider.worldHeight = collider.worldHalfExtents.y * 2.0f;
+            collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
+            break;
+        }
         default:
-            return AABB::FromCenterExtents(center, Vec3(0.5f));
+        {
+            collider.worldHalfExtents = Vec3(0.5f);
+            collider.worldRadius = 0.5f;
+            collider.worldHeight = 1.0f;
+            collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
+            break;
+        }
     }
+
+    collider.dirty = false;
+    collider.syncedTransformVersion = tx.version;
+
+    s_syncMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
+    if (s_syncCalls >= 240u)
+    {
+        GEN_LOG_INFO(kLogCategory,
+                     "[ColliderSync] avg=%.4f ms, calls=%u, recompute=%u, skipped=%u",
+                     s_syncMs / static_cast<f64>(s_syncCalls),
+                     s_syncCalls,
+                     s_syncRecompute,
+                     s_syncCalls - s_syncRecompute);
+        s_syncCalls = 0;
+        s_syncRecompute = 0;
+        s_syncMs = 0.0;
+    }
+}
+
+AABB ComputeWorldAABB(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+{
+    (void)tx;
+    return collider.worldBounds;
 }
 
 Capsule ComputeWorldCapsule(const Scene::TransformComponent& tx, const ColliderComponent& collider)
 {
     Capsule capsule{};
-    capsule.radius = collider.radius;
-    const f32 halfHeight = std::max(collider.height * 0.5f - collider.radius, 0.0f);
-    const Vec3 center = tx.localPosition + collider.centerOffset;
-    capsule.pointA = center + Vec3(0.0f, -halfHeight, 0.0f);
-    capsule.pointB = center + Vec3(0.0f, halfHeight, 0.0f);
+    capsule.radius = collider.worldRadius;
+    const f32 halfHeight = std::max(collider.worldHeight * 0.5f - collider.worldRadius, 0.0f);
+    const Vec3 upAxis = tx.localRotation.GetUp().NormalizedSafe();
+    capsule.pointA = collider.worldCenter - upAxis * halfHeight;
+    capsule.pointB = collider.worldCenter + upAxis * halfHeight;
     return capsule;
 }
 
@@ -263,9 +401,7 @@ bool ComputeContact(
     }
     else if (colA.type == ColliderType::Sphere && colB.type == ColliderType::Sphere)
     {
-        const Vec3 centerA = txA.localPosition + colA.centerOffset;
-        const Vec3 centerB = txB.localPosition + colB.centerOffset;
-        hit = SolveSphereSphere(centerA, colA.radius, centerB, colB.radius,
+        hit = SolveSphereSphere(colA.worldCenter, colA.worldRadius, colB.worldCenter, colB.worldRadius,
                                 normal, penetration);
     }
     else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Capsule)

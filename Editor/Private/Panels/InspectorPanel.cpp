@@ -1730,35 +1730,37 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
     const char* typeNames[] = { "Box", "Sphere", "Capsule", "Plane" };
     i32 colliderType = static_cast<i32>(collider->type);
     colliderType = std::clamp(colliderType, 0, 3);
+    bool colliderChanged = false;
     if (ImGui::Combo("Type", &colliderType, typeNames, 4))
     {
         collider->type = static_cast<Physics::ColliderType>(colliderType);
+        colliderChanged = true;
     }
 
-    ImGui::Checkbox("Is Trigger", &collider->isTrigger);
-    ImGui::InputScalar("Layer Mask", ImGuiDataType_U32, &collider->layerMask);
-    ImGui::DragFloat3("Center Offset", &collider->centerOffset.x, 0.01f);
+    colliderChanged |= ImGui::Checkbox("Is Trigger", &collider->isTrigger);
+    colliderChanged |= ImGui::InputScalar("Layer Mask", ImGuiDataType_U32, &collider->layerMask);
+    colliderChanged |= ImGui::DragFloat3("Center Offset", &collider->centerOffset.x, 0.01f);
 
     switch (collider->type)
     {
         case Physics::ColliderType::Box:
-            ImGui::DragFloat3("Half Extents", &collider->halfExtents.x, 0.01f, 0.01f, 1000.0f, "%.2f");
-            ImGui::Checkbox("Use Mesh Bounds", &collider->useMeshBounds);
+            colliderChanged |= ImGui::DragFloat3("Half Extents", &collider->halfExtents.x, 0.01f, 0.01f, 1000.0f, "%.2f");
+            colliderChanged |= ImGui::Checkbox("Use Mesh Bounds", &collider->useMeshBounds);
             if (collider->useMeshBounds)
             {
-                ImGui::DragFloat3("Mesh Bounds Half Extents", &collider->meshBoundsHalfExtents.x,
+                colliderChanged |= ImGui::DragFloat3("Mesh Bounds Half Extents", &collider->meshBoundsHalfExtents.x,
                                   0.01f, 0.01f, 1000.0f, "%.2f");
             }
             break;
         case Physics::ColliderType::Sphere:
-            ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
+            colliderChanged |= ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
             break;
         case Physics::ColliderType::Capsule:
-            ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
-            ImGui::DragFloat("Height", &collider->height, 0.01f, 0.02f, 1000.0f, "%.2f");
+            colliderChanged |= ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
+            colliderChanged |= ImGui::DragFloat("Height", &collider->height, 0.01f, 0.02f, 1000.0f, "%.2f");
             break;
         case Physics::ColliderType::Plane:
-            ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");
+            colliderChanged |= ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");
             break;
         default:
             break;
@@ -1769,6 +1771,11 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
     collider->planeExtents = Vec3::Max(collider->planeExtents, Vec3(0.001f));
     collider->radius = std::max(collider->radius, 0.001f);
     collider->height = std::max(collider->height, collider->radius * 2.0f + 0.001f);
+
+    if (colliderChanged)
+    {
+        collider->dirty = true;
+    }
 
     ImGui::Spacing();
     if (ImGui::Button("Remove Component##Collider"))

@@ -27,6 +27,7 @@ struct TransformComponent
     Mat4x4 worldMatrix = Mat4x4::Identity();
 
     bool dirty = true;
+    u32  version = 0;
     u16  hierarchyDepth = 0;
 };
 

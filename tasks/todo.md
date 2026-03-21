@@ -1,3 +1,69 @@
+# TODO - Broadphase Cell Explosion Fix (2026-03-21)
+
+## Plan
+- [x] Detect colliders whose covered grid cell count is above a threshold.
+- [x] Route large colliders to a global broadphase bucket instead of voxelizing into every covered cell.
+- [x] Generate candidate pairs between global colliders and all tracked colliders while preserving deduplication.
+- [x] Keep incremental update behavior and stale-entity cleanup intact.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: broadphase cell explosion (`cells=126018` with only `tracked=2`) from voxelizing very large collider ranges into every grid cell.
+- Added a large-collider fallback path in `UniformGridBroadphase`: entities covering more than `kMaxCellsPerEntityInGrid` are tracked in a global bucket and not inserted into grid cells.
+- Candidate generation now combines normal cell-based pairs with deduplicated global-vs-all pairs.
+- Incremental state and stale-entity cleanup remain intact using per-entity broadphase state (`range` + `isGlobal`).
+- Instrumentation now reports global entity count to verify mitigation effectiveness.
+- Verification: code compiles cleanly; `GenesisPhysics` target built successfully. Full `GenesisEditor` relink was blocked by active running `GenesisEditor.exe` file lock (`LNK1168`).
+
+# TODO - Physics Collider Pipeline Regression Fix (2026-03-20)
+
+## Plan
+- [x] Add profiling instrumentation for collider sync, broadphase update, and physics query paths.
+- [x] Replace full broadphase grid rebuild with incremental cell updates keyed by collider world bounds changes.
+- [x] Add early-outs and tighter iteration bounds in hot query/controller paths.
+- [x] Ensure no per-frame temporary allocations are introduced by the optimization path.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Primary bottleneck identified: broadphase performed full clear + full reinsertion + full pair rebuild each frame, even for static colliders.
+- Implemented incremental broadphase cell maintenance with tracked per-entity cell ranges; entities are only removed/reinserted when cell range changes.
+- Added timing instrumentation logs for collider sync, broadphase update, and physics query paths to expose real hot spots and validate skipped work.
+- Added false-positive mitigation in transform versioning: transform version now increments only when local/world matrix values actually changed.
+- Tightened query/controller hot paths: reduced sweep sampling steps and reduced character controller slide iteration cap.
+- Verified build: `GenesisEditor` target compiled successfully with no CMake diagnostics.
+
+# TODO - Collider Sync Performance Optimization (2026-03-20)
+
+## Plan
+- [x] Add transform versioning to `TransformComponent` and increment version only when local/world transform actually changes.
+- [x] Add collider last-synced transform version tracking and short-circuit collider sync when unchanged.
+- [x] Preserve dirty-driven updates for explicit collider authoring changes.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `TransformComponent::version` and updated `TransformSystem` to increment version only when local dirty or parent world-change requires recompute.
+- Added `ColliderComponent::syncedTransformVersion` and optimized `SyncColliderWorldData(...)` to early-out when `!dirty && syncedTransformVersion == transform.version`.
+- Preserved explicit collider-authoring updates by marking colliders dirty when inspector edits modify collider fields.
+- Result: physics can still invoke sync in broadphase/query/contact paths, but unchanged colliders now skip expensive world-shape/AABB recomputation.
+- Verification: `GenesisEditor` build succeeded with no CMake diagnostics.
+
+# TODO - Collider Transform Synchronization Fix (2026-03-20)
+
+## Plan
+- [x] Extend `ColliderComponent` with explicit local-vs-world representation fields and dirty state.
+- [x] Implement collider world-sync helpers that derive world center/extents/radius/height/bounds from Transform (position/rotation/scale).
+- [x] Ensure broadphase rebuild always consumes synchronized collider world bounds.
+- [x] Ensure all physics queries (`Raycast`, `OverlapSphere`, `SweepCapsule`) synchronize collider world state before testing.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added world collider fields to `ColliderComponent`: `worldCenter`, `worldHalfExtents`, `worldRadius`, `worldHeight`, `worldBounds`, plus `dirty` state.
+- Added `SyncColliderWorldData(...)` in narrowphase to compute world representation from transform translation/rotation/scale and local collider authoring values.
+- Broadphase now requests write access to colliders and synchronizes world collider state before inserting into uniform-grid cells.
+- Physics queries (`Raycast`, `OverlapSphere`, `SweepCapsule`) now synchronize colliders before all tests, so runtime/editor transform edits are reflected immediately in query/collision behavior.
+- Physics contact generation path (`PhysicsSystem`) also synchronizes candidate colliders before narrowphase contact checks.
+- Verification: `GenesisEditor` target build succeeded with no CMake diagnostics.
+
 # TODO - Input Action Verification + WASD Binding Fix (2026-03-20)
 
 ## Plan

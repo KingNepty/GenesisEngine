@@ -28,6 +28,8 @@ struct ContactManifold
     bool trigger = false;
 };
 
+void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponent& collider);
+
 [[nodiscard]] AABB ComputeWorldAABB(const Scene::TransformComponent& tx, const ColliderComponent& collider);
 [[nodiscard]] Capsule ComputeWorldCapsule(const Scene::TransformComponent& tx, const ColliderComponent& collider);
 

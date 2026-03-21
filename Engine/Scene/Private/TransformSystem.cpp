@@ -77,6 +77,7 @@ void TransformSystem::Update(
 
     Array<ECS::Entity> entities(allocator);
     Array<TransformComponent*> transforms(allocator);
+    Array<u8> worldChanged(allocator);
     HashMap<ECS::Entity, u32, ECS::EntityHash> entityToIndex(allocator);
 
     ECS::Query<ECS::Write<TransformComponent>> query(registry);
@@ -85,6 +86,7 @@ void TransformSystem::Update(
         const u32 idx = static_cast<u32>(entities.Size());
         entities.PushBack(entity);
         transforms.PushBack(&transform);
+        worldChanged.PushBack(0);
         entityToIndex.Insert(entity, idx);
     });
 
@@ -114,19 +116,43 @@ void TransformSystem::Update(
                 continue;
             }
 
-            transform.localMatrix = Mat4x4::TRS(transform.localPosition, transform.localRotation, transform.localScale);
-
             const u32* parentIndex = transform.parent.IsValid() ? entityToIndex.Find(transform.parent) : nullptr;
+            const bool parentChanged = (parentIndex != nullptr) && (worldChanged[*parentIndex] != 0u);
+            if (!transform.dirty && !parentChanged)
+            {
+                continue;
+            }
+
+            const Mat4x4 newLocalMatrix = Mat4x4::TRS(transform.localPosition, transform.localRotation, transform.localScale);
+            Mat4x4 newWorldMatrix = Mat4x4::Identity();
+
             if (parentIndex != nullptr)
             {
-                transform.worldMatrix = transforms[*parentIndex]->worldMatrix * transform.localMatrix;
+                newWorldMatrix = transforms[*parentIndex]->worldMatrix * newLocalMatrix;
             }
             else
             {
-                transform.worldMatrix = transform.localMatrix;
+                newWorldMatrix = newLocalMatrix;
+            }
+
+            const bool localChanged = !transform.localMatrix.ApproxEqual(newLocalMatrix);
+            const bool worldChangedNow = !transform.worldMatrix.ApproxEqual(newWorldMatrix);
+
+            if (localChanged)
+            {
+                transform.localMatrix = newLocalMatrix;
+            }
+            if (worldChangedNow)
+            {
+                transform.worldMatrix = newWorldMatrix;
             }
 
             transform.dirty = false;
+            if (localChanged || worldChangedNow)
+            {
+                ++transform.version;
+                worldChanged[i] = 1u;
+            }
         }
     }
 }

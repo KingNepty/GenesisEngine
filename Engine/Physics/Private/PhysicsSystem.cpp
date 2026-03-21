@@ -8,6 +8,7 @@
 #include <Genesis/Physics/PhysicsComponents.h>
 
 #include <algorithm>
+#include <chrono>
 
 namespace Genesis::Physics
 {
@@ -40,6 +41,7 @@ void PhysicsSystem::Update(
     ECS::Registry& registry,
     [[maybe_unused]] ECS::CommandBuffer& commandBuffer)
 {
+    const auto startTime = std::chrono::high_resolution_clock::now();
     m_contacts.clear();
 
     m_broadphase.Rebuild(registry);
@@ -47,12 +49,15 @@ void PhysicsSystem::Update(
     {
         const Scene::TransformComponent* txA = registry.TryGetComponent<Scene::TransformComponent>(candidate.a);
         const Scene::TransformComponent* txB = registry.TryGetComponent<Scene::TransformComponent>(candidate.b);
-        const ColliderComponent* colA = registry.TryGetComponent<ColliderComponent>(candidate.a);
-        const ColliderComponent* colB = registry.TryGetComponent<ColliderComponent>(candidate.b);
+        PhysicsColliderComponent* colA = registry.TryGetComponent<PhysicsColliderComponent>(candidate.a);
+        PhysicsColliderComponent* colB = registry.TryGetComponent<PhysicsColliderComponent>(candidate.b);
         if (txA == nullptr || txB == nullptr || colA == nullptr || colB == nullptr)
         {
             continue;
         }
+
+        SyncColliderWorldData(*txA, *colA);
+        SyncColliderWorldData(*txB, *colB);
 
         ContactManifold manifold{};
         if (ComputeContact(candidate.a, *txA, *colA, candidate.b, *txB, *colB, manifold))
@@ -80,6 +85,20 @@ void PhysicsSystem::Update(
     });
 
     ResolveContacts(deltaTime, registry);
+
+    static u32 s_physicsFrames = 0;
+    static f64 s_physicsMs = 0.0;
+    ++s_physicsFrames;
+    s_physicsMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
+    if (s_physicsFrames >= 120u)
+    {
+        GEN_LOG_INFO(kLogCategory,
+                     "[PhysicsSystem] avg=%.3f ms, contacts=%zu",
+                     s_physicsMs / static_cast<f64>(s_physicsFrames),
+                     m_contacts.size());
+        s_physicsFrames = 0;
+        s_physicsMs = 0.0;
+    }
 }
 
 void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registry& registry)
