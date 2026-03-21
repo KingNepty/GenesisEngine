@@ -51,6 +51,39 @@ static constexpr auto kLogCategory = Core::Log::Category::Physics;
     return AbsVec3(worldX) + AbsVec3(worldY) + AbsVec3(worldZ);
 }
 
+struct OrientedBox
+{
+    Vec3 center = Vec3::Zero();
+    Quat rotation = Quat::Identity();
+    Vec3 halfExtents = Vec3(0.5f);
+};
+
+[[nodiscard]] static OrientedBox ComputeWorldOrientedBox(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+{
+    const Mat4x4 world = EffectiveWorldMatrix(tx);
+
+    const Vec3 sourceHalfExtents = collider.useMeshBounds
+        ? collider.meshBoundsHalfExtents
+        : collider.halfExtents;
+
+    const f32 scaleX = world.TransformDirection(Vec3::Right()).Length();
+    const f32 scaleY = world.TransformDirection(Vec3::Up()).Length();
+    const f32 scaleZ = world.TransformDirection(Vec3::Forward()).Length();
+
+    glm::mat3 worldBasis(world.Glm());
+    if (scaleX > kEpsilon) { worldBasis[0] /= scaleX; }
+    if (scaleY > kEpsilon) { worldBasis[1] /= scaleY; }
+    if (scaleZ > kEpsilon) { worldBasis[2] /= scaleZ; }
+
+    OrientedBox out{};
+    out.center = world.TransformPoint(collider.centerOffset);
+    out.rotation = Quat(glm::quat_cast(worldBasis)).Normalized();
+    out.halfExtents = Vec3(std::fabs(sourceHalfExtents.x * scaleX),
+                           std::fabs(sourceHalfExtents.y * scaleY),
+                           std::fabs(sourceHalfExtents.z * scaleZ));
+    return out;
+}
+
 [[nodiscard]] static Vec3 ClosestPointOnSegment(const Vec3& a, const Vec3& b, const Vec3& p)
 {
     const Vec3 ab = Vec3(b - a);
@@ -339,6 +372,31 @@ static constexpr auto kLogCategory = Core::Log::Category::Physics;
     outPenetration = bestPenetration;
     return true;
 }
+
+[[nodiscard]] static bool SolveCapsuleOBB(
+    const Capsule& capsule,
+    const OrientedBox& box,
+    Vec3& outNormal,
+    f32& outPenetration)
+{
+    const Quat invRotation = box.rotation.Inverse();
+
+    Capsule localCapsule{};
+    localCapsule.radius = capsule.radius;
+    localCapsule.pointA = invRotation.RotateVector(capsule.pointA - box.center);
+    localCapsule.pointB = invRotation.RotateVector(capsule.pointB - box.center);
+
+    const AABB localBox = AABB::FromCenterExtents(Vec3::Zero(), box.halfExtents);
+
+    Vec3 localNormal = Vec3::Up();
+    if (!SolveCapsuleAABB(localCapsule, localBox, localNormal, outPenetration))
+    {
+        return false;
+    }
+
+    outNormal = box.rotation.RotateVector(localNormal).NormalizedSafe();
+    return true;
+}
 } // namespace
 
 void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponent& collider)
@@ -528,11 +586,11 @@ bool ComputeContact(
     }
     else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Box)
     {
-        hit = SolveCapsuleAABB(ComputeWorldCapsule(txA, colA), ComputeWorldAABB(txB, colB), normal, penetration);
+        hit = SolveCapsuleOBB(ComputeWorldCapsule(txA, colA), ComputeWorldOrientedBox(txB, colB), normal, penetration);
     }
     else if (colA.type == ColliderType::Box && colB.type == ColliderType::Capsule)
     {
-        hit = SolveCapsuleAABB(ComputeWorldCapsule(txB, colB), ComputeWorldAABB(txA, colA), normal, penetration);
+        hit = SolveCapsuleOBB(ComputeWorldCapsule(txB, colB), ComputeWorldOrientedBox(txA, colA), normal, penetration);
         normal = normal * -1.0f;
     }
     else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Plane)

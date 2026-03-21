@@ -61,6 +61,7 @@ layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
     vec4 postProcessParamsA;
     vec4 postProcessParamsB;
     vec4 postProcessParamsC;
+    vec4 postProcessParamsD;
 } scene;
 
 layout(location = 0) out vec4 outColor;

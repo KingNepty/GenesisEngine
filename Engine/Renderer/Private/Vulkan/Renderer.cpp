@@ -39,6 +39,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -123,6 +124,11 @@ struct MonitorRefreshInfo
     const u32 depthPacked = static_cast<u32>(std::clamp(depthReject, 0.0f, 0.06f) * 1000000.0f + 0.5f) & 0xFFFFu;
     const u32 sharpPacked = PackFixed01ToU16(sharpness);
     return depthPacked | (sharpPacked << 16u);
+}
+
+[[nodiscard]] u32 PackFloatBits(f32 value)
+{
+    return std::bit_cast<u32>(value);
 }
 
 [[nodiscard]] bool IsTaaMode(AntiAliasingMode mode)
@@ -586,6 +592,10 @@ struct Renderer::Impl
     CachedPipeline  ssaoBlurPipeline{};
     ShaderModule    ssaoCompositeFrag{};
     CachedPipeline  ssaoCompositePipeline{};
+    ShaderModule    bloomExtractFrag{};
+    CachedPipeline  bloomExtractPipeline{};
+    ShaderModule    bloomCompositeFrag{};
+    CachedPipeline  bloomCompositePipeline{};
     ShaderModule    fxaaFrag{};
     CachedPipeline  fxaaPipeline{};
     ShaderModule    taaFrag{};
@@ -756,6 +766,8 @@ struct Renderer::Impl
     VulkanImage     depthDebug{};
     VulkanImage     ssaoRaw{};
     VulkanImage     ssaoBlur{};
+    VulkanImage     bloomDebug{};
+    VulkanImage     bloomColor{};
     VulkanImage     taaColor{};
     VulkanImage     taaHistoryColor{};
     VulkanImage     taaHistoryDepth{};
@@ -778,6 +790,8 @@ struct Renderer::Impl
     VkDescriptorSet depthDebugImGuiDesc = VK_NULL_HANDLE;
     VkDescriptorSet ssaoRawImGuiDesc = VK_NULL_HANDLE;
     VkDescriptorSet ssaoBlurImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet bloomDebugImGuiDesc = VK_NULL_HANDLE;
+    VkDescriptorSet bloomColorImGuiDesc = VK_NULL_HANDLE;
     VkDescriptorSet fxaaImGuiDesc = VK_NULL_HANDLE;
     VkDescriptorSet taaImGuiDesc = VK_NULL_HANDLE;
     VkDescriptorSet smaaImGuiDesc = VK_NULL_HANDLE;
@@ -794,6 +808,8 @@ struct Renderer::Impl
     VkImageLayout   depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   taaHistoryDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -821,6 +837,8 @@ struct Renderer::Impl
     u32             depthDebugTexIndex = kInvalidIndex;
     u32             ssaoRawTexIndex = kInvalidIndex;
     u32             ssaoBlurTexIndex = kInvalidIndex;
+    u32             bloomDebugTexIndex = kInvalidIndex;
+    u32             bloomColorTexIndex = kInvalidIndex;
     u32             taaHistoryColorTexIndex = kInvalidIndex;
     u32             taaHistoryDepthTexIndex = kInvalidIndex;
     u32             smaaEdgesTexIndex = kInvalidIndex;
@@ -2049,6 +2067,8 @@ bool Renderer::SetupBindlessDemo()
     m_impl->ssaoFrag = shader.LoadShader("Shaders/SSAO.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->ssaoBlurFrag = shader.LoadShader("Shaders/SSAOBlur.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->ssaoCompositeFrag = shader.LoadShader("Shaders/SSAOComposite.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->bloomExtractFrag = shader.LoadShader("Shaders/BloomExtract.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->bloomCompositeFrag = shader.LoadShader("Shaders/BloomComposite.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->fxaaFrag = shader.LoadShader("Shaders/FXAA.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->taaFrag = shader.LoadShader("Shaders/TAA.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->smaaEdgeFrag = shader.LoadShader("Shaders/SMAAEdge.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -2067,6 +2087,8 @@ bool Renderer::SetupBindlessDemo()
         m_impl->ssaoFrag.module == VK_NULL_HANDLE ||
         m_impl->ssaoBlurFrag.module == VK_NULL_HANDLE ||
         m_impl->ssaoCompositeFrag.module == VK_NULL_HANDLE ||
+        m_impl->bloomExtractFrag.module == VK_NULL_HANDLE ||
+        m_impl->bloomCompositeFrag.module == VK_NULL_HANDLE ||
         m_impl->fxaaFrag.module == VK_NULL_HANDLE ||
         m_impl->taaFrag.module == VK_NULL_HANDLE ||
         m_impl->smaaEdgeFrag.module == VK_NULL_HANDLE ||
@@ -2212,6 +2234,25 @@ bool Renderer::SetupBindlessDemo()
     if (m_impl->ssaoCompositePipeline.pipeline == VK_NULL_HANDLE)
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create SSAO composite pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->bloomExtractFrag;
+    fullscreenPipeDesc.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    fullscreenPipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+    fullscreenPipeDesc.blend.blendEnable = false;
+    m_impl->bloomExtractPipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->bloomExtractPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create Bloom extract pipeline");
+        return false;
+    }
+
+    fullscreenPipeDesc.fragmentShader = &m_impl->bloomCompositeFrag;
+    m_impl->bloomCompositePipeline = pipeline.CreateGraphicsPipeline(fullscreenPipeDesc);
+    if (m_impl->bloomCompositePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create Bloom composite pipeline");
         return false;
     }
 
@@ -2566,6 +2607,8 @@ void Renderer::TeardownBindlessDemo()
     m_impl->pipeline.DestroyPipeline(m_impl->ssaoPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->ssaoBlurPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->ssaoCompositePipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bloomExtractPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bloomCompositePipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->fxaaPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->taaPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->smaaEdgePipeline);
@@ -2580,6 +2623,8 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->ssaoCompositeFrag);
     m_impl->shader.DestroyShader(m_impl->ssaoBlurFrag);
     m_impl->shader.DestroyShader(m_impl->ssaoFrag);
+    m_impl->shader.DestroyShader(m_impl->bloomCompositeFrag);
+    m_impl->shader.DestroyShader(m_impl->bloomExtractFrag);
     m_impl->shader.DestroyShader(m_impl->fxaaFrag);
     m_impl->shader.DestroyShader(m_impl->taaFrag);
     m_impl->shader.DestroyShader(m_impl->smaaEdgeFrag);
@@ -4262,6 +4307,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
     sceneData.postProcessParamsC[1] = m_impl->postProcessSettings.fogColor.y;
     sceneData.postProcessParamsC[2] = m_impl->postProcessSettings.fogColor.z;
     sceneData.postProcessParamsC[3] = m_impl->postProcessSettings.enableColorGrading ? 1.0f : 0.0f;
+    sceneData.postProcessParamsD[0] = m_impl->postProcessSettings.enableBloom ? 1.0f : 0.0f;
+    sceneData.postProcessParamsD[1] = m_impl->postProcessSettings.bloomThreshold;
+    sceneData.postProcessParamsD[2] = m_impl->postProcessSettings.bloomIntensity;
+    sceneData.postProcessParamsD[3] = 0.0f;
 
     // RT shadow params are ALWAYS populated when RT is ready.
     // RT is the primary/default shadow system.
@@ -5914,14 +5963,20 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->depthDebugTexIndex != kInvalidIndex &&
             m_impl->depthDebugPipeline.pipeline != VK_NULL_HANDLE;
 
+        const bool canRunBloom =
+            m_impl->postProcessSettings.enableBloom &&
+            m_impl->viewportColorTexIndex != kInvalidIndex &&
+            m_impl->bloomDebugTexIndex != kInvalidIndex &&
+            m_impl->bloomColorTexIndex != kInvalidIndex &&
+            m_impl->bloomExtractPipeline.pipeline != VK_NULL_HANDLE &&
+            m_impl->bloomCompositePipeline.pipeline != VK_NULL_HANDLE;
+
         const bool canRunFxaa =
             m_impl->postProcessSettings.antiAliasingMode == AntiAliasingMode::FXAA &&
-            m_impl->viewportColorTexIndex != kInvalidIndex &&
             m_impl->fxaaPipeline.pipeline != VK_NULL_HANDLE;
 
         const bool canRunTaa =
             IsTaaMode(m_impl->postProcessSettings.antiAliasingMode) &&
-            m_impl->viewportColorTexIndex != kInvalidIndex &&
             m_impl->viewportDepthTexIndex != kInvalidIndex &&
             m_impl->taaHistoryColorTexIndex != kInvalidIndex &&
             m_impl->taaHistoryDepthTexIndex != kInvalidIndex &&
@@ -5929,7 +5984,6 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
         const bool canRunSmaa =
             IsSmaaMode(m_impl->postProcessSettings.antiAliasingMode) &&
-            m_impl->viewportColorTexIndex != kInvalidIndex &&
             m_impl->viewportDepthTexIndex != kInvalidIndex &&
             m_impl->smaaEdgesTexIndex != kInvalidIndex &&
             m_impl->smaaBlendTexIndex != kInvalidIndex &&
@@ -6228,7 +6282,193 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
 
-        if (canRunFxaa)
+        bool bloomApplied = false;
+        if (canRunBloom)
+        {
+            CPU_SCOPED_TIMER("Bloom");
+            GPU_SCOPED_TIMER(vkCmd, "Bloom");
+
+            VkImageMemoryBarrier2 sceneToRead{};
+            sceneToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            sceneToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            sceneToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            sceneToRead.oldLayout = m_impl->viewportColorLayout;
+            sceneToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            sceneToRead.image = m_impl->viewportColor.image;
+            sceneToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            {
+                sceneToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+                sceneToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            }
+            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                sceneToRead.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                sceneToRead.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+            else
+            {
+                sceneToRead.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                sceneToRead.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+
+            VkDependencyInfo sceneToReadDep{};
+            sceneToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            sceneToReadDep.imageMemoryBarrierCount = 1;
+            sceneToReadDep.pImageMemoryBarriers = &sceneToRead;
+            vkCmdPipelineBarrier2(vkCmd, &sceneToReadDep);
+            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkImageMemoryBarrier2 bloomDebugToColor{};
+            bloomDebugToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            bloomDebugToColor.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            bloomDebugToColor.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            bloomDebugToColor.oldLayout = m_impl->bloomDebugLayout;
+            bloomDebugToColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomDebugToColor.image = m_impl->bloomDebug.image;
+            bloomDebugToColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->bloomDebugLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                bloomDebugToColor.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                bloomDebugToColor.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+            else
+            {
+                bloomDebugToColor.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                bloomDebugToColor.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+
+            VkDependencyInfo bloomDebugToColorDep{};
+            bloomDebugToColorDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            bloomDebugToColorDep.imageMemoryBarrierCount = 1;
+            bloomDebugToColorDep.pImageMemoryBarriers = &bloomDebugToColor;
+            vkCmdPipelineBarrier2(vkCmd, &bloomDebugToColorDep);
+
+            VkRenderingAttachmentInfo bloomDebugAtt{};
+            bloomDebugAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            bloomDebugAtt.imageView = m_impl->bloomDebug.view;
+            bloomDebugAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomDebugAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            bloomDebugAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            bloomDebugAtt.clearValue.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
+
+            VkRenderingInfo bloomDebugInfo{};
+            bloomDebugInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            bloomDebugInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            bloomDebugInfo.layerCount = 1;
+            bloomDebugInfo.colorAttachmentCount = 1;
+            bloomDebugInfo.pColorAttachments = &bloomDebugAtt;
+
+            vkCmdBeginRendering(vkCmd, &bloomDebugInfo);
+            VkViewport bloomViewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+            VkRect2D bloomScissor{ {0, 0}, {vpW, vpH} };
+            vkCmdSetViewport(vkCmd, 0, 1, &bloomViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &bloomScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bloomExtractPipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants bloomExtractPc{
+                m_impl->viewportColorTexIndex,
+                PackFloatBits(m_impl->postProcessSettings.bloomThreshold),
+                PackFloatBits(m_impl->postProcessSettings.bloomIntensity)
+            };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &bloomExtractPc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+            m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+            VkImageMemoryBarrier2 bloomDebugToRead{};
+            bloomDebugToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            bloomDebugToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            bloomDebugToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            bloomDebugToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            bloomDebugToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            bloomDebugToRead.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomDebugToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            bloomDebugToRead.image = m_impl->bloomDebug.image;
+            bloomDebugToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+            VkDependencyInfo bloomDebugToReadDep{};
+            bloomDebugToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            bloomDebugToReadDep.imageMemoryBarrierCount = 1;
+            bloomDebugToReadDep.pImageMemoryBarriers = &bloomDebugToRead;
+            vkCmdPipelineBarrier2(vkCmd, &bloomDebugToReadDep);
+            m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkImageMemoryBarrier2 bloomColorToColor{};
+            bloomColorToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            bloomColorToColor.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            bloomColorToColor.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            bloomColorToColor.oldLayout = m_impl->bloomColorLayout;
+            bloomColorToColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomColorToColor.image = m_impl->bloomColor.image;
+            bloomColorToColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            if (m_impl->bloomColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                bloomColorToColor.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                bloomColorToColor.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
+            else
+            {
+                bloomColorToColor.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                bloomColorToColor.srcAccessMask = VK_ACCESS_2_NONE;
+            }
+
+            VkDependencyInfo bloomColorToColorDep{};
+            bloomColorToColorDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            bloomColorToColorDep.imageMemoryBarrierCount = 1;
+            bloomColorToColorDep.pImageMemoryBarriers = &bloomColorToColor;
+            vkCmdPipelineBarrier2(vkCmd, &bloomColorToColorDep);
+
+            VkRenderingAttachmentInfo bloomColorAtt{};
+            bloomColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            bloomColorAtt.imageView = m_impl->bloomColor.view;
+            bloomColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            bloomColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo bloomColorInfo{};
+            bloomColorInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            bloomColorInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            bloomColorInfo.layerCount = 1;
+            bloomColorInfo.colorAttachmentCount = 1;
+            bloomColorInfo.pColorAttachments = &bloomColorAtt;
+
+            vkCmdBeginRendering(vkCmd, &bloomColorInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &bloomViewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &bloomScissor);
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bloomCompositePipeline.pipeline);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+            const BindlessPushConstants bloomCompositePc{
+                m_impl->viewportColorTexIndex,
+                m_impl->bloomDebugTexIndex
+            };
+            vkCmdPushConstants(
+                vkCmd,
+                m_impl->bindless.PipelineLayout(),
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(BindlessPushConstants),
+                &bloomCompositePc);
+            vkCmdDraw(vkCmd, 3, 1, 0, 0);
+            vkCmdEndRendering(vkCmd);
+            m_impl->bloomColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            bloomApplied = true;
+        }
+
+        const u32 aaSourceTexIndex = bloomApplied ? m_impl->bloomColorTexIndex : m_impl->viewportColorTexIndex;
+        VkImage aaSourceImage = bloomApplied ? m_impl->bloomColor.image : m_impl->viewportColor.image;
+        VkImageLayout* aaSourceLayout = bloomApplied ? &m_impl->bloomColorLayout : &m_impl->viewportColorLayout;
+        const bool runFxaa = canRunFxaa && aaSourceTexIndex != kInvalidIndex;
+        const bool runTaa = canRunTaa && aaSourceTexIndex != kInvalidIndex;
+        const bool runSmaa = canRunSmaa && aaSourceTexIndex != kInvalidIndex;
+
+        if (runFxaa)
         {
             CPU_SCOPED_TIMER("FXAA");
             GPU_SCOPED_TIMER(vkCmd, "FXAA");
@@ -6237,16 +6477,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             colorToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             colorToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            colorToRead.oldLayout = m_impl->viewportColorLayout;
+            colorToRead.oldLayout = *aaSourceLayout;
             colorToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            colorToRead.image = m_impl->viewportColor.image;
+            colorToRead.image = aaSourceImage;
             colorToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            if (*aaSourceLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             }
-            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            else if (*aaSourceLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -6262,7 +6502,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToReadDep.imageMemoryBarrierCount = 1;
             colorToReadDep.pImageMemoryBarriers = &colorToRead;
             vkCmdPipelineBarrier2(vkCmd, &colorToReadDep);
-            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            *aaSourceLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             VkImageMemoryBarrier2 fxaaToColor{};
             fxaaToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -6311,7 +6551,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->fxaaPipeline.pipeline);
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants fxaaPc{
-                m_impl->viewportColorTexIndex,
+                aaSourceTexIndex,
                 PackFxaaParams(
                     m_impl->postProcessSettings.fxaaEdgeThreshold,
                     m_impl->postProcessSettings.fxaaSubpixelBlend)
@@ -6328,7 +6568,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->fxaaColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         }
 
-        if (canRunTaa)
+        if (runTaa)
         {
             CPU_SCOPED_TIMER("TAA");
             GPU_SCOPED_TIMER(vkCmd, "TAA");
@@ -6337,16 +6577,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             colorToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             colorToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            colorToRead.oldLayout = m_impl->viewportColorLayout;
+            colorToRead.oldLayout = *aaSourceLayout;
             colorToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            colorToRead.image = m_impl->viewportColor.image;
+            colorToRead.image = aaSourceImage;
             colorToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            if (*aaSourceLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             }
-            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            else if (*aaSourceLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -6362,7 +6602,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToReadDep.imageMemoryBarrierCount = 1;
             colorToReadDep.pImageMemoryBarriers = &colorToRead;
             vkCmdPipelineBarrier2(vkCmd, &colorToReadDep);
-            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            *aaSourceLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             VkImageMemoryBarrier2 taaHistColorToRead{};
             taaHistColorToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -6479,7 +6719,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             const BindlessPushConstants taaPc{
-                m_impl->viewportColorTexIndex,
+                aaSourceTexIndex,
                 m_impl->taaHistoryColorTexIndex,
                 m_impl->viewportDepthTexIndex,
                 m_impl->taaHistoryDepthTexIndex,
@@ -6681,7 +6921,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->taaHistoryValid = true;
         }
 
-        if (canRunSmaa)
+        if (runSmaa)
         {
             CPU_SCOPED_TIMER("SMAA");
             GPU_SCOPED_TIMER(vkCmd, "SMAA");
@@ -6699,16 +6939,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             colorToRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             colorToRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            colorToRead.oldLayout = m_impl->viewportColorLayout;
+            colorToRead.oldLayout = *aaSourceLayout;
             colorToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            colorToRead.image = m_impl->viewportColor.image;
+            colorToRead.image = aaSourceImage;
             colorToRead.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            if (*aaSourceLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             }
-            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            else if (*aaSourceLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             {
                 colorToRead.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
                 colorToRead.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -6724,7 +6964,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             colorToReadDep.imageMemoryBarrierCount = 1;
             colorToReadDep.pImageMemoryBarriers = &colorToRead;
             vkCmdPipelineBarrier2(vkCmd, &colorToReadDep);
-            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            *aaSourceLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             VkImageMemoryBarrier2 smaaEdgesToColor{};
             smaaEdgesToColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -6774,7 +7014,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smaaEdgePipeline.pipeline);
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants smaaEdgePc{
-                m_impl->viewportColorTexIndex,
+                aaSourceTexIndex,
                 PackSmaaEdgeParams(smaaEdgeThreshold),
                 m_impl->viewportDepthTexIndex
             };
@@ -6931,7 +7171,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetScissor(vkCmd, 0, 1, &smaaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smaaNeighborhoodPipeline.pipeline);
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
-            const BindlessPushConstants smaaPc{ m_impl->viewportColorTexIndex, m_impl->smaaBlendTexIndex };
+            const BindlessPushConstants smaaPc{ aaSourceTexIndex, m_impl->smaaBlendTexIndex };
             vkCmdPushConstants(
                 vkCmd,
                 m_impl->bindless.PipelineLayout(),
@@ -6946,17 +7186,22 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
         VkImage finalColorImage = m_impl->viewportColor.image;
         VkImageLayout* finalColorLayout = &m_impl->viewportColorLayout;
-        if (canRunFxaa)
+        if (bloomApplied)
+        {
+            finalColorImage = m_impl->bloomColor.image;
+            finalColorLayout = &m_impl->bloomColorLayout;
+        }
+        if (runFxaa)
         {
             finalColorImage = m_impl->fxaaColor.image;
             finalColorLayout = &m_impl->fxaaColorLayout;
         }
-        else if (canRunTaa)
+        else if (runTaa)
         {
             finalColorImage = m_impl->taaColor.image;
             finalColorLayout = &m_impl->taaColorLayout;
         }
-        else if (canRunSmaa)
+        else if (runSmaa)
         {
             finalColorImage = m_impl->smaaColor.image;
             finalColorLayout = &m_impl->smaaColorLayout;
@@ -7535,6 +7780,36 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         VK_FORMAT_R8_UNORM,
         VK_IMAGE_ASPECT_COLOR_BIT);
 
+    m_impl->bloomDebug = mem.CreateImage(
+        extent,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->bloomDebug.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create Bloom debug image");
+        return false;
+    }
+    m_impl->bloomDebug.view = mem.CreateImageView(
+        m_impl->bloomDebug.image,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->bloomColor = mem.CreateImage(
+        extent,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->bloomColor.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create Bloom composite image");
+        return false;
+    }
+    m_impl->bloomColor.view = mem.CreateImageView(
+        m_impl->bloomColor.image,
+        VK_FORMAT_B8G8R8A8_UNORM,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
     m_impl->taaColor = mem.CreateImage(
         extent,
         VK_FORMAT_B8G8R8A8_UNORM,
@@ -7861,6 +8136,16 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         m_impl->ssaoBlur.view,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+    m_impl->bloomDebugImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->bloomDebug.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    m_impl->bloomColorImGuiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        m_impl->bloomColor.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
     m_impl->fxaaImGuiDesc = ImGui_ImplVulkan_AddTexture(
         m_impl->viewportSampler,
         m_impl->fxaaColor.view,
@@ -7912,6 +8197,8 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->taaColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -7974,6 +8261,16 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     {
         m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
         m_impl->ssaoBlurTexIndex = kInvalidIndex;
+    }
+    if (m_impl->bloomDebugTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->bloomDebugTexIndex);
+        m_impl->bloomDebugTexIndex = kInvalidIndex;
+    }
+    if (m_impl->bloomColorTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->bloomColorTexIndex);
+        m_impl->bloomColorTexIndex = kInvalidIndex;
     }
     if (m_impl->taaHistoryColorTexIndex != kInvalidIndex)
     {
@@ -8043,6 +8340,14 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     m_impl->ssaoBlurTexIndex = m_impl->bindless.RegisterTexture(
         m_impl->ssaoBlur.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->bloomDebugTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->bloomDebug.view,
+        m_impl->viewportSampler,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_impl->bloomColorTexIndex = m_impl->bindless.RegisterTexture(
+        m_impl->bloomColor.view,
         m_impl->viewportSampler,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     m_impl->taaHistoryColorTexIndex = m_impl->bindless.RegisterTexture(
@@ -8175,6 +8480,16 @@ void Renderer::ShutdownOffscreenViewport()
         ImGui_ImplVulkan_RemoveTexture(m_impl->ssaoBlurImGuiDesc);
         m_impl->ssaoBlurImGuiDesc = VK_NULL_HANDLE;
     }
+    if (m_impl->bloomDebugImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->bloomDebugImGuiDesc);
+        m_impl->bloomDebugImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (m_impl->bloomColorImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(m_impl->bloomColorImGuiDesc);
+        m_impl->bloomColorImGuiDesc = VK_NULL_HANDLE;
+    }
     if (m_impl->fxaaImGuiDesc != VK_NULL_HANDLE)
     {
         ImGui_ImplVulkan_RemoveTexture(m_impl->fxaaImGuiDesc);
@@ -8258,6 +8573,16 @@ void Renderer::ShutdownOffscreenViewport()
         m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
         m_impl->ssaoBlurTexIndex = kInvalidIndex;
     }
+    if (m_impl->bloomDebugTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->bloomDebugTexIndex);
+        m_impl->bloomDebugTexIndex = kInvalidIndex;
+    }
+    if (m_impl->bloomColorTexIndex != kInvalidIndex)
+    {
+        m_impl->bindless.UnregisterTexture(m_impl->bloomColorTexIndex);
+        m_impl->bloomColorTexIndex = kInvalidIndex;
+    }
     if (m_impl->taaHistoryColorTexIndex != kInvalidIndex)
     {
         m_impl->bindless.UnregisterTexture(m_impl->taaHistoryColorTexIndex);
@@ -8305,6 +8630,8 @@ void Renderer::ShutdownOffscreenViewport()
     m_impl->memory.DestroyImage(m_impl->depthDebug);
     m_impl->memory.DestroyImage(m_impl->ssaoRaw);
     m_impl->memory.DestroyImage(m_impl->ssaoBlur);
+    m_impl->memory.DestroyImage(m_impl->bloomDebug);
+    m_impl->memory.DestroyImage(m_impl->bloomColor);
     m_impl->memory.DestroyImage(m_impl->taaColor);
     m_impl->memory.DestroyImage(m_impl->taaHistoryColor);
     m_impl->memory.DestroyImage(m_impl->taaHistoryDepth);
@@ -8332,6 +8659,8 @@ void Renderer::ShutdownOffscreenViewport()
     m_impl->depthDebug = {};
     m_impl->ssaoRaw = {};
     m_impl->ssaoBlur = {};
+    m_impl->bloomDebug = {};
+    m_impl->bloomColor = {};
     m_impl->taaColor = {};
     m_impl->taaHistoryColor = {};
     m_impl->taaHistoryDepth = {};
@@ -8352,6 +8681,8 @@ void Renderer::ShutdownOffscreenViewport()
     m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -8414,6 +8745,10 @@ void* Renderer::GetViewportTextureId() const
     {
         return static_cast<void*>(m_impl->smaaImGuiDesc);
     }
+    if (m_impl->postProcessSettings.enableBloom)
+    {
+        return static_cast<void*>(m_impl->bloomColorImGuiDesc);
+    }
     return static_cast<void*>(m_impl->viewportImGuiDesc);
 }
 
@@ -8444,6 +8779,10 @@ void* Renderer::GetViewportTextureId(EditorSelectionDebugView debugView) const
             {
                 return static_cast<void*>(m_impl->smaaImGuiDesc);
             }
+            if (m_impl->postProcessSettings.enableBloom)
+            {
+                return static_cast<void*>(m_impl->bloomColorImGuiDesc);
+            }
             return static_cast<void*>(m_impl->viewportImGuiDesc);
     }
 }
@@ -8472,6 +8811,10 @@ void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
             {
                 return static_cast<void*>(m_impl->smaaImGuiDesc);
             }
+            if (m_impl->postProcessSettings.enableBloom)
+            {
+                return static_cast<void*>(m_impl->bloomColorImGuiDesc);
+            }
             return static_cast<void*>(m_impl->viewportImGuiDesc);
         case EditorViewportDebugView::Depth:
             return static_cast<void*>(m_impl->depthDebugImGuiDesc);
@@ -8489,6 +8832,8 @@ void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
             return static_cast<void*>(m_impl->ssaoRawImGuiDesc);
         case EditorViewportDebugView::SSAOBlur:
             return static_cast<void*>(m_impl->ssaoBlurImGuiDesc);
+        case EditorViewportDebugView::Bloom:
+            return static_cast<void*>(m_impl->bloomDebugImGuiDesc);
         default:
             if (m_impl->postProcessSettings.antiAliasingMode == AntiAliasingMode::FXAA)
             {
@@ -8501,6 +8846,10 @@ void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
             if (IsSmaaMode(m_impl->postProcessSettings.antiAliasingMode))
             {
                 return static_cast<void*>(m_impl->smaaImGuiDesc);
+            }
+            if (m_impl->postProcessSettings.enableBloom)
+            {
+                return static_cast<void*>(m_impl->bloomColorImGuiDesc);
             }
             return static_cast<void*>(m_impl->viewportImGuiDesc);
     }

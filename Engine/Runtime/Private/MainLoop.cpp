@@ -855,6 +855,9 @@ void MainLoop::Run()
                 bool autoExposure = false;
                 f32 exposure = 1.0f;
                 bool enableToneMapping = false;
+                bool enableBloom = false;
+                f32 bloomThreshold = 1.0f;
+                f32 bloomIntensity = 0.8f;
                 bool enableGammaCorrection = false;
                 f32 gamma = 2.2f;
                 bool enableColorGrading = false;
@@ -886,6 +889,9 @@ void MainLoop::Run()
                     autoExposure = settings.autoExposure;
                     exposure = settings.exposure;
                     enableToneMapping = settings.enableToneMapping;
+                    enableBloom = settings.enableBloom;
+                    bloomThreshold = settings.bloomThreshold;
+                    bloomIntensity = settings.bloomIntensity;
                     enableGammaCorrection = settings.enableGammaCorrection;
                     gamma = settings.gamma;
                     enableColorGrading = settings.enableColorGrading;
@@ -912,6 +918,9 @@ void MainLoop::Run()
                 postSettings.autoExposure = autoExposure;
                 postSettings.exposure = exposure;
                 postSettings.enableToneMapping = enableToneMapping;
+                postSettings.enableBloom = enableBloom;
+                postSettings.bloomThreshold = bloomThreshold;
+                postSettings.bloomIntensity = bloomIntensity;
                 postSettings.enableGammaCorrection = enableGammaCorrection;
                 postSettings.gamma = gamma;
                 postSettings.enableColorGrading = enableColorGrading;

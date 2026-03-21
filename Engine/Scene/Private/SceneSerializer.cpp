@@ -427,7 +427,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 22");
+    AppendLine(output, "GENESIS_SCENE 23");
 
     char line[4096] = {};
     std::snprintf(
@@ -581,6 +581,15 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pp.taaMotionBlend,
             pp.taaDepthRejection,
             pp.taaSharpness);
+
+        const usize postBloomOffset = std::strlen(line);
+        std::snprintf(
+            line + postBloomOffset,
+            sizeof(line) - postBloomOffset,
+            " %u %.9g %.9g",
+            pp.enableBloom ? 1u : 0u,
+            pp.bloomThreshold,
+            pp.bloomIntensity);
 
         const usize lineLen = std::strlen(line);
         const u32 hasNameValue = rec.hasName && n.name[0] != '\0' ? 1u : 0u;
@@ -843,7 +852,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 22u)
+    if (sceneVersion < 1u || sceneVersion > 23u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -917,6 +926,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int enableExposure = 0;
         unsigned int autoExposure = 0;
         unsigned int enableToneMapping = 0;
+        unsigned int enableBloom = 0;
         unsigned int enableGammaCorrection = 0;
         unsigned int enableColorGrading = 0;
         unsigned int enableFXAA = 0;
@@ -1309,7 +1319,60 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 ++suffix;
             }
 
-            if (sceneVersion >= 18u)
+            if (sceneVersion >= 23u)
+            {
+                int postRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %u %f %u %u %f %u %f %u %f %f %f %f %f %f %f %f %f%n",
+                        &enableExposure,
+                        &autoExposure,
+                        &rec.postProcessSettings.exposure,
+                        &enableToneMapping,
+                        &enableGammaCorrection,
+                        &rec.postProcessSettings.gamma,
+                        &enableColorGrading,
+                        &rec.postProcessSettings.saturation,
+                        &antiAliasingMode,
+                        &rec.postProcessSettings.fxaaEdgeThreshold,
+                        &rec.postProcessSettings.fxaaSubpixelBlend,
+                        &rec.postProcessSettings.smaaEdgeThreshold,
+                        &rec.postProcessSettings.smaaMaxSearchSteps,
+                        &rec.postProcessSettings.smaaCornerRounding,
+                        &rec.postProcessSettings.taaBaseBlend,
+                        &rec.postProcessSettings.taaMotionBlend,
+                        &rec.postProcessSettings.taaDepthRejection,
+                        &rec.postProcessSettings.taaSharpness,
+                        &postRead) != 18)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += postRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+
+                int bloomRead = 0;
+                if (std::sscanf(
+                        suffix,
+                        "%u %f %f%n",
+                        &enableBloom,
+                        &rec.postProcessSettings.bloomThreshold,
+                        &rec.postProcessSettings.bloomIntensity,
+                        &bloomRead) != 3)
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                suffix += bloomRead;
+                while (*suffix == ' ' || *suffix == '\t')
+                {
+                    ++suffix;
+                }
+            }
+            else if (sceneVersion >= 18u)
             {
                 int postRead = 0;
                 if (std::sscanf(
@@ -2319,6 +2382,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         rec.postProcessSettings.enableExposure = (enableExposure != 0);
         rec.postProcessSettings.autoExposure = (autoExposure != 0);
         rec.postProcessSettings.enableToneMapping = (enableToneMapping != 0);
+        rec.postProcessSettings.enableBloom = (enableBloom != 0);
         rec.postProcessSettings.enableGammaCorrection = (enableGammaCorrection != 0);
         rec.postProcessSettings.enableColorGrading = (enableColorGrading != 0);
         if (sceneVersion >= 16u)

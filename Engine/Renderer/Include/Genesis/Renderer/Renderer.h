@@ -52,6 +52,7 @@ enum class EditorViewportDebugView : u8
     GBufferEmissive,
     SSAORaw,
     SSAOBlur,
+    Bloom,
     SelectionEdge,
 };
 
@@ -300,6 +301,10 @@ struct PostProcessStageSettings
     f32  exposure = 1.0f;
 
     bool enableToneMapping = false;
+
+    bool enableBloom = false;
+    f32  bloomThreshold = 1.0f;
+    f32  bloomIntensity = 0.8f;
 
     bool enableGammaCorrection = false;
     f32  gamma = 2.2f;

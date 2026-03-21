@@ -285,6 +285,9 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
     if (ImGui::CollapsingHeader("Tone && Gamma", ImGuiTreeNodeFlags_DefaultOpen))
     {
         changed |= ImGui::Checkbox("Enable Tone Mapping", &settings.enableToneMapping);
+        changed |= ImGui::Checkbox("Enable Bloom", &settings.enableBloom);
+        changed |= ImGui::DragFloat("Bloom Threshold", &settings.bloomThreshold, 0.01f, 0.0f, 8.0f);
+        changed |= ImGui::DragFloat("Bloom Intensity", &settings.bloomIntensity, 0.01f, 0.0f, 4.0f);
         changed |= ImGui::Checkbox("Enable Gamma Correction", &settings.enableGammaCorrection);
         changed |= ImGui::DragFloat("Gamma", &settings.gamma, 0.01f, 0.5f, 4.0f);
     }

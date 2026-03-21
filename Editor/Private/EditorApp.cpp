@@ -1719,6 +1719,11 @@ void EditorApp::LoadEditorSettings()
                 loadedPostProcess.enableToneMapping = enabled;
                 hasPostProcessSettings = true;
             }
+            else if (std::strcmp(key, "Post.EnableBloom") == 0)
+            {
+                loadedPostProcess.enableBloom = enabled;
+                hasPostProcessSettings = true;
+            }
             else if (std::strcmp(key, "Post.EnableGammaCorrection") == 0)
             {
                 loadedPostProcess.enableGammaCorrection = enabled;
@@ -1838,6 +1843,16 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "Post.Gamma") == 0)
             {
                 loadedPostProcess.gamma = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.BloomThreshold") == 0)
+            {
+                loadedPostProcess.bloomThreshold = floatValue;
+                hasPostProcessSettings = true;
+            }
+            else if (std::strcmp(key, "Post.BloomIntensity") == 0)
+            {
+                loadedPostProcess.bloomIntensity = floatValue;
                 hasPostProcessSettings = true;
             }
             else if (std::strcmp(key, "Post.Saturation") == 0)
@@ -2195,6 +2210,9 @@ void EditorApp::SaveEditorSettings() const
             std::fprintf(file, "Post.AutoExposure=%d\n", settings.autoExposure ? 1 : 0);
             std::fprintf(file, "Post.Exposure=%.6f\n", settings.exposure);
             std::fprintf(file, "Post.EnableToneMapping=%d\n", settings.enableToneMapping ? 1 : 0);
+            std::fprintf(file, "Post.EnableBloom=%d\n", settings.enableBloom ? 1 : 0);
+            std::fprintf(file, "Post.BloomThreshold=%.6f\n", settings.bloomThreshold);
+            std::fprintf(file, "Post.BloomIntensity=%.6f\n", settings.bloomIntensity);
             std::fprintf(file, "Post.EnableGammaCorrection=%d\n", settings.enableGammaCorrection ? 1 : 0);
             std::fprintf(file, "Post.Gamma=%.6f\n", settings.gamma);
             std::fprintf(file, "Post.EnableColorGrading=%d\n", settings.enableColorGrading ? 1 : 0);
@@ -2721,6 +2739,9 @@ void EditorApp::RunFrame()
         bool autoExposure = false;
         f32 exposure = 1.0f;
         bool enableToneMapping = false;
+        bool enableBloom = false;
+        f32 bloomThreshold = 1.0f;
+        f32 bloomIntensity = 0.8f;
         bool enableGammaCorrection = false;
         f32 gamma = 2.2f;
         bool enableColorGrading = false;
@@ -2758,6 +2779,9 @@ void EditorApp::RunFrame()
                 autoExposure = settings.autoExposure;
                 exposure = settings.exposure;
                 enableToneMapping = settings.enableToneMapping;
+                enableBloom = settings.enableBloom;
+                bloomThreshold = settings.bloomThreshold;
+                bloomIntensity = settings.bloomIntensity;
                 enableGammaCorrection = settings.enableGammaCorrection;
                 gamma = settings.gamma;
                 enableColorGrading = settings.enableColorGrading;
@@ -2784,6 +2808,9 @@ void EditorApp::RunFrame()
         postSettings.autoExposure = autoExposure;
         postSettings.exposure = exposure;
         postSettings.enableToneMapping = enableToneMapping;
+        postSettings.enableBloom = enableBloom;
+        postSettings.bloomThreshold = bloomThreshold;
+        postSettings.bloomIntensity = bloomIntensity;
         postSettings.enableGammaCorrection = enableGammaCorrection;
         postSettings.gamma = gamma;
         postSettings.enableColorGrading = enableColorGrading;
@@ -4033,6 +4060,10 @@ void EditorApp::DrawMenuBar()
             if (ImGui::MenuItem("SSAO Blur", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SSAOBlur))
             {
                 selectBuffer(Render::EditorViewportDebugView::SSAOBlur);
+            }
+            if (ImGui::MenuItem("Bloom", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Bloom))
+            {
+                selectBuffer(Render::EditorViewportDebugView::Bloom);
             }
             if (ImGui::MenuItem("Selection Edge", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SelectionEdge))
             {

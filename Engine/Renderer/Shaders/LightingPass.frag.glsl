@@ -111,6 +111,7 @@ layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
     vec4 postProcessParamsA;
     vec4 postProcessParamsB;
     vec4 postProcessParamsC;
+    vec4 postProcessParamsD;
 } scene;
 
 layout(set = 1, binding = 3) uniform accelerationStructureEXT sceneTLAS;

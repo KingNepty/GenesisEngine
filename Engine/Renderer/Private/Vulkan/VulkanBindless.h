@@ -152,6 +152,7 @@ struct GpuSceneData
     f32 postProcessParamsA[4];      ///< x=fog enabled, y=fog density, z=exposure mode (0=off,1=manual,2=auto), w=exposure/auto compensation.
     f32 postProcessParamsB[4];      ///< x=tone enabled, y=gamma enabled, z=gamma, w=saturation.
     f32 postProcessParamsC[4];      ///< rgb=fog color, a=color grading enabled.
+    f32 postProcessParamsD[4];      ///< x=bloom enabled, y=bloom threshold, z=bloom intensity, w=reserved.
 };
 
 /// @brief Push constants for a single draw call.

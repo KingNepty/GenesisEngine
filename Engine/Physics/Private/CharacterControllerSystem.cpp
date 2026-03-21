@@ -13,6 +13,8 @@
 #include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
+#include <limits>
+#include <unordered_map>
 
 namespace Genesis::Physics
 {
@@ -20,14 +22,21 @@ namespace Genesis::Physics
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Physics;
-static constexpr f32 kGroundProbeDistance = 0.1f;
-static constexpr f32 kGroundSnapDistance = 0.2f;
-static constexpr f32 kGroundNormalMinDot = 0.7f;
-static constexpr f32 kMinVerticalDisplacement = 0.001f;
+static constexpr f32 kSkinWidth = 0.02f;
+static constexpr f32 kGroundProbeDistance = kSkinWidth + 0.1f;
+static constexpr f32 kMaxGroundDistance = kSkinWidth + 0.05f;
+static constexpr f32 kSlopeThresholdDot = 0.75f;
+static constexpr f32 kGroundGraceTime = 0.1f;
 static constexpr f32 kMinSweepDistance = 0.0001f;
 static constexpr i32 kMaxSweepIterations = 2;
 static constexpr f32 kStartOverlapFractionEpsilon = 0.0001f;
 static constexpr f32 kTangentialContactDotThreshold = 0.2f;
+static constexpr f32 kAirborneDownwardBias = -0.01f;
+
+[[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
+{
+    return (static_cast<u64>(entity.generation) << 32u) | static_cast<u64>(entity.index);
+}
 
 [[nodiscard]] static f32 ComputeCapsuleBodyHeight(const PhysicsColliderComponent& collider)
 {
@@ -96,6 +105,10 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         return;
     }
 
+    static f32 s_groundedClock = 0.0f;
+    static std::unordered_map<u64, f32> s_lastGroundedTime;
+    s_groundedClock += fixedDt;
+
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
     const auto* moveRight = world.InputActions().FindAction(StringId("Move.Right"));
     const auto* jump = world.InputActions().FindAction(StringId("Jump"));
@@ -132,36 +145,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             .excludeEntity = entity,
         };
 
-        // STEP 1: Ground probe (detection only, no movement).
-        SweepHit groundHit{};
-        const bool hasGroundSweep = SweepCapsule(
-            *registry,
-            center,
-            std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-            collider.radius,
-            Vec3::Down(),
-            kGroundProbeDistance,
-            collisionFilter,
-            groundHit);
-        const bool grounded = hasGroundSweep
-                           && groundHit.entity != entity
-                           && groundHit.normal.Dot(up) > kGroundNormalMinDot;
-
-        // STEP 2: Apply gravity.
-        if (grounded && jumpPressed)
-        {
-            controller.velocity.y = controller.jumpVelocity;
-        }
-        else if (grounded && controller.velocity.y <= 0.0f)
-        {
-            controller.velocity.y = 0.0f;
-        }
-        else
-        {
-            controller.velocity.y -= controller.gravity * fixedDt;
-        }
-
-        // STEP 3: Apply horizontal input.
+        // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);
         if (moveInput.LengthSquared() > 1.0f)
         {
@@ -170,18 +154,21 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         controller.velocity.x = moveInput.x * controller.moveSpeed;
         controller.velocity.z = moveInput.z * controller.moveSpeed;
 
-        // STEP 4: Compute displacement.
-        Vec3 displacement = controller.velocity * fixedDt;
-        if (std::fabs(displacement.y) < kMinVerticalDisplacement)
+        // Use previous frame grounding only for jump takeoff intent.
+        if (controller.grounded && jumpPressed)
         {
-            displacement.y = -kMinVerticalDisplacement;
+            controller.velocity.y = controller.jumpVelocity;
         }
 
-        // STEP 5: Sweep + slide.
+        // STEP 2: Build desired displacement using current velocity state.
+        Vec3 displacement = controller.velocity * fixedDt;
+
+        // STEP 3: Sweep + slide movement.
         // Resolve horizontal and vertical movement separately so tiny downward
         // stabilization sweeps cannot mask horizontal input intent.
         f32 sweepHitDistance = -1.0f;
-        auto moveWithSweepSlide = [&](const Vec3& requested, bool updateSweepDistance)
+        Vec3 lastHitNormal = Vec3::Zero();
+        auto moveWithSweepSlide = [&](const Vec3& requested, bool updateSweepDistance, bool horizontalPass)
         {
             Vec3 remaining = requested;
             for (i32 iteration = 0; iteration < kMaxSweepIterations; ++iteration)
@@ -223,6 +210,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 const Vec3 toContact = remaining * hitT;
                 position = Vec3(position + toContact);
                 center = CenterFromFeet(position, feetToCenter);
+                lastHitNormal = hit.normal;
 
                 if (updateSweepDistance)
                 {
@@ -230,7 +218,26 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 }
 
                 const Vec3 unresolved = remaining * (1.0f - hitT);
-                remaining = Vec3(unresolved - hit.normal * unresolved.Dot(hit.normal));
+
+                // Horizontal pass keeps tangential sliding behavior.
+                // Vertical pass is axis-strict so steep normals cannot cancel
+                // downward motion and leave the controller suspended.
+                if (horizontalPass)
+                {
+                    remaining = Vec3(unresolved - hit.normal * unresolved.Dot(hit.normal));
+
+                    // Preserve climb component when sliding on valid slope ground,
+                    // but block artificial vertical changes on walls.
+                    if (hit.normal.Dot(up) <= kSlopeThresholdDot)
+                    {
+                        remaining.y = 0.0f;
+                    }
+                }
+                else
+                {
+                    remaining = Vec3(0.0f, unresolved.y, 0.0f);
+                }
+
                 if (remaining.Length() <= kMinSweepDistance)
                 {
                     break;
@@ -238,29 +245,145 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             }
         };
 
-        moveWithSweepSlide(Vec3(displacement.x, 0.0f, displacement.z), false);
-        moveWithSweepSlide(Vec3(0.0f, displacement.y, 0.0f), true);
+        moveWithSweepSlide(Vec3(displacement.x, 0.0f, displacement.z), false, true);
+        moveWithSweepSlide(Vec3(0.0f, displacement.y, 0.0f), true, false);
 
-        // STEP 6: Recompute center after move.
+        // STEP 4: Recompute grounded AFTER movement.
         center = CenterFromFeet(position, feetToCenter);
 
-        // STEP 7: Snap to ground (only when grounded from step 1).
-        if (grounded)
+        struct GroundProbeResult
         {
-            SweepHit snapHit{};
-            const bool hasSnap = SweepCapsule(
-                *registry,
-                center,
-                std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-                collider.radius,
-                Vec3::Down(),
-                kGroundSnapDistance,
-                collisionFilter,
-                snapHit);
+            bool hasHit = false;
+            bool hasWalkableHit = false;
+            bool validGround = false;
+            f32 hitDistance = std::numeric_limits<f32>::max();
+            f32 normalDotUp = -1.0f;
+            f32 walkableDistance = std::numeric_limits<f32>::max();
+            f32 walkableNormalDotUp = -1.0f;
+            Vec3 normal = Vec3::Zero();
+        };
 
-            if (hasSnap && snapHit.entity != entity && snapHit.normal.Dot(up) > kGroundNormalMinDot)
+        auto probeGround = [&](const Vec3& probeCenter) -> GroundProbeResult
+        {
+            GroundProbeResult out{};
+            const Vec3 probeDir(0.0f, -1.0f, 0.0f);
+
+            auto sampleAt = [&](const Vec3& sampleCenter) -> bool
             {
-                const f32 snapDistance = kGroundSnapDistance * std::clamp(snapHit.fraction, 0.0f, 1.0f);
+                SweepHit hit{};
+                const bool hasHit = SweepCapsule(
+                    *registry,
+                    sampleCenter,
+                    std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
+                    collider.radius,
+                    probeDir,
+                    kGroundProbeDistance,
+                    collisionFilter,
+                    hit);
+
+                if (!hasHit || hit.entity == entity)
+                {
+                    return false;
+                }
+
+                const f32 hitDistance = kGroundProbeDistance * std::clamp(hit.fraction, 0.0f, 1.0f);
+                const f32 normalDotUp = hit.normal.Dot(up);
+
+                if (!out.hasHit || hitDistance < out.hitDistance)
+                {
+                    out.hasHit = true;
+                    out.hitDistance = hitDistance;
+                    out.normal = hit.normal;
+                    out.normalDotUp = normalDotUp;
+                }
+
+                if (normalDotUp >= kSlopeThresholdDot)
+                {
+                    out.hasWalkableHit = true;
+                    if (hitDistance < out.walkableDistance)
+                    {
+                        out.walkableDistance = hitDistance;
+                        out.walkableNormalDotUp = normalDotUp;
+                    }
+
+                    if (hitDistance <= kMaxGroundDistance)
+                    {
+                        out.validGround = true;
+                        out.hitDistance = hitDistance;
+                        out.normal = hit.normal;
+                        out.normalDotUp = normalDotUp;
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+
+            // Center sample first.
+            if (sampleAt(probeCenter))
+            {
+                return out;
+            }
+
+            // If center sample catches wall-normal start overlap, probe a few
+            // lateral points to find a valid floor normal under the capsule.
+            const f32 lateral = std::max(collider.radius * 0.35f, 0.02f);
+            const Vec3 offsets[] = {
+                Vec3(lateral, 0.0f, 0.0f),
+                Vec3(-lateral, 0.0f, 0.0f),
+                Vec3(0.0f, 0.0f, lateral),
+                Vec3(0.0f, 0.0f, -lateral),
+            };
+
+            for (const Vec3& offset : offsets)
+            {
+                if (sampleAt(probeCenter + offset))
+                {
+                    return out;
+                }
+            }
+
+            return out;
+        };
+
+        GroundProbeResult postMoveGround = probeGround(center);
+        bool finalGrounded = postMoveGround.validGround;
+
+        const u64 memoryKey = GroundMemoryKey(entity);
+        auto itLastGrounded = s_lastGroundedTime.find(memoryKey);
+        if (itLastGrounded == s_lastGroundedTime.end())
+        {
+            itLastGrounded = s_lastGroundedTime.emplace(memoryKey, -1000.0f).first;
+        }
+        f32& lastGroundedTime = itLastGrounded->second;
+        if (finalGrounded)
+        {
+            lastGroundedTime = s_groundedClock;
+        }
+        else if (postMoveGround.hasWalkableHit &&
+                 postMoveGround.walkableDistance <= (kMaxGroundDistance + kSkinWidth) &&
+                 (s_groundedClock - lastGroundedTime) < kGroundGraceTime)
+        {
+            finalGrounded = true;
+        }
+
+        // STEP 5: Apply gravity only from FINAL grounded state.
+        if (!finalGrounded)
+        {
+            controller.velocity.y -= controller.gravity * fixedDt;
+            controller.velocity.y = std::min(controller.velocity.y, kAirborneDownwardBias);
+        }
+        else if (controller.velocity.y < 0.0f)
+        {
+            controller.velocity.y = 0.0f;
+        }
+
+        // STEP 6: Snap to ground after movement.
+        if (finalGrounded && postMoveGround.validGround)
+        {
+            const f32 snapDistance = std::clamp(postMoveGround.hitDistance, 0.0f, kMaxGroundDistance);
+            if (snapDistance > kMinSweepDistance)
+            {
                 position = Vec3(position + Vec3::Down() * snapDistance);
                 center = CenterFromFeet(position, feetToCenter);
             }
@@ -268,14 +391,29 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         tx.localPosition = center;
         tx.dirty = true;
-        controller.grounded = grounded;
+        controller.grounded = finalGrounded;
 
-     //   GEN_LOG_INFO(
-     //       kLogCategory,
-     //       "[CharacterController] grounded=%d velocityY=%.4f sweepHitDist=%.4f",
-     //       grounded ? 1 : 0,
-     //       controller.velocity.y,
-     //       sweepHitDistance);
+        const f32 groundDistanceForLog = postMoveGround.validGround
+            ? postMoveGround.hitDistance
+            : (postMoveGround.hasWalkableHit ? postMoveGround.walkableDistance : -1.0f);
+        const f32 groundDotUpForLog = postMoveGround.validGround
+            ? postMoveGround.normalDotUp
+            : (postMoveGround.hasWalkableHit ? postMoveGround.walkableNormalDotUp : -1.0f);
+
+        if (finalGrounded)
+        {
+            GEN_LOG_INFO(
+                kLogCategory,
+                "[CharacterController] grounded=1 groundDist=%.4f groundDotUp=%.4f lastGroundedTime=%.3f sweepHitNormal=(%.3f,%.3f,%.3f) velocityY=%.4f sweepHitDist=%.4f",
+                groundDistanceForLog,
+                groundDotUpForLog,
+                lastGroundedTime,
+                lastHitNormal.x,
+                lastHitNormal.y,
+                lastHitNormal.z,
+                controller.velocity.y,
+                sweepHitDistance);
+        }
     });
 }
 

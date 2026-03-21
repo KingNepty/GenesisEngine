@@ -1,3 +1,56 @@
+# TODO - Bloom Post Process + Debug View (2026-03-21)
+
+## Plan
+- [x] Add Bloom settings to scene post-process component and editor panel.
+- [x] Persist Bloom settings in editor settings load/save paths.
+- [x] Add Bloom pass resources (shaders, pipeline, textures, bindless slots).
+- [x] Integrate Bloom into post-process chain and AA source routing.
+- [x] Add Bloom debug view entry and viewport texture routing.
+- [x] Update scene serializer format/load gates for Bloom fields.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `enableBloom`, `bloomThreshold`, and `bloomIntensity` to scene post-process settings and renderer post-process stage settings.
+- Implemented a two-pass bloom chain in Vulkan post-processing: `BloomExtract.frag` (bright extraction + blur) into a dedicated bloom debug target, then `BloomComposite.frag` to combine bloom with scene color.
+- Bloom now feeds AA source routing (FXAA/TAA/SMAA consume bloom-composited color when enabled), and final viewport output also resolves to bloom-composited color when AA is disabled.
+- Added viewport debug mode `Bloom` and wired it to the bloom debug texture output.
+- Updated editor post-process panel, runtime/editor submission paths, and editor settings persistence keys (`Post.EnableBloom`, `Post.BloomThreshold`, `Post.BloomIntensity`).
+- Scene serialization format bumped to `GENESIS_SCENE 23` with backward-compatible load parsing for older versions.
+- Verification: `GenesisEditor` Debug CMake build completed successfully.
+
+# TODO - Strict Walkable Ground Validation Fix (2026-03-21)
+
+## Plan
+- [x] Tighten walkable slope threshold and require near-ground distance for grounded state.
+- [x] Keep probe direction strictly downward for all ground checks.
+- [x] Restrict snap to probe-confirmed valid ground only.
+- [x] Force gravity and apply small downward airborne bias when valid ground is absent.
+- [x] Add grounded debug values for ground distance and normal dot-up.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: post-move ground probing accepted walkable normals without enforcing a strict near-ground distance, so support state could remain true near threshold slopes and suppress falling.
+- Added strict validity gate: walkable requires `dot(normal, up) >= 0.75` and `hitDistance <= skin + 0.05`.
+- Ground probe direction is now explicit world-down (`Vec3(0, -1, 0)`), never derived from movement/slide vectors.
+- Gravity suppression and snap now require valid ground; snap distance uses the validated probe hit distance only.
+- Airborne state applies gravity and enforces a small downward velocity floor to prevent hover lock (`velocity.y <= -0.01`).
+- Grounded debug telemetry now logs `groundDist` and `groundDotUp` when grounded is true.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Steep Slope Mid-Air Suspend Fix (2026-03-21)
+
+## Plan
+- [x] Isolate steep-slope case where vertical sweep slide projection can suppress falling.
+- [x] Make vertical sweep pass axis-strict so only vertical unresolved motion remains after contact.
+- [x] Keep horizontal pass slope traversal behavior from prior fix.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: vertical sweep used generic slide projection against contact normal, so on certain steep slope normals the projected unresolved vector could remove downward motion and leave the capsule suspended.
+- `CharacterControllerSystem` vertical pass now preserves only unresolved `y` (`Vec3(0, unresolved.y, 0)`), preventing steep normal projection from canceling gravity-driven fall.
+- Horizontal pass keeps tangential slide behavior and slope-valid climb preservation from prior regression fix.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
 # TODO - Plane Collider Scale Alignment Fix (2026-03-21)
 
 ## Plan
@@ -25,6 +78,73 @@
 - `PhysicsNarrowphase::SyncColliderWorldData(...)` now derives collider world center/axes/scales from an effective world transform (`worldMatrix` for parented entities; immediate local TRS for roots).
 - Collider size/orientation for Box/Sphere/Capsule/Plane now follows effective world axes and scale lengths in physics sync.
 - Editor collider wire overlay now uses the same effective world transform path, including world-rotation extraction from world matrix basis.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Wall/Slope Contact Free-Fall Fix (2026-03-21)
+
+## Plan
+- [x] Ensure controller grounded state includes valid ground-like sweep contact normals during movement.
+- [x] Add post-move ground probe to prevent transient grounded drops on wall/slope contact frames.
+- [x] Clamp negative vertical velocity when grounded is confirmed.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: controller could lose grounded state on wall/slope contact frames when pre-move probe missed transiently, causing immediate gravity integration and visible free-fall.
+- Grounded derivation now includes: pre-move probe, sweep-contact normals with upward component, and post-move ground probe.
+- Ground snap now uses final grounded state, and negative vertical velocity is clamped when grounded is confirmed.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Post-Move Grounded Stability Rewrite (2026-03-21)
+
+## Plan
+- [x] Enforce strict movement loop ordering: input -> horizontal velocity -> sweep/slide move -> post-move grounded -> gravity -> snap.
+- [x] Remove reliance on pre-move grounded probe for gravity decisions.
+- [x] Preserve slope grounding via contact normals and post-move downward probe.
+- [x] Ensure wall contacts do not forcibly clear grounded.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: grounded state was evaluated before movement and reused for gravity decisions after sweep/slide position changes, causing unstable free-fall after wall/slope collisions.
+- `CharacterControllerSystem` now recomputes grounded after sweep/slide using movement contact normals + post-move probe, then applies gravity from that final grounded state.
+- Ground snapping remains post-move and uses final grounded state only.
+- Controller no longer clears grounded due to wall-only contacts; only valid slope/ground normals and post-move probe set grounded.
+- Added wall-contact grounded hysteresis for locomotion frames (`was grounded` + wall contact + non-upward velocity), preventing one-frame airborne flips when brushing walls.
+- Post-move ground probe now uses snap-distance range to tolerate tiny wall-induced vertical separation.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Capsule vs Wall Bounds Regression Fix (2026-03-21)
+
+## Plan
+- [x] Replace `Capsule <-> Box` narrowphase path that used world AABB bounds with oriented-box contact.
+- [x] Preserve existing capsule-vs-AABB core solver by transforming capsule into box local space.
+- [x] Keep normal orientation and penetration behavior consistent with existing manifold contract.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: `Capsule <-> Box` contact still used `ComputeWorldAABB(...)`, so collisions were resolved against wall bounds volume instead of true oriented wall collider shape.
+- Added `ComputeWorldOrientedBox(...)` and `SolveCapsuleOBB(...)` in narrowphase.
+- `SolveCapsuleOBB(...)` transforms capsule into OBB local space, runs existing capsule-vs-AABB solver against local extents, then transforms normal back to world.
+- Updated `ComputeContact(...)` `Capsule <-> Box` branches to use oriented-box path.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Probe-Only Grounded Wall Stability Fix (2026-03-21)
+
+## Plan
+- [x] Remove sweep-hit normal grounding source from controller update path.
+- [x] Make post-move downward probe the only grounded truth source.
+- [x] Add deterministic grounded grace memory to prevent one-frame grounded drops while wall-sliding.
+- [x] Keep gravity strictly after final grounded decision.
+- [x] Add per-frame debug logs for grounded, lastGroundedTime, and sweep/probe normals.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: grounded continuity still depended on collision-response frame conditions, allowing wall-contact frames to transiently flip grounded false and trigger free-fall.
+- `CharacterControllerSystem` now derives grounded only from post-move downward probe (`dot(normal, up) > slopeThreshold`) plus grace-memory fallback (`groundGraceTime`).
+- Sweep collision normals no longer decide grounded state.
+- Gravity is applied only after final grounded resolution; grounded clamps negative vertical velocity.
+- Post-move ground probe now uses center + lateral offset samples so wall-normal start-overlap hits do not mask valid floor normals under the capsule.
+- Restored slope ascent by allowing horizontal slide response to keep vertical component when contact normal is slope-valid; wall contacts still clamp vertical in horizontal pass.
+- Added per-frame debug telemetry with grounded, lastGroundedTime, sweep hit normal, and ground probe normal.
 - Verification: `GenesisEditor` Debug build completed successfully.
 
 # TODO - Ground Probe Early-Hit Hover Fix (2026-03-21)

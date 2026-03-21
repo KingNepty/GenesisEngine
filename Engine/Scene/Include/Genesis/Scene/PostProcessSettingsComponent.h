@@ -49,6 +49,10 @@ struct PostProcessSettingsComponent
 
     bool enableToneMapping = false;
 
+    bool enableBloom = false;
+    f32  bloomThreshold = 1.0f;
+    f32  bloomIntensity = 0.8f;
+
     bool enableGammaCorrection = false;
     f32  gamma = 2.2f;
 
