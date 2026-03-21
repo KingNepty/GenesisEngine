@@ -74,10 +74,31 @@ struct EditorWireCubeMeshDesc
     Span<const u16>  indices{};
 };
 
+enum class EditorWirePrimitive : u8
+{
+    Cube = 0,
+    Sphere,
+    Capsule,
+    Cylinder,
+};
+
+struct EditorWireMeshDesc
+{
+    Span<const Vec3> vertices{};
+    Span<const u16>  indices{};
+};
+
 struct EditorBoundsDrawDesc
 {
     Mat4x4 transform = Mat4x4::Identity();
     Vec3   color = Vec3(1.0f, 0.7f, 0.2f);
+};
+
+struct EditorWireDrawDesc
+{
+    EditorWirePrimitive primitive = EditorWirePrimitive::Cube;
+    Mat4x4              transform = Mat4x4::Identity();
+    Vec3                color = Vec3(1.0f, 0.7f, 0.2f);
 };
 
 /// @brief Renderer configuration passed at initialization.
@@ -533,8 +554,14 @@ public:
     /// @brief Uploads the reusable unit wire cube mesh used by editor bounds visualization.
     [[nodiscard]] bool InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh);
 
+    /// @brief Uploads or replaces one reusable unit wire primitive mesh used by editor overlays.
+    [[nodiscard]] bool InitializeEditorWireMesh(EditorWirePrimitive primitive, const EditorWireMeshDesc& mesh);
+
     /// @brief Queues one editor bounds box draw for the current frame.
     void SubmitEditorBoundsDraw(const EditorBoundsDrawDesc& draw);
+
+    /// @brief Queues one editor wire primitive draw for the current frame.
+    void SubmitEditorWireDraw(const EditorWireDrawDesc& draw);
 
     /// @brief Enables or configures editor-only selection rendering passes.
     void SetEditorSelectionRenderConfig(const EditorSelectionRenderConfig& config);

@@ -143,6 +143,29 @@ bool EditorPreferences::DrawPanel(bool* open)
         }
     }
 
+    ImGui::Separator();
+    ImGui::Text("Colliders");
+
+    if (ImGui::Checkbox("Show Collider Outlines", &showColliderOutlines))
+    {
+        changed = true;
+    }
+
+    if (showColliderOutlines)
+    {
+        if (ImGui::Checkbox("Selected Entities Only", &colliderOutlinesOnlySelected))
+        {
+            changed = true;
+        }
+
+        f32 colliderColorUi[3] = { colliderOutlineColor.x, colliderOutlineColor.y, colliderOutlineColor.z };
+        if (ImGui::ColorEdit3("Collider Outline Color", colliderColorUi))
+        {
+            colliderOutlineColor = Vec3(colliderColorUi[0], colliderColorUi[1], colliderColorUi[2]);
+            changed = true;
+        }
+    }
+
     ImGui::End();
     return changed;
 }

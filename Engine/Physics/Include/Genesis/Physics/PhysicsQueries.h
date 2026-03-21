@@ -19,6 +19,7 @@ struct PhysicsQueryFilter
 {
     u32 mask = 0xFFFFFFFFu;
     bool includeTriggers = false;
+    ECS::Entity excludeEntity = ECS::Entity::Invalid();
 };
 
 struct RaycastHit

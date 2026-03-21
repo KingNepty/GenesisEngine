@@ -52,6 +52,8 @@ public:
     [[nodiscard]] GameplaySubsystemRegistry& Subsystems() { return m_subsystems; }
     [[nodiscard]] const GameplaySubsystemRegistry& Subsystems() const { return m_subsystems; }
 
+    [[nodiscard]] const Platform::Input* GetLastInput() const { return m_lastInput; }
+
     [[nodiscard]] bool IsPlaying() const { return m_isPlaying; }
 
 private:
@@ -61,6 +63,7 @@ private:
     GameplayTagRegistry m_tagRegistry{};
     InputActionRuntime m_inputActions{};
     GameplaySubsystemRegistry m_subsystems{};
+    const Platform::Input* m_lastInput = nullptr;
     bool m_isPlaying = false;
 };
 

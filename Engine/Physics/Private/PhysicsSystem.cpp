@@ -92,10 +92,7 @@ void PhysicsSystem::Update(
     s_physicsMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
     if (s_physicsFrames >= 120u)
     {
-        GEN_LOG_INFO(kLogCategory,
-                     "[PhysicsSystem] avg=%.3f ms, contacts=%zu",
-                     s_physicsMs / static_cast<f64>(s_physicsFrames),
-                     m_contacts.size());
+       
         s_physicsFrames = 0;
         s_physicsMs = 0.0;
     }

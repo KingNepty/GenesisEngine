@@ -42,6 +42,9 @@ struct EditorPreferences
     Vec3               selectionColor = Vec3(0.95f, 0.65f, 0.15f);
     f32                selectionLineThickness = 2.0f;
     f32                selectionOutlinePadding = 6.0f;
+    bool               showColliderOutlines = false;
+    bool               colliderOutlinesOnlySelected = true;
+    Vec3               colliderOutlineColor = Vec3(0.2f, 1.0f, 0.35f);
 
     /// @brief Applies the current theme to ImGui style.
     void ApplyTheme() const;

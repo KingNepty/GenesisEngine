@@ -757,6 +757,15 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     if (!hasCharacterController && ImGui::MenuItem("Character Controller"))
     {
         registry.AddComponent<Gameplay::CharacterControllerComponent>(entity);
+        if (!registry.HasComponent<Physics::ColliderComponent>(entity))
+        {
+            Physics::ColliderComponent collider{};
+            collider.type = Physics::ColliderType::Capsule;
+            collider.radius = 0.4f;
+            collider.height = 1.8f;
+            collider.isTrigger = false;
+            registry.AddComponent<Physics::ColliderComponent>(entity, collider);
+        }
         ImGui::CloseCurrentPopup();
     }
 
@@ -1681,8 +1690,35 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
         return;
     }
 
-    ImGui::DragFloat("Radius", &controller->radius, 0.01f, 0.05f, 2.0f, "%.2f");
-    ImGui::DragFloat("Height", &controller->height, 0.01f, 0.10f, 4.0f, "%.2f");
+    auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+    if (collider == nullptr)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Requires ColliderComponent (Capsule)");
+        if (ImGui::Button("Add Capsule Collider"))
+        {
+            Physics::ColliderComponent newCollider{};
+            newCollider.type = Physics::ColliderType::Capsule;
+            newCollider.radius = 0.4f;
+            newCollider.height = 1.8f;
+            newCollider.isTrigger = false;
+            registry.AddComponent<Physics::ColliderComponent>(entity, newCollider);
+        }
+        return;
+    }
+
+    if (collider->type != Physics::ColliderType::Capsule)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Character Controller requires Capsule collider type");
+        if (ImGui::Button("Convert Collider To Capsule"))
+        {
+            collider->type = Physics::ColliderType::Capsule;
+            collider->radius = std::max(collider->radius, 0.4f);
+            collider->height = std::max(collider->height, 1.8f);
+            collider->isTrigger = false;
+            collider->dirty = true;
+        }
+    }
+
     ImGui::DragFloat("Move Speed", &controller->moveSpeed, 0.05f, 0.0f, 50.0f, "%.2f");
     ImGui::DragFloat("Jump Velocity", &controller->jumpVelocity, 0.05f, 0.0f, 50.0f, "%.2f");
     ImGui::DragFloat("Gravity", &controller->gravity, 0.05f, 0.0f, 100.0f, "%.2f");
@@ -1693,8 +1729,6 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
                 controller->velocity.z);
     ImGui::Checkbox("Grounded", &controller->grounded);
 
-    controller->radius = std::max(controller->radius, 0.01f);
-    controller->height = std::max(controller->height, controller->radius * 2.0f + 0.01f);
     controller->moveSpeed = std::max(controller->moveSpeed, 0.0f);
     controller->jumpVelocity = std::max(controller->jumpVelocity, 0.0f);
     controller->gravity = std::max(controller->gravity, 0.0f);
@@ -1758,6 +1792,7 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         case Physics::ColliderType::Capsule:
             colliderChanged |= ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
             colliderChanged |= ImGui::DragFloat("Height", &collider->height, 0.01f, 0.02f, 1000.0f, "%.2f");
+            ImGui::TextDisabled("Min Height = 2 * Radius (%.3f)", std::max(collider->radius * 2.0f, 0.0f));
             break;
         case Physics::ColliderType::Plane:
             colliderChanged |= ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");

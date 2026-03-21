@@ -167,6 +167,7 @@ private:
     [[nodiscard]] u32 ResolveMaterialTextureIndex(const Scene::MaterialComponent& material,
                                                   Render::Renderer& renderer);
     void SubmitBoundsSelectionVisualization(Render::Renderer& renderer);
+    void SubmitColliderVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.
     void LoadRecentScenes();

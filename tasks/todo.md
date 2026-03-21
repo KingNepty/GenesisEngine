@@ -1,3 +1,238 @@
+# TODO - Plane Collider Scale Alignment Fix (2026-03-21)
+
+## Plan
+- [x] Align default plane collider half extents with built-in unit plane geometry so new plane entities are correctly sized at scale 1.
+- [x] Keep plane collider thickness independent from transform Y scale to avoid tall floor colliders when scaling floor meshes.
+- [x] Keep editor collider wireframe plane rendering consistent with runtime physics plane extents.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: plane collider defaults used large XZ half extents (`5.0`) for a built-in unit plane mesh, and plane thickness was multiplied by transform Y scale, causing oversized/misaligned floor colliders and early grounded hovering.
+- Updated plane default extents to unit-plane-aligned values (`Vec3(0.5f, 0.05f, 0.5f)`) in physics component defaults and primitive-creation paths.
+- Updated runtime plane world-sync and editor wireframe plane sizing to avoid scaling thickness by transform Y; XZ still scale with transform as expected.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Collider Transform Hierarchy Regression Fix (2026-03-21)
+
+## Plan
+- [x] Restore collider world-sync contract to consume effective world transform for parented entities.
+- [x] Keep root-entity behavior stable by using immediate local TRS path where appropriate.
+- [x] Align editor collider wireframe transforms with the same effective world transform path.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: collider world sync and editor collider overlay used local transform fields directly, which regressed parent/hierarchy transform alignment and caused collider-vs-entity transform mismatch.
+- `PhysicsNarrowphase::SyncColliderWorldData(...)` now derives collider world center/axes/scales from an effective world transform (`worldMatrix` for parented entities; immediate local TRS for roots).
+- Collider size/orientation for Box/Sphere/Capsule/Plane now follows effective world axes and scale lengths in physics sync.
+- Editor collider wire overlay now uses the same effective world transform path, including world-rotation extraction from world matrix basis.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Ground Probe Early-Hit Hover Fix (2026-03-21)
+
+## Plan
+- [x] Prevent `SweepCapsule` from reporting fraction-0 hits for tiny touching contacts at query start.
+- [x] Increase sampled sweep resolution for short probe distances to reduce quantized hover offsets.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: ground probe used `SweepCapsule` start-overlap hits with effectively zero penetration, so detect-only probe could mark grounded too early (`closest=0.0000`) and keep the controller floating.
+- `PhysicsQueries::SweepCapsule` now ignores start contacts with penetration <= `kStartOverlapPenetrationEpsilon` and keeps true overlap handling for meaningful penetrations.
+- Increased sweep sampling range from 6-24 steps to 16-64 steps to improve short downward probe precision.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Physics Query Pipeline Detection Fix (2026-03-21)
+
+## Plan
+- [x] Verify and harden query filtering so floor colliders are not excluded by controller-local mask.
+- [x] Add SweepCapsule and Raycast diagnostics: tested colliders, filter pass count, collider type distribution, closest hit distance, and query inputs.
+- [x] Add broadphase registration diagnostics for runtime world collider tracking visibility.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Character controller query mask now uses `0xFFFFFFFF` to avoid inadvertently filtering out floor colliders during grounding sweeps.
+- `PhysicsQueries::SweepCapsule` and `PhysicsQueries::Raycast` now emit periodic telemetry containing collider counts, shape distribution (Box/Sphere/Capsule/Plane), closest hit distance, and full query input vectors.
+- `PhysicsBroadphase::Rebuild` now emits periodic tracked/cell/global/candidate counts to verify collider registration in active runtime world.
+- Verification: `GenesisEditor` Debug build succeeded.
+
+# TODO - Strict Order Kinematic Controller Rewrite (2026-03-21)
+
+## Plan
+- [x] Rewrite `CharacterControllerSystem::OnFixedUpdate` using strict step order: probe -> gravity -> horizontal input -> displacement -> sweep/slide -> recompute center -> grounded-only snap.
+- [x] Remove pre-move positional correction path from controller update.
+- [x] Enforce minimum vertical displacement and avoid zero-length sweeps.
+- [x] Add debug logging for grounded state, velocity.y, and sweep hit distance.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Replaced previous mixed probe/depenetration/snap update flow with deterministic strict-order kinematic integration.
+- Controller now computes feet state, derives capsule center for sweeps, performs up to 2 sweep/slide iterations, and applies snap only when pre-move grounded.
+- Added per-tick debug logs: grounded, `velocity.y`, and sweep hit distance.
+- Verification: `GenesisEditor` Debug build succeeded.
+
+# TODO - Capsule Floor Sink Deep-Overlap Fix (2026-03-21)
+
+## Plan
+- [x] Replace capsule-vs-AABB overlap solver with robust sampled sphere-over-segment contacts for deep-overlap cases.
+- [x] Preserve stable upward normals for floor contacts while overlapping finite plane AABBs.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: previous `SolveCapsuleAABB(...)` penetration depth was based on a single closest-point pair and could under-estimate deep overlaps (notably capsule vs floor plane AABB), causing depenetration lag and eventual fall-through.
+- Reworked capsule-vs-AABB contact to evaluate multiple sphere samples along the capsule segment and keep the strongest penetration/normal response.
+- Verification: `GenesisEditor` Debug build succeeded.
+
+# TODO - True Shape Collider Wireframes (2026-03-21)
+
+## Plan
+- [x] Extend renderer editor overlay path to support multiple wire primitive meshes (cube/sphere/capsule).
+- [x] Add reusable editor wire meshes for unit sphere and unit capsule.
+- [x] Submit collider overlays by collider type (true sphere/capsule orientation+scale) instead of world AABB only.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Renderer now supports queued wire draws with per-draw primitive type via `SubmitEditorWireDraw(...)` while preserving existing bounds API compatibility.
+- Added reusable `EditorAssets::WireSphereMesh()` and `EditorAssets::WireCapsuleMesh()` and initialized them in editor startup.
+- Collider overlay now renders sphere with true shape transform; capsule rendering was upgraded to composed primitives (cylinder + 2 sphere caps) to avoid non-uniform-Y stretched hemispheres at high heights; box/plane use oriented cube transforms from authored collider data.
+- Verification: `GenesisEditor` Debug build succeeded after integration.
+
+# TODO - Narrowphase Shape Pair Completion (2026-03-21)
+
+## Plan
+- [x] Add explicit sphere-vs-box and box-vs-sphere narrowphase solvers.
+- [x] Add explicit sphere-vs-capsule and capsule-vs-sphere narrowphase solvers.
+- [x] Add explicit sphere-vs-plane and plane-vs-sphere path (finite plane extents via AABB).
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause confirmed: multiple shape pairs still fell through to AABB fallback in `ComputeContact(...)`, causing sphere/capsule interactions to behave box-like.
+- Added explicit narrowphase handling for `Sphere<->Box`, `Sphere<->Capsule`, and `Sphere<->Plane` with correct normal inversion for swapped pair ordering.
+- `GenesisEditor` Debug build succeeded after changes.
+
+# TODO - Collider Outline Visualization (2026-03-21)
+
+## Plan
+- [x] Add editor preference controls for collider outline visualization (toggle + color).
+- [x] Persist collider outline settings in `.editor_settings.cfg` load/save path.
+- [x] Submit collider outline draws from editor frame using collider world bounds.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added a new `Colliders` section in Preferences with `Show Collider Outlines`, `Selected Entities Only`, and `Collider Outline Color` controls.
+- Persisted new settings through `LoadEditorSettings()` and `SaveEditorSettings()` via `ShowColliderOutlines`, `ColliderOutlinesOnlySelected`, and RGB color keys.
+- Implemented `SubmitColliderVisualization(...)` in `EditorApp` using `Physics::SyncColliderWorldData(...)` and existing `renderer.SubmitEditorBoundsDraw(...)` to render collider world-bounds wire outlines.
+- Verified with a successful `GenesisEditor` Debug build.
+
+# TODO - Character Controller Low-Velocity Ground Contact Fix (2026-03-21)
+
+## Plan
+- [x] Enforce minimum sweep displacement for kinematic controller motion before `MoveAndSlide`.
+- [x] Use downward fallback sweep direction for airborne near-zero displacement to preserve floor contact detection.
+- [x] Keep grounded no-input behavior non-forced (no artificial sweep when fully grounded and idle).
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Root cause: at very low velocities, `velocity * dt` could become too small to produce reliable sampled sweep contacts near the floor.
+- Added `EnforceMinimumSweepDisplacement(...)` in `CharacterControllerSystem` and applied it to desired displacement before collision sweep.
+- Airborne near-zero displacement now uses a downward fallback direction to keep floor detection robust; grounded idle remains zero displacement.
+- Verification: `GenesisEditor` builds successfully and CMake diagnostics are clean.
+
+# TODO - Character Controller Collider Ownership Refactor (2026-03-21)
+
+## Plan
+- [x] Remove shape fields from `CharacterControllerComponent` and keep shape data in `ColliderComponent` only.
+- [x] Refactor `CharacterControllerSystem` to read capsule radius/height from the entity collider instead of building a private controller shape.
+- [x] Update editor inspector/component-add flow so adding a character controller ensures a capsule collider exists.
+- [x] Update scene serializer format for controller payload without shape fields and keep backward compatibility.
+- [x] Re-tune grounded snap offset to eliminate visible floating while preserving stable contacts.
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Removed `radius`/`height` from `Gameplay::CharacterControllerComponent`; movement tuning/runtime state remains (`moveSpeed`, `jumpVelocity`, `gravity`, `velocity`, `grounded`).
+- `CharacterControllerSystem` now queries `Physics::ColliderComponent` alongside controller/transform and requires capsule collider type for kinematic character movement.
+- Collision queries, sweep/ground probe, and depenetration all consume collider-owned capsule dimensions for deterministic shared-physics behavior.
+- Inspector now auto-adds a capsule collider when adding character controller and provides conversion path when collider type is not capsule.
+- Scene serializer bumped to version 22 for new controller payload format and keeps load support for legacy v20/v21 controller records.
+- Reduced grounded resting offset (`kGroundRestOffset`) and added snap deadband to reduce visible hover while avoiding jitter.
+- Verification: `GenesisEditor` builds successfully and CMake diagnostics are clean.
+
+# TODO - Character Controller Grounded Jitter Fix (2026-03-21)
+
+## Plan
+- [x] Stop applying gravity while the controller is grounded (except jump takeoff frame).
+- [x] Probe ground before movement to derive stable grounded/airborne vertical integration.
+- [x] Keep post-move ground snap and grounded clamping to prevent gravity-vs-resolution oscillation.
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Root cause: downward gravity integration still executed while grounded, fighting depenetration + snap and causing visible standstill jitter.
+- Updated controller fixed-step integration to use a pre-move ground probe; grounded bodies now keep `velocity.y = 0` unless jump is pressed.
+- Airborne path still applies gravity and preserves expected falling behavior.
+- Post-move grounding still snaps to skin width and clamps negative vertical velocity when grounded.
+- Verification: `GenesisEditor` build succeeded and CMake diagnostics are clean.
+
+# TODO - Character Controller Ground Sweep Regression Fix (2026-03-21)
+
+## Plan
+- [x] Validate collision participation path (query filters, layer mask behavior, trigger exclusion) for controller sweeps.
+- [x] Fix narrowphase contact generation for `Capsule` vs `Plane` so sweep normals are physically correct.
+- [x] Re-validate feet-origin center conversion used by all capsule sweeps/probes.
+- [x] Build `GenesisEditor` and verify diagnostics are clean.
+
+## Review
+- Regression root cause: `ComputeContact(...)` handled `Capsule` vs `Plane` via generic AABB fallback, which could generate incorrect contact normals for floor interactions and break grounded checks/sweep resolution.
+- Added explicit `Capsule`<->`Plane` narrowphase branches using `SolveCapsuleAABB(...)` (plane is represented as finite extents in world AABB space).
+- Re-validated controller sweep origin conversion path uses feet-origin to capsule-center conversion consistently in movement and ground probes.
+- Verification: `GenesisEditor` builds successfully and CMake diagnostics report no active issues.
+
+# TODO - Character Controller Ground Penetration Fix (2026-03-21)
+
+## Plan
+- [x] Convert controller simulation to a feet-origin contract and map feet position to capsule center for physics queries.
+- [x] Add a depenetration pass before movement so spawned/settled controllers are pushed out of initial overlaps.
+- [x] Enforce stable ground skin-width offset after movement and keep grounded state robust.
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Root cause in runtime path: `TransformComponent::localPosition` was being used as capsule center directly, so a feet-on-ground spawn could begin already penetrating the ground collider.
+- Implemented explicit feet-to-center and center-to-feet conversion helpers in `CharacterControllerSystem`, with physics sweep/contact operating only in capsule-center space.
+- Added a bounded depenetration iteration (`ComputeContact` over world colliders) before movement to resolve startup overlaps and preserve a minimum separation.
+- Added post-move ground probe and skin-width snap so grounded controllers rest at a consistent small offset and movement works immediately.
+- Verification: `GenesisEditor` Debug target builds successfully and CMake diagnostics are clean.
+
+# TODO - Input Action Deep Regression Fix (2026-03-21)
+
+## Plan
+- [x] Expose latest runtime input pointer from gameplay world fixed tick for subsystem fallbacks.
+- [x] Re-enable action-driven character controller movement/jump consumption (`Move.Forward`, `Move.Right`, `Jump`).
+- [x] Remove temporary raw-key movement fallback from controller so gameplay input remains action-map driven.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause: strict controller rewrite accidentally dropped `Jump` action handling and retained temporary raw-key axis fallback, which bypassed input-action runtime behavior.
+- `CharacterControllerSystem` now consumes `Move.Forward`, `Move.Right`, and `Jump` exclusively from `InputActionRuntime`.
+- Jump takeoff is restored through `Jump` pressed-state handling in grounded integration.
+- Temporary raw-key axis fallback helper/path was removed from controller update.
+- Runtime action map is now rebuilt at each Play-session start before binding into `GameplayWorld` to prevent stale/cleared action bindings across editor play transitions.
+- Movement bindings now include arrow-key fallback alongside WASD in the runtime action map.
+- Action runtime binding evaluation now accepts both physical and logical key paths per binding to tolerate backend/layout regressions in one path.
+- Runtime action bindings are now context-agnostic (empty context) for gameplay controls, preventing context mismatch from disabling all actions.
+- Character controller sweep resolution now performs horizontal and vertical passes separately so floor/depenetration contacts do not consume horizontal input intent.
+- Controller sweep/slide now treats fraction-0 tangential contacts as non-blocking movement, preventing velocity-updated-but-position-frozen overlap locks.
+- Verification: `GenesisEditor` Debug build completed successfully.
+
+# TODO - Input Action Regression Hardening (2026-03-21)
+
+## Plan
+- [x] Reproduce and inspect action map binding path for `Move`, `Jump`, `Interact` in play mode.
+- [x] Harden runtime action bindings by registering both physical-key and logical-key variants for gameplay actions.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Root cause hypothesis: gameplay input path relied on physical-key (scancode) checks only; when scancode state path regresses, all action values become zero despite valid key mapping.
+- Hardened `BuildDefaultRuntimeActionMap()` to register both physical-key and logical-key bindings per action key (`WASD`, arrows, `Space`, `E`) so runtime actions still resolve if one input path is unavailable.
+- Preserved existing action names and contexts (`Move.Forward`, `Move.Right`, `Jump`, `Interact`) with no gameplay contract changes.
+- Verification: `GenesisEditor` build succeeded with no CMake diagnostics.
+
 # TODO - Broadphase Cell Explosion Fix (2026-03-21)
 
 ## Plan

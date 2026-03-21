@@ -149,7 +149,7 @@ static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> 
             break;
         case Scene::MeshGeometryType::Plane:
             collider.type = Physics::ColliderType::Plane;
-            collider.planeExtents = Vec3(5.0f, 0.05f, 5.0f);
+            collider.planeExtents = Vec3(0.5f, 0.05f, 0.5f);
             break;
         default:
             collider.type = Physics::ColliderType::Box;

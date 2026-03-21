@@ -221,13 +221,15 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
     if (s_frameCounter >= 120u)
     {
         const f64 averageMs = s_accumulatedMs / static_cast<f64>(s_frameCounter);
-        GEN_LOG_INFO(kLogCategory,
-                     "[PhysicsBroadphase] avg=%.3f ms, cells=%zu, tracked=%zu, global=%zu, candidates=%zu",
-                     averageMs,
-                     m_cells.size(),
-                     m_entityStates.size(),
-                     m_globalEntities.size(),
-                     m_candidates.size());
+        GEN_LOG_INFO(
+            kLogCategory,
+            "[PhysicsBroadphase] avg=%.4fms tracked=%u cells=%u global=%u candidates=%u staleRemoved=%u",
+            averageMs,
+            static_cast<u32>(m_entityStates.size()),
+            static_cast<u32>(m_cells.size()),
+            static_cast<u32>(m_globalEntities.size()),
+            static_cast<u32>(m_candidates.size()),
+            static_cast<u32>(m_staleEntities.size()));
         s_frameCounter = 0;
         s_accumulatedMs = 0.0;
     }

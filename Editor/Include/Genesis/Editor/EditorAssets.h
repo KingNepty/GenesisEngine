@@ -10,12 +10,17 @@
 namespace Genesis::Editor::EditorAssets
 {
 
-struct WireCubeMeshData
+struct WireMeshData
 {
     Span<const Vec3> vertices{};
     Span<const u16>  indices{};
 };
 
-[[nodiscard]] WireCubeMeshData WireCubeMesh();
+using WireCubeMeshData = WireMeshData;
+
+[[nodiscard]] WireMeshData WireCubeMesh();
+[[nodiscard]] WireMeshData WireSphereMesh();
+[[nodiscard]] WireMeshData WireCapsuleMesh();
+[[nodiscard]] WireMeshData WireCylinderMesh();
 
 } // namespace Genesis::Editor::EditorAssets

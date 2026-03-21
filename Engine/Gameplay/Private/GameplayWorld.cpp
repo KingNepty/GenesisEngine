@@ -26,6 +26,7 @@ void GameplayWorld::SetInputContext(StringId context)
 void GameplayWorld::BeginPlay()
 {
     m_isPlaying = true;
+    m_lastInput = nullptr;
     m_events.BeginFrame();
     m_events.BeginFixedTick();
     m_subsystems.OnBeginPlay(*this);
@@ -39,6 +40,7 @@ void GameplayWorld::EndPlay()
     }
 
     m_subsystems.OnEndPlay(*this);
+    m_lastInput = nullptr;
     m_isPlaying = false;
 }
 
@@ -49,6 +51,7 @@ void GameplayWorld::TickFixed(f32 fixedDt, const Platform::Input* input)
         return;
     }
 
+    m_lastInput = input;
     m_events.BeginFixedTick();
     if (input != nullptr)
     {

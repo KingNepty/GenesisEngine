@@ -12,9 +12,6 @@ namespace Genesis::Gameplay
 
 struct CharacterControllerComponent
 {
-    f32 radius = 0.4f;
-    f32 height = 1.8f;
-
     f32 moveSpeed = 5.0f;
     f32 jumpVelocity = 6.5f;
     f32 gravity = 24.0f;

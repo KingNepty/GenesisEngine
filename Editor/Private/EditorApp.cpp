@@ -22,6 +22,7 @@
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Physics/CharacterControllerSystem.h>
+#include <Genesis/Physics/PhysicsNarrowphase.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Math/Frustum.h>
 #include <Genesis/Core/Log/Log.h>
@@ -166,7 +167,7 @@ static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
             break;
         case Scene::MeshGeometryType::Plane:
             collider.type = Physics::ColliderType::Plane;
-            collider.planeExtents = Vec3(5.0f, 0.05f, 5.0f);
+            collider.planeExtents = Vec3(0.5f, 0.05f, 0.5f);
             break;
         default:
             collider.type = Physics::ColliderType::Box;
@@ -1319,6 +1320,39 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
         GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire cube mesh");
     }
 
+    const EditorAssets::WireMeshData wireSphereMesh = EditorAssets::WireSphereMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::Sphere,
+            Render::EditorWireMeshDesc{
+                .vertices = wireSphereMesh.vertices,
+                .indices = wireSphereMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire sphere mesh");
+    }
+
+    const EditorAssets::WireMeshData wireCapsuleMesh = EditorAssets::WireCapsuleMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::Capsule,
+            Render::EditorWireMeshDesc{
+                .vertices = wireCapsuleMesh.vertices,
+                .indices = wireCapsuleMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire capsule mesh");
+    }
+
+    const EditorAssets::WireMeshData wireCylinderMesh = EditorAssets::WireCylinderMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::Cylinder,
+            Render::EditorWireMeshDesc{
+                .vertices = wireCylinderMesh.vertices,
+                .indices = wireCylinderMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire cylinder mesh");
+    }
+
     // Editor camera.
     m_camera.Initialize(*m_ctx);
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Editor camera initialized");
@@ -1625,6 +1659,8 @@ void EditorApp::LoadEditorSettings()
                     m_preferences.selectionVisualMode = static_cast<SelectionVisualMode>(intValue);
                 }
             }
+            else if (std::strcmp(key, "ShowColliderOutlines") == 0) { m_preferences.showColliderOutlines = enabled; }
+            else if (std::strcmp(key, "ColliderOutlinesOnlySelected") == 0) { m_preferences.colliderOutlinesOnlySelected = enabled; }
             else if (std::strcmp(key, "Render.EnableFrustumCulling") == 0)
             {
                 loadedRenderSettings.enableFrustumCulling = enabled;
@@ -1746,6 +1782,18 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "SelectionOutlinePadding") == 0)
             {
                 m_preferences.selectionOutlinePadding = floatValue;
+            }
+            else if (std::strcmp(key, "ColliderOutlineColorR") == 0)
+            {
+                m_preferences.colliderOutlineColor.x = floatValue;
+            }
+            else if (std::strcmp(key, "ColliderOutlineColorG") == 0)
+            {
+                m_preferences.colliderOutlineColor.y = floatValue;
+            }
+            else if (std::strcmp(key, "ColliderOutlineColorB") == 0)
+            {
+                m_preferences.colliderOutlineColor.z = floatValue;
             }
             else if (std::strcmp(key, "Post.SSAORadius") == 0)
             {
@@ -2110,6 +2158,11 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "SelectionColorB=%.6f\n", m_preferences.selectionColor.z);
     std::fprintf(file, "SelectionLineThickness=%.6f\n", m_preferences.selectionLineThickness);
     std::fprintf(file, "SelectionOutlinePadding=%.6f\n", m_preferences.selectionOutlinePadding);
+    std::fprintf(file, "ShowColliderOutlines=%d\n", m_preferences.showColliderOutlines ? 1 : 0);
+    std::fprintf(file, "ColliderOutlinesOnlySelected=%d\n", m_preferences.colliderOutlinesOnlySelected ? 1 : 0);
+    std::fprintf(file, "ColliderOutlineColorR=%.6f\n", m_preferences.colliderOutlineColor.x);
+    std::fprintf(file, "ColliderOutlineColorG=%.6f\n", m_preferences.colliderOutlineColor.y);
+    std::fprintf(file, "ColliderOutlineColorB=%.6f\n", m_preferences.colliderOutlineColor.z);
     if (m_ctx != nullptr && m_ctx->registry != nullptr)
     {
         ECS::Registry& registry = *m_ctx->registry;
@@ -2324,14 +2377,43 @@ void EditorApp::RunFrame()
 
     // ── Camera -> Renderer ──────────────────────────────────────────────
     {
-        const auto& cam = m_camera.GetCamera();
-        renderer.SetViewProjection(cam.GetViewProjectionMatrix());
+        const Scene::Camera* renderCamera = &m_camera.GetCamera();
+        Scene::Camera runtimeCamera{};
+
+        if (m_state.mode == EditorMode::Play && ctx.registry != nullptr)
+        {
+            bool foundActiveRuntimeCamera = false;
+            ECS::Query<ECS::Read<Scene::CameraComponent>, ECS::Read<Scene::TransformComponent>> cameraQuery(*ctx.registry);
+            cameraQuery.ForEach([&](const Scene::CameraComponent& camComponent,
+                                    const Scene::TransformComponent& tx)
+            {
+                if (foundActiveRuntimeCamera || !camComponent.isActive)
+                {
+                    return;
+                }
+
+                runtimeCamera = camComponent.camera;
+                runtimeCamera.position = tx.worldMatrix.GetTranslation();
+
+                const Vec3 forward = tx.worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
+                const Vec3 up = tx.worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
+                if (forward.LengthSquared() > kEpsilon && up.LengthSquared() > kEpsilon)
+                {
+                    runtimeCamera.LookAt(runtimeCamera.position + forward, up);
+                }
+
+                renderCamera = &runtimeCamera;
+                foundActiveRuntimeCamera = true;
+            });
+        }
+
+        renderer.SetViewProjection(renderCamera->GetViewProjectionMatrix());
         renderer.SetCameraData(
-            cam.GetViewMatrix(),
-            cam.GetProjectionMatrix(),
-            cam.nearPlane,
-            cam.farPlane,
-            cam.position);
+            renderCamera->GetViewMatrix(),
+            renderCamera->GetProjectionMatrix(),
+            renderCamera->nearPlane,
+            renderCamera->farPlane,
+            renderCamera->position);
     }
 
     // ── Directional light -> Renderer ───────────────────────────────────
@@ -3125,6 +3207,7 @@ void EditorApp::RunFrame()
     {
         SubmitBoundsSelectionVisualization(renderer);
     }
+    SubmitColliderVisualization(renderer);
 
     {
         CPU_SCOPED_TIMER("Editor ImGui");
@@ -3312,6 +3395,159 @@ void EditorApp::SubmitBoundsSelectionVisualization(Render::Renderer& renderer)
             .color = m_preferences.selectionColor,
         });
     }
+}
+
+void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
+{
+    if (!m_preferences.showColliderOutlines || m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<Physics::ColliderComponent>> colliderQuery(registry);
+    colliderQuery.ForEachWithEntity([&](ECS::Entity entity,
+                                        const Scene::TransformComponent& tx,
+                                        Physics::ColliderComponent& collider)
+    {
+        if (m_preferences.colliderOutlinesOnlySelected && !m_selectionSystem.IsEntitySelected(entity))
+        {
+            return;
+        }
+
+        Physics::SyncColliderWorldData(tx, collider);
+        if (!collider.worldBounds.IsValid())
+        {
+            return;
+        }
+
+        const Mat4x4 worldTx = tx.parent.IsValid()
+            ? tx.worldMatrix
+            : Mat4x4::TRS(tx.localPosition, tx.localRotation, tx.localScale);
+
+        const Vec3 worldCenter = worldTx.TransformPoint(collider.centerOffset);
+        const f32 worldScaleX = worldTx.TransformDirection(Vec3::Right()).Length();
+        const f32 worldScaleY = worldTx.TransformDirection(Vec3::Up()).Length();
+        const f32 worldScaleZ = worldTx.TransformDirection(Vec3::Forward()).Length();
+
+        glm::mat3 worldBasis(worldTx.Glm());
+        if (worldScaleX > kEpsilon) { worldBasis[0] /= worldScaleX; }
+        if (worldScaleY > kEpsilon) { worldBasis[1] /= worldScaleY; }
+        if (worldScaleZ > kEpsilon) { worldBasis[2] /= worldScaleZ; }
+        const Quat worldRotation = Quat(glm::quat_cast(worldBasis)).Normalized();
+
+        Render::EditorWireDrawDesc draw{};
+        draw.color = m_preferences.colliderOutlineColor;
+
+        switch (collider.type)
+        {
+            case Physics::ColliderType::Sphere:
+            {
+                const f32 diameter = collider.worldRadius * 2.0f;
+                if (diameter <= kEpsilon)
+                {
+                    return;
+                }
+
+                draw.primitive = Render::EditorWirePrimitive::Sphere;
+                draw.transform = Mat4x4::TRS(worldCenter, Quat::Identity(), Vec3(diameter));
+                break;
+            }
+            case Physics::ColliderType::Capsule:
+            {
+                const f32 diameter = collider.worldRadius * 2.0f;
+                if (diameter <= kEpsilon || collider.worldHeight <= kEpsilon)
+                {
+                    return;
+                }
+
+                const Vec3 upAxis = worldRotation.GetUp().NormalizedSafe();
+                const f32 segmentHalf = std::max(collider.worldHeight * 0.5f - collider.worldRadius, 0.0f);
+
+                if (segmentHalf > kEpsilon)
+                {
+                    renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                        .primitive = Render::EditorWirePrimitive::Cylinder,
+                        .transform = Mat4x4::TRS(worldCenter,
+                                                 worldRotation,
+                                                 Vec3(diameter, segmentHalf * 2.0f, diameter)),
+                        .color = draw.color,
+                    });
+                }
+
+                const Vec3 capOffset = upAxis * segmentHalf;
+                renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                    .primitive = Render::EditorWirePrimitive::Sphere,
+                    .transform = Mat4x4::TRS(worldCenter + capOffset,
+                                             Quat::Identity(),
+                                             Vec3(diameter)),
+                    .color = draw.color,
+                });
+                renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                    .primitive = Render::EditorWirePrimitive::Sphere,
+                    .transform = Mat4x4::TRS(worldCenter - capOffset,
+                                             Quat::Identity(),
+                                             Vec3(diameter)),
+                    .color = draw.color,
+                });
+
+                // Capsule is submitted as composed primitives above.
+                return;
+            }
+            case Physics::ColliderType::Box:
+            {
+                const Vec3 sourceHalfExtents = collider.useMeshBounds
+                    ? collider.meshBoundsHalfExtents
+                    : collider.halfExtents;
+                const Vec3 scaledHalfExtents(std::fabs(sourceHalfExtents.x * worldScaleX),
+                                             std::fabs(sourceHalfExtents.y * worldScaleY),
+                                             std::fabs(sourceHalfExtents.z * worldScaleZ));
+                const Vec3 size = scaledHalfExtents * 2.0f;
+                if (size.x <= kEpsilon || size.y <= kEpsilon || size.z <= kEpsilon)
+                {
+                    return;
+                }
+
+                draw.primitive = Render::EditorWirePrimitive::Cube;
+                draw.transform = Mat4x4::TRS(worldCenter, worldRotation, size);
+                break;
+            }
+            case Physics::ColliderType::Plane:
+            {
+                const Vec3 scaledHalfExtents(std::fabs(collider.planeExtents.x * worldScaleX),
+                                             std::fabs(collider.planeExtents.y),
+                                             std::fabs(collider.planeExtents.z * worldScaleZ));
+                const Vec3 size = scaledHalfExtents * 2.0f;
+                if (size.x <= kEpsilon || size.y <= kEpsilon || size.z <= kEpsilon)
+                {
+                    return;
+                }
+
+                draw.primitive = Render::EditorWirePrimitive::Cube;
+                draw.transform = Mat4x4::TRS(worldCenter, worldRotation, size);
+                break;
+            }
+            default:
+            {
+                const Vec3 size = collider.worldBounds.Size();
+                if (size.x <= kEpsilon || size.y <= kEpsilon || size.z <= kEpsilon)
+                {
+                    return;
+                }
+
+                draw.primitive = Render::EditorWirePrimitive::Cube;
+                draw.transform = Mat4x4::TRS(collider.worldBounds.Center(), Quat::Identity(), size);
+                break;
+            }
+        }
+
+        if (draw.transform.GetScale().LengthSquared() <= kEpsilon)
+        {
+            return;
+        }
+
+        renderer.SubmitEditorWireDraw(draw);
+    });
 }
 
 void EditorApp::DrawOverlay()
@@ -4484,9 +4720,14 @@ bool EditorApp::BeginRuntimePlaySession()
     // 4) Dispatch OnBeginPlay.
     m_ctx->registry = m_runtimeRegistry;
 
+    // Rebuild runtime action map at Play start to avoid stale/cleared bindings
+    // across editor sessions and hot-reload style transitions.
+    BuildDefaultRuntimeActionMap();
+
     m_gameplayWorld.Configure(m_runtimeRegistry, m_ctx->scheduler);
     m_gameplayWorld.SetInputActionMap(&m_runtimeActionMap);
     m_gameplayWorld.SetInputContext(StringId("Game"));
+
     if (m_characterControllerSystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_characterControllerSystem);
@@ -4521,6 +4762,31 @@ void EditorApp::BuildDefaultRuntimeActionMap()
     m_runtimeActionMap.bindings.clear();
     m_runtimeActionMap.defaultContext = StringId("Game");
 
+    auto addGameBinding = [this](StringId action,
+                                 Platform::Key key,
+                                 Gameplay::InputBindingType type,
+                                 f32 scale)
+    {
+        // Register both scancode-based (layout-independent) and logical-key
+        // bindings so gameplay controls remain functional across input backends.
+        m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+            .action = action,
+            .context = StringId{},
+            .key = key,
+            .physicalKey = true,
+            .type = type,
+            .scale = scale,
+        });
+        m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
+            .action = action,
+            .context = StringId{},
+            .key = key,
+            .physicalKey = false,
+            .type = type,
+            .scale = scale,
+        });
+    };
+
     m_runtimeActionMap.actions.push_back(Gameplay::InputActionDefinition{
         .action = StringId("Move.Forward"),
         .valueType = Gameplay::InputActionValueType::Axis1D,
@@ -4542,86 +4808,16 @@ void EditorApp::BuildDefaultRuntimeActionMap()
         .deadZone = 0.0f,
     });
 
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Forward"),
-        .context = StringId("Game"),
-        .key = Platform::Key::W,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisPositive,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Forward"),
-        .context = StringId("Game"),
-        .key = Platform::Key::S,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisNegative,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Right"),
-        .context = StringId("Game"),
-        .key = Platform::Key::D,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisPositive,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Right"),
-        .context = StringId("Game"),
-        .key = Platform::Key::A,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisNegative,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Forward"),
-        .context = StringId("Game"),
-        .key = Platform::Key::Up,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisPositive,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Forward"),
-        .context = StringId("Game"),
-        .key = Platform::Key::Down,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisNegative,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Right"),
-        .context = StringId("Game"),
-        .key = Platform::Key::Right,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisPositive,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Move.Right"),
-        .context = StringId("Game"),
-        .key = Platform::Key::Left,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::AxisNegative,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Jump"),
-        .context = StringId("Game"),
-        .key = Platform::Key::Space,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::Button,
-        .scale = 1.0f,
-    });
-    m_runtimeActionMap.bindings.push_back(Gameplay::InputActionBinding{
-        .action = StringId("Interact"),
-        .context = StringId("Game"),
-        .key = Platform::Key::E,
-        .physicalKey = true,
-        .type = Gameplay::InputBindingType::Button,
-        .scale = 1.0f,
-    });
+    addGameBinding(StringId("Move.Forward"), Platform::Key::W, Gameplay::InputBindingType::AxisPositive, 1.0f);
+    addGameBinding(StringId("Move.Forward"), Platform::Key::S, Gameplay::InputBindingType::AxisNegative, 1.0f);
+    addGameBinding(StringId("Move.Right"), Platform::Key::D, Gameplay::InputBindingType::AxisPositive, 1.0f);
+    addGameBinding(StringId("Move.Right"), Platform::Key::A, Gameplay::InputBindingType::AxisNegative, 1.0f);
+    addGameBinding(StringId("Move.Forward"), Platform::Key::Up, Gameplay::InputBindingType::AxisPositive, 1.0f);
+    addGameBinding(StringId("Move.Forward"), Platform::Key::Down, Gameplay::InputBindingType::AxisNegative, 1.0f);
+    addGameBinding(StringId("Move.Right"), Platform::Key::Right, Gameplay::InputBindingType::AxisPositive, 1.0f);
+    addGameBinding(StringId("Move.Right"), Platform::Key::Left, Gameplay::InputBindingType::AxisNegative, 1.0f);
+    addGameBinding(StringId("Jump"), Platform::Key::Space, Gameplay::InputBindingType::Button, 1.0f);
+    addGameBinding(StringId("Interact"), Platform::Key::E, Gameplay::InputBindingType::Button, 1.0f);
 }
 
 void EditorApp::PausePlayMode()

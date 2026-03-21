@@ -42,8 +42,8 @@ struct ColliderComponent
     bool isTrigger = false;
     u32 layerMask = 0xFFFFFFFFu;
 
-    // Plane support: extents on local XZ (y is thickness).
-    Vec3 planeExtents = Vec3(5.0f, 0.05f, 5.0f);
+    // Plane support: half extents on local XZ (y is thickness).
+    Vec3 planeExtents = Vec3(0.5f, 0.05f, 0.5f);
 
     // Optional mesh-driven local bounds if provided by authoring tools.
     bool useMeshBounds = false;

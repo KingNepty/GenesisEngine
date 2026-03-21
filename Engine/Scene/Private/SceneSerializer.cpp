@@ -427,7 +427,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 21");
+    AppendLine(output, "GENESIS_SCENE 22");
 
     char line[4096] = {};
     std::snprintf(
@@ -718,10 +718,8 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + ccStart,
             sizeof(line) - ccStart,
-            " CC %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u",
+            " CC %u %.9g %.9g %.9g %.9g %.9g %.9g %u",
             rec.hasCharacterController ? 1u : 0u,
-            cc.radius,
-            cc.height,
             cc.moveSpeed,
             cc.jumpVelocity,
             cc.gravity,
@@ -845,7 +843,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 21u)
+    if (sceneVersion < 1u || sceneVersion > 22u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1741,21 +1739,47 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                             unsigned int hasCharacterController = 0;
                             unsigned int grounded = 0;
                             int ccChars = 0;
-                            const int ccParsed = std::sscanf(
-                                slotValues,
-                                " CC %u %f %f %f %f %f %f %f %f %u%n",
-                                &hasCharacterController,
-                                &rec.characterController.radius,
-                                &rec.characterController.height,
-                                &rec.characterController.moveSpeed,
-                                &rec.characterController.jumpVelocity,
-                                &rec.characterController.gravity,
-                                &rec.characterController.velocity.x,
-                                &rec.characterController.velocity.y,
-                                &rec.characterController.velocity.z,
-                                &grounded,
-                                &ccChars);
-                            if (ccParsed == 10)
+
+                            int ccParsed = 0;
+                            if (sceneVersion >= 22u)
+                            {
+                                ccParsed = std::sscanf(
+                                    slotValues,
+                                    " CC %u %f %f %f %f %f %f %u%n",
+                                    &hasCharacterController,
+                                    &rec.characterController.moveSpeed,
+                                    &rec.characterController.jumpVelocity,
+                                    &rec.characterController.gravity,
+                                    &rec.characterController.velocity.x,
+                                    &rec.characterController.velocity.y,
+                                    &rec.characterController.velocity.z,
+                                    &grounded,
+                                    &ccChars);
+                            }
+                            else
+                            {
+                                f32 legacyRadius = 0.0f;
+                                f32 legacyHeight = 0.0f;
+                                ccParsed = std::sscanf(
+                                    slotValues,
+                                    " CC %u %f %f %f %f %f %f %f %f %u%n",
+                                    &hasCharacterController,
+                                    &legacyRadius,
+                                    &legacyHeight,
+                                    &rec.characterController.moveSpeed,
+                                    &rec.characterController.jumpVelocity,
+                                    &rec.characterController.gravity,
+                                    &rec.characterController.velocity.x,
+                                    &rec.characterController.velocity.y,
+                                    &rec.characterController.velocity.z,
+                                    &grounded,
+                                    &ccChars);
+                                (void)legacyRadius;
+                                (void)legacyHeight;
+                            }
+
+                            if ((sceneVersion >= 22u && ccParsed == 8)
+                                || (sceneVersion < 22u && ccParsed == 10))
                             {
                                 rec.hasCharacterController = (hasCharacterController != 0u);
                                 rec.characterController.grounded = (grounded != 0u);

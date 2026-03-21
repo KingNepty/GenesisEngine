@@ -12,7 +12,9 @@ namespace
 {
 [[nodiscard]] static bool IsBindingContextActive(const InputActionBinding& binding, StringId activeContext)
 {
-    return !binding.context.IsValid() || binding.context == activeContext;
+    // If no active context is set, keep bindings active instead of dropping
+    // all input for context-scoped action maps.
+    return !binding.context.IsValid() || !activeContext.IsValid() || binding.context == activeContext;
 }
 
 [[nodiscard]] static f32 Clamp01Signed(f32 value)
@@ -22,17 +24,25 @@ namespace
 
 [[nodiscard]] static bool IsKeyDownForBinding(const Platform::Input& input, const InputActionBinding& binding)
 {
-    return binding.physicalKey ? input.IsPhysicalKeyDown(binding.key) : input.IsKeyDown(binding.key);
+    // Accept either physical or logical path so a backend/layout regression
+    // in one path does not make actions unresponsive.
+    return binding.physicalKey
+        ? (input.IsPhysicalKeyDown(binding.key) || input.IsKeyDown(binding.key))
+        : (input.IsKeyDown(binding.key) || input.IsPhysicalKeyDown(binding.key));
 }
 
 [[nodiscard]] static bool IsKeyPressedForBinding(const Platform::Input& input, const InputActionBinding& binding)
 {
-    return binding.physicalKey ? input.IsPhysicalKeyPressed(binding.key) : input.IsKeyPressed(binding.key);
+    return binding.physicalKey
+        ? (input.IsPhysicalKeyPressed(binding.key) || input.IsKeyPressed(binding.key))
+        : (input.IsKeyPressed(binding.key) || input.IsPhysicalKeyPressed(binding.key));
 }
 
 [[nodiscard]] static bool IsKeyReleasedForBinding(const Platform::Input& input, const InputActionBinding& binding)
 {
-    return binding.physicalKey ? input.IsPhysicalKeyReleased(binding.key) : input.IsKeyReleased(binding.key);
+    return binding.physicalKey
+        ? (input.IsPhysicalKeyReleased(binding.key) || input.IsKeyReleased(binding.key))
+        : (input.IsKeyReleased(binding.key) || input.IsPhysicalKeyReleased(binding.key));
 }
 } // namespace
 

@@ -54,6 +54,7 @@ namespace
 static constexpr u32 kMaxCachedSceneMeshes = 256;
 static constexpr u32 kMaxSceneDrawsPerFrame = 4096;
 static constexpr u32 kMaxEditorBoundsDraws = 2048;
+static constexpr u32 kEditorWirePrimitiveCount = 4;
 static constexpr u32 kBindlessVertexStride = 48;
 static constexpr u32 kMaxStridePipelineVariants = 16;
 static constexpr u32 kMaxRuntimeTextures = 512;
@@ -72,6 +73,18 @@ struct MonitorRefreshInfo
     f32          refreshHz = 0.0f;
     std::uintptr_t nativeMonitorId = 0;
 };
+
+[[nodiscard]] u32 ToWirePrimitiveIndex(EditorWirePrimitive primitive)
+{
+    switch (primitive)
+    {
+        case EditorWirePrimitive::Cube: return 0;
+        case EditorWirePrimitive::Sphere: return 1;
+        case EditorWirePrimitive::Capsule: return 2;
+        case EditorWirePrimitive::Cylinder: return 3;
+        default: return 0;
+    }
+}
 
 [[nodiscard]] u32 PackFixed01ToU16(f32 v)
 {
@@ -513,6 +526,7 @@ struct Renderer::Impl
 
     struct EditorBoundsDrawItem
     {
+        EditorWirePrimitive primitive = EditorWirePrimitive::Cube;
         Mat4x4 transform = Mat4x4::Identity();
         Vec4   color = Vec4(1.0f, 0.7f, 0.2f, 1.0f);
     };
@@ -587,12 +601,12 @@ struct Renderer::Impl
     CachedPipeline  editorBoundsPipeline{};
     VulkanBuffer    quadVertexBuffer{};
     VulkanBuffer    quadIndexBuffer{};
-    VulkanBuffer    editorWireCubeVertexBuffer{};
-    VulkanBuffer    editorWireCubeIndexBuffer{};
+    VulkanBuffer    editorWireVertexBuffers[kEditorWirePrimitiveCount]{};
+    VulkanBuffer    editorWireIndexBuffers[kEditorWirePrimitiveCount]{};
     VulkanImage     testTexture{};
     bool            bindlessReady = false;
-    bool            editorWireCubeReady = false;
-    u32             editorWireCubeIndexCount = 0;
+    bool            editorWireReady[kEditorWirePrimitiveCount]{};
+    u32             editorWireIndexCount[kEditorWirePrimitiveCount]{};
 
     // ── ImGui resources (Phase 11.7) ────────────────────────────────────
     VkDescriptorPool imguiDescriptorPool = VK_NULL_HANDLE;
@@ -2521,18 +2535,21 @@ void Renderer::TeardownBindlessDemo()
     {
         m_impl->memory.DestroyBuffer(m_impl->quadVertexBuffer);
     }
-    if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+    for (u32 primitiveIndex = 0; primitiveIndex < kEditorWirePrimitiveCount; ++primitiveIndex)
     {
-        m_impl->memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
+        if (m_impl->editorWireIndexBuffers[primitiveIndex].buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->editorWireIndexBuffers[primitiveIndex]);
+        }
+        if (m_impl->editorWireVertexBuffers[primitiveIndex].buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(m_impl->editorWireVertexBuffers[primitiveIndex]);
+        }
+        m_impl->editorWireIndexBuffers[primitiveIndex] = {};
+        m_impl->editorWireVertexBuffers[primitiveIndex] = {};
+        m_impl->editorWireIndexCount[primitiveIndex] = 0;
+        m_impl->editorWireReady[primitiveIndex] = false;
     }
-    if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
-    {
-        m_impl->memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
-    }
-    m_impl->editorWireCubeIndexBuffer = {};
-    m_impl->editorWireCubeVertexBuffer = {};
-    m_impl->editorWireCubeIndexCount = 0;
-    m_impl->editorWireCubeReady = false;
 
     // bindlessPipeline.layout is VK_NULL_HANDLE (externally owned by VulkanBindless).
     // DestroyPipeline checks the layout field before destroying, so it is safe to call:
@@ -5454,8 +5471,6 @@ void Renderer::DrawSubmittedBindlessMeshes()
         }
 
             if (m_impl->editorBoundsDrawCount > 0
-                && m_impl->editorWireCubeReady
-                && m_impl->editorWireCubeIndexCount > 0
                 && m_impl->editorBoundsPipeline.pipeline != VK_NULL_HANDLE)
             {
                 VkRenderingAttachmentInfo overlayColorAtt{};
@@ -5485,14 +5500,28 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 vkCmdSetScissor(vkCmd, 0, 1, &scissor);
                 vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->editorBoundsPipeline.pipeline);
 
-                VkBuffer boundsVertexBuffer = m_impl->editorWireCubeVertexBuffer.buffer;
-                VkDeviceSize boundsVertexOffset = 0;
-                vkCmdBindVertexBuffers(vkCmd, 0, 1, &boundsVertexBuffer, &boundsVertexOffset);
-                vkCmdBindIndexBuffer(vkCmd, m_impl->editorWireCubeIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT16);
+                u32 currentPrimitiveIndex = kEditorWirePrimitiveCount;
 
                 for (u32 drawIndex = 0; drawIndex < m_impl->editorBoundsDrawCount; ++drawIndex)
                 {
                     const Impl::EditorBoundsDrawItem& draw = m_impl->editorBoundsDrawQueue[drawIndex];
+                    const u32 primitiveIndex = ToWirePrimitiveIndex(draw.primitive);
+                    if (primitiveIndex >= kEditorWirePrimitiveCount
+                        || !m_impl->editorWireReady[primitiveIndex]
+                        || m_impl->editorWireIndexCount[primitiveIndex] == 0)
+                    {
+                        continue;
+                    }
+
+                    if (primitiveIndex != currentPrimitiveIndex)
+                    {
+                        VkBuffer boundsVertexBuffer = m_impl->editorWireVertexBuffers[primitiveIndex].buffer;
+                        VkDeviceSize boundsVertexOffset = 0;
+                        vkCmdBindVertexBuffers(vkCmd, 0, 1, &boundsVertexBuffer, &boundsVertexOffset);
+                        vkCmdBindIndexBuffer(vkCmd, m_impl->editorWireIndexBuffers[primitiveIndex].buffer, 0, VK_INDEX_TYPE_UINT16);
+                        currentPrimitiveIndex = primitiveIndex;
+                    }
+
                     const Mat4x4 boundsMvp = Mat4x4(m_impl->viewProjection * draw.transform);
 
                     EditorBoundsPushConstants pc{};
@@ -5509,7 +5538,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
                         0,
                         sizeof(EditorBoundsPushConstants),
                         &pc);
-                    vkCmdDrawIndexed(vkCmd, m_impl->editorWireCubeIndexCount, 1, 0, 0, 0);
+                    vkCmdDrawIndexed(vkCmd, m_impl->editorWireIndexCount[primitiveIndex], 1, 0, 0, 0);
                 }
 
                 vkCmdEndRendering(vkCmd);
@@ -8494,12 +8523,28 @@ bool Renderer::IsOffscreenViewportEnabled() const
 
 bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
 {
+    return InitializeEditorWireMesh(
+        EditorWirePrimitive::Cube,
+        EditorWireMeshDesc{
+            .vertices = mesh.vertices,
+            .indices = mesh.indices,
+        });
+}
+
+bool Renderer::InitializeEditorWireMesh(EditorWirePrimitive primitive, const EditorWireMeshDesc& mesh)
+{
     if (m_impl == nullptr || mesh.vertices.IsEmpty() || mesh.indices.IsEmpty())
     {
         return false;
     }
 
-    if (m_impl->editorWireCubeReady)
+    const u32 primitiveIndex = ToWirePrimitiveIndex(primitive);
+    if (primitiveIndex >= kEditorWirePrimitiveCount)
+    {
+        return false;
+    }
+
+    if (m_impl->editorWireReady[primitiveIndex])
     {
         return true;
     }
@@ -8518,7 +8563,7 @@ bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
     VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
     if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
     {
-        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to allocate editor wire cube upload command buffer");
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to allocate editor wire mesh upload command buffer");
         return false;
     }
 
@@ -8528,16 +8573,16 @@ bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
     if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
     {
         vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to begin editor wire cube upload command buffer");
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to begin editor wire mesh upload command buffer");
         return false;
     }
 
-    m_impl->editorWireCubeVertexBuffer = memory.CreateBufferWithData(
+    VulkanBuffer uploadedVertexBuffer = memory.CreateBufferWithData(
         mesh.vertices.Data(),
         mesh.vertices.SizeBytes(),
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         uploadCmd);
-    m_impl->editorWireCubeIndexBuffer = memory.CreateBufferWithData(
+    VulkanBuffer uploadedIndexBuffer = memory.CreateBufferWithData(
         mesh.indices.Data(),
         mesh.indices.SizeBytes(),
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
@@ -8545,18 +8590,18 @@ bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
 
     if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
     {
-        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedVertexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
-            m_impl->editorWireCubeVertexBuffer = {};
+            memory.DestroyBuffer(uploadedVertexBuffer);
+            uploadedVertexBuffer = {};
         }
-        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedIndexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
-            m_impl->editorWireCubeIndexBuffer = {};
+            memory.DestroyBuffer(uploadedIndexBuffer);
+            uploadedIndexBuffer = {};
         }
         vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to end editor wire cube upload command buffer");
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to end editor wire mesh upload command buffer");
         return false;
     }
 
@@ -8566,18 +8611,18 @@ bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
     submitInfo.pCommandBuffers = &uploadCmd;
     if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
     {
-        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedVertexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
-            m_impl->editorWireCubeVertexBuffer = {};
+            memory.DestroyBuffer(uploadedVertexBuffer);
+            uploadedVertexBuffer = {};
         }
-        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedIndexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
-            m_impl->editorWireCubeIndexBuffer = {};
+            memory.DestroyBuffer(uploadedIndexBuffer);
+            uploadedIndexBuffer = {};
         }
         vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to submit editor wire cube upload command buffer");
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to submit editor wire mesh upload command buffer");
         return false;
     }
 
@@ -8585,30 +8630,56 @@ bool Renderer::InitializeEditorWireCubeMesh(const EditorWireCubeMeshDesc& mesh)
     memory.FlushDeferredBufferDestroys();
     vkFreeCommandBuffers(device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
 
-    if (m_impl->editorWireCubeVertexBuffer.buffer == VK_NULL_HANDLE
-        || m_impl->editorWireCubeIndexBuffer.buffer == VK_NULL_HANDLE)
+    if (uploadedVertexBuffer.buffer == VK_NULL_HANDLE
+        || uploadedIndexBuffer.buffer == VK_NULL_HANDLE)
     {
-        if (m_impl->editorWireCubeVertexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedVertexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeVertexBuffer);
-            m_impl->editorWireCubeVertexBuffer = {};
+            memory.DestroyBuffer(uploadedVertexBuffer);
+            uploadedVertexBuffer = {};
         }
-        if (m_impl->editorWireCubeIndexBuffer.buffer != VK_NULL_HANDLE)
+        if (uploadedIndexBuffer.buffer != VK_NULL_HANDLE)
         {
-            memory.DestroyBuffer(m_impl->editorWireCubeIndexBuffer);
-            m_impl->editorWireCubeIndexBuffer = {};
+            memory.DestroyBuffer(uploadedIndexBuffer);
+            uploadedIndexBuffer = {};
         }
         return false;
     }
 
-    m_impl->editorWireCubeIndexCount = static_cast<u32>(mesh.indices.Size());
-    m_impl->editorWireCubeReady = true;
+    if (m_impl->editorWireVertexBuffers[primitiveIndex].buffer != VK_NULL_HANDLE)
+    {
+        memory.DestroyBuffer(m_impl->editorWireVertexBuffers[primitiveIndex]);
+    }
+    if (m_impl->editorWireIndexBuffers[primitiveIndex].buffer != VK_NULL_HANDLE)
+    {
+        memory.DestroyBuffer(m_impl->editorWireIndexBuffers[primitiveIndex]);
+    }
+
+    m_impl->editorWireVertexBuffers[primitiveIndex] = uploadedVertexBuffer;
+    m_impl->editorWireIndexBuffers[primitiveIndex] = uploadedIndexBuffer;
+    m_impl->editorWireIndexCount[primitiveIndex] = static_cast<u32>(mesh.indices.Size());
+    m_impl->editorWireReady[primitiveIndex] = true;
     return true;
 }
 
 void Renderer::SubmitEditorBoundsDraw(const EditorBoundsDrawDesc& draw)
 {
-    if (m_impl == nullptr || !m_impl->editorWireCubeReady)
+    SubmitEditorWireDraw(EditorWireDrawDesc{
+        .primitive = EditorWirePrimitive::Cube,
+        .transform = draw.transform,
+        .color = draw.color,
+    });
+}
+
+void Renderer::SubmitEditorWireDraw(const EditorWireDrawDesc& draw)
+{
+    if (m_impl == nullptr)
+    {
+        return;
+    }
+
+    const u32 primitiveIndex = ToWirePrimitiveIndex(draw.primitive);
+    if (primitiveIndex >= kEditorWirePrimitiveCount || !m_impl->editorWireReady[primitiveIndex])
     {
         return;
     }
@@ -8619,6 +8690,7 @@ void Renderer::SubmitEditorBoundsDraw(const EditorBoundsDrawDesc& draw)
     }
 
     auto& queued = m_impl->editorBoundsDrawQueue[m_impl->editorBoundsDrawCount++];
+    queued.primitive = draw.primitive;
     queued.transform = draw.transform;
     queued.color = Vec4(draw.color.x, draw.color.y, draw.color.z, 1.0f);
 }
