@@ -59,6 +59,7 @@ set(SHADER_SOURCES
     SMAA.frag.glsl
     Shadow.vert.glsl
     ShadowSkinned.vert.glsl
+    EditorSelectionMask.vert.glsl
     Shadow.frag.glsl
     EditorSelectionId.frag.glsl
     EditorSelectionMask.frag.glsl

@@ -55,8 +55,6 @@ layout(push_constant) uniform PC
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in flat uint fragMaterialIndex;
-layout(location = 2) in vec3 fragWorldPos;
-layout(location = 3) in vec3 fragWorldNormal;
 
 layout(location = 0) out float outMask;
 
@@ -68,11 +66,15 @@ void main()
     }
 
     GpuMaterial mat = materials[fragMaterialIndex];
-    vec4 texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
-    vec4 albedo = texColor * mat.baseColor;
-    if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
+    if (mat.alphaType == 1u)
     {
-        discard;
+        // Alpha-mask clip only needs sampling for masked materials.
+        vec4 texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+        vec4 albedo = texColor * mat.baseColor;
+        if (albedo.a < mat.alphaCutoff)
+        {
+            discard;
+        }
     }
 
     outMask = 1.0;

@@ -596,6 +596,7 @@ struct Renderer::Impl
     ShaderModule    selectionIdFrag{};
     CachedPipeline  selectionIdPipeline{};
     CachedPipeline  selectionIdSkinnedPipeline{};
+    ShaderModule    selectionMaskVert{};
     ShaderModule    selectionMaskFrag{};
     CachedPipeline  selectionMaskPipeline{};
     CachedPipeline  selectionMaskSkinnedPipeline{};
@@ -2163,6 +2164,7 @@ bool Renderer::SetupBindlessDemo()
     }
 
     m_impl->selectionIdFrag = shader.LoadShader("Shaders/EditorSelectionId.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    m_impl->selectionMaskVert = shader.LoadShader("Shaders/EditorSelectionMask.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
     m_impl->selectionMaskFrag = shader.LoadShader("Shaders/EditorSelectionMask.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     m_impl->fullscreenTriVert = shader.LoadShader("Shaders/FullscreenTri.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
     m_impl->selectionEdgeFrag = shader.LoadShader("Shaders/EditorSelectionEdge.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -2184,6 +2186,7 @@ bool Renderer::SetupBindlessDemo()
     m_impl->editorBoundsFrag = shader.LoadShader("Shaders/EditorBounds.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
 
     if (m_impl->selectionIdFrag.module == VK_NULL_HANDLE ||
+        m_impl->selectionMaskVert.module == VK_NULL_HANDLE ||
         m_impl->selectionMaskFrag.module == VK_NULL_HANDLE ||
         m_impl->fullscreenTriVert.module == VK_NULL_HANDLE ||
         m_impl->selectionEdgeFrag.module == VK_NULL_HANDLE ||
@@ -2230,11 +2233,13 @@ bool Renderer::SetupBindlessDemo()
     }
 
     GraphicsPipelineDesc selectionMaskPipeDesc = pipeDesc;
+    selectionMaskPipeDesc.vertexShader = &m_impl->selectionMaskVert;
     selectionMaskPipeDesc.fragmentShader = &m_impl->selectionMaskFrag;
     selectionMaskPipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
     selectionMaskPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    selectionMaskPipeDesc.raster.cullMode = CullMode::Back;
     selectionMaskPipeDesc.depthStencil.depthWriteEnable = false;
-    selectionMaskPipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
+    selectionMaskPipeDesc.depthStencil.depthCompareOp = CompareOp::Equal;
     m_impl->selectionMaskPipeline = pipeline.CreateGraphicsPipeline(selectionMaskPipeDesc);
     if (m_impl->selectionMaskPipeline.pipeline == VK_NULL_HANDLE)
     {
@@ -2804,6 +2809,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->skyboxFrag);
     m_impl->shader.DestroyShader(m_impl->fullscreenTriVert);
     m_impl->shader.DestroyShader(m_impl->selectionMaskFrag);
+    m_impl->shader.DestroyShader(m_impl->selectionMaskVert);
     m_impl->shader.DestroyShader(m_impl->selectionIdFrag);
     m_impl->shader.DestroyShader(m_impl->deferredLightingFrag);
     m_impl->shader.DestroyShader(m_impl->gbufferFrag);
@@ -4022,14 +4028,14 @@ bool Renderer::EnsureSelectionMaskStridePipeline(u32 vertexStride)
     }
 
     GraphicsPipelineDesc pipeDesc{};
-    pipeDesc.vertexShader = &m_impl->bindlessVert;
+    pipeDesc.vertexShader = &m_impl->selectionMaskVert;
     pipeDesc.fragmentShader = &m_impl->selectionMaskFrag;
     pipeDesc.topology = PrimitiveTopology::TriangleList;
-    pipeDesc.raster.cullMode = CullMode::None;
+    pipeDesc.raster.cullMode = CullMode::Back;
     pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
     pipeDesc.depthStencil.depthTestEnable = true;
     pipeDesc.depthStencil.depthWriteEnable = false;
-    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::Equal;
     pipeDesc.blend.blendEnable = false;
     pipeDesc.colorFormat = VK_FORMAT_R8_UNORM;
     pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;

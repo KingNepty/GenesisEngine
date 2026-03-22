@@ -1,3 +1,22 @@
+# TODO - Mesh Selection FPS Regression (2026-03-22)
+
+## Plan
+- [x] Confirm active selection path cost centers and apply targeted optimization in selection mask shader.
+- [x] Avoid unnecessary texture fetch/alpha test for non-masked selected materials.
+- [x] Build `GenesisEditor` and verify no shader/compile diagnostics.
+- [x] Document root cause + verification in this task file.
+
+## Review
+- Root cause: selected meshes trigger the editor selection mask pass, and `EditorSelectionMask.frag.glsl` was sampling base-color textures for every selected fragment even when the material was not alpha-masked. That extra texture traffic scaled with selected mesh coverage and caused severe FPS drops.
+- Fix: gate texture sampling behind `alphaType == 1` (masked materials only). Opaque/translucent selected materials now skip the texture fetch entirely and write mask directly.
+- Follow-up root cause: the selection mask pass still used the full bindless vertex shader, computing/interpolating world-space data (`worldPos`, `worldNormal`) that the mask pass does not consume.
+- Follow-up fix: added dedicated lightweight vertex shader `EditorSelectionMask.vert.glsl` and wired selection mask pipeline to use it. This removes unnecessary per-vertex world-space work and fragment varying bandwidth in the active selected-object path.
+- Additional follow-up optimization: tightened selection-mask rasterization to visible-surface-only work (`CullMode::Back` + `CompareOp::Equal`) so the pass avoids redundant backface and non-equal depth fragments when replaying selected geometry.
+- Validation:
+	- `GenesisEditor` build reached final link and failed only due executable file lock (`LNK1168` on running `GenesisEditor.exe`), with compile/shader stages successful.
+	- `Sandbox` target build succeeded fully (result code 0), including compilation of both `EditorSelectionMask.frag.glsl` and new `EditorSelectionMask.vert.glsl`, confirming shader/C++ integration compiles cleanly.
+	- `GenesisEditor` build now completes successfully (result code 0) with raster-state optimization integrated.
+
 # TODO - RT Outline Persistence: Screen-Space Mask Sampling (2026-03-22)
 
 ## Plan
