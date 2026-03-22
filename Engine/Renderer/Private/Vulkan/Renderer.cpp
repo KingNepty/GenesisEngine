@@ -3140,8 +3140,10 @@ void Renderer::SetupRTShadows()
     RTShadowConfig rtConfig{};
     rtConfig.resolutionScale = rtResolutionScale;
     rtConfig.checkerboard    = impl.rtCapability.IsCheckerboardEnabled();
-    rtConfig.shadowBias      = impl.shadowBias;
-    rtConfig.normalBias      = impl.shadowNormalBias;
+    // RT uses dedicated scene-scale bias values (not CSM shadow-map biases).
+    const f32 rtSceneScale = std::max(rtMaxDistance, 1.0f);
+    rtConfig.shadowBias      = 2.0e-5f * rtSceneScale;
+    rtConfig.normalBias      = 6.0e-5f * rtSceneScale;
     rtConfig.cullingFlags    = BuildRTShadowCullingFlags(impl.rtShadowFeatureToggles);
     rtConfig.shadowDistance   = rtMaxDistance;
     rtConfig.maxRayDistance   = rtMaxDistance;
@@ -3159,21 +3161,26 @@ void Renderer::SetupRTShadows()
     }
 
     ShadowDenoiserConfig denoiseConfig{};
-    denoiseConfig.spatialPasses = impl.rtCapability.SpatialDenoisePassCount();
-    denoiseConfig.temporalAlpha = 0.10f;
+    const bool enableRTDenoiser = impl.rtShadowFeatureToggles.enableTemporalAccumulation ||
+        impl.rtShadowFeatureToggles.enableSpatialFilter;
+    denoiseConfig.spatialPasses = impl.rtShadowFeatureToggles.enableSpatialFilter
+        ? impl.rtCapability.SpatialDenoisePassCount()
+        : 0u;
+    denoiseConfig.temporalAlpha = impl.rtShadowFeatureToggles.enableTemporalAccumulation ? 0.10f : 1.0f;
     denoiseConfig.depthThreshold = 0.004f;
-    denoiseConfig.spatialSigma = 0.75f;
-    denoiseConfig.depthSigma = 0.12f;
+    denoiseConfig.spatialSigma = 0.90f;
+    denoiseConfig.depthSigma = 0.10f;
+    denoiseConfig.enabled = enableRTDenoiser;
     impl.shadowDenoiser.SetConfig(denoiseConfig);
 
-    // Use linear filtering for the denoised RT shadow mask to reduce
-    // half-resolution stepping artifacts during camera motion.
+    // Use nearest sampling for RT mask lookups. Bilinear filtering on a binary/
+    // high-contrast shadow mask creates visible dark/light halos at geometry edges.
     if (impl.rtShadowSampler == VK_NULL_HANDLE)
     {
         VkSamplerCreateInfo rtSamplerInfo{};
         rtSamplerInfo.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        rtSamplerInfo.magFilter    = VK_FILTER_LINEAR;
-        rtSamplerInfo.minFilter    = VK_FILTER_LINEAR;
+        rtSamplerInfo.magFilter    = VK_FILTER_NEAREST;
+        rtSamplerInfo.minFilter    = VK_FILTER_NEAREST;
         rtSamplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         rtSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         rtSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -3187,7 +3194,7 @@ void Renderer::SetupRTShadows()
         }
     }
 
-    VkImageView rtShadowView = impl.shadowDenoiser.IsReady()
+    VkImageView rtShadowView = (impl.shadowDenoiser.IsReady() && enableRTDenoiser)
         ? impl.shadowDenoiser.DenoisedView()
         : impl.rtShadows.ShadowMaskView();
 
@@ -3513,8 +3520,9 @@ void Renderer::SetDirectionalLight(const Vec3& direction, const Vec3& color,
         RTShadowConfig rtConfig{};
         rtConfig.resolutionScale = std::clamp(m_impl->rtCapability.ShadowResolutionScale(), 0.25f, 1.0f);
         rtConfig.checkerboard    = m_impl->rtCapability.IsCheckerboardEnabled();
-        rtConfig.shadowBias      = m_impl->shadowBias;
-        rtConfig.normalBias      = m_impl->shadowNormalBias;
+        const f32 rtSceneScale = std::max(m_impl->shadowDistance, 1.0f);
+        rtConfig.shadowBias      = 2.0e-5f * rtSceneScale;
+        rtConfig.normalBias      = 6.0e-5f * rtSceneScale;
         rtConfig.cullingFlags    = BuildRTShadowCullingFlags(m_impl->rtShadowFeatureToggles);
         rtConfig.shadowDistance  = m_impl->shadowDistance;
         rtConfig.maxRayDistance  = m_impl->shadowDistance;
@@ -3560,15 +3568,40 @@ void Renderer::SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles)
     if (m_impl->rtShadowReady && m_impl->shadowDenoiser.IsReady())
     {
         ShadowDenoiserConfig config{};
+        const bool enableRTDenoiser = toggles.enableSpatialFilter || toggles.enableTemporalAccumulation;
         config.spatialPasses = toggles.enableSpatialFilter
             ? m_impl->rtCapability.SpatialDenoisePassCount()
             : 0u;
         config.temporalAlpha = toggles.enableTemporalAccumulation ? 0.10f : 1.0f;
         config.depthThreshold = 0.004f;
-        config.spatialSigma = 0.75f;
-        config.depthSigma = 0.12f;
-        config.enabled = true;
+        config.spatialSigma = 0.90f;
+        config.depthSigma = 0.10f;
+        config.enabled = enableRTDenoiser;
         m_impl->shadowDenoiser.SetConfig(config);
+
+        const u32 prevRtShadowTexIndex = m_impl->rtShadowTexIndex;
+        VkImageView rtShadowView = enableRTDenoiser
+            ? m_impl->shadowDenoiser.DenoisedView()
+            : m_impl->rtShadows.ShadowMaskView();
+
+        const u32 newRtShadowTexIndex = m_impl->bindless.RegisterTexture(
+            rtShadowView,
+            m_impl->rtShadowSampler,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+        if (newRtShadowTexIndex == kInvalidIndex)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "[RT Shadow] Failed to update RT shadow texture source after feature toggle change; keeping previous texture binding");
+        }
+        else
+        {
+            m_impl->rtShadowTexIndex = newRtShadowTexIndex;
+            if (prevRtShadowTexIndex != kInvalidIndex)
+            {
+                m_impl->bindless.UnregisterTexture(prevRtShadowTexIndex);
+            }
+        }
     }
 }
 
@@ -5135,7 +5168,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     rtShadowRaysPerFrame = m_impl->rtShadows.LastShadowRaysPerFrame();
                 }
 
-                if (m_impl->shadowDenoiser.IsReady())
+                const bool enableRTDenoiser =
+                    m_impl->rtShadowFeatureToggles.enableSpatialFilter ||
+                    m_impl->rtShadowFeatureToggles.enableTemporalAccumulation;
+
+                if (m_impl->shadowDenoiser.IsReady() && enableRTDenoiser)
                 {
                     const f32 cameraMotion = ComputeMatrixL1Delta(
                         m_impl->rtShadowSampleViewProj,
@@ -5151,8 +5188,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                             ? (highCameraMotion ? 0.35f : 0.10f)
                             : 1.0f;
                     denoiseConfig.depthThreshold = 0.004f;
-                    denoiseConfig.spatialSigma = 0.75f;
-                    denoiseConfig.depthSigma = 0.12f;
+                    denoiseConfig.spatialSigma = 0.90f;
+                    denoiseConfig.depthSigma = 0.10f;
                     denoiseConfig.enabled = true;
                     m_impl->shadowDenoiser.SetConfig(denoiseConfig);
 
@@ -9010,7 +9047,12 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
                 m_impl->rtShadows.ShadowHeight());
         }
 
-        VkImageView rtShadowView = m_impl->shadowDenoiser.IsReady()
+        const bool enableRTDenoiser =
+            m_impl->shadowDenoiser.IsReady() &&
+            (m_impl->rtShadowFeatureToggles.enableSpatialFilter ||
+             m_impl->rtShadowFeatureToggles.enableTemporalAccumulation);
+
+        VkImageView rtShadowView = enableRTDenoiser
             ? m_impl->shadowDenoiser.DenoisedView()
             : m_impl->rtShadows.ShadowMaskView();
 

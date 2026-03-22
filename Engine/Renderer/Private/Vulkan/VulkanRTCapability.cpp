@@ -211,33 +211,38 @@ void VulkanRTCapability::SetActiveQuality(ShadowQuality quality)
 
 f32 VulkanRTCapability::ShadowResolutionScale() const
 {
-    // RT shadows are always active — even Low quality uses a reduced resolution.
+    // Stability-first default: keep RT mask at full resolution for all quality
+    // tiers to avoid persistent edge halos from half/quarter-res visibility.
+    // Performance scaling remains controlled by culling/range knobs.
     switch (m_info.activeQuality)
     {
-        case ShadowQuality::Ultra:  return 1.0f;
-        case ShadowQuality::High:   return 1.0f;
-        case ShadowQuality::Medium: return 0.5f;
-        case ShadowQuality::Low:    return 0.25f;  // Quarter-res RT (budget-limited)
+        case ShadowQuality::Ultra:
+        case ShadowQuality::High:
+        case ShadowQuality::Medium:
+        case ShadowQuality::Low:
+            return 1.0f;
     }
     return 1.0f;
 }
 
 bool VulkanRTCapability::IsCheckerboardEnabled() const
 {
-    return m_info.activeQuality == ShadowQuality::Medium;
+    // Disable checkerboard by default: alternating stale pixels can create
+    // camera-dependent RT shadow fringes at contact edges.
+    return false;
 }
 
 u32 VulkanRTCapability::SpatialDenoisePassCount() const
 {
-    // All quality levels get at least 1 denoise pass since RT is always active.
+    // Keep a minimum of 2 passes for edge stability now that RT runs full-res.
     switch (m_info.activeQuality)
     {
         case ShadowQuality::Ultra:  return 3;
         case ShadowQuality::High:   return 2;
-        case ShadowQuality::Medium: return 1;
-        case ShadowQuality::Low:    return 1;  // Minimal denoise for budget RT
+        case ShadowQuality::Medium: return 2;
+        case ShadowQuality::Low:    return 2;
     }
-    return 1;
+    return 2;
 }
 
 // ── Private Helpers ──────────────────────────────────────────────────────────

@@ -204,16 +204,10 @@ float SampleRTShadow(vec3 worldPos)
 
     uint rtShadowTexIdx = uint(scene.rtShadowParams.x);
 
-    // RT mask is generated in compute using the viewport camera/depth.
-    // Reproject world-space point into that same VP to sample the mask.
-    vec4 clip = scene.rtShadowViewProj * vec4(worldPos, 1.0);
-    if (abs(clip.w) <= 1e-5)
-    {
-        return 1.0;
-    }
-
-    vec3 ndc = clip.xyz / clip.w;
-    vec2 uv = ndc.xy * 0.5 + 0.5;
+    // RT shadow mask is generated in screen space from the same viewport depth.
+    // Sampling by screen UV avoids world reprojection mismatch halos at edges.
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(textures[nonuniformEXT(rtShadowTexIdx)], 0));
+    uv = clamp(uv, vec2(0.0), vec2(1.0));
 
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
     {

@@ -133,7 +133,7 @@ float SampleShadowPCF(vec3 shadowCoord, int cascade)
     return visibility / 9.0;
 }
 
-float SampleRTShadow(vec3 worldPos)
+float SampleRTShadow(vec3 worldPos, vec2 screenUv)
 {
     if (scene.rtShadowParams.y < 0.5)
     {
@@ -141,13 +141,7 @@ float SampleRTShadow(vec3 worldPos)
     }
 
     uint rtShadowTexIdx = uint(scene.rtShadowParams.x);
-    vec4 clip = scene.rtShadowViewProj * vec4(worldPos, 1.0);
-    if (abs(clip.w) <= 1e-5)
-    {
-        return 1.0;
-    }
-
-    vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+    vec2 uv = clamp(screenUv, vec2(0.0), vec2(1.0));
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
     {
         return 1.0;
@@ -175,7 +169,7 @@ bool HasDebugCSMShadowData()
     return scene.shadowCascadeCount.x > 0.5 && scene.shadowParams.x >= 0.0 && scene.shadowParams.z > 0.0;
 }
 
-float ComputeDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
+float ComputeDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, vec2 screenUv)
 {
     bool castShadows = scene.lightColor.a > 0.5;
     if (!castShadows)
@@ -185,7 +179,7 @@ float ComputeDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
 
     if (scene.rtShadowParams.y > 0.5)
     {
-        return SampleRTShadow(worldPos);
+        return SampleRTShadow(worldPos, screenUv);
     }
 
     if (!HasDebugCSMShadowData())
@@ -507,7 +501,7 @@ void main()
     float lightLen = length(rawLightDir);
     vec3 lightDir = (lightLen > 0.001) ? normalize(-rawLightDir) : vec3(0.0, 1.0, 0.0);
     vec3 directionalRadiance = scene.lightColor.rgb * max(scene.lightDirection.w, 0.0);
-    float shadow = ComputeDirectionalShadow(worldPos, normal, lightDir);
+    float shadow = ComputeDirectionalShadow(worldPos, normal, lightDir, uv);
     // Keep emissive fully independent from shadowing: emissive-marked pixels
     // bypass directional shadow attenuation in both RT and CSM paths.
     float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));

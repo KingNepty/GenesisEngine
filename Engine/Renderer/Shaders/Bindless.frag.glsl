@@ -184,14 +184,10 @@ float SampleRTShadow(vec3 worldPos)
 
     uint rtShadowTexIdx = uint(scene.rtShadowParams.x);
 
-    vec4 clipPos = scene.rtShadowViewProj * vec4(worldPos, 1.0);
-    if (clipPos.w <= 0.0)
-    {
-        return 1.0;
-    }
-
-    vec3 ndc = clipPos.xyz / clipPos.w;
-    vec2 uv = ndc.xy * 0.5 + 0.5;
+    // RT shadow mask is generated in screen space from viewport depth.
+    // Sample using current screen UV to avoid world reprojection mismatch.
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(textures[nonuniformEXT(rtShadowTexIdx)], 0));
+    uv = clamp(uv, vec2(0.0), vec2(1.0));
 
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
     {
@@ -472,6 +468,10 @@ void main()
 
     // Shadow
     float shadow = ComputeShadow(fragWorldPos);
+    vec3 emissive = SampleEmissive(mat, uv);
+    float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));
+    float emissiveBypass = smoothstep(0.02, 0.10, emissivePeak);
+    shadow = mix(shadow, 1.0, emissiveBypass);
 
     // Final lighting
     vec3 diffuse = NdotL * lightCol * intensity * shadow * albedo.rgb;
@@ -610,7 +610,6 @@ void main()
         ambient = vec3(0.0);
     }
 
-    vec3 emissive = SampleEmissive(mat, uv);
     vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular + transluency + emissive;
 
     if (scene.postProcessParamsA.x > 0.5)

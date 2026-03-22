@@ -33,23 +33,6 @@ layout(push_constant) uniform PushConstants
     uint  _pad0;
 } pc;
 
-// ── Edge-Stopping Functions ──────────────────────────────────────────────────
-
-/// @brief Depth-based edge-stopping weight.
-/// Returns 0 when depth difference is large, 1 when depths are similar.
-float DepthWeight(float centerDepth, float sampleDepth)
-{
-    float diff = abs(centerDepth - sampleDepth);
-    float centerDepthDistance = max(1.0 - centerDepth, 0.001);
-    float relDiff = diff / centerDepthDistance;
-    float sigma = max(pc.depthSigma, 1e-4);
-    if (relDiff > sigma * 2.5)
-    {
-        return 0.0;
-    }
-    return exp(-relDiff * relDiff / (2.0 * sigma * sigma));
-}
-
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 void main()
@@ -75,6 +58,8 @@ void main()
 
     float weightSum = 0.0;
     float valueSum  = 0.0;
+    float centerDepthDistance = max(1.0 - centerDepth, 0.001);
+    float depthSigma = max(pc.depthSigma, 1e-4);
 
     // 3x3 bilateral filter with optional step size
     int step = int(pc.stepSize);
@@ -96,7 +81,10 @@ void main()
             float kernelWeight = exp(-dist2 / (2.0 * sigma * sigma));
 
             // Edge-stopping weights
-            float dWeight = DepthWeight(centerDepth, sampleDepth);
+            float relDiff = abs(centerDepth - sampleDepth) / centerDepthDistance;
+            float dWeight = (relDiff > depthSigma * 2.25)
+                ? 0.0
+                : exp(-relDiff * relDiff / (2.0 * depthSigma * depthSigma));
             float totalWeight = kernelWeight * dWeight;
 
             valueSum  += sampleShadow * totalWeight;

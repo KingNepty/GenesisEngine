@@ -81,6 +81,10 @@ void main()
     // Sample 2x2 low-res neighborhood
     float weightSum = 0.0;
     float valueSum  = 0.0;
+    float bestDepthWeight = -1.0;
+    float bestShadow = 1.0;
+    float hiResDepthDistance = max(1.0 - hiResDepth, 0.001);
+    float depthSigma = max(pc.depthSigma, 1e-4);
 
     for (int dy = 0; dy <= 1; ++dy)
     {
@@ -100,12 +104,16 @@ void main()
 
             // Depth-based weight (close depths = high weight)
             float depthDiff = abs(hiResDepth - sampleDepth);
-            float hiResDepthDistance = max(1.0 - hiResDepth, 0.001);
             float relDiff = depthDiff / hiResDepthDistance;
-            float sigma = max(pc.depthSigma, 1e-4);
-            float depthW = (relDiff > sigma * 2.5)
+            float depthW = (relDiff > depthSigma * 2.25)
                 ? 0.0
-                : exp(-relDiff * relDiff / (2.0 * sigma * sigma));
+                : exp(-relDiff * relDiff / (2.0 * depthSigma * depthSigma));
+
+            if (depthW > bestDepthWeight)
+            {
+                bestDepthWeight = depthW;
+                bestShadow = sampleShadow;
+            }
 
             float totalW = bilinearW * depthW;
             valueSum  += sampleShadow * totalW;
@@ -113,7 +121,7 @@ void main()
         }
     }
 
-    float result = (weightSum > 0.0001) ? (valueSum / weightSum) : textureLod(lowResMask, hiResUV, 0).r;
+    float result = (weightSum > 0.0001) ? (valueSum / weightSum) : bestShadow;
 
     imageStore(hiResMask, ivec2(hiResCoord), vec4(result));
 }

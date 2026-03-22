@@ -334,17 +334,35 @@ void main()
         receiverNormal = -receiverNormal;
     }
 
-    float baseBias = max(pc.shadowBias, 0.0001);
-    float slope = 1.0 - abs(dot(receiverNormal, lightDir));
-    float farDepthScale = 1.0 + 3.0 * depthDistance * depthDistance;
-    float normalBias = max(pc.normalBias, 0.0) * (0.25 + 1.75 * slope);
-    float bias = max((baseBias * (1.0 + 1.5 * slope) + normalBias) * farDepthScale, 0.0001);
+    // Production bias model for ray-traced shadows:
+    // 1) base scene-scale normal offset,
+    // 2) slope-scaled term for grazing angles,
+    // 3) floating-point ULP floor from world-position magnitude.
+    float ngDotL = clamp(dot(receiverNormal, lightDir), 0.0, 1.0);
+    float slope = 1.0 - ngDotL;
 
-    vec3 rayOrigin = worldPos + receiverNormal * bias + lightDir * (0.35 * baseBias);
+    float baseBias = max(pc.shadowBias, 1e-7);
+    float slopeBiasScale = max(pc.normalBias, 0.0);
+
+    // ULP-sized floor avoids precision re-hit on large world coordinates.
+    const float kFloatEpsilon = 1.1920929e-7;
+    float maxAbsPos = max(max(abs(worldPos.x), abs(worldPos.y)), abs(worldPos.z));
+    float ulpBias = 4.0 * kFloatEpsilon * max(maxAbsPos, 1.0);
+
+    float distanceScale = 1.0 + 0.10 * depthDistance;
+    float geometricBias = (baseBias + slopeBiasScale * slope) * distanceScale;
+
+    float bias = max(geometricBias, ulpBias);
+    float biasMax = max(baseBias * 8.0, 5e-4);
+    bias = clamp(bias, baseBias, biasMax);
+
+    // Offset strictly along geometric receiver normal.
+    vec3 rayOrigin = worldPos + receiverNormal * bias;
     vec3 rayDirection = lightDir;
 
     // ── Fire shadow ray ──────────────────────────────────────────────────
-    float tMin = max(0.001, bias);
+    // Keep tMin consistent with origin offset to skip the source surface only.
+    float tMin = bias;
     float tMax = pc.maxRayDistance;
 
     rayQueryEXT rayQuery;

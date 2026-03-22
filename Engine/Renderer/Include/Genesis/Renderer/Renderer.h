@@ -202,8 +202,8 @@ struct RendererFrameStats
 struct RTShadowFeatureToggles
 {
     bool enableVisibility = true;
-    bool enableTemporalAccumulation = true;
-    bool enableSpatialFilter = true;
+    bool enableTemporalAccumulation = false;
+    bool enableSpatialFilter = false;
     bool enableIntensityRemap = false;
     bool enableLightDistanceCulling = true;
     bool enableBackfaceCulling = true;

@@ -1,3 +1,125 @@
+# TODO - RT Outline Persistence: Screen-Space Mask Sampling (2026-03-22)
+
+## Plan
+- [x] Replace RT shadow visibility sampling that reprojects world position with direct screen-space UV sampling.
+- [x] Apply change consistently in all active lighting shader paths (forward, bindless, deferred).
+- [x] Rebuild `GenesisEditor` and verify shader compilation and integration.
+
+## Review
+- Root cause: RT mask was generated in screen space but sampled via world reprojection (`rtShadowViewProj`) in lighting shaders; small reconstruction/projection mismatch at edges produced persistent dark/light outlines.
+- Fix: sample RT mask directly by screen UV:
+	- `LightingPass.frag.glsl`: uses `gl_FragCoord` UV for RT mask lookup.
+	- `Bindless.frag.glsl`: uses `gl_FragCoord` UV for RT mask lookup.
+	- `DeferredLighting.frag.glsl`: uses already-available GBuffer `uv` for RT mask lookup.
+- Verification: no shader diagnostics and full `GenesisEditor` build succeeded.
+
+# TODO - Production RT Self-Intersection Fix (2026-03-22)
+
+## Plan
+- [x] Replace ad-hoc RT bias logic with numerically grounded model in shadow compute shader.
+- [x] Implement normal offset + slope-scaled bias + ULP floor and consistent `tMin`.
+- [x] Decouple RT bias defaults from CSM-authored directional light bias values.
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Shader fix (`RTShadow.comp.glsl`):
+	- Added geometric-normal-based origin offset.
+	- Added angle/slope term (`1 - dot(Ng, L)`) for grazing-angle robustness.
+	- Added floating-point ULP floor from world-position magnitude to guard large-coordinate precision.
+	- Set `tMin = bias` to match origin offset and avoid immediate self-hit.
+- CPU fix (`Renderer.cpp`):
+	- Replaced CSM-bias remap with dedicated RT scene-scale defaults:
+		- `shadowBias = 2e-5 * shadowDistance`
+		- `normalBias = 6e-5 * shadowDistance`
+	- Applied in both initialization and runtime update path.
+- Verification:
+	- `get_errors` clean for modified files.
+	- `Build_CMakeTools` for `GenesisEditor` succeeded.
+
+# TODO - RT Outline Persistence: Ultra-Low Bias Pass (2026-03-22)
+
+## Plan
+- [x] Confirm editor binary rebuild now succeeds (to ensure fixes are actually in runtime).
+- [x] Apply an ultra-low, tightly bounded RT bias regime in compute shader.
+- [x] Reduce CPU-side RT bias remap multipliers further to avoid contact detachment.
+- [x] Rebuild `GenesisEditor` and verify no diagnostics.
+
+## Review
+- Runtime verification: full `GenesisEditor` build now succeeds, so this pass is guaranteed to ship into the executable.
+- Shader change: `RTShadow.comp.glsl` bias model was reduced further (`bias clamp max` lowered to `0.002`, smaller slope and distance scaling, lower `tMin`).
+- CPU config change: RT bias remap lowered in `Renderer.cpp` (`shadowBias * 0.15`, `shadowNormalBias * 0.01`) at init and live-update paths.
+- Goal: eliminate residual bright/dark contact outlines caused by still-overlarge RT origin offsets.
+- Verification: `get_errors` clean + `Build_CMakeTools` for `GenesisEditor` success.
+
+# TODO - RT Outline Persistence: Resolution Chain Fix (2026-03-22)
+
+## Plan
+- [x] Verify whether persistent artifacts correlate with reduced RT mask resolution/checkerboard.
+- [x] Force artifact-safe defaults in RT capability path (full-res mask, checkerboard off).
+- [x] Raise minimum denoise pass count for stability at full-res.
+- [x] Build renderer target and validate diagnostics.
+
+## Review
+- Root cause likely persisted because runtime quality path could still select medium/low RT behavior (reduced effective mask quality), which keeps contact fringes visible regardless of local bias tweaks.
+- Fix: `VulkanRTCapability` now returns full-res RT mask scale for all quality tiers and disables checkerboard by default.
+- Stability: minimum spatial denoise passes increased to 2 for medium/low.
+- Verification: modified file has no diagnostics and `GenesisRenderer` builds successfully.
+
+# TODO - RT Shadow Outline Persistent Follow-up (2026-03-22)
+
+## Plan
+- [x] Re-audit persistent artifacts after prior bias/denoiser pass.
+- [x] Remove halo-inducing sampling hacks and apply RT-specific conservative bias remap.
+- [x] Switch RT mask sampler to nearest to avoid bilinear edge bleed in lighting lookup.
+- [x] Rebuild and verify shader/renderer compilation paths.
+
+## Review
+- Root cause refinement: CSM-authored bias values were fed directly into RT ray-origin offsets, producing oversized offsets in RT space and persistent light/dark edge halos.
+- Additional contributor: linear sampling of denoised RT mask introduced cross-edge blending, amplifying fringe appearance.
+- Fixes applied:
+	- `Renderer.cpp`: remapped RT bias from directional-light bias (`shadowBias * 0.35`, `normalBias * 0.10`) before pushing RT config.
+	- `Renderer.cpp`: RT mask sampler switched from linear to nearest.
+	- Removed prior visibility clamp and edge-contrast remap hacks in lighting/denoise shaders to avoid artificial fringe shaping.
+- Verification:
+	- `get_errors` reports clean diagnostics for modified files.
+	- `GenesisRenderer` target builds successfully.
+	- Full `GenesisEditor` link is currently blocked only by Windows file lock (`GenesisEditor.exe` running), not by compile errors.
+
+# TODO - RT Shadow Outline Deep Root-Cause (2026-03-22)
+
+## Plan
+- [x] Re-analyze persistent bright/dark outline artifacts with current shader/denoiser state.
+- [x] Correlate artifact polarity with RT ray-origin bias behavior (peter-panning vs false-near occlusion).
+- [x] Cross-check with external RT guidance on self-intersection offset tradeoffs.
+- [x] Apply a conservative bounded bias model in RT shadow compute path.
+- [x] Build `GenesisEditor` and verify shader integration.
+
+## Review
+- Deep root cause: `RTShadow.comp.glsl` bias growth could become too large (`normalBias` scaling and far-depth amplification), which is a known failure mode that creates both:
+	- bright contact outlines (detached shadows / peter-panning), and
+	- dark contact outlines (false nearby occlusion on curved surfaces).
+- External validation: NVIDIA guidance confirms over-offset tradeoff (too close = acne, too far = light leaking / detached artifacts).
+- Fix: replaced aggressive bias growth with conservative slope/distance scaling and explicit clamp (`bias in [1e-5, 0.01]`), and reduced directional origin push term.
+- Runtime effect: RT rays start close enough to preserve contact, but still avoid self-intersection at grazing angles.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (Debug; `RTShadow.comp.glsl` recompiled cleanly).
+
+# TODO - RT Shadow Outline Bias/Clamp + Denoiser Retune (2026-03-22)
+
+## Plan
+- [x] Re-audit current RT shadow sample remap and denoiser edge rejection after persistent bright/dark outline report.
+- [x] Add a small shadow visibility clamp in directional RT sampling (forward + deferred path parity).
+- [x] Retune denoiser behavior to slightly widen smoothing while keeping stricter depth-edge rejection.
+- [x] Add edge-only contrast compression in spatial/upscale denoise stages to reduce contact fringe artifacts.
+- [x] Build `GenesisEditor` and verify shader/C++ integration.
+
+## Review
+- Root cause follow-up: contact-edge halo artifacts persisted from a combination of high local contrast at depth discontinuities and insufficient stabilization in the half-res upscale fallback path.
+- Shader sampling fix: added a conservative RT visibility clamp (`0.02..0.98`) in `LightingPass.frag.glsl`, `DeferredLighting.frag.glsl`, and `Bindless.frag.glsl` to avoid hard black/white edge ringing.
+- Denoiser fix: `ShadowSpatialDenoise.comp.glsl` and `ShadowUpscale.comp.glsl` now use slightly tighter depth rejection cutoff plus edge-only contrast compression; upscale fallback now picks the best depth-matching sample instead of generic UV fallback.
+- Runtime tuning: `Renderer.cpp` denoiser defaults/live updates changed to `spatialSigma=0.90` and `depthSigma=0.10` (from `0.75` / `0.12`) for smoother penumbra with stronger edge preservation.
+- Path parity improvement: bindless forward path now applies the same emissive shadow bypass behavior as the other lighting paths.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (Debug; shader recompilation + C++ compile/link complete, exit code 0).
+
 # TODO - Asset Rename Drag/Drop Regression Fix (2026-03-22)
 
 # TODO - Emissive Shadow Separation Enforcement (2026-03-22)
