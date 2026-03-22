@@ -508,6 +508,11 @@ void main()
     vec3 lightDir = (lightLen > 0.001) ? normalize(-rawLightDir) : vec3(0.0, 1.0, 0.0);
     vec3 directionalRadiance = scene.lightColor.rgb * max(scene.lightDirection.w, 0.0);
     float shadow = ComputeDirectionalShadow(worldPos, normal, lightDir);
+    // Keep emissive fully independent from shadowing: emissive-marked pixels
+    // bypass directional shadow attenuation in both RT and CSM paths.
+    float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));
+    float emissiveBypass = smoothstep(0.02, 0.10, emissivePeak);
+    shadow = mix(shadow, 1.0, emissiveBypass);
     vec3 directional = EvaluateBRDF(
         normal,
         viewDir,
@@ -580,24 +585,6 @@ void main()
             exposureValue *= autoExposure;
         }
         lit *= exposureValue;
-    }
-
-    if (scene.postProcessParamsB.x > 0.5)
-    {
-        lit = ToneMapACES(max(lit, vec3(0.0)));
-    }
-
-    if (scene.postProcessParamsC.a > 0.5)
-    {
-        float saturation = max(scene.postProcessParamsB.w, 0.0);
-        float luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
-        lit = mix(vec3(luma), lit, saturation);
-    }
-
-    if (scene.postProcessParamsB.y > 0.5)
-    {
-        float gammaValue = max(scene.postProcessParamsB.z, 1e-4);
-        lit = pow(max(lit, vec3(0.0)), vec3(1.0 / gammaValue));
     }
 
     float outAlpha = 1.0;

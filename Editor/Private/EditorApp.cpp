@@ -4821,6 +4821,10 @@ void EditorApp::DrawMenuBar()
             {
                 selectBuffer(Render::EditorViewportDebugView::SceneColor);
             }
+            if (ImGui::MenuItem("HDR Scene", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::HdrScene))
+            {
+                selectBuffer(Render::EditorViewportDebugView::HdrScene);
+            }
             if (ImGui::MenuItem("Depth", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Depth))
             {
                 selectBuffer(Render::EditorViewportDebugView::Depth);
@@ -4843,6 +4847,10 @@ void EditorApp::DrawMenuBar()
             if (ImGui::MenuItem("Bloom", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Bloom))
             {
                 selectBuffer(Render::EditorViewportDebugView::Bloom);
+            }
+            if (ImGui::MenuItem("Bloom Texture", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::BloomTexture))
+            {
+                selectBuffer(Render::EditorViewportDebugView::BloomTexture);
             }
             if (ImGui::MenuItem("Selection Edge", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SelectionEdge))
             {

@@ -1,5 +1,47 @@
 # TODO - Asset Rename Drag/Drop Regression Fix (2026-03-22)
 
+# TODO - Emissive Shadow Separation Enforcement (2026-03-22)
+
+## Plan
+- [x] Re-check persistent outline report against explicit requirement: emissive must remain independent from shadows.
+- [x] Enforce emissive shadow bypass in deferred and forward lighting paths (not RT-only).
+- [x] Validate bloom path still combines HDR scene color with emissive contribution.
+- [x] Build `GenesisEditor` and verify shader integration.
+
+## Review
+- Requirement enforced: emissive contribution is now explicitly decoupled from directional shadow attenuation in both shader paths.
+- Implementation: `shadow` is blended to fully lit for emissive-marked pixels using emissive intensity thresholding (`smoothstep(0.02, 0.10, emissivePeak)`), independent of shadow backend (RT or CSM).
+- Bloom contract check: bloom extraction continues to sample HDR scene color (`viewportColorTexIndex`) plus emissive (`gbufferEmissiveTexIndex`), and tonemap combines HDR scene + bloom texture.
+- Verification: `Build_CMakeTools` completed successfully (Debug shader recompilation + `GenesisEditor` and `Sandbox` targets).
+
+# TODO - RT Shadow Emissive Outline Artifact Fix (2026-03-22)
+
+## Plan
+- [x] Confirm artifact only appears when directional cast shadows + RT shadows are enabled.
+- [x] Identify shading stage where RT shadow visibility darkens emissive sphere near plane contact.
+- [x] Add emissive-aware RT shadow compensation so emissive-dominant pixels do not get dark fringe outlines.
+- [x] Build `GenesisEditor` and verify shader compile and runtime path parity (deferred + forward shaders).
+
+## Review
+- Root cause: RT shadow visibility from the denoised mask can over-darken contact-edge pixels on emissive geometry near neighboring surfaces (sphere near plane), producing dark outline artifacts.
+- Fix: in deferred and forward lighting shaders, blend directional shadow toward fully lit based on emissive peak for RT-shadow path only.
+- Scope: compensation is gated by `scene.rtShadowParams.y` so CSM/debug fallback behavior is unchanged.
+- Verification: `Build_CMakeTools` completed successfully (Debug shader recompilation + `GenesisEditor` and `Sandbox` targets).
+
+# TODO - RT Shadow Outline Follow-up (2026-03-22)
+
+## Plan
+- [x] Re-check persistent outline artifact after first RT-shadow/emissive compensation fix.
+- [x] Audit RT shadow denoiser and upscale depth-edge rejection.
+- [x] Tighten depth discontinuity rejection in temporal/spatial/upscale denoiser stages.
+- [x] Build `GenesisEditor` and verify shader/renderer integration.
+
+## Review
+- Root cause follow-up: denoiser defaults were too permissive at geometry edges (`depthThreshold=0.01`, `depthSigma=0.75`), so RT shadow values bled across depth discontinuities and preserved dark outlines.
+- Shader fix: added hard relative-depth rejection in `ShadowSpatialDenoise.comp.glsl` and `ShadowUpscale.comp.glsl`, and made temporal history rejection stricter in `ShadowTemporalAccum.comp.glsl`.
+- Runtime config fix: reduced denoiser thresholds in `Renderer.cpp` to `depthThreshold=0.004` and `depthSigma=0.12` across initialization and live updates.
+- Verification: `Build_CMakeTools` completed successfully (Debug shader recompilation + `GenesisEditor` and `Sandbox` targets).
+
 ## Plan
 - [x] Reproduce/confirm the drag source gating path after asset rename in Asset Browser flow.
 - [x] Ensure rename operation triggers reimport for renamed source assets (single file and directory cases).
@@ -11,6 +53,20 @@
 - Fix: rename flow now queues reimport for the renamed file or recursively for renamed directories so descriptor/source-path mapping is rebuilt for the new path.
 - Stability improvement: directory-prefix remap is now applied to current directory, selected path, and drag path to avoid stale UI state after folder renames.
 - Verification: `Build_CMakeTools` for target `GenesisEditor` succeeded (Debug build, exit code 0).
+
+# TODO - Bloom Ring Artifact Smoothing (2026-03-22)
+
+## Plan
+- [x] Inspect bloom extract/composite kernels for discrete-radius sampling artifacts around emissive objects.
+- [x] Replace sparse directional composite blur with smoother isotropic kernel to remove visible halo rings.
+- [x] Slightly soften emissive extraction boost to preserve glow without hard contour bands.
+- [x] Build `GenesisEditor` and verify shader compile + runtime wiring is clean.
+
+## Review
+- Root cause: bloom composite used fixed-radius directional taps (2/4/8/16 px), creating visible concentric halo bands around bright emissive highlights.
+- Fix: replaced with denser isotropic Gaussian-style sampling (near lobe + wider lobe) and normalized accumulation for smoother bloom falloff.
+- Extract tuning: reduced emissive boost from `2.0` to `1.35` to keep emissive glow strong while preventing harsh over-bright contour rings.
+- Verification: `Build_CMakeTools` completed successfully (Debug, `GenesisEditor` and `Sandbox` built).
 
 # TODO - Bloom Isolation Fix (2026-03-22)
 

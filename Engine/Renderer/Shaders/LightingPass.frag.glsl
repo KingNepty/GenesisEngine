@@ -476,8 +476,12 @@ void main()
     float specularN = pow(max(dot(normal, halfDir), 0.0), shininess);
     float specularStrength = clamp(mat.specular, 0.0, 1.0);
     float metallic = clamp(mat.metallic, 0.0, 1.0);
+    vec3 emissive = SampleEmissive(mat, uv);
     vec3 ambient = scene.skylightColorIntensity.rgb * scene.skylightColorIntensity.w * albedo.rgb;
     float shadow = ComputeShadow(fragWorldPos);
+    float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));
+    float emissiveBypass = smoothstep(0.02, 0.10, emissivePeak);
+    shadow = mix(shadow, 1.0, emissiveBypass);
 
 #if LIGHTING_DEBUG_MODE == 4
     shadow = 0.0;
@@ -619,7 +623,6 @@ void main()
         ambient = vec3(0.0);
     }
 
-    vec3 emissive = SampleEmissive(mat, uv);
     vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular + transluency + emissive;
 
     if (scene.postProcessParamsA.x > 0.5)

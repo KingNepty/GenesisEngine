@@ -42,7 +42,12 @@ float DepthWeight(float centerDepth, float sampleDepth)
     float diff = abs(centerDepth - sampleDepth);
     float centerDepthDistance = max(1.0 - centerDepth, 0.001);
     float relDiff = diff / centerDepthDistance;
-    return exp(-relDiff * relDiff / (2.0 * pc.depthSigma * pc.depthSigma));
+    float sigma = max(pc.depthSigma, 1e-4);
+    if (relDiff > sigma * 2.5)
+    {
+        return 0.0;
+    }
+    return exp(-relDiff * relDiff / (2.0 * sigma * sigma));
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────

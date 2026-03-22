@@ -51,6 +51,7 @@ set(SHADER_SOURCES
     SSAOComposite.frag.glsl
     BloomExtract.frag.glsl
     BloomComposite.frag.glsl
+    TonemapDisplay.frag.glsl
     FXAA.frag.glsl
     TAA.frag.glsl
     SMAAEdge.frag.glsl

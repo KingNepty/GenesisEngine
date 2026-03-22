@@ -32,6 +32,10 @@
 - Allocator-container rule: do not embed allocator-required containers (for example `Array<T>`) in default-constructed lightweight view structs unless an allocator is explicitly threaded through their constructors.
 - RT alpha-shadow correctness rule: if ray-query shadows operate on opaque AS geometry by default, add explicit candidate-hit confirmation logic for masked/transparent materials (alpha-type aware), otherwise foliage/cutout assets will cast solid blocky shadows.
 - Directional-light persistence rule: when extending directional RT shadow controls, update scene save and load formats in the same change (with version gate updates), or editor-adjusted values will silently reset on reload.
+- Bloom smoothness rule: avoid sparse fixed-radius directional taps in bloom composite filters; they create visible halo rings around emissive highlights. Prefer denser isotropic kernels (or separable multi-pass blur) with normalized weights.
+- Emissive-shadow interaction rule: RT shadow masks can create dark contact fringes on emissive surfaces near depth/normal discontinuities; apply emissive-aware shadow attenuation (or edge-aware shadow filtering) so emissive glow is not outline-clipped by nearby occluders.
+- RT denoiser edge-preservation rule: avoid high default depth tolerances in RT shadow denoise/upscale (`depthSigma`, `depthThreshold`); permissive values bleed shadows across geometry boundaries and reintroduce dark outline artifacts even after shading-side mitigation.
+- Emissive-shadow contract rule: when requirement states emissive is unshadowed, do not gate bypass logic on RT-only flags; enforce mode-agnostic bypass (RT + CSM) in both deferred and forward shading paths.
 
 - When mesh/material import bugs are reported as "some slots still wrong", verify auto-assignment logic overwrites stale-but-valid slot IDs, not only empty slots.
 - When assigning a new mesh asset in Inspector, clear old material slots first to avoid carrying stale slot mappings into the new mesh.

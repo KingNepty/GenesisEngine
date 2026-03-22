@@ -102,7 +102,10 @@ void main()
             float depthDiff = abs(hiResDepth - sampleDepth);
             float hiResDepthDistance = max(1.0 - hiResDepth, 0.001);
             float relDiff = depthDiff / hiResDepthDistance;
-            float depthW = exp(-relDiff * relDiff / (2.0 * pc.depthSigma * pc.depthSigma));
+            float sigma = max(pc.depthSigma, 1e-4);
+            float depthW = (relDiff > sigma * 2.5)
+                ? 0.0
+                : exp(-relDiff * relDiff / (2.0 * sigma * sigma));
 
             float totalW = bilinearW * depthW;
             valueSum  += sampleShadow * totalW;

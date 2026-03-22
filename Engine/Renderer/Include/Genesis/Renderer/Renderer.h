@@ -45,6 +45,7 @@ enum class EditorSelectionDebugView : u8
 enum class EditorViewportDebugView : u8
 {
     SceneColor = 0,
+    HdrScene,
     Depth,
     GBufferAlbedoAo,
     GBufferNormal,
@@ -54,6 +55,7 @@ enum class EditorViewportDebugView : u8
     SSAORaw,
     SSAOBlur,
     Bloom,
+    BloomTexture,
     SelectionEdge,
 };
 
