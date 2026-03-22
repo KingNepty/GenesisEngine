@@ -11,6 +11,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Mat4x4.h>
+#include <Genesis/Core/Math/Vec2.h>
 #include <Genesis/Core/Math/Vec3.h>
 #include <Genesis/Core/Math/Vec4.h>
 #include <Genesis/Core/Containers/Span.h>
@@ -117,6 +118,7 @@ struct BindlessMeshDrawDesc
     {
         Lit = 0,
         Unlit = 1,
+        Translucent = 2,
     };
 
     enum class AlphaType : u32
@@ -124,6 +126,12 @@ struct BindlessMeshDrawDesc
         Opaque = 0,
         Masked = 1,
         Transparent = 2,
+    };
+
+    enum class UVType : u32
+    {
+        Repeat = 0,
+        Wrap = 1,
     };
 
     u64             meshKey = 0;
@@ -147,6 +155,14 @@ struct BindlessMeshDrawDesc
     f32             metallic = 0.0f;
     AlphaType       alphaType = AlphaType::Opaque;
     f32             alphaCutoff = 0.5f;
+    UVType          uvType = UVType::Repeat;
+    Vec2            uvTiling = Vec2::One();
+    Vec2            uvOffset = Vec2::Zero();
+    Vec2            uvScrollSpeed = Vec2::Zero();
+    f32             uvRotationSpeed = 0.0f;
+    Vec3            emissiveColor = Vec3::Zero();
+    f32             emissiveIntensity = 1.0f;
+    u32             emissiveTextureIndex = Genesis::kInvalidIndex;
     u32             editorSelectionObjectId = 0;
     u32             editorSelectionFlags = 0;
 };
@@ -588,6 +604,7 @@ public:
 
 private:
     [[nodiscard]] bool EnsureBindlessStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureBindlessTransparentStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureGBufferStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureShadowStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureSelectionIdStridePipeline(u32 vertexStride);

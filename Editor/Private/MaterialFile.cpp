@@ -211,7 +211,9 @@ bool LoadMaterialFromGmat(const char* absolutePath,
         return false;
     }
 
-    Scene::MaterialComponent parsed = outMaterial;
+    // Start from canonical defaults so missing keys in older .gmat files do not
+    // inherit stale values from a previously loaded material instance.
+    Scene::MaterialComponent parsed{};
 
     while (std::fgets(line, sizeof(line), file) != nullptr)
     {
@@ -313,6 +315,75 @@ bool LoadMaterialFromGmat(const char* absolutePath,
         {
             static_cast<void>(ParseF32(value, parsed.normalMapIntensity));
         }
+        else if (std::strcmp(key, "uvType") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw))
+            {
+                parsed.uvType = static_cast<Scene::UVType>(raw);
+            }
+        }
+        else if (std::strcmp(key, "uvTiling") == 0)
+        {
+            float x = parsed.uvTiling.x;
+            float y = parsed.uvTiling.y;
+            if (std::sscanf(value, "%f %f", &x, &y) == 2)
+            {
+                parsed.uvTiling.x = x;
+                parsed.uvTiling.y = y;
+            }
+        }
+        else if (std::strcmp(key, "uvOffset") == 0)
+        {
+            float x = parsed.uvOffset.x;
+            float y = parsed.uvOffset.y;
+            if (std::sscanf(value, "%f %f", &x, &y) == 2)
+            {
+                parsed.uvOffset.x = x;
+                parsed.uvOffset.y = y;
+            }
+        }
+        else if (std::strcmp(key, "uvScrollSpeed") == 0)
+        {
+            float x = parsed.uvScrollSpeed.x;
+            float y = parsed.uvScrollSpeed.y;
+            if (std::sscanf(value, "%f %f", &x, &y) == 2)
+            {
+                parsed.uvScrollSpeed.x = x;
+                parsed.uvScrollSpeed.y = y;
+            }
+        }
+        else if (std::strcmp(key, "uvRotationSpeed") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.uvRotationSpeed));
+        }
+        else if (std::strcmp(key, "emissiveColor") == 0)
+        {
+            float x = parsed.emissiveColor.x;
+            float y = parsed.emissiveColor.y;
+            float z = parsed.emissiveColor.z;
+            if (std::sscanf(value, "%f %f %f", &x, &y, &z) == 3)
+            {
+                parsed.emissiveColor.x = x;
+                parsed.emissiveColor.y = y;
+                parsed.emissiveColor.z = z;
+            }
+        }
+        else if (std::strcmp(key, "emissiveIntensity") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.emissiveIntensity));
+        }
+        else if (std::strcmp(key, "emissiveTextureAsset") == 0)
+        {
+            unsigned long long high = 0;
+            unsigned long long low = 0;
+            if (std::sscanf(value, "%llu %llu", &high, &low) == 2)
+            {
+                parsed.emissiveTextureAssetId = Asset::AssetID{
+                    static_cast<u64>(high),
+                    static_cast<u64>(low)};
+            }
+        }
     }
 
     std::fclose(file);
@@ -358,6 +429,21 @@ bool SaveMaterialToGmat(const char* absolutePath,
                  static_cast<unsigned long long>(material.normalTextureAssetId.high),
                  static_cast<unsigned long long>(material.normalTextureAssetId.low));
     std::fprintf(file, "normalMapIntensity=%.9g\n", material.normalMapIntensity);
+    std::fprintf(file, "uvType=%u\n", static_cast<u32>(material.uvType));
+    std::fprintf(file, "uvTiling=%.9g %.9g\n", material.uvTiling.x, material.uvTiling.y);
+    std::fprintf(file, "uvOffset=%.9g %.9g\n", material.uvOffset.x, material.uvOffset.y);
+    std::fprintf(file, "uvScrollSpeed=%.9g %.9g\n", material.uvScrollSpeed.x, material.uvScrollSpeed.y);
+    std::fprintf(file, "uvRotationSpeed=%.9g\n", material.uvRotationSpeed);
+    std::fprintf(file,
+                 "emissiveColor=%.9g %.9g %.9g\n",
+                 material.emissiveColor.x,
+                 material.emissiveColor.y,
+                 material.emissiveColor.z);
+    std::fprintf(file, "emissiveIntensity=%.9g\n", material.emissiveIntensity);
+    std::fprintf(file,
+                 "emissiveTextureAsset=%llu %llu\n",
+                 static_cast<unsigned long long>(material.emissiveTextureAssetId.high),
+                 static_cast<unsigned long long>(material.emissiveTextureAssetId.low));
 
     const int closeResult = std::fclose(file);
     return closeResult == 0;

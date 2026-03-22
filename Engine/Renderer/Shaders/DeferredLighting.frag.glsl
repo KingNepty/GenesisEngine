@@ -6,6 +6,12 @@
 #define TILE_MAX_X 160
 #define TILE_MAX_Y 90
 #define TILE_MAX_COUNT (TILE_MAX_X * TILE_MAX_Y)
+#define MATERIAL_TYPE_LIT 0u
+#define MATERIAL_TYPE_UNLIT 1u
+#define MATERIAL_TYPE_TRANSLUCENT 2u
+#define ALPHA_TYPE_OPAQUE 0u
+#define ALPHA_TYPE_MASKED 1u
+#define ALPHA_TYPE_TRANSPARENT 2u
 
 layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 
@@ -477,14 +483,19 @@ void main()
 
     vec4 albedoAo = texture(textures[nonuniformEXT(albedoAoIndex)], uv);
     vec3 albedo = albedoAo.rgb;
-    float ao = albedoAo.a;
+    float opacity = clamp(albedoAo.a, 0.0, 1.0);
+    float ao = 1.0;
 
-    vec3 normal = texture(textures[nonuniformEXT(normalIndex)], uv).xyz * 2.0 - 1.0;
+    vec4 normalSample = texture(textures[nonuniformEXT(normalIndex)], uv);
+    vec3 normal = normalSample.xyz * 2.0 - 1.0;
     normal = normalize(normal);
+    uint alphaType = uint(round(clamp(normalSample.a, 0.0, 1.0) * 255.0));
 
     float metallic = texture(textures[nonuniformEXT(metallicIndex)], uv).r;
     float roughness = texture(textures[nonuniformEXT(roughnessIndex)], uv).r;
-    vec3 emissive = texture(textures[nonuniformEXT(emissiveIndex)], uv).rgb;
+    vec4 emissiveSample = texture(textures[nonuniformEXT(emissiveIndex)], uv);
+    vec3 emissive = emissiveSample.rgb;
+    uint materialType = uint(round(clamp(emissiveSample.a, 0.0, 1.0) * 255.0));
 
     metallic = clamp(metallic, 0.0, 1.0);
     roughness = clamp(roughness, 0.04, 1.0);
@@ -535,6 +546,16 @@ void main()
     }
 
     vec3 lit = ambient + directional + localLights + iblDiffuse + iblSpecular + emissive;
+    if (materialType == MATERIAL_TYPE_UNLIT)
+    {
+        lit = albedo + emissive;
+    }
+    else if (materialType == MATERIAL_TYPE_TRANSLUCENT)
+    {
+        float backScatter = max(dot(-normal, lightDir), 0.0);
+        float transluencyStrength = clamp(1.0 - roughness, 0.0, 1.0) * 0.45;
+        lit += backScatter * directionalRadiance * shadow * albedo * transluencyStrength;
+    }
 
     if (scene.postProcessParamsA.x > 0.5)
     {
@@ -579,5 +600,10 @@ void main()
         lit = pow(max(lit, vec3(0.0)), vec3(1.0 / gammaValue));
     }
 
-    outColor = vec4(lit, 1.0);
+    float outAlpha = 1.0;
+    if (materialType == MATERIAL_TYPE_TRANSLUCENT || alphaType == ALPHA_TYPE_TRANSPARENT)
+    {
+        outAlpha = opacity;
+    }
+    outColor = vec4(lit, outAlpha);
 }

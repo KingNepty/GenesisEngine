@@ -13,6 +13,9 @@
 #define TILE_MAX_X 160
 #define TILE_MAX_Y 90
 #define TILE_MAX_COUNT (TILE_MAX_X * TILE_MAX_Y)
+#define MATERIAL_TYPE_LIT 0u
+#define MATERIAL_TYPE_UNLIT 1u
+#define MATERIAL_TYPE_TRANSLUCENT 2u
 
 // ── Bindless texture array (set 0, binding 0) ────────────────────────────────
 
@@ -31,6 +34,19 @@ struct GpuMaterial
     float specular;
     float metallic;
     float alphaCutoff;
+    uint uvType;
+    uint pad1;
+    vec2 uvTiling;
+    vec2 uvOffset;
+    vec2 uvScrollSpeed;
+    float uvRotationSpeed;
+    float pad2;
+    vec2 padAlignEmissive;
+    vec4 emissiveColor;
+    uint emissiveTextureIndex;
+    uint padE0;
+    uint padE1;
+    uint padE2;
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer
@@ -264,6 +280,45 @@ float ComputeDistanceAttenuation(float distanceSq, float invRangeSq)
     return (rangeAtten * rangeAtten) / (1.0 + distanceSq);
 }
 
+vec2 RotateUvAroundCenter(vec2 uv, float radians)
+{
+    float c = cos(radians);
+    float s = sin(radians);
+    vec2 centered = uv - vec2(0.5);
+    vec2 rotated = vec2(
+        centered.x * c - centered.y * s,
+        centered.x * s + centered.y * c);
+    return rotated + vec2(0.5);
+}
+
+vec3 SampleEmissive(GpuMaterial mat, vec2 uv)
+{
+    uint texIdx = mat.emissiveTextureIndex;
+    if (texIdx == 0xFFFFFFFFu)
+    {
+        texIdx = mat.textureIndex;
+    }
+    vec3 emissiveTex = texture(textures[nonuniformEXT(texIdx)], uv).rgb;
+    return emissiveTex * mat.emissiveColor.rgb * mat.emissiveColor.w;
+}
+
+vec2 ComputeMaterialUv(GpuMaterial mat, vec2 baseUv)
+{
+    vec2 uv = baseUv * mat.uvTiling + mat.uvOffset;
+    float rotation = mat.uvRotationSpeed;
+    if (abs(rotation) > 1e-6)
+    {
+        uv = RotateUvAroundCenter(uv, rotation);
+    }
+
+    if (mat.uvType == 0u)
+    {
+        // Hardware repeat (no fract): avoids bilinear seams at tile boundaries.
+        return uv;
+    }
+    return clamp(uv, vec2(0.0), vec2(1.0));
+}
+
 uint BuildLightMask(int lightCount)
 {
     if (lightCount >= 32)
@@ -376,7 +431,8 @@ vec3 ToneMapACES(vec3 color)
 void main()
 {
     GpuMaterial mat = materials[fragMaterialIndex];
-    vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+    vec2 uv         = ComputeMaterialUv(mat, fragTexCoord);
+    vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
     vec4 albedo     = texColor * mat.baseColor;
 
     if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
@@ -384,11 +440,14 @@ void main()
         discard;
     }
 
-    if (mat.materialType == 1u)
+    if (mat.materialType == MATERIAL_TYPE_UNLIT)
     {
-        outColor = albedo;
+        vec3 emissiveUnlit = SampleEmissive(mat, uv);
+        outColor = vec4(albedo.rgb + emissiveUnlit, albedo.a);
         return;
     }
+
+    bool isTranslucent = (mat.materialType == MATERIAL_TYPE_TRANSLUCENT);
 
     vec3 normal   = normalize(fragWorldNormal);
     vec3 rawLightDir = scene.lightDirection.xyz;
@@ -418,6 +477,13 @@ void main()
     vec3 diffuse = NdotL * lightCol * intensity * shadow * albedo.rgb;
     vec3 specularColor = mix(vec3(specularStrength), albedo.rgb, metallic);
     vec3 specular = specularN * specularColor * lightCol * intensity * shadow;
+    vec3 transluency = vec3(0.0);
+    if (isTranslucent)
+    {
+        float backScatter = max(dot(-normal, lightDir), 0.0);
+        float transluencyStrength = clamp(1.0 - roughness, 0.0, 1.0) * 0.45;
+        transluency = backScatter * lightCol * intensity * shadow * albedo.rgb * transluencyStrength;
+    }
 
     vec3 localDiffuse = vec3(0.0);
     vec3 localSpecular = vec3(0.0);
@@ -544,7 +610,8 @@ void main()
         ambient = vec3(0.0);
     }
 
-    vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular;
+    vec3 emissive = SampleEmissive(mat, uv);
+    vec3 finalColor = ambient + iblDiffuse + iblSpecular + diffuse + specular + localDiffuse + localSpecular + transluency + emissive;
 
     if (scene.postProcessParamsA.x > 0.5)
     {

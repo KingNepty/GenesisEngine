@@ -171,6 +171,10 @@ private:
     /// @brief Resolves a material albedo texture AssetID to a renderer bindless slot.
     [[nodiscard]] u32 ResolveMaterialTextureIndex(const Scene::MaterialComponent& material,
                                                   Render::Renderer& renderer);
+
+    /// @brief Resolves emissive texture AssetID to a bindless slot (~0 = use albedo slot in shader).
+    [[nodiscard]] u32 ResolveEmissiveTextureIndex(const Scene::MaterialComponent& material,
+                                                  Render::Renderer& renderer);
     void SubmitBoundsSelectionVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
 

@@ -25,8 +25,9 @@ namespace Genesis::Editor
 
 namespace
 {
-const char* kMaterialTypeNames[] = { "Lit", "Unlit" };
+const char* kMaterialTypeNames[] = { "Lit", "Unlit", "Translucent" };
 const char* kAlphaTypeNames[] = { "Opaque", "Masked", "Transparent" };
+const char* kUVTypeNames[] = { "Repeat", "Wrap" };
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
 
 [[nodiscard]] const char* GetFileNameFromPath(const char* path)
@@ -214,75 +215,135 @@ void NormalizePathForCompare(std::string& path)
 void DrawMaterialFields(Scene::MaterialComponent& material,
                         const Asset::AssetDatabase* assetDatabase)
 {
-    i32 materialType = static_cast<i32>(material.materialType);
-    if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 2))
+    constexpr ImGuiTreeNodeFlags kSectionFlags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+
+    if (ImGui::TreeNodeEx("UV Settings", kSectionFlags))
     {
-        material.materialType = static_cast<Scene::MaterialType>(materialType);
-    }
-
-    ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
-    ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
-    ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
-
-    i32 alphaType = static_cast<i32>(material.alphaType);
-    if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
-    {
-        material.alphaType = static_cast<Scene::AlphaType>(alphaType);
-    }
-
-    if (material.alphaType == Scene::AlphaType::Masked)
-    {
-        ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
-    }
-
-    ImGui::ColorEdit4("Base Color", &material.baseColor.x);
-
-    i32 textureIndex = static_cast<i32>(material.textureIndex);
-    if (ImGui::InputInt("Texture Index", &textureIndex))
-    {
-        if (textureIndex < 0)
+        i32 uvType = static_cast<i32>(material.uvType);
+        if (ImGui::Combo("UV Type", &uvType, kUVTypeNames, 2))
         {
-            textureIndex = 0;
+            material.uvType = static_cast<Scene::UVType>(uvType);
         }
-        material.textureIndex = static_cast<u32>(textureIndex);
+
+        ImGui::DragFloat2("Tiling", &material.uvTiling.x, 0.01f, -64.0f, 64.0f, "%.3f");
+        ImGui::DragFloat2("Offset", &material.uvOffset.x, 0.01f, -64.0f, 64.0f, "%.3f");
+        ImGui::DragFloat2("Scroll Speed", &material.uvScrollSpeed.x, 0.001f, -16.0f, 16.0f, "%.4f");
+        ImGui::DragFloat("Rotation Speed", &material.uvRotationSpeed, 0.001f, -16.0f, 16.0f, "%.4f");
+
+        ImGui::TreePop();
     }
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Texture Maps");
+    if (ImGui::TreeNodeEx("Surface", kSectionFlags))
+    {
+        i32 materialType = static_cast<i32>(material.materialType);
+        if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 3))
+        {
+            material.materialType = static_cast<Scene::MaterialType>(materialType);
+        }
 
-    char albedoLabel[256] = {};
-    if (!ResolveAssetDisplayName(assetDatabase, material.albedoTextureAssetId, albedoLabel, sizeof(albedoLabel)))
-    {
-        std::snprintf(albedoLabel, sizeof(albedoLabel), "Select Albedo Texture");
-    }
-    ImGui::TextDisabled("Albedo");
-    ImGui::Button(albedoLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
-    if (DrawTextureAssetPicker("Browse Albedo...", "PickAlbedoTextureAssetPopup", assetDatabase, material.albedoTextureAssetId))
-    {
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Clear##AlbedoTexture"))
-    {
-        material.albedoTextureAssetId = Asset::AssetID::Invalid();
+        ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
+        ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
+        ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
+
+        i32 alphaType = static_cast<i32>(material.alphaType);
+        if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
+        {
+            material.alphaType = static_cast<Scene::AlphaType>(alphaType);
+        }
+
+        if (material.alphaType == Scene::AlphaType::Masked)
+        {
+            ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
+        }
+
+        const bool useOpacity =
+            material.materialType == Scene::MaterialType::Translucent
+            || material.alphaType == Scene::AlphaType::Transparent;
+        if (useOpacity)
+        {
+            ImGui::ColorEdit3("Base Color", &material.baseColor.x);
+            ImGui::DragFloat("Opacity", &material.baseColor.w, 0.01f, 0.0f, 1.0f);
+        }
+        else
+        {
+            ImGui::ColorEdit4("Base Color", &material.baseColor.x);
+        }
+
+        i32 textureIndex = static_cast<i32>(material.textureIndex);
+        if (ImGui::InputInt("Texture Index", &textureIndex))
+        {
+            if (textureIndex < 0)
+            {
+                textureIndex = 0;
+            }
+            material.textureIndex = static_cast<u32>(textureIndex);
+        }
+
+        ImGui::TreePop();
     }
 
-    char normalLabel[256] = {};
-    if (!ResolveAssetDisplayName(assetDatabase, material.normalTextureAssetId, normalLabel, sizeof(normalLabel)))
+    if (ImGui::TreeNodeEx("Emissive", kSectionFlags))
     {
-        std::snprintf(normalLabel, sizeof(normalLabel), "Select Normal Texture");
-    }
-    ImGui::TextDisabled("Normal Map");
-    ImGui::Button(normalLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
-    if (DrawTextureAssetPicker("Browse Normal...", "PickNormalTextureAssetPopup", assetDatabase, material.normalTextureAssetId))
-    {
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Clear##NormalTexture"))
-    {
-        material.normalTextureAssetId = Asset::AssetID::Invalid();
+        ImGui::ColorEdit3("Emissive Color", &material.emissiveColor.x);
+        ImGui::DragFloat("Emissive Intensity", &material.emissiveIntensity, 0.01f, 0.0f, 100.0f, "%.3f");
+
+        char emissiveLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, material.emissiveTextureAssetId, emissiveLabel, sizeof(emissiveLabel)))
+        {
+            std::snprintf(emissiveLabel, sizeof(emissiveLabel), "Select Emissive Texture");
+        }
+        ImGui::TextDisabled("Emissive Map");
+        ImGui::Button(emissiveLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+        if (DrawTextureAssetPicker("Browse Emissive...", "PickEmissiveTextureAssetPopup", assetDatabase, material.emissiveTextureAssetId))
+        {
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##EmissiveTexture"))
+        {
+            material.emissiveTextureAssetId = Asset::AssetID::Invalid();
+        }
+
+        ImGui::TreePop();
     }
 
-    ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+    if (ImGui::TreeNodeEx("Texture Maps", kSectionFlags))
+    {
+        char albedoLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, material.albedoTextureAssetId, albedoLabel, sizeof(albedoLabel)))
+        {
+            std::snprintf(albedoLabel, sizeof(albedoLabel), "Select Albedo Texture");
+        }
+        ImGui::TextDisabled("Albedo");
+        ImGui::Button(albedoLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+        if (DrawTextureAssetPicker("Browse Albedo...", "PickAlbedoTextureAssetPopup", assetDatabase, material.albedoTextureAssetId))
+        {
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##AlbedoTexture"))
+        {
+            material.albedoTextureAssetId = Asset::AssetID::Invalid();
+        }
+
+        char normalLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, material.normalTextureAssetId, normalLabel, sizeof(normalLabel)))
+        {
+            std::snprintf(normalLabel, sizeof(normalLabel), "Select Normal Texture");
+        }
+        ImGui::TextDisabled("Normal Map");
+        ImGui::Button(normalLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+        if (DrawTextureAssetPicker("Browse Normal...", "PickNormalTextureAssetPopup", assetDatabase, material.normalTextureAssetId))
+        {
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##NormalTexture"))
+        {
+            material.normalTextureAssetId = Asset::AssetID::Invalid();
+        }
+
+        ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+
+        ImGui::TreePop();
+    }
 }
 } // anonymous namespace
 

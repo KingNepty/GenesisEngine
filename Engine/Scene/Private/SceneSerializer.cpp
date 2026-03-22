@@ -539,7 +539,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 26");
+    AppendLine(output, "GENESIS_SCENE 28");
 
     char line[4096] = {};
     std::snprintf(
@@ -949,6 +949,32 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 static_cast<unsigned long long>(slot.grantTagWhileActive.id.GetHash()));
         }
 
+        const usize uvStart = std::strlen(line);
+        std::snprintf(
+            line + uvStart,
+            sizeof(line) - uvStart,
+            " UV %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+            static_cast<u32>(m.uvType),
+            m.uvTiling.x,
+            m.uvTiling.y,
+            m.uvOffset.x,
+            m.uvOffset.y,
+            m.uvScrollSpeed.x,
+            m.uvScrollSpeed.y,
+            m.uvRotationSpeed);
+
+        const usize emStart = std::strlen(line);
+        std::snprintf(
+            line + emStart,
+            sizeof(line) - emStart,
+            " EM %.9g %.9g %.9g %.9g %llu %llu",
+            m.emissiveColor.x,
+            m.emissiveColor.y,
+            m.emissiveColor.z,
+            m.emissiveIntensity,
+            static_cast<unsigned long long>(m.emissiveTextureAssetId.high),
+            static_cast<unsigned long long>(m.emissiveTextureAssetId.low));
+
         AppendLine(output, line);
     }
 
@@ -1039,7 +1065,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 26u)
+    if (sceneVersion < 1u || sceneVersion > 28u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -2776,6 +2802,52 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         rec.material.materialType = static_cast<MaterialType>(materialType);
         rec.material.alphaType = static_cast<AlphaType>(alphaType);
         rec.material.textureIndex = textureIndex;
+        if (sceneVersion >= 27u)
+        {
+            const char* uvSearchStart = std::strstr(line, " AB ");
+            if (uvSearchStart == nullptr)
+            {
+                uvSearchStart = line;
+            }
+            const char* uvToken = std::strstr(uvSearchStart, " UV ");
+            if (uvToken != nullptr)
+            {
+                unsigned int uvTypeRaw = static_cast<unsigned int>(UVType::Repeat);
+                static_cast<void>(std::sscanf(
+                    uvToken,
+                    " UV %u %f %f %f %f %f %f %f",
+                    &uvTypeRaw,
+                    &rec.material.uvTiling.x,
+                    &rec.material.uvTiling.y,
+                    &rec.material.uvOffset.x,
+                    &rec.material.uvOffset.y,
+                    &rec.material.uvScrollSpeed.x,
+                    &rec.material.uvScrollSpeed.y,
+                    &rec.material.uvRotationSpeed));
+                rec.material.uvType = static_cast<UVType>(uvTypeRaw);
+            }
+        }
+        if (sceneVersion >= 28u)
+        {
+            const char* emToken = std::strstr(line, " EM ");
+            if (emToken != nullptr)
+            {
+                unsigned long long emissiveHigh = 0;
+                unsigned long long emissiveLow = 0;
+                static_cast<void>(std::sscanf(
+                    emToken,
+                    " EM %f %f %f %f %llu %llu",
+                    &rec.material.emissiveColor.x,
+                    &rec.material.emissiveColor.y,
+                    &rec.material.emissiveColor.z,
+                    &rec.material.emissiveIntensity,
+                    &emissiveHigh,
+                    &emissiveLow));
+                rec.material.emissiveTextureAssetId = Asset::AssetID{
+                    static_cast<u64>(emissiveHigh),
+                    static_cast<u64>(emissiveLow)};
+            }
+        }
         rec.renderSettings.enableFrustumCulling = (enableFrustumCulling != 0);
         rec.renderSettings.enableOcclusionCulling = (enableOcclusionCulling != 0);
         rec.postProcessSettings.enableSSAO = (enableSSAO != 0);

@@ -114,7 +114,7 @@ private:
     void DrawContextMenu(EditorState& state, Asset::AssetImporter* importer);
 
     /// @brief Draws rename popup for file/folder entries.
-    void DrawRenamePopup();
+    void DrawRenamePopup(Asset::AssetImporter* importer);
 
     /// @brief Returns a display character/icon for an asset type.
     [[nodiscard]] static const char* GetAssetTypeIcon(Asset::GenaAssetType type);

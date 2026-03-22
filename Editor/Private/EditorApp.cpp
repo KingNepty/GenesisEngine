@@ -24,6 +24,7 @@
 #include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Physics/CharacterControllerSystem.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
+#include <Genesis/Core/Types.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Math/Frustum.h>
 #include <Genesis/Core/Log/Log.h>
@@ -1789,6 +1790,80 @@ u32 EditorApp::ResolveMaterialTextureIndex(const Scene::MaterialComponent& mater
 
     const Asset::AssetHandle<EditorRuntimeTextureAssetTag> textureHandle =
         m_assetManager->GetAsset<EditorRuntimeTextureAssetTag>(material.albedoTextureAssetId);
+    if (!textureHandle.IsValid())
+    {
+        return trySourceFallback();
+    }
+
+    const auto stateResult = m_ctx->assetRegistry->GetState(textureHandle.ToBase());
+    if (!stateResult.IsOk() || stateResult.Value() != Asset::AssetLoadState::Loaded)
+    {
+        return trySourceFallback();
+    }
+
+    const auto docResult = Asset::ParseGenaFromRegistry(*m_ctx->assetRegistry, textureHandle.ToBase());
+    if (docResult.IsError())
+    {
+        return trySourceFallback();
+    }
+
+    const auto texResult = Asset::ParseGenaTexture(docResult.Value());
+    if (texResult.IsError())
+    {
+        return trySourceFallback();
+    }
+
+    const Asset::GenaTextureView tex = texResult.Value();
+    u32 textureIndex = 0;
+    if (!renderer.RegisterRuntimeTextureRgba8(tex.pixelData, tex.width, tex.height, textureIndex))
+    {
+        return trySourceFallback();
+    }
+
+    m_textureSlotCache.emplace(textureKey, textureIndex);
+    return textureIndex;
+}
+
+u32 EditorApp::ResolveEmissiveTextureIndex(const Scene::MaterialComponent& material,
+                                           Render::Renderer& renderer)
+{
+    if (!material.emissiveTextureAssetId.IsValid())
+    {
+        return Genesis::kInvalidIndex;
+    }
+
+    const u64 textureKey = BuildAssetKey(material.emissiveTextureAssetId);
+    const auto cached = m_textureSlotCache.find(textureKey);
+    if (cached != m_textureSlotCache.end())
+    {
+        return cached->second;
+    }
+
+    auto trySourceFallback = [&]() -> u32
+    {
+        u32 fallbackTextureIndex = 0;
+        if (m_assetDatabase != nullptr
+            && !m_ProjectRoot.empty()
+            && TryRegisterTextureFromSourceAsset(
+                m_assetDatabase,
+                m_cachedProjectRootStr.c_str(),
+                material.emissiveTextureAssetId,
+                renderer,
+                fallbackTextureIndex))
+        {
+            m_textureSlotCache.emplace(textureKey, fallbackTextureIndex);
+            return fallbackTextureIndex;
+        }
+        return Genesis::kInvalidIndex;
+    };
+
+    if (m_assetManager == nullptr || m_ctx == nullptr || m_ctx->assetRegistry == nullptr)
+    {
+        return trySourceFallback();
+    }
+
+    const Asset::AssetHandle<EditorRuntimeTextureAssetTag> textureHandle =
+        m_assetManager->GetAsset<EditorRuntimeTextureAssetTag>(material.emissiveTextureAssetId);
     if (!textureHandle.IsValid())
     {
         return trySourceFallback();
@@ -3818,6 +3893,15 @@ void EditorApp::RunFrame()
                         subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
                             static_cast<u32>(resolvedMaterial.alphaType));
                         subDraw.alphaCutoff = resolvedMaterial.alphaCutoff;
+                        subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
+                            static_cast<u32>(resolvedMaterial.uvType));
+                        subDraw.uvTiling = resolvedMaterial.uvTiling;
+                        subDraw.uvOffset = resolvedMaterial.uvOffset;
+                        subDraw.uvScrollSpeed = resolvedMaterial.uvScrollSpeed;
+                        subDraw.uvRotationSpeed = resolvedMaterial.uvRotationSpeed;
+                        subDraw.emissiveColor = resolvedMaterial.emissiveColor;
+                        subDraw.emissiveIntensity = resolvedMaterial.emissiveIntensity;
+                        subDraw.emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
                     }
 
                     if (hasLocalBounds)

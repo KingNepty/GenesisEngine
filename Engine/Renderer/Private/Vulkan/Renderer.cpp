@@ -525,6 +525,14 @@ struct Renderer::Impl
         f32   metallic = 0.0f;
         u32   alphaType = 0;
         f32   alphaCutoff = 0.5f;
+        u32   uvType = 0;
+        Vec2  uvTiling = Vec2::One();
+        Vec2  uvOffset = Vec2::Zero();
+        Vec2  uvScrollSpeed = Vec2::Zero();
+        f32   uvRotationSpeed = 0.0f;
+        Vec3  emissiveColor = Vec3::Zero();
+        f32   emissiveIntensity = 1.0f;
+        u32   emissiveTextureIndex = kInvalidIndex;
         u32   editorSelectionObjectId = 0;
         u32   editorSelectionFlags = 0;
     };
@@ -576,6 +584,8 @@ struct Renderer::Impl
     ShaderModule    bindlessFrag{};
     CachedPipeline  bindlessPipeline{};
     CachedPipeline  bindlessSkinnedPipeline{};
+    CachedPipeline  bindlessTransparentPipeline{};
+    CachedPipeline  bindlessTransparentSkinnedPipeline{};
     ShaderModule    gbufferFrag{};
     CachedPipeline  gbufferPipeline{};
     CachedPipeline  gbufferSkinnedPipeline{};
@@ -665,6 +675,8 @@ struct Renderer::Impl
     u32                 sceneGpuBoneMatrixCount = 0;
     StridePipelineEntry bindlessStridePipelines[kMaxStridePipelineVariants]{};
     u32                 bindlessStridePipelineCount = 0;
+    StridePipelineEntry bindlessTransparentStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 bindlessTransparentStridePipelineCount = 0;
     StridePipelineEntry gbufferStridePipelines[kMaxStridePipelineVariants]{};
     u32                 gbufferStridePipelineCount = 0;
     StridePipelineEntry selectionIdStridePipelines[kMaxStridePipelineVariants]{};
@@ -2087,6 +2099,32 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    GraphicsPipelineDesc transparentPipeDesc = pipeDesc;
+    transparentPipeDesc.depthStencil.depthWriteEnable = false;
+    transparentPipeDesc.blend.blendEnable = true;
+    transparentPipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    transparentPipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    transparentPipeDesc.blend.colorBlendOp = BlendOp::Add;
+    transparentPipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    transparentPipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    transparentPipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    m_impl->bindlessTransparentPipeline = pipeline.CreateGraphicsPipeline(transparentPipeDesc);
+    if (m_impl->bindlessTransparentPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create transparent bindless pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc transparentSkinnedPipeDesc = transparentPipeDesc;
+    transparentSkinnedPipeDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    transparentSkinnedPipeDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->bindlessTransparentSkinnedPipeline = pipeline.CreateGraphicsPipeline(transparentSkinnedPipeDesc);
+    if (m_impl->bindlessTransparentSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned transparent bindless pipeline");
+        return false;
+    }
+
     GraphicsPipelineDesc gbufferPipeDesc = pipeDesc;
     gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
     gbufferPipeDesc.colorAttachmentCount = 5;
@@ -2551,6 +2589,19 @@ bool Renderer::SetupBindlessDemo()
     mat.metallic      = 0.0f;
     mat.alphaType     = 0;
     mat.alphaCutoff   = 0.5f;
+    mat.uvType        = 0u;
+    mat.uvTiling[0]   = 1.0f;
+    mat.uvTiling[1]   = 1.0f;
+    mat.uvOffset[0]   = 0.0f;
+    mat.uvOffset[1]   = 0.0f;
+    mat.uvScrollSpeed[0] = 0.0f;
+    mat.uvScrollSpeed[1] = 0.0f;
+    mat.uvRotationSpeed = 0.0f;
+    mat.emissiveColor[0] = 0.0f;
+    mat.emissiveColor[1] = 0.0f;
+    mat.emissiveColor[2] = 0.0f;
+    mat.emissiveColor[3] = 1.0f;
+    mat.emissiveTextureIndex = kInvalidIndex;
 
     for (u32 i = 0; i < kMaxFramesInFlight; ++i)
     {
@@ -2674,6 +2725,8 @@ void Renderer::TeardownBindlessDemo()
     // it destroys the VkPipeline, removes it from the cached list, and skips the layout.
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessSkinnedPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessTransparentPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessTransparentSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->deferredLightingPipeline);
@@ -2696,6 +2749,17 @@ void Renderer::TeardownBindlessDemo()
     m_impl->pipeline.DestroyPipeline(m_impl->smaaBlendPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->smaaNeighborhoodPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->editorBoundsPipeline);
+
+    for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->bindlessTransparentStridePipelines[i];
+        if (entry.valid)
+        {
+            m_impl->pipeline.DestroyPipeline(entry.pipeline);
+            entry = {};
+        }
+    }
+    m_impl->bindlessTransparentStridePipelineCount = 0;
 
     m_impl->shader.DestroyShader(m_impl->editorBoundsFrag);
     m_impl->shader.DestroyShader(m_impl->editorBoundsVert);
@@ -3620,6 +3684,72 @@ bool Renderer::EnsureBindlessStridePipeline(u32 vertexStride)
     return true;
 }
 
+bool Renderer::EnsureBindlessTransparentStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->bindlessTransparentStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->bindlessTransparentStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Transparent bindless stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader          = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader        = &m_impl->bindlessFrag;
+    pipeDesc.topology              = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode       = CullMode::None;
+    pipeDesc.raster.frontFace      = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable  = true;
+    pipeDesc.depthStencil.depthWriteEnable = false;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
+    pipeDesc.blend.blendEnable     = true;
+    pipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    pipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    pipeDesc.blend.colorBlendOp = BlendOp::Add;
+    pipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    pipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    pipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    pipeDesc.colorFormat           = m_impl->swapchain.ImageFormat();
+    pipeDesc.depthFormat           = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride   = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create transparent bindless pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->bindlessTransparentStridePipelines[m_impl->bindlessTransparentStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline     = pipeline;
+    slot.valid        = true;
+    return true;
+}
+
 bool Renderer::EnsureGBufferStridePipeline(u32 vertexStride)
 {
     if (!m_impl->bindlessReady)
@@ -4082,6 +4212,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
         if (entry.valid && entry.vertexStride != kBindlessVertexStride)
         {
             static_cast<void>(EnsureBindlessStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureBindlessTransparentStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureGBufferStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureShadowStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureSelectionIdStridePipeline(entry.vertexStride));
@@ -4119,6 +4250,14 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.metallic = draw.metallic;
     queued.alphaType = static_cast<u32>(draw.alphaType);
     queued.alphaCutoff = draw.alphaCutoff;
+    queued.uvType = static_cast<u32>(draw.uvType);
+    queued.uvTiling = draw.uvTiling;
+    queued.uvOffset = draw.uvOffset;
+    queued.uvScrollSpeed = draw.uvScrollSpeed;
+    queued.uvRotationSpeed = draw.uvRotationSpeed;
+    queued.emissiveColor = draw.emissiveColor;
+    queued.emissiveIntensity = draw.emissiveIntensity;
+    queued.emissiveTextureIndex = draw.emissiveTextureIndex;
     queued.editorSelectionObjectId = draw.editorSelectionObjectId;
     queued.editorSelectionFlags = draw.editorSelectionFlags;
 
@@ -4230,6 +4369,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
     // PERF: Use memcpy instead of per-element copy.  For a dense scene with
     // thousands of draws this eliminates a significant inner-loop overhead.
 
+    const auto uvNow = std::chrono::steady_clock::now();
+    const f32 uvTimeSeconds = static_cast<f32>(
+        std::chrono::duration<double>(uvNow - m_impl->statsStartTime).count());
+
     for (u32 i = 0; i < m_impl->sceneDrawCount; ++i)
     {
         const auto& draw = m_impl->sceneDrawQueue[i];
@@ -4259,6 +4402,19 @@ void Renderer::DrawSubmittedBindlessMeshes()
         mat.metallic = draw.metallic;
         mat.alphaType = draw.alphaType;
         mat.alphaCutoff = draw.alphaCutoff;
+        mat.uvType = draw.uvType;
+        mat.uvTiling[0] = draw.uvTiling.x;
+        mat.uvTiling[1] = draw.uvTiling.y;
+        mat.uvOffset[0] = draw.uvOffset.x + draw.uvScrollSpeed.x * uvTimeSeconds;
+        mat.uvOffset[1] = draw.uvOffset.y + draw.uvScrollSpeed.y * uvTimeSeconds;
+        mat.uvScrollSpeed[0] = draw.uvScrollSpeed.x;
+        mat.uvScrollSpeed[1] = draw.uvScrollSpeed.y;
+        mat.uvRotationSpeed = draw.uvRotationSpeed * uvTimeSeconds;
+        mat.emissiveColor[0] = draw.emissiveColor.x;
+        mat.emissiveColor[1] = draw.emissiveColor.y;
+        mat.emissiveColor[2] = draw.emissiveColor.z;
+        mat.emissiveColor[3] = draw.emissiveIntensity;
+        mat.emissiveTextureIndex = draw.emissiveTextureIndex;
 
         auto& selection = m_impl->sceneGpuSelection[i];
         selection.objectId = draw.editorSelectionObjectId;
@@ -4658,6 +4814,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
             for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
             {
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
+                if (isTransparentOrTranslucent)
+                {
+                    continue;
+                }
                 GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                     "Invalid mesh cache index");
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
@@ -5447,6 +5608,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
             for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
             {
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
+                if (isTransparentOrTranslucent)
+                {
+                    continue;
+                }
                 GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                     "Invalid mesh cache index");
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
@@ -5656,7 +5822,6 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdEndRendering(vkCmd);
         }
 
-        // Selection overlays expect depth attachment layout.
         if (m_impl->viewportDepthLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         {
             VulkanMemory::TransitionImageLayout(
@@ -5670,6 +5835,100 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_IMAGE_ASPECT_DEPTH_BIT);
             m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        }
+
+        {
+            TracyVkZoneTransient(m_impl->tracyVkCtx, tracyTransparentZone, vkCmd, "Transparent forward pass", true);
+            GPU_SCOPED_TIMER(vkCmd, "Transparent forward pass");
+
+            VkRenderingAttachmentInfo transparentColorAtt{};
+            transparentColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            transparentColorAtt.imageView = m_impl->viewportColor.view;
+            transparentColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            transparentColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            transparentColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo transparentDepthAtt{};
+            transparentDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            transparentDepthAtt.imageView = m_impl->viewportDepth.view;
+            transparentDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            transparentDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            transparentDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo transparentRenderInfo{};
+            transparentRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            transparentRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+            transparentRenderInfo.layerCount = 1;
+            transparentRenderInfo.colorAttachmentCount = 1;
+            transparentRenderInfo.pColorAttachments = &transparentColorAtt;
+            transparentRenderInfo.pDepthAttachment = &transparentDepthAtt;
+
+            vkCmdBeginRendering(vkCmd, &transparentRenderInfo);
+            vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+            vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+            VkPipeline currentTransparentPipeline = VK_NULL_HANDLE;
+            u32 currentTransparentMesh = kInvalidIndex;
+
+            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            {
+                const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
+                if (!isTransparentOrTranslucent)
+                {
+                    continue;
+                }
+
+                GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
+                    "Invalid mesh cache index");
+                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                if (!mesh.valid) { continue; }
+
+                const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                const CachedPipeline* selectedPipeline =
+                    useSkinnedPipeline ? &m_impl->bindlessTransparentSkinnedPipeline : &m_impl->bindlessTransparentPipeline;
+                if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
+                {
+                    for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
+                    {
+                        const auto& variant = m_impl->bindlessTransparentStridePipelines[i];
+                        if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                        {
+                            selectedPipeline = &variant.pipeline;
+                            break;
+                        }
+                    }
+                }
+
+                if (selectedPipeline->pipeline != currentTransparentPipeline)
+                {
+                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
+                    currentTransparentPipeline = selectedPipeline->pipeline;
+                }
+
+                BindlessPushConstants pc{ drawIndex, drawIndex };
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->bindless.PipelineLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(BindlessPushConstants),
+                    &pc);
+
+                if (draw.meshCacheIndex != currentTransparentMesh)
+                {
+                    VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                    VkDeviceSize vertOffset = 0;
+                    vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                    vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    currentTransparentMesh = draw.meshCacheIndex;
+                }
+
+                vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+            }
+
+            vkCmdEndRendering(vkCmd);
         }
 
             if (m_impl->editorBoundsDrawCount > 0
@@ -6523,7 +6782,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
             const BindlessPushConstants bloomExtractPc{
                 m_impl->viewportColorTexIndex,
                 PackFloatBits(m_impl->postProcessSettings.bloomThreshold),
-                PackFloatBits(m_impl->postProcessSettings.bloomIntensity)
+                PackFloatBits(m_impl->postProcessSettings.bloomIntensity),
+                m_impl->gbufferEmissiveTexIndex
             };
             vkCmdPushConstants(
                 vkCmd,

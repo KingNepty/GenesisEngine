@@ -15,6 +15,7 @@
 #include <Genesis/Asset/AssetLoader.h>
 #include <Genesis/Asset/GenaReader.h>
 #include <Genesis/Core/Assert.h>
+#include <Genesis/Core/Types.h>
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/Core/Memory/FrameAllocator.h>
 #include <Genesis/JobSystem/JobSystem.h>
@@ -1084,6 +1085,15 @@ void MainLoop::Run()
                                     subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
                                         static_cast<u32>(material->alphaType));
                                     subDraw.alphaCutoff = material->alphaCutoff;
+                                    subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
+                                        static_cast<u32>(material->uvType));
+                                    subDraw.uvTiling = material->uvTiling;
+                                    subDraw.uvOffset = material->uvOffset;
+                                    subDraw.uvScrollSpeed = material->uvScrollSpeed;
+                                    subDraw.uvRotationSpeed = material->uvRotationSpeed;
+                                    subDraw.emissiveColor = material->emissiveColor;
+                                    subDraw.emissiveIntensity = material->emissiveIntensity;
+                                    subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
                                 }
                                 renderer.SubmitBindlessMeshDraw(subDraw);
                             }
@@ -1215,6 +1225,15 @@ void MainLoop::Run()
                                 subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
                                     static_cast<u32>(material->alphaType));
                                 subDraw.alphaCutoff = material->alphaCutoff;
+                                subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
+                                    static_cast<u32>(material->uvType));
+                                subDraw.uvTiling = material->uvTiling;
+                                subDraw.uvOffset = material->uvOffset;
+                                subDraw.uvScrollSpeed = material->uvScrollSpeed;
+                                subDraw.uvRotationSpeed = material->uvRotationSpeed;
+                                subDraw.emissiveColor = material->emissiveColor;
+                                subDraw.emissiveIntensity = material->emissiveIntensity;
+                                subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
                             }
                             renderer.SubmitBindlessMeshDraw(subDraw);
                         }

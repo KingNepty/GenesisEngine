@@ -14,6 +14,19 @@ struct GpuMaterial
     float specular;
     float metallic;
     float alphaCutoff;
+    uint uvType;
+    uint pad1;
+    vec2 uvTiling;
+    vec2 uvOffset;
+    vec2 uvScrollSpeed;
+    float uvRotationSpeed;
+    float pad2;
+    vec2 padAlignEmissive;
+    vec4 emissiveColor;
+    uint emissiveTextureIndex;
+    uint padE0;
+    uint padE1;
+    uint padE2;
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer

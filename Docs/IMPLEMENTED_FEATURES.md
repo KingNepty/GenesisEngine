@@ -18,6 +18,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 ## Assets
 
 - **Pipeline**: Asset handles, registry, loader, importer; **GENA** mesh format (reader, submesh bounds/names, primitives).
+- **Catalog**: **Asset database** (project scan, persistent `Library/AssetDB.bin`); per-source **`.genasset`** sidecars with **`AssetDescriptor`** metadata (IDs, import settings, dependencies, hashes).
 - **Authoring**: Import settings (including sidecar / extraction flags), mesh primitives.
 
 ## Platform
@@ -29,9 +30,9 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **Core**: RHI abstraction, frame graph, swapchain (including present mode / VSync preference), synchronization.
 - **Rendering path**: Deferred G-buffer + fullscreen lighting; optional MSAA on G-buffer/depth; bindless resources; GPU-driven indexed indirect draws with fallbacks; runtime texture registration (RGBA8, mip generation).
 - **Lighting & environment**: Multiple lights (directional + bounded point/spot), tiled light culling, skylight IBL (capture scene or cubemap, BRDF LUT).
-- **Materials & animation**: PBR-style deferred path; skeletal GPU skinning; multi-slot mesh materials.
-- **Shadows & RT**: Ray-traced acceleration structures; RT shadows with culling, alpha-tested hits, temporal/spatial denoise stack.
-- **Post-processing**: SSAO, FXAA, TAA (jitter, reprojection, motion vectors), SMAA variants, distance fog, exposure (manual/auto), tone mapping, gamma, color grading; skybox (gradient/cubemap).
+- **Materials & animation**: Deferred G-buffer targets feeding a fullscreen **deferred lighting** pass (albedo/opacity, normals, metallic, roughness, emissive/material-type packing); **Lit / Unlit / Translucent** material types; **opaque / masked / transparent** alpha; **UV** repeat vs clamp, tiling, offset, and **scroll / rotation** animation; scalar roughness/metallic/specular and base color; skeletal GPU skinning; multi-slot mesh materials.
+- **Shadows & RT**: Ray-traced acceleration structures; **RT shadows** (default) with **software vs hardware RT** quality tiers, culling, alpha-tested hits, temporal/spatial denoise stack; optional **CSM + PCF raster path** for debug/compare (not the production default).
+- **Post-processing**: SSAO, FXAA, TAA (jitter, reprojection, motion vectors), SMAA variants, distance fog, exposure (manual/auto), **bloom** (threshold/intensity), tone mapping, gamma, color grading; skybox (gradient/cubemap).
 - **Editor integration**: Selection passes (ID buffer, outlines), bounds overlay, debug buffer views, frame pacing / profiler hooks.
 
 ## Scene
@@ -62,8 +63,8 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 ## Editor
 
-- **Application**: ImGui-based editor app, preferences (incl. VSync / uncapped FPS), recent scenes, native file dialogs, play mode with runtime world clone and gameplay startup.
-- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat`), render/post-process panels, profiler panel, import settings.
+- **Application**: ImGui-based editor app, preferences (incl. VSync / uncapped FPS), **recent scenes** and **panel layout** persistence, native file dialogs, play mode with runtime world clone and gameplay startup; **per-scene editor camera** save/load (sidecar next to the `.gscene`); optional **scene snapshot** restore (`.editor_snapshot.gscene`) for recovery flows.
+- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
 - **UX**: Undo/redo (including component commands), selection system, duplicate, entity naming, overlay stats.
 
 ## Tools

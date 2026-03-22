@@ -1,3 +1,33 @@
+# TODO - Asset Rename Drag/Drop Regression Fix (2026-03-22)
+
+## Plan
+- [x] Reproduce/confirm the drag source gating path after asset rename in Asset Browser flow.
+- [x] Ensure rename operation triggers reimport for renamed source assets (single file and directory cases).
+- [x] Keep Asset Browser path/selection state valid when directories are renamed.
+- [x] Build `GenesisEditor` and verify no new diagnostics.
+
+## Review
+- Root cause: after rename, the Asset Browser entry can temporarily lose descriptor resolution (`assetId`), and drag source creation was gated by valid `assetId`, so renamed assets became non-draggable.
+- Fix: rename flow now queues reimport for the renamed file or recursively for renamed directories so descriptor/source-path mapping is rebuilt for the new path.
+- Stability improvement: directory-prefix remap is now applied to current directory, selected path, and drag path to avoid stale UI state after folder renames.
+- Verification: `Build_CMakeTools` for target `GenesisEditor` succeeded (Debug build, exit code 0).
+
+# TODO - Bloom Isolation Fix (2026-03-22)
+
+## Plan
+- [x] Re-verify bloom extraction input source and threshold behavior against reported regression.
+- [x] Restore bloom extraction over full lit viewport so all geometry can contribute.
+- [x] Add emissive-buffer boost during extraction so emissive materials glow more clearly.
+- [x] Build `GenesisEditor` and check renderer/shader diagnostics.
+
+## Review
+- Requirement clarification: bloom should affect all geometries, while emissive materials should exhibit stronger glow.
+- Fix: bloom extract source is `viewportColor` again (full-scene bloom), and extract push constants now also pass `gbufferEmissiveTexIndex` as optional secondary input.
+- Shader update: extraction keeps thresholded scene contribution and adds weighted emissive boost (`emissive * 2.0`) when emissive texture is available, increasing emissive halo intensity without disabling scene-wide bloom.
+- Additional root cause: `.gmat` loading initialized parsed material state from the previous `outMaterial`, so files missing newer emissive keys could inherit stale emissive values and contaminate non-emissive materials.
+- Additional fix: `LoadMaterialFromGmat` now initializes parsed data from canonical defaults (`Scene::MaterialComponent parsed{}`) to prevent cross-material state leakage.
+- Verification: `build-genesiseditor` completed successfully and modified files report no diagnostics.
+
 # TODO - Mesh Collider Import + Auto-Generation (2026-03-21)
 
 ## Plan

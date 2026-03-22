@@ -9,6 +9,9 @@ This document maps every major engine feature to its source files. All paths are
 ### Asset System
 | Feature | Header | Source |
 |---------|--------|--------|
+| Asset ID | `Engine/Asset/Include/Genesis/Asset/AssetID.h` | `Engine/Asset/Private/AssetID.cpp` |
+| Asset Descriptor (`.genasset` sidecar per source asset) | `Engine/Asset/Include/Genesis/Asset/AssetDescriptor.h` | `Engine/Asset/Private/AssetDescriptor.cpp` |
+| Asset Database (project catalog, `Library/AssetDB.bin` persistence) | `Engine/Asset/Include/Genesis/Asset/AssetDatabase.h` | `Engine/Asset/Private/AssetDatabase.cpp` |
 | Asset Handle | `Engine/Asset/Include/Genesis/Asset/AssetHandle.h` | — |
 | Asset Importer | `Engine/Asset/Include/Genesis/Asset/AssetImporter.h` | `Engine/Asset/Private/AssetImporter.cpp` |
 | Asset Loader | `Engine/Asset/Include/Genesis/Asset/AssetLoader.h` | `Engine/Asset/Private/AssetLoader.cpp` |
@@ -142,10 +145,12 @@ This document maps every major engine feature to its source files. All paths are
 | Multi-Light Submission (directional + bounded point/spot arrays) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` |
 | Skybox Rendering (Gradient/Cubemap modes with fullscreen pass + sky ambient fallback payload) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/Skybox.frag.glsl` |
 | SSAO Post Process (half-resolution gather + depth-aware blur + multiplicative composite) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Shaders/SSAO.frag.glsl` / `Engine/Renderer/Shaders/SSAOBlur.frag.glsl` / `Engine/Renderer/Shaders/SSAOComposite.frag.glsl` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` |
-| Deferred Post-Processing Stage (FXAA + TAA with camera jitter/reprojection motion vectors/history UV reprojection + full SMAA 3-pass with depth-aware edge detect and SMAA/SMAA x2/SMAA x4 modes + MSAA x2/x4/x8 mode routing + SSAO + distance fog + exposure manual/auto + tone mapping + gamma + color grading saturation implemented) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` / `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/FXAA.frag.glsl` / `Engine/Renderer/Shaders/TAA.frag.glsl` / `Engine/Renderer/Shaders/SMAAEdge.frag.glsl` / `Engine/Renderer/Shaders/SMAABlend.frag.glsl` / `Engine/Renderer/Shaders/SMAA.frag.glsl` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` / `Editor/Private/Panels/PostProcessSettingsPanel.cpp` / `Engine/Scene/Private/SceneSerializer.cpp` |
-| Deferred Rendering (offscreen/runtime G-Buffer geometry pass + fullscreen deferred lighting pass, compact normal+emissive targets for lower bandwidth, optional multisampled GBuffer/depth attachments resolved in-pass for MSAA x2/x4/x8) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanPipeline.h` / `Engine/Renderer/Private/Vulkan/VulkanPipeline.cpp` / `Engine/Renderer/Private/Vulkan/VulkanMemory.h` / `Engine/Renderer/Private/Vulkan/VulkanMemory.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/GBuffer.frag.glsl` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` |
+| Bloom Post Process (extract + composite fullscreen passes, driven by scene post settings) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` / `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Shaders/BloomExtract.frag.glsl` / `Engine/Renderer/Shaders/BloomComposite.frag.glsl` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` |
+| Deferred Post-Processing Stage (FXAA + TAA with camera jitter/reprojection motion vectors/history UV reprojection + full SMAA 3-pass with depth-aware edge detect and SMAA/SMAA x2/SMAA x4 modes + MSAA x2/x4/x8 mode routing + SSAO + distance fog + exposure manual/auto + bloom + tone mapping + gamma + color grading saturation implemented) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` / `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/FXAA.frag.glsl` / `Engine/Renderer/Shaders/TAA.frag.glsl` / `Engine/Renderer/Shaders/SMAAEdge.frag.glsl` / `Engine/Renderer/Shaders/SMAABlend.frag.glsl` / `Engine/Renderer/Shaders/SMAA.frag.glsl` / `Engine/Renderer/Shaders/BloomExtract.frag.glsl` / `Engine/Renderer/Shaders/BloomComposite.frag.glsl` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` / `Editor/Private/Panels/PostProcessSettingsPanel.cpp` / `Engine/Scene/Private/SceneSerializer.cpp` |
+| Deferred Rendering (G-Buffer geometry pass + fullscreen `DeferredLighting` pass: multiple targets including albedo, normals, metallic, roughness, emissive/material-type packing; optional MSAA on G-buffer/depth with resolve) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanPipeline.h` / `Engine/Renderer/Private/Vulkan/VulkanPipeline.cpp` / `Engine/Renderer/Private/Vulkan/VulkanMemory.h` / `Engine/Renderer/Private/Vulkan/VulkanMemory.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/GBuffer.frag.glsl` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` |
 | Skylight IBL (Capture Scene/Specified Cubemap, BRDF LUT, diffuse+specular environment lighting) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/LightingPass.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` |
 | RHI (Render Hardware Interface) | `Engine/Renderer/Include/Genesis/Renderer/RHI.h` | — |
+| Shadow Mode & RT Tier Types (`ShadowMode` RayTraced vs CSMDebug; `RTPerformanceTier`) | `Engine/Renderer/Include/Genesis/Renderer/ShadowTypes.h` | — |
 
 #### Vulkan Backend (Private)
 | Feature | Header | Source |
@@ -166,6 +171,7 @@ This document maps every major engine feature to its source files. All paths are
 | Swapchain | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.h` | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.cpp` |
 | Synchronisation (poll-first bounded fence waits) | `Engine/Renderer/Private/Vulkan/VulkanSync.h` | `Engine/Renderer/Private/Vulkan/VulkanSync.cpp` |
 | Swapchain Present Mode Selection (VSync on/off preference) | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.h` | `Engine/Renderer/Private/Vulkan/VulkanSwapchain.cpp` |
+| Cascaded Shadow Maps (CSM splits + atlas shadow pass + PCF; selected when `ShadowMode::CSMDebug`) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` / `Engine/Renderer/Include/Genesis/Renderer/ShadowTypes.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` |
 
 ---
 
@@ -216,6 +222,7 @@ This document maps every major engine feature to its source files. All paths are
 | Skylight Source + Recapture Settings (capture mode, realtime/manual recapture, specified cubemap faces) | `Engine/Scene/Include/Genesis/Scene/LightComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` |
 | Name Component | `Engine/Scene/Include/Genesis/Scene/NameComponent.h` | — |
 | Material Component | `Engine/Scene/Include/Genesis/Scene/MaterialComponent.h` | — |
+| Material Authoring (Lit/Unlit/Translucent; opaque/masked/transparent alpha; UV repeat/wrap; tiling/offset; scroll/rotation speeds; scalar roughness/specular/metallic; base color; albedo/normal asset refs) | `Engine/Scene/Include/Genesis/Scene/MaterialComponent.h` | `Editor/Private/MaterialFile.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.h` / `Engine/Renderer/Shaders/GBuffer.frag.glsl` / `Engine/Renderer/Shaders/Bindless.frag.glsl` / `Engine/Renderer/Shaders/DeferredLighting.frag.glsl` |
 | Material Texture Fields (Albedo/Normal + Intensity) | `Engine/Scene/Include/Genesis/Scene/MaterialComponent.h` | `Editor/Private/MaterialFile.cpp` |
 | Mesh Component | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | — |
 | Skeletal Animation Data + Components (`Skeleton`, `SkeletalMesh`, `AnimationClip`, `AnimationPlayerComponent`, `SkeletalPoseComponent`) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
@@ -238,7 +245,10 @@ This document maps every major engine feature to its source files. All paths are
 | Feature | Header | Source |
 |---------|--------|--------|
 | Editor Application | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
-| Panel Visibility Persistence | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Panel Visibility Persistence (`.editor_panels.cfg`) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Recent Scenes Persistence (`.editor_recent_scenes.cfg`) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Per-Scene Editor Camera State (`<scene>.gscene.editorcam.cfg`) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
+| Scene Snapshot Save/Restore (`.editor_snapshot.gscene`) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Editor Camera | `Editor/Include/Genesis/Editor/EditorCamera.h` | `Editor/Private/EditorCamera.cpp` |
 | Editor Preferences (project-local persistence via `.editor_settings.cfg`, includes VSync + Uncapped FPS toggles) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorApp.cpp` |
 | Editor Selection Visualization Settings (outline/bounds mode, color, thickness, padding) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` |
@@ -259,7 +269,6 @@ This document maps every major engine feature to its source files. All paths are
 | Entity Main Menu (Create/Primitives/Lights/Skybox) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Duplicate Action (Edit + Ctrl+D) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Native OS File Dialog Bridge (Open/Save/Import) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
-| Recent Scenes Persistence | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Overlay Presented FPS + Uncapped FPS + Real Draw Calls + Batch Metrics | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Editor Scene Frustum Culling (settings-driven conservative per-submesh test) | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` / `Engine/Core/Include/Genesis/Core/Math/Frustum.h` | `Editor/Private/EditorApp.cpp` |
 | Entry Point | — | `Editor/Private/Main.cpp` |
@@ -286,9 +295,10 @@ This document maps every major engine feature to its source files. All paths are
 | Inspector SubMesh Selection -> Material Slot Focus | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` / `EditorState.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Slot Edit -> Selected Entity Material Editor Mode | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` / `MaterialEditorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `MaterialEditorPanel.cpp` |
 | Material Editor | `Editor/Include/Genesis/Editor/Panels/MaterialEditorPanel.h` | `Editor/Private/Panels/MaterialEditorPanel.cpp` |
-| Material Editor Texture Maps (Albedo/Normal) + Normal Intensity | `Editor/Include/Genesis/Editor/Panels/MaterialEditorPanel.h` | `Editor/Private/Panels/MaterialEditorPanel.cpp` |
+| Material Editor (Lit/Unlit/Translucent, alpha mode/cutoff, roughness/metallic/specular, UV repeat/wrap + tiling/offset + scroll/rotation, Albedo/Normal + intensity) | `Editor/Include/Genesis/Editor/Panels/MaterialEditorPanel.h` | `Editor/Private/Panels/MaterialEditorPanel.cpp` |
 | Render Settings | `Editor/Include/Genesis/Editor/Panels/RenderSettingsPanel.h` | `Editor/Private/Panels/RenderSettingsPanel.cpp` |
 | Post Process Settings | `Editor/Include/Genesis/Editor/Panels/PostProcessSettingsPanel.h` | `Editor/Private/Panels/PostProcessSettingsPanel.cpp` |
+| Post Process Settings — Bloom (threshold/intensity UI + persistence) | `Editor/Include/Genesis/Editor/Panels/PostProcessSettingsPanel.h` / `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | `Editor/Private/Panels/PostProcessSettingsPanel.cpp` / `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render/PostProcess Panel Value Persistence (project-local) | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` / `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | `Editor/Private/EditorApp.cpp` |
 | Inspector Add/Remove Component UI | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Directional/Point/Spot Light Editing + Light Component Undo/Redo Commands | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` / `Editor/Include/Genesis/Editor/UndoRedo.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/UndoRedo.cpp` |
@@ -336,6 +346,12 @@ All compiled SPIR-V shaders live in `Shaders/`.
 | ShadowTemporalAccum.comp.glsl | `Engine/Renderer/Shaders/ShadowTemporalAccum.comp.glsl` |
 | ShadowSpatialDenoise.comp.glsl | `Engine/Renderer/Shaders/ShadowSpatialDenoise.comp.glsl` |
 | ShadowUpscale.comp.glsl | `Engine/Renderer/Shaders/ShadowUpscale.comp.glsl` |
+
+### Bloom (fullscreen fragment)
+| Shader | Path |
+|--------|------|
+| BloomExtract.frag.glsl | `Engine/Renderer/Shaders/BloomExtract.frag.glsl` |
+| BloomComposite.frag.glsl | `Engine/Renderer/Shaders/BloomComposite.frag.glsl` |
 
 
 ---

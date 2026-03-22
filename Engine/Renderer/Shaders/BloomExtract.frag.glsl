@@ -26,6 +26,7 @@ float Luminance(vec3 c)
 void main()
 {
     uint sourceTexIdx = pc.transformIndex;
+    uint emissiveTexIdx = pc.auxIndex1;
     float threshold = max(uintBitsToFloat(pc.materialIndex), 0.0);
     float intensity = max(uintBitsToFloat(pc.auxIndex0), 0.0);
 
@@ -61,10 +62,20 @@ void main()
     vec3 bloom = vec3(0.0);
     for (int i = 0; i < 9; ++i)
     {
-        vec3 sampleColor = texture(textures[nonuniformEXT(sourceTexIdx)], fragUv + offsets[i] * texel * 1.75).rgb;
+        vec2 sampleUv = fragUv + offsets[i] * texel * 1.75;
+        vec3 sampleColor = texture(textures[nonuniformEXT(sourceTexIdx)], sampleUv).rgb;
         float lum = Luminance(sampleColor);
-        float mask = smoothstep(threshold, threshold + 1.0, lum);
-        bloom += sampleColor * mask * weights[i];
+        float over = max(lum - threshold, 0.0);
+        float sceneWeight = over / max(lum, 1e-4);
+
+        vec3 emissiveBoost = vec3(0.0);
+        if (emissiveTexIdx != 0xFFFFFFFFu)
+        {
+            vec3 emissive = texture(textures[nonuniformEXT(emissiveTexIdx)], sampleUv).rgb;
+            emissiveBoost = emissive * 2.0;
+        }
+
+        bloom += (sampleColor * sceneWeight + emissiveBoost) * weights[i];
     }
 
     outColor = vec4(bloom * intensity, 1.0);

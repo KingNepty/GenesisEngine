@@ -59,6 +59,10 @@ set(SHADER_SOURCES
     Shadow.vert.glsl
     ShadowSkinned.vert.glsl
     Shadow.frag.glsl
+    EditorSelectionId.frag.glsl
+    EditorSelectionMask.frag.glsl
+    EditorSelectionEdge.frag.glsl
+    EditorSelectionComposite.frag.glsl
     RTShadow.comp.glsl
     ShadowTemporalAccum.comp.glsl
     ShadowSpatialDenoise.comp.glsl

@@ -66,7 +66,21 @@ struct GpuMaterial
     f32 specular;       ///< [0,1]
     f32 metallic;       ///< [0,1]
     f32 alphaCutoff;    ///< Used when alphaType == Masked.
+    u32 uvType;         ///< 0 = Repeat, 1 = Wrap.
+    u32 pad1;           ///< Alignment pad for vec2 data below.
+    f32 uvTiling[2];    ///< UV scale (x, y).
+    f32 uvOffset[2];    ///< UV offset (x, y).
+    f32 uvScrollSpeed[2];   ///< UV scroll speed (u/s, v/s).
+    f32 uvRotationSpeed;    ///< UV rotation speed in radians per second.
+    f32 pad2;
+    f32 padAlignEmissive[2]; ///< std430 padding before vec4 emissive (offsets 88–95).
+    f32 emissiveColor[4]; ///< xyz = emissive tint, w = intensity multiplier.
+    u32 emissiveTextureIndex; ///< Bindless texture; ~0u = sample albedo texture instead.
+    u32 padE0;
+    u32 padE1;
+    u32 padE2;
 };
+static_assert(sizeof(GpuMaterial) == 128, "GpuMaterial ABI must match GLSL std430 (128 bytes)");
 
 /// @brief Per-draw editor selection metadata stored in the selection SSBO.
 struct GpuSelectionMetadata

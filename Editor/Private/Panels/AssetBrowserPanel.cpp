@@ -422,6 +422,128 @@ void NormalizeSlashes(std::string& path)
     }
 }
 
+[[nodiscard]] bool IsPathPrefix(const char* path, const char* prefix)
+{
+    if (path == nullptr || prefix == nullptr)
+    {
+        return false;
+    }
+
+    const usize prefixLen = std::strlen(prefix);
+    if (prefixLen == 0)
+    {
+        return false;
+    }
+
+    if (std::strncmp(path, prefix, prefixLen) != 0)
+    {
+        return false;
+    }
+
+    const char next = path[prefixLen];
+    return next == '\0' || next == '/' || next == '\\';
+}
+
+void RemapPathPrefix(char* pathBuffer,
+                     usize pathBufferSize,
+                     const char* oldPrefix,
+                     const char* newPrefix)
+{
+    if (pathBuffer == nullptr || pathBufferSize == 0 ||
+        oldPrefix == nullptr || oldPrefix[0] == '\0' ||
+        newPrefix == nullptr || newPrefix[0] == '\0')
+    {
+        return;
+    }
+
+    if (!IsPathPrefix(pathBuffer, oldPrefix))
+    {
+        return;
+    }
+
+    const usize oldPrefixLen = std::strlen(oldPrefix);
+    const char* suffix = pathBuffer + oldPrefixLen;
+
+    char remapped[1024] = {};
+    std::snprintf(remapped, sizeof(remapped), "%s%s", newPrefix, suffix);
+
+    const usize remappedLen = std::strlen(remapped);
+    const usize copyLen = (remappedLen < pathBufferSize - 1) ? remappedLen : (pathBufferSize - 1);
+    std::memcpy(pathBuffer, remapped, copyLen);
+    pathBuffer[copyLen] = '\0';
+}
+
+void QueueReimportForRenamedPath(const std::filesystem::path& newPath,
+                                 Asset::AssetImporter* importer)
+{
+    if (importer == nullptr)
+    {
+        return;
+    }
+
+    std::error_code ec;
+    if (std::filesystem::is_directory(newPath, ec))
+    {
+        ec.clear();
+        for (std::filesystem::recursive_directory_iterator it(newPath, ec), end;
+             it != end && !ec;
+             it.increment(ec))
+        {
+            if (ec || !it->is_regular_file(ec))
+            {
+                continue;
+            }
+
+            std::string sourcePath = it->path().string();
+            NormalizeSlashes(sourcePath);
+
+            const std::filesystem::path extPath = it->path().extension();
+            std::string ext = extPath.string();
+            for (char& c : ext)
+            {
+                if (c >= 'A' && c <= 'Z')
+                {
+                    c = static_cast<char>(c + 32);
+                }
+            }
+
+            if (!IsSourceAssetExtension(ext.c_str()))
+            {
+                continue;
+            }
+
+            (void)importer->RequestReimport(
+                StringView(sourcePath.c_str()),
+                StringView(),
+                Asset::GenaAssetType::Unknown);
+        }
+        return;
+    }
+
+    if (std::filesystem::is_regular_file(newPath, ec))
+    {
+        std::string sourcePath = newPath.string();
+        NormalizeSlashes(sourcePath);
+
+        std::string ext = newPath.extension().string();
+        for (char& c : ext)
+        {
+            if (c >= 'A' && c <= 'Z')
+            {
+                c = static_cast<char>(c + 32);
+            }
+        }
+
+        if (IsSourceAssetExtension(ext.c_str()))
+        {
+            (void)importer->RequestReimport(
+                StringView(sourcePath.c_str()),
+                StringView(),
+                Asset::GenaAssetType::Unknown);
+        }
+    }
+}
+
 [[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
 {
     std::array<char, 65536> out{};
@@ -670,7 +792,7 @@ void AssetBrowserPanel::Draw(
     ImGui::BeginChild("ContentArea", ImVec2(0, 0), ImGuiChildFlags_None);
     DrawContentArea(state, ctx, importer);
     DrawContextMenu(state, importer);
-    DrawRenamePopup();
+    DrawRenamePopup(importer);
     ImGui::EndChild();
 
     ImGui::End();
@@ -1808,7 +1930,7 @@ void AssetBrowserPanel::DrawContextMenu(EditorState& state, Asset::AssetImporter
     }
 }
 
-void AssetBrowserPanel::DrawRenamePopup()
+void AssetBrowserPanel::DrawRenamePopup(Asset::AssetImporter* importer)
 {
     if (m_openRenamePopup)
     {
@@ -1851,14 +1973,11 @@ void AssetBrowserPanel::DrawRenamePopup()
             NormalizeSlashes(oldNorm);
             NormalizeSlashes(newNorm);
 
-            if (std::strcmp(m_currentDir, oldNorm.c_str()) == 0)
-            {
-                std::snprintf(m_currentDir, sizeof(m_currentDir), "%s", newNorm.c_str());
-            }
-            if (std::strcmp(m_selectedPath, oldNorm.c_str()) == 0)
-            {
-                std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", newNorm.c_str());
-            }
+            RemapPathPrefix(m_currentDir, sizeof(m_currentDir), oldNorm.c_str(), newNorm.c_str());
+            RemapPathPrefix(m_selectedPath, sizeof(m_selectedPath), oldNorm.c_str(), newNorm.c_str());
+            RemapPathPrefix(m_dragPath, sizeof(m_dragPath), oldNorm.c_str(), newNorm.c_str());
+
+            QueueReimportForRenamedPath(newPath, importer);
 
             m_needsRefresh = true;
             ImGui::CloseCurrentPopup();
