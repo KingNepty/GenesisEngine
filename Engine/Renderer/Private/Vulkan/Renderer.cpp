@@ -513,6 +513,7 @@ struct Renderer::Impl
         u32   meshCacheIndex = 0;
         u32   indexOffset = 0;
         u32   indexCount = 0;
+        bool  castShadows = true;
         bool  enableSkinning = false;
         u32   bonePaletteOffset = 0;
         u32   boneCount = 0;
@@ -670,6 +671,8 @@ struct Renderer::Impl
     u32                 sceneDrawCount = 0;
     u32                 selectedSceneDrawIndices[kMaxSceneDrawsPerFrame]{};
     u32                 selectedSceneDrawCount = 0;
+    u32                 sceneIndirectCommandFirstDraw[kMaxSceneDrawsPerFrame]{};
+    u32                 sceneIndirectCommandCount = 0;
     EditorBoundsDrawItem editorBoundsDrawQueue[kMaxEditorBoundsDraws]{};
     u32                 editorBoundsDrawCount = 0;
     bool                sceneDrawQueueOverflowWarned = false;
@@ -678,6 +681,7 @@ struct Renderer::Impl
     GpuSelectionMetadata sceneGpuSelection[kMaxSceneDrawsPerFrame]{};
     Mat4x4              sceneGpuBoneMatrices[kMaxBoneMatricesPerFrame]{};
     u32                 sceneGpuBoneMatrixCount = 0;
+    VulkanBuffer        sceneIndirectBuffers[kMaxFramesInFlight]{};
     StridePipelineEntry bindlessStridePipelines[kMaxStridePipelineVariants]{};
     u32                 bindlessStridePipelineCount = 0;
     StridePipelineEntry bindlessTransparentStridePipelines[kMaxStridePipelineVariants]{};
@@ -741,8 +745,19 @@ struct Renderer::Impl
     // Per-frame draw/batch counters used by editor overlay APIs.
     u32 lastFrameDrawCallCount = 0;
     u32 lastFrameBatchCount = 0;
+    u32 lastFrameLogicalDrawCount = 0;
+    u32 lastFrameSceneItemCount = 0;
     u32 lastFrameStaticBatchCount = 0;
     u32 lastFrameDynamicBatchCount = 0;
+    u32 frameInstancedBatchCount = 0;
+    u32 frameSceneDrawCommandCount = 0;
+    u32 frameSceneLogicalDrawCount = 0;
+
+    void RecordSceneDrawCommand(u32 logicalDrawCount = 1u)
+    {
+        ++frameSceneDrawCommandCount;
+        frameSceneLogicalDrawCount += logicalDrawCount;
+    }
 
     // Renderer pacing statistics used by GetFrameStats().
     u64 beginFrameAttempts = 0;
@@ -1148,6 +1163,14 @@ void Renderer::Shutdown()
         m_impl->sceneMeshCacheCount = 0;
         m_impl->sceneDrawCount = 0;
 
+        for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
+        {
+            if (m_impl->sceneIndirectBuffers[frameIndex].buffer != VK_NULL_HANDLE)
+            {
+                m_impl->memory.DestroyBuffer(m_impl->sceneIndirectBuffers[frameIndex]);
+            }
+        }
+
         // Shutdown in reverse init order
         m_impl->frameGraph.Shutdown();
         m_impl->bindless.Shutdown();
@@ -1340,9 +1363,13 @@ bool Renderer::BeginFrame()
     pushBeginFrameTimingToTracy();
 
     m_impl->sceneDrawCount = 0;
+    m_impl->sceneIndirectCommandCount = 0;
     m_impl->sceneGpuBoneMatrixCount = 0;
     m_impl->selectedSceneDrawCount = 0;
     m_impl->editorBoundsDrawCount = 0;
+    m_impl->frameInstancedBatchCount = 0;
+    m_impl->frameSceneDrawCommandCount = 0;
+    m_impl->frameSceneLogicalDrawCount = 0;
     m_impl->sceneDrawQueueOverflowWarned = false;
     ++m_impl->beginFrameAccepted;
 
@@ -1451,9 +1478,11 @@ void Renderer::EndFrame()
 
     Runtime::ProfilerManager::Get().EndFrame();
 
-    m_impl->lastFrameDrawCallCount = m_impl->sceneDrawCount;
-    m_impl->lastFrameBatchCount = m_impl->sceneDrawCount;
-    m_impl->lastFrameStaticBatchCount = m_impl->sceneDrawCount;
+    m_impl->lastFrameDrawCallCount = m_impl->frameSceneDrawCommandCount;
+    m_impl->lastFrameBatchCount = m_impl->frameInstancedBatchCount;
+    m_impl->lastFrameLogicalDrawCount = m_impl->frameSceneLogicalDrawCount;
+    m_impl->lastFrameSceneItemCount = m_impl->sceneDrawCount;
+    m_impl->lastFrameStaticBatchCount = m_impl->frameInstancedBatchCount;
     m_impl->lastFrameDynamicBatchCount = 0;
 
     if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR)
@@ -1629,6 +1658,16 @@ u32 Renderer::GetLastFrameDrawCallCount() const
 u32 Renderer::GetLastFrameBatchCount() const
 {
     return (m_impl != nullptr) ? m_impl->lastFrameBatchCount : 0u;
+}
+
+u32 Renderer::GetLastFrameLogicalDrawCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameLogicalDrawCount : 0u;
+}
+
+u32 Renderer::GetLastFrameSceneItemCount() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameSceneItemCount : 0u;
 }
 
 u32 Renderer::GetLastFrameStaticBatchCount() const
@@ -3413,6 +3452,10 @@ void Renderer::RecordShadowPass()
         for (u32 drawIndex = 0; drawIndex < impl.sceneDrawCount; ++drawIndex)
         {
             const auto& draw = impl.sceneDrawQueue[drawIndex];
+            if (!draw.castShadows)
+            {
+                continue;
+            }
             const auto& mesh = impl.sceneMeshCache[draw.meshCacheIndex];
             if (!mesh.valid) { continue; }
 
@@ -4300,6 +4343,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.meshCacheIndex = cacheIndex;
     queued.indexOffset = draw.indexOffset;
     queued.indexCount = draw.indexCount;
+    queued.castShadows = draw.castShadows;
     queued.enableSkinning = useSkinning;
     queued.bonePaletteOffset = useSkinning ? draw.bonePaletteOffset : 0u;
     queued.boneCount = useSkinning ? draw.boneCount : 0u;
@@ -4366,20 +4410,271 @@ void Renderer::DrawSubmittedBindlessMeshes()
         return;
     }
 
-    // ── Sort draws by meshCacheIndex to batch VB/IB binds ────────────────
-    // For Sponza-class scenes, submeshes of the same model are submitted
-    // consecutively, so this sort is nearly free (already partially ordered)
-    // but guarantees optimal batching even when draw order is scrambled.
+    auto compareMaterialState = [](const Impl::SceneDrawItem& lhs, const Impl::SceneDrawItem& rhs)
+    {
+        if (lhs.textureIndex != rhs.textureIndex)
+        {
+            return lhs.textureIndex < rhs.textureIndex ? -1 : 1;
+        }
+        if (lhs.baseColor.x != rhs.baseColor.x)
+        {
+            return PackFloatBits(lhs.baseColor.x) < PackFloatBits(rhs.baseColor.x) ? -1 : 1;
+        }
+        if (lhs.baseColor.y != rhs.baseColor.y)
+        {
+            return PackFloatBits(lhs.baseColor.y) < PackFloatBits(rhs.baseColor.y) ? -1 : 1;
+        }
+        if (lhs.baseColor.z != rhs.baseColor.z)
+        {
+            return PackFloatBits(lhs.baseColor.z) < PackFloatBits(rhs.baseColor.z) ? -1 : 1;
+        }
+        if (lhs.baseColor.w != rhs.baseColor.w)
+        {
+            return PackFloatBits(lhs.baseColor.w) < PackFloatBits(rhs.baseColor.w) ? -1 : 1;
+        }
+        if (lhs.materialType != rhs.materialType)
+        {
+            return lhs.materialType < rhs.materialType ? -1 : 1;
+        }
+        if (lhs.roughness != rhs.roughness)
+        {
+            return PackFloatBits(lhs.roughness) < PackFloatBits(rhs.roughness) ? -1 : 1;
+        }
+        if (lhs.specular != rhs.specular)
+        {
+            return PackFloatBits(lhs.specular) < PackFloatBits(rhs.specular) ? -1 : 1;
+        }
+        if (lhs.metallic != rhs.metallic)
+        {
+            return PackFloatBits(lhs.metallic) < PackFloatBits(rhs.metallic) ? -1 : 1;
+        }
+        if (lhs.alphaType != rhs.alphaType)
+        {
+            return lhs.alphaType < rhs.alphaType ? -1 : 1;
+        }
+        if (lhs.alphaCutoff != rhs.alphaCutoff)
+        {
+            return PackFloatBits(lhs.alphaCutoff) < PackFloatBits(rhs.alphaCutoff) ? -1 : 1;
+        }
+        if (lhs.uvType != rhs.uvType)
+        {
+            return lhs.uvType < rhs.uvType ? -1 : 1;
+        }
+        if (lhs.uvTiling.x != rhs.uvTiling.x)
+        {
+            return PackFloatBits(lhs.uvTiling.x) < PackFloatBits(rhs.uvTiling.x) ? -1 : 1;
+        }
+        if (lhs.uvTiling.y != rhs.uvTiling.y)
+        {
+            return PackFloatBits(lhs.uvTiling.y) < PackFloatBits(rhs.uvTiling.y) ? -1 : 1;
+        }
+        if (lhs.uvOffset.x != rhs.uvOffset.x)
+        {
+            return PackFloatBits(lhs.uvOffset.x) < PackFloatBits(rhs.uvOffset.x) ? -1 : 1;
+        }
+        if (lhs.uvOffset.y != rhs.uvOffset.y)
+        {
+            return PackFloatBits(lhs.uvOffset.y) < PackFloatBits(rhs.uvOffset.y) ? -1 : 1;
+        }
+        if (lhs.uvScrollSpeed.x != rhs.uvScrollSpeed.x)
+        {
+            return PackFloatBits(lhs.uvScrollSpeed.x) < PackFloatBits(rhs.uvScrollSpeed.x) ? -1 : 1;
+        }
+        if (lhs.uvScrollSpeed.y != rhs.uvScrollSpeed.y)
+        {
+            return PackFloatBits(lhs.uvScrollSpeed.y) < PackFloatBits(rhs.uvScrollSpeed.y) ? -1 : 1;
+        }
+        if (lhs.uvRotationSpeed != rhs.uvRotationSpeed)
+        {
+            return PackFloatBits(lhs.uvRotationSpeed) < PackFloatBits(rhs.uvRotationSpeed) ? -1 : 1;
+        }
+        if (lhs.emissiveColor.x != rhs.emissiveColor.x)
+        {
+            return PackFloatBits(lhs.emissiveColor.x) < PackFloatBits(rhs.emissiveColor.x) ? -1 : 1;
+        }
+        if (lhs.emissiveColor.y != rhs.emissiveColor.y)
+        {
+            return PackFloatBits(lhs.emissiveColor.y) < PackFloatBits(rhs.emissiveColor.y) ? -1 : 1;
+        }
+        if (lhs.emissiveColor.z != rhs.emissiveColor.z)
+        {
+            return PackFloatBits(lhs.emissiveColor.z) < PackFloatBits(rhs.emissiveColor.z) ? -1 : 1;
+        }
+        if (lhs.emissiveIntensity != rhs.emissiveIntensity)
+        {
+            return PackFloatBits(lhs.emissiveIntensity) < PackFloatBits(rhs.emissiveIntensity) ? -1 : 1;
+        }
+        if (lhs.emissiveTextureIndex != rhs.emissiveTextureIndex)
+        {
+            return lhs.emissiveTextureIndex < rhs.emissiveTextureIndex ? -1 : 1;
+        }
+
+        return 0;
+    };
+
+    auto sameMaterialState = [&](const Impl::SceneDrawItem& lhs, const Impl::SceneDrawItem& rhs)
+    {
+        return compareMaterialState(lhs, rhs) == 0;
+    };
+
+    // ── Sort draws by instancing-compatible key to maximize batch runs ───
     if (m_impl->sceneDrawCount > 1)
     {
         std::sort(
             m_impl->sceneDrawQueue,
             m_impl->sceneDrawQueue + m_impl->sceneDrawCount,
-            [](const Impl::SceneDrawItem& a, const Impl::SceneDrawItem& b)
+            [compareMaterialState](const Impl::SceneDrawItem& a, const Impl::SceneDrawItem& b)
             {
-                return a.meshCacheIndex < b.meshCacheIndex;
+                const bool aTransparent = (a.alphaType == 2u) || (a.materialType == 2u);
+                const bool bTransparent = (b.alphaType == 2u) || (b.materialType == 2u);
+                if (aTransparent != bTransparent)
+                {
+                    return !aTransparent;
+                }
+                if (a.enableSkinning != b.enableSkinning)
+                {
+                    return !a.enableSkinning;
+                }
+                if (a.meshCacheIndex != b.meshCacheIndex)
+                {
+                    return a.meshCacheIndex < b.meshCacheIndex;
+                }
+                if (a.indexOffset != b.indexOffset)
+                {
+                    return a.indexOffset < b.indexOffset;
+                }
+                if (a.indexCount != b.indexCount)
+                {
+                    return a.indexCount < b.indexCount;
+                }
+
+                return compareMaterialState(a, b) < 0;
             });
     }
+
+    auto canInstanceTogether = [&](const Impl::SceneDrawItem& lhs, const Impl::SceneDrawItem& rhs)
+    {
+        return lhs.meshCacheIndex == rhs.meshCacheIndex
+            && lhs.indexOffset == rhs.indexOffset
+            && lhs.indexCount == rhs.indexCount
+            && lhs.enableSkinning == rhs.enableSkinning
+            && sameMaterialState(lhs, rhs)
+            && (((lhs.alphaType == 2u) || (lhs.materialType == 2u)) == ((rhs.alphaType == 2u) || (rhs.materialType == 2u)));
+    };
+
+    auto canShareIndirectGroup = [](const Impl::SceneDrawItem& lhs, const Impl::SceneDrawItem& rhs)
+    {
+        const bool lhsTransparent = (lhs.alphaType == 2u) || (lhs.materialType == 2u);
+        const bool rhsTransparent = (rhs.alphaType == 2u) || (rhs.materialType == 2u);
+        return lhs.meshCacheIndex == rhs.meshCacheIndex
+            && lhs.enableSkinning == rhs.enableSkinning
+            && lhsTransparent == rhsTransparent;
+    };
+
+    auto canMergeContiguousRanges = [&](const Impl::SceneDrawItem& lhs, const Impl::SceneDrawItem& rhs)
+    {
+        const bool lhsTransparent = (lhs.alphaType == 2u) || (lhs.materialType == 2u);
+        const bool rhsTransparent = (rhs.alphaType == 2u) || (rhs.materialType == 2u);
+        if (lhs.meshCacheIndex != rhs.meshCacheIndex
+            || lhs.enableSkinning
+            || rhs.enableSkinning
+            || lhsTransparent != rhsTransparent
+            || !sameMaterialState(lhs, rhs))
+        {
+            return false;
+        }
+
+        if (std::memcmp(lhs.model.Data(), rhs.model.Data(), sizeof(f32) * 16) != 0)
+        {
+            return false;
+        }
+
+        const u64 lhsRangeEnd = static_cast<u64>(lhs.indexOffset) + static_cast<u64>(lhs.indexCount);
+        return lhsRangeEnd == static_cast<u64>(rhs.indexOffset);
+    };
+
+    VulkanBuffer& frameIndirect = m_impl->sceneIndirectBuffers[m_currentFrame];
+    if (frameIndirect.buffer == VK_NULL_HANDLE)
+    {
+        frameIndirect = m_impl->memory.CreateBuffer(
+            sizeof(VkDrawIndexedIndirectCommand) * kMaxSceneDrawsPerFrame,
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+            MemoryLocation::HostCoherent);
+    }
+
+    if (frameIndirect.buffer == VK_NULL_HANDLE || frameIndirect.mappedData == nullptr)
+    {
+        return;
+    }
+
+    auto* indirectCommands = static_cast<VkDrawIndexedIndirectCommand*>(frameIndirect.mappedData);
+    u32 indirectCommandCount = 0;
+    for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount;)
+    {
+        const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+        u32 instanceRunEnd = drawIndex + 1;
+        while (instanceRunEnd < m_impl->sceneDrawCount && canInstanceTogether(draw, m_impl->sceneDrawQueue[instanceRunEnd]))
+        {
+            ++instanceRunEnd;
+        }
+
+        VkDrawIndexedIndirectCommand& cmd = indirectCommands[indirectCommandCount];
+        cmd.indexCount = draw.indexCount;
+        cmd.instanceCount = instanceRunEnd - drawIndex;
+        cmd.firstIndex = draw.indexOffset;
+        cmd.vertexOffset = 0;
+        cmd.firstInstance = drawIndex;
+
+        u32 commandDrawEnd = instanceRunEnd;
+        if (cmd.instanceCount == 1)
+        {
+            while (commandDrawEnd < m_impl->sceneDrawCount)
+            {
+                const auto& prevDraw = m_impl->sceneDrawQueue[commandDrawEnd - 1u];
+                const auto& nextDraw = m_impl->sceneDrawQueue[commandDrawEnd];
+                if (!canMergeContiguousRanges(prevDraw, nextDraw))
+                {
+                    break;
+                }
+
+                const u64 mergedIndexCount = static_cast<u64>(cmd.indexCount) + static_cast<u64>(nextDraw.indexCount);
+                if (mergedIndexCount > 0xffffffffull)
+                {
+                    break;
+                }
+
+                cmd.indexCount = static_cast<u32>(mergedIndexCount);
+                ++commandDrawEnd;
+            }
+        }
+
+        m_impl->sceneIndirectCommandFirstDraw[indirectCommandCount] = drawIndex;
+        ++indirectCommandCount;
+        drawIndex = commandDrawEnd;
+    }
+    m_impl->sceneIndirectCommandCount = indirectCommandCount;
+
+    u32 instancedBatchCount = 0;
+    if (m_impl->sceneIndirectCommandCount > 0)
+    {
+        for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
+        {
+            const auto& draw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[commandIndex]];
+            ++instancedBatchCount;
+            u32 runEnd = commandIndex + 1;
+            while (runEnd < m_impl->sceneIndirectCommandCount)
+            {
+                const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
+                if (!canShareIndirectGroup(draw, nextDraw))
+                {
+                    break;
+                }
+                ++runEnd;
+            }
+            commandIndex = runEnd;
+        }
+    }
+    m_impl->frameInstancedBatchCount = instancedBatchCount;
 
     m_impl->selectedSceneDrawCount = 0;
 
@@ -4875,18 +5170,20 @@ void Renderer::DrawSubmittedBindlessMeshes()
             VkPipeline currentScenePipeline = VK_NULL_HANDLE;
             u32 currentBoundMeshCacheIndex = kInvalidIndex;
 
-            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
             {
+                const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
                 const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
                 if (isTransparentOrTranslucent)
                 {
+                    ++commandIndex;
                     continue;
                 }
                 GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                     "Invalid mesh cache index");
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
-                if (!mesh.valid) { continue; }
+                if (!mesh.valid) { ++commandIndex; continue; }
 
                 const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
                 const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->bindlessSkinnedPipeline : &m_impl->bindlessPipeline;
@@ -4912,7 +5209,19 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     currentScenePipeline = selectedPipeline->pipeline;
                 }
 
-                BindlessPushConstants pc{ drawIndex, drawIndex };
+                const u32 runStart = commandIndex;
+                u32 runEnd = commandIndex + 1;
+                while (runEnd < m_impl->sceneIndirectCommandCount)
+                {
+                    const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
+                    if (!canShareIndirectGroup(draw, nextDraw))
+                    {
+                        break;
+                    }
+                    ++runEnd;
+                }
+
+                BindlessPushConstants pc{ 0u, 0u };
                 vkCmdPushConstants(
                     vkCmd,
                     m_impl->bindless.PipelineLayout(),
@@ -4930,8 +5239,15 @@ void Renderer::DrawSubmittedBindlessMeshes()
                         0, VK_INDEX_TYPE_UINT32);
                     currentBoundMeshCacheIndex = draw.meshCacheIndex;
                 }
-                vkCmdDrawIndexed(
-                    vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+
+                m_impl->RecordSceneDrawCommand(runEnd - runStart);
+                vkCmdDrawIndexedIndirect(
+                    vkCmd,
+                    frameIndirect.buffer,
+                    static_cast<VkDeviceSize>(runStart) * sizeof(VkDrawIndexedIndirectCommand),
+                    runEnd - runStart,
+                    sizeof(VkDrawIndexedIndirectCommand));
+                commandIndex = runEnd;
             }
 
             vkCmdEndRendering(vkCmd);
@@ -5020,10 +5336,15 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->accelStructure.BeginFrame(m_currentFrame);
             u32 newBlasBuiltThisFrame = 0;
             bool warnedBlasBuildBudget = false;
+            bool warnedBlasCapacity = false;
             constexpr u32 kMaxNewBlasBuildsPerFrame = 32;
             for (u32 i = 0; i < m_impl->sceneDrawCount; ++i)
             {
                 const auto& draw = m_impl->sceneDrawQueue[i];
+                if (!draw.castShadows)
+                {
+                    continue;
+                }
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
                 if (!mesh.valid || mesh.meshKey == 0) { continue; }
 
@@ -5059,6 +5380,18 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
                     if (!blasBuilt)
                     {
+                        if (m_impl->accelStructure.BLASCount() >= kMaxBLAS)
+                        {
+                            if (!warnedBlasCapacity)
+                            {
+                                warnedBlasCapacity = true;
+                                GEN_LOG_WARN(Core::Log::Category::Renderer,
+                                    "[RTShadow] BLAS capacity reached (%u); skipping RT shadows for additional unique submeshes this frame",
+                                    kMaxBLAS);
+                            }
+                            continue;
+                        }
+
                         GEN_LOG_WARN(Core::Log::Category::Renderer,
                             "[RTShadow] Failed to build BLAS for meshKey=%llu indexOffset=%u indexCount=%u",
                             mesh.meshKey,
@@ -5673,18 +6006,20 @@ void Renderer::DrawSubmittedBindlessMeshes()
             VkPipeline currentScenePipeline = VK_NULL_HANDLE;
             u32 currentBoundMeshCacheIndex = kInvalidIndex;
 
-            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
             {
+                const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
                 const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
                 if (isTransparentOrTranslucent)
                 {
+                    ++commandIndex;
                     continue;
                 }
                 GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                     "Invalid mesh cache index");
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
-                if (!mesh.valid) { continue; }
+                if (!mesh.valid) { ++commandIndex; continue; }
 
                 const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
                 const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->gbufferSkinnedPipeline : &m_impl->gbufferPipeline;
@@ -5707,7 +6042,19 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     currentScenePipeline = selectedPipeline->pipeline;
                 }
 
-                BindlessPushConstants pc{ drawIndex, drawIndex };
+                const u32 runStart = commandIndex;
+                u32 runEnd = commandIndex + 1;
+                while (runEnd < m_impl->sceneIndirectCommandCount)
+                {
+                    const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
+                    if (!canShareIndirectGroup(draw, nextDraw))
+                    {
+                        break;
+                    }
+                    ++runEnd;
+                }
+
+                BindlessPushConstants pc{ 0u, 0u };
                 vkCmdPushConstants(
                     vkCmd,
                     m_impl->bindless.PipelineLayout(),
@@ -5725,7 +6072,14 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     currentBoundMeshCacheIndex = draw.meshCacheIndex;
                 }
 
-                vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                m_impl->RecordSceneDrawCommand(runEnd - runStart);
+                vkCmdDrawIndexedIndirect(
+                    vkCmd,
+                    frameIndirect.buffer,
+                    static_cast<VkDeviceSize>(runStart) * sizeof(VkDrawIndexedIndirectCommand),
+                    runEnd - runStart,
+                    sizeof(VkDrawIndexedIndirectCommand));
+                commandIndex = runEnd;
             }
 
             vkCmdEndRendering(vkCmd);
@@ -5939,19 +6293,21 @@ void Renderer::DrawSubmittedBindlessMeshes()
             VkPipeline currentTransparentPipeline = VK_NULL_HANDLE;
             u32 currentTransparentMesh = kInvalidIndex;
 
-            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
             {
+                const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
                 const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
                 if (!isTransparentOrTranslucent)
                 {
+                    ++commandIndex;
                     continue;
                 }
 
                 GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                     "Invalid mesh cache index");
                 const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
-                if (!mesh.valid) { continue; }
+                if (!mesh.valid) { ++commandIndex; continue; }
 
                 const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
                 const CachedPipeline* selectedPipeline =
@@ -5975,7 +6331,19 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     currentTransparentPipeline = selectedPipeline->pipeline;
                 }
 
-                BindlessPushConstants pc{ drawIndex, drawIndex };
+                const u32 runStart = commandIndex;
+                u32 runEnd = commandIndex + 1;
+                while (runEnd < m_impl->sceneIndirectCommandCount)
+                {
+                    const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
+                    if (!canShareIndirectGroup(draw, nextDraw))
+                    {
+                        break;
+                    }
+                    ++runEnd;
+                }
+
+                BindlessPushConstants pc{ 0u, 0u };
                 vkCmdPushConstants(
                     vkCmd,
                     m_impl->bindless.PipelineLayout(),
@@ -5993,7 +6361,14 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     currentTransparentMesh = draw.meshCacheIndex;
                 }
 
-                vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                m_impl->RecordSceneDrawCommand(runEnd - runStart);
+                vkCmdDrawIndexedIndirect(
+                    vkCmd,
+                    frameIndirect.buffer,
+                    static_cast<VkDeviceSize>(runStart) * sizeof(VkDrawIndexedIndirectCommand),
+                    runEnd - runStart,
+                    sizeof(VkDrawIndexedIndirectCommand));
+                commandIndex = runEnd;
             }
 
             vkCmdEndRendering(vkCmd);
@@ -7884,14 +8259,14 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     u32 currentBoundMeshCacheIndex = kInvalidIndex;
 
                     for (u32 drawIndex = 0;
-                         drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+                        drawIndex < m_impl->sceneDrawCount;)
                     {
                         const auto& draw = m_impl->sceneDrawQueue[drawIndex];
                         GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
                             "Invalid mesh cache index");
                         const auto& mesh =
                             m_impl->sceneMeshCache[draw.meshCacheIndex];
-                        if (!mesh.valid) { continue; }
+                        if (!mesh.valid) { ++drawIndex; continue; }
 
                         const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
                         const CachedPipeline* selectedPipeline = useSkinnedPipeline ? &m_impl->bindlessSkinnedPipeline : &m_impl->bindlessPipeline;
@@ -7935,8 +8310,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
                                 0, VK_INDEX_TYPE_UINT32);
                             currentBoundMeshCacheIndex = draw.meshCacheIndex;
                         }
+
+                        m_impl->RecordSceneDrawCommand();
                         vkCmdDrawIndexed(
                             vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                        ++drawIndex;
                     }
                 };
             });

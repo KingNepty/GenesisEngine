@@ -1072,10 +1072,12 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     }
 
     ImGui::Checkbox("Visible", &mesh->visible);
+    ImGui::Checkbox("Cast Shadows", &mesh->castShadows);
 
     auto resetAllMaterialSlots = [&]()
     {
         mesh->materialSlots.clear();
+        mesh->subMeshCastShadows.clear();
         mesh->materialAssetId = Asset::AssetID::Invalid();
 
         if (registry.HasComponent<Scene::MaterialComponent>(entity))
@@ -1286,6 +1288,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         }
 
         mesh->materialSlots.erase(mesh->materialSlots.begin() + slotIndex);
+        if (slotIndex < mesh->subMeshCastShadows.size())
+        {
+            mesh->subMeshCastShadows.erase(mesh->subMeshCastShadows.begin() + slotIndex);
+        }
 
         trimTrailingEmptySlots();
         syncLegacyMaterial();
@@ -1443,6 +1449,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (ImGui::Button("Add Slot"))
         {
             mesh->materialSlots.push_back(Asset::AssetID::Invalid());
+            mesh->subMeshCastShadows.push_back(1u);
             syncLegacyMaterial();
             slotCountToShow = static_cast<u32>(mesh->materialSlots.size());
         }
@@ -1497,6 +1504,17 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
                 if (ImGui::TreeNodeEx(nodeLabel, slotNodeFlags))
                 {
+                    bool slotCastShadows = mesh->GetSubMeshCastShadows(slotIndex);
+                    char castShadowLabel[96] = {};
+                    std::snprintf(castShadowLabel,
+                                  sizeof(castShadowLabel),
+                                  "Cast Shadows##MaterialSlotShadow_%u",
+                                  slotIndex);
+                    if (ImGui::Checkbox(castShadowLabel, &slotCastShadows))
+                    {
+                        mesh->SetSubMeshCastShadows(slotIndex, slotCastShadows);
+                    }
+
                     if (importedSlotInfo != nullptr)
                     {
                         ImGui::TextUnformatted(importedSlotInfo->fileName.c_str());

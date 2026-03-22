@@ -72,6 +72,7 @@
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -759,6 +760,56 @@ struct EditorRuntimeTextureAssetTag {};
 {
     const u64 hi = BuildAssetKey(meshAssetId);
     return hi ^ (static_cast<u64>(slotIndex) + 0x517cc1b727220a95ull + (hi << 7ull) + (hi >> 3ull));
+}
+
+[[nodiscard]] static u64 BuildStressMapSubmissionLogKey(
+    u32 entityIndex,
+    u64 meshKey,
+    u32 subMeshIndex,
+    u32 materialIndex,
+    u32 indexOffset,
+    u32 indexCount)
+{
+    u64 key = static_cast<u64>(entityIndex);
+    key ^= meshKey + 0x9e3779b97f4a7c15ull + (key << 6ull) + (key >> 2ull);
+    key ^= static_cast<u64>(subMeshIndex) + 0x9e3779b97f4a7c15ull + (key << 6ull) + (key >> 2ull);
+    key ^= static_cast<u64>(materialIndex) + 0x9e3779b97f4a7c15ull + (key << 6ull) + (key >> 2ull);
+    key ^= static_cast<u64>(indexOffset) + 0x9e3779b97f4a7c15ull + (key << 6ull) + (key >> 2ull);
+    key ^= static_cast<u64>(indexCount) + 0x9e3779b97f4a7c15ull + (key << 6ull) + (key >> 2ull);
+    return key;
+}
+
+static void LogStressMapSubmissionOnce(
+    ECS::Entity entity,
+    u64 meshKey,
+    u32 subMeshIndex,
+    u32 materialIndex,
+    u32 indexOffset,
+    u32 indexCount)
+{
+    static std::unordered_set<u64> s_loggedSubmissions;
+
+    const u64 logKey = BuildStressMapSubmissionLogKey(
+        entity.index,
+        meshKey,
+        subMeshIndex,
+        materialIndex,
+        indexOffset,
+        indexCount);
+    if (!s_loggedSubmissions.emplace(logKey).second)
+    {
+        return;
+    }
+
+    GEN_LOG_INFO(
+        kLogCategory,
+        "[StressMapDebug] Entity %u -> mesh %llu -> submesh %u -> material %u -> indexOffset %u -> indexCount %u",
+        static_cast<unsigned int>(entity.index),
+        static_cast<unsigned long long>(meshKey),
+        static_cast<unsigned int>(subMeshIndex),
+        static_cast<unsigned int>(materialIndex),
+        static_cast<unsigned int>(indexOffset),
+        static_cast<unsigned int>(indexCount));
 }
 
 [[nodiscard]] bool TryRegisterTextureFromSourceAsset(
@@ -3551,7 +3602,11 @@ void EditorApp::RunFrame()
 
                 Asset::GenaMeshView meshView{};
                 bool meshValid = false;
-                const u64 meshKey = BuildMeshKey(handle);
+                // Imported mesh runtime handles can churn; key imported meshes by stable AssetID
+                // so identical entities share one renderer mesh cache entry and can instance.
+                const u64 meshKey = mesh.meshAssetId.IsValid()
+                    ? BuildAssetKey(mesh.meshAssetId)
+                    : BuildMeshKey(handle);
 
                 const auto cachedMeshView = s_meshViewCache.find(meshKey);
                 if (cachedMeshView != s_meshViewCache.end())
@@ -3724,10 +3779,13 @@ void EditorApp::RunFrame()
                 for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                 {
                     Render::BindlessMeshDrawDesc subDraw = draw;
+                    const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
+                    subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
                     subDraw.enableSkinning = entityEnableSkinning;
                     subDraw.bonePaletteOffset = entityBonePaletteOffset;
                     subDraw.boneCount = entityBoneCount;
                     Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                    u32 debugMaterialIndex = 0;
                     AABB localBounds{};
                     bool hasLocalBounds = false;
 
@@ -3736,6 +3794,7 @@ void EditorApp::RunFrame()
                         const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
                         subDraw.indexOffset = subMesh.indexOffset;
                         subDraw.indexCount = subMesh.indexCount;
+                        debugMaterialIndex = subMesh.materialIndex;
 
                         if (meshView.HasSubMeshBounds())
                         {
@@ -3932,6 +3991,13 @@ void EditorApp::RunFrame()
                         }
                     }
 
+                    LogStressMapSubmissionOnce(
+                        entity,
+                        draw.meshKey,
+                        subMeshIndex,
+                        debugMaterialIndex,
+                        subDraw.indexOffset,
+                        subDraw.indexCount);
                     renderer.SubmitBindlessMeshDraw(subDraw);
                 }
             });
@@ -4511,22 +4577,23 @@ void EditorApp::DrawOverlay()
 
             u32 drawCallCount = 0;
             u32 batchCount = 0;
-            u32 staticBatchCount = 0;
-            u32 dynamicBatchCount = 0;
+            u32 logicalDrawCount = 0;
+            u32 sceneItemCount = 0;
             if (m_ctx->renderer != nullptr)
             {
                 drawCallCount = m_ctx->renderer->GetLastFrameDrawCallCount();
                 batchCount = m_ctx->renderer->GetLastFrameBatchCount();
-                staticBatchCount = m_ctx->renderer->GetLastFrameStaticBatchCount();
-                dynamicBatchCount = m_ctx->renderer->GetLastFrameDynamicBatchCount();
+                logicalDrawCount = m_ctx->renderer->GetLastFrameLogicalDrawCount();
+                sceneItemCount = m_ctx->renderer->GetLastFrameSceneItemCount();
             }
 
             ImGui::Separator();
             ImGui::Text("Entities: %u", entityCount);
             ImGui::Text("Viewport: %.0f x %.0f", m_state.viewportWidth, m_state.viewportHeight);
-            ImGui::Text("Draw Calls (Last Frame): %u", drawCallCount);
-            ImGui::Text("Batches (Last Frame): %u", batchCount);
-            ImGui::Text("Batch Split (Static/Dynamic): %u / %u", staticBatchCount, dynamicBatchCount);
+            ImGui::Text("Main Scene Commands (Last Frame): %u", drawCallCount);
+            ImGui::Text("Main Scene Logical Draws: %u", logicalDrawCount);
+            ImGui::Text("Submitted Scene Items: %u", sceneItemCount);
+            ImGui::Text("Scene Batch Groups: %u", batchCount);
 
             if (m_state.HasSelection())
             {

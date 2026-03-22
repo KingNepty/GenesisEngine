@@ -34,6 +34,13 @@ struct MeshComponent
     /// @brief Visibility for rendering and picking.
     bool visible = true;
 
+    /// @brief Whether this mesh contributes to shadow-map rendering.
+    bool castShadows = true;
+
+    /// @brief Optional per-submesh cast-shadow overrides (1=true, 0=false).
+    /// Missing entries default to true.
+    std::vector<u8> subMeshCastShadows{};
+
     /// @brief Optional material asset reference (.gmat logical asset).
     Asset::AssetID materialAssetId{};
 
@@ -43,6 +50,24 @@ struct MeshComponent
     [[nodiscard]] u32 GetMaterialSlotCount() const
     {
         return static_cast<u32>(materialSlots.size());
+    }
+
+    [[nodiscard]] bool GetSubMeshCastShadows(u32 subMeshIndex) const
+    {
+        if (subMeshIndex >= static_cast<u32>(subMeshCastShadows.size()))
+        {
+            return true;
+        }
+        return subMeshCastShadows[subMeshIndex] != 0u;
+    }
+
+    void SetSubMeshCastShadows(u32 subMeshIndex, bool enabled)
+    {
+        if (subMeshIndex >= static_cast<u32>(subMeshCastShadows.size()))
+        {
+            subMeshCastShadows.resize(static_cast<usize>(subMeshIndex) + 1u, 1u);
+        }
+        subMeshCastShadows[subMeshIndex] = enabled ? 1u : 0u;
     }
 };
 

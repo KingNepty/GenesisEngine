@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -98,6 +99,57 @@ struct ImportedSubMesh
     float boundsMaxZ = std::numeric_limits<float>::lowest();
     char name[64] = {};
 };
+
+struct ImportedNodeInstance
+{
+    std::string nodeName{};
+    std::uint32_t meshIndex = 0;
+    std::uint32_t materialIndex = 0;
+    aiMatrix4x4 worldTransform{};
+};
+
+void CompactContiguousSubMeshesByMaterial(std::vector<ImportedSubMesh>& subMeshes)
+{
+    if (subMeshes.size() <= 1)
+    {
+        return;
+    }
+
+    std::vector<ImportedSubMesh> compacted;
+    compacted.reserve(subMeshes.size());
+    compacted.push_back(subMeshes.front());
+
+    for (std::size_t i = 1; i < subMeshes.size(); ++i)
+    {
+        ImportedSubMesh& prev = compacted.back();
+        const ImportedSubMesh& current = subMeshes[i];
+
+        const std::uint64_t prevRangeEnd = static_cast<std::uint64_t>(prev.indexOffset)
+            + static_cast<std::uint64_t>(prev.indexCount);
+        const bool contiguous = prevRangeEnd == static_cast<std::uint64_t>(current.indexOffset);
+        const bool sameMaterial = prev.materialIndex == current.materialIndex;
+        if (contiguous && sameMaterial)
+        {
+            const std::uint64_t mergedCount = static_cast<std::uint64_t>(prev.indexCount)
+                + static_cast<std::uint64_t>(current.indexCount);
+            if (mergedCount <= std::numeric_limits<std::uint32_t>::max())
+            {
+                prev.indexCount = static_cast<std::uint32_t>(mergedCount);
+                prev.boundsMinX = std::min(prev.boundsMinX, current.boundsMinX);
+                prev.boundsMinY = std::min(prev.boundsMinY, current.boundsMinY);
+                prev.boundsMinZ = std::min(prev.boundsMinZ, current.boundsMinZ);
+                prev.boundsMaxX = std::max(prev.boundsMaxX, current.boundsMaxX);
+                prev.boundsMaxY = std::max(prev.boundsMaxY, current.boundsMaxY);
+                prev.boundsMaxZ = std::max(prev.boundsMaxZ, current.boundsMaxZ);
+                continue;
+            }
+        }
+
+        compacted.push_back(current);
+    }
+
+    subMeshes.swap(compacted);
+}
 
 enum class ResolvedTextureKind : std::uint8_t
 {
@@ -532,6 +584,10 @@ void NormalizeInfluences(MeshVertex& vertex)
     std::size_t typeMetadataSize,
     const std::vector<std::uint8_t>& payload);
 
+[[nodiscard]] bool WriteNodeInstancingManifest(
+    const std::filesystem::path& outputPath,
+    const std::vector<ImportedNodeInstance>& instances);
+
 void AppendNodeMeshes(
     const aiScene* scene,
     const aiNode* node,
@@ -541,7 +597,8 @@ void AppendNodeMeshes(
     std::vector<std::uint32_t>& outIndices,
     const std::unordered_map<std::string, std::uint32_t>* boneIndexByName,
     std::vector<ImportedSubMesh>* outSubMeshes,
-    std::unordered_set<unsigned int>* outMaterialSlots)
+    std::unordered_set<unsigned int>* outMaterialSlots,
+    std::vector<ImportedNodeInstance>* outNodeInstances)
 {
     if (!scene || !node)
     {
@@ -566,6 +623,20 @@ void AppendNodeMeshes(
         if (!mesh || mesh->mNumVertices == 0)
         {
             continue;
+        }
+
+        if (outNodeInstances != nullptr)
+        {
+            ImportedNodeInstance instance{};
+            instance.nodeName = ToNodeName(node->mName);
+            if (instance.nodeName.empty())
+            {
+                instance.nodeName = "Node";
+            }
+            instance.meshIndex = meshIndex;
+            instance.materialIndex = mesh->mMaterialIndex;
+            instance.worldTransform = worldTransform;
+            outNodeInstances->push_back(std::move(instance));
         }
 
         unsigned int uvChannel = 0;
@@ -777,8 +848,53 @@ void AppendNodeMeshes(
             outIndices,
             boneIndexByName,
             outSubMeshes,
-            outMaterialSlots);
+            outMaterialSlots,
+            outNodeInstances);
     }
+}
+
+[[nodiscard]] bool WriteNodeInstancingManifest(
+    const std::filesystem::path& outputPath,
+    const std::vector<ImportedNodeInstance>& instances)
+{
+    std::error_code ec;
+    const std::filesystem::path parent = outputPath.parent_path();
+    if (!parent.empty())
+    {
+        std::filesystem::create_directories(parent, ec);
+        if (ec)
+        {
+            std::cerr << "Failed to create instance manifest directory: " << parent.string() << "\n";
+            return false;
+        }
+    }
+
+    std::ofstream out(outputPath, std::ios::trunc);
+    if (!out.is_open())
+    {
+        std::cerr << "Failed to open instance manifest output: " << outputPath.string() << "\n";
+        return false;
+    }
+
+    out << "GENESIS_INSTANCE_MANIFEST 1\n";
+    out << "COUNT " << instances.size() << "\n";
+    out << "# nodeName meshIndex materialIndex m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33\n";
+    for (const ImportedNodeInstance& instance : instances)
+    {
+        out << "I "
+            << instance.nodeName << ' '
+            << instance.meshIndex << ' '
+            << instance.materialIndex;
+
+        const aiMatrix4x4& m = instance.worldTransform;
+        out << ' ' << m.a1 << ' ' << m.a2 << ' ' << m.a3 << ' ' << m.a4
+            << ' ' << m.b1 << ' ' << m.b2 << ' ' << m.b3 << ' ' << m.b4
+            << ' ' << m.c1 << ' ' << m.c2 << ' ' << m.c3 << ' ' << m.c4
+            << ' ' << m.d1 << ' ' << m.d2 << ' ' << m.d3 << ' ' << m.d4
+            << "\n";
+    }
+
+    return true;
 }
 
 [[nodiscard]] std::string SanitizeToken(const std::string& value)
@@ -1639,7 +1755,8 @@ void ExtractAnimationClips(
     const std::filesystem::path& inputPath,
     const std::filesystem::path& outputPath,
     bool extractTextures,
-    bool extractMaterials)
+    bool extractMaterials,
+    bool preserveNodeInstancing)
 {
     // Material auto-setup relies on extracted texture files.
     if (extractMaterials)
@@ -1687,6 +1804,7 @@ void ExtractAnimationClips(
     std::vector<std::uint32_t> indices;
     std::vector<ImportedSubMesh> subMeshes;
     std::unordered_set<unsigned int> usedMaterialSlots;
+    std::vector<ImportedNodeInstance> nodeInstances;
     std::vector<ImportedBone> skeletonBones;
     std::unordered_map<std::string, std::uint32_t> boneIndexByName;
     const bool hasSkeleton = ExtractSkeleton(scene, skeletonBones, boneIndexByName);
@@ -1707,7 +1825,8 @@ void ExtractAnimationClips(
         indices,
         hasSkeleton ? &boneIndexByName : nullptr,
         &subMeshes,
-        &usedMaterialSlots);
+        &usedMaterialSlots,
+        preserveNodeInstancing ? &nodeInstances : nullptr);
 
     if (vertices.empty() || indices.empty())
     {
@@ -1742,6 +1861,9 @@ void ExtractAnimationClips(
             subMesh.materialIndex = 0;
         }
     }
+
+    const std::size_t sourceSubMeshCount = subMeshes.size();
+    CompactContiguousSubMeshesByMaterial(subMeshes);
 
     const std::size_t vertexBytes = vertices.size() * sizeof(MeshVertex);
     const std::size_t indexBytes = indices.size() * sizeof(std::uint32_t);
@@ -1992,6 +2114,23 @@ void ExtractAnimationClips(
 
     const std::filesystem::path extractionRoot =
         inputPath.parent_path() / (SanitizeToken(inputPath.stem().string()) + "_extracted");
+
+    if (preserveNodeInstancing)
+    {
+        const std::filesystem::path instanceManifestPath =
+            extractionRoot / (SanitizeToken(inputPath.stem().string()) + "_instances.ginst");
+        if (!WriteNodeInstancingManifest(instanceManifestPath, nodeInstances))
+        {
+            std::cerr << "Warning: failed to write node instancing manifest: "
+                      << instanceManifestPath.string() << "\n";
+        }
+        else
+        {
+            std::cout << "  Node instancing manifest: " << instanceManifestPath.string() << "\n";
+            std::cout << "  Preserved node instances: " << nodeInstances.size() << "\n";
+        }
+    }
+
     ImportMaterialSlotsAndTextures(
         scene,
         inputPath,
@@ -2004,6 +2143,10 @@ void ExtractAnimationClips(
     std::cout << "  Vertices: " << meshMetadata.baseEx.base.vertexCount << ", Indices: " << meshMetadata.baseEx.base.indexCount << "\n";
     std::cout << "  Vertex stride: " << meshMetadata.baseEx.base.vertexStride << " bytes\n";
     std::cout << "  Submeshes: " << meshMetadata.baseEx.subMeshCount << "\n";
+    if (sourceSubMeshCount != subMeshes.size())
+    {
+        std::cout << "  Submesh compaction: " << sourceSubMeshCount << " -> " << subMeshes.size() << "\n";
+    }
     std::cout << "  Material slots: " << sourceMaterialSlots.size() << "\n";
     std::cout << "  Skeleton bones: " << meshMetadata.skeletonBoneCount << "\n";
     std::cout << "  Animation clips: " << meshMetadata.animationClipCount << "\n";
@@ -2024,7 +2167,7 @@ void ExtractAnimationClips(
 [[nodiscard]] void PrintUsage()
 {
     std::cout << "GenesisImporter usage:\n";
-    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [--extract-textures] [--extract-materials]\n";
+    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [--extract-textures] [--extract-materials] [--preserve-node-instancing]\n";
     std::cout << "\n";
     std::cout << "Examples:\n";
     std::cout << "  GenesisImporter --input hero.gltf --output hero_mesh.gena --type mesh\n";
@@ -2040,6 +2183,7 @@ int main(int argc, char** argv)
     std::string typeArg;
     bool extractTextures = true;
     bool extractMaterials = true;
+    bool preserveNodeInstancing = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -2069,6 +2213,10 @@ int main(int argc, char** argv)
         else if (arg == "--extract-materials")
         {
             extractMaterials = true;
+        }
+        else if (arg == "--preserve-node-instancing")
+        {
+            preserveNodeInstancing = true;
         }
         else
         {
@@ -2117,7 +2265,7 @@ int main(int argc, char** argv)
     bool success = false;
     if (typeArg == "mesh")
     {
-        success = ImportMesh(inputPath, outputPath, extractTextures, extractMaterials);
+        success = ImportMesh(inputPath, outputPath, extractTextures, extractMaterials, preserveNodeInstancing);
     }
     else if (typeArg == "texture")
     {

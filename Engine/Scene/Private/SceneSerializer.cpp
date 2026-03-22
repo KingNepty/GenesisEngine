@@ -539,7 +539,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 28");
+    AppendLine(output, "GENESIS_SCENE 29");
 
     char line[4096] = {};
     std::snprintf(
@@ -847,6 +847,30 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 static_cast<unsigned long long>(mesh.materialSlots[slotIndex].low));
         }
 
+        const usize shadowStart = std::strlen(line);
+        std::snprintf(
+            line + shadowStart,
+            sizeof(line) - shadowStart,
+            " SH %u",
+            mesh.castShadows ? 1u : 0u);
+
+        const u32 subMeshShadowCountToWrite = static_cast<u32>(mesh.subMeshCastShadows.size());
+        const usize subShadowStart = std::strlen(line);
+        std::snprintf(
+            line + subShadowStart,
+            sizeof(line) - subShadowStart,
+            " SMS %u",
+            static_cast<unsigned int>(subMeshShadowCountToWrite));
+        for (u32 subMeshShadowIndex = 0; subMeshShadowIndex < subMeshShadowCountToWrite; ++subMeshShadowIndex)
+        {
+            const usize valueStart = std::strlen(line);
+            std::snprintf(
+                line + valueStart,
+                sizeof(line) - valueStart,
+                " %u",
+                mesh.subMeshCastShadows[subMeshShadowIndex] != 0u ? 1u : 0u);
+        }
+
         const usize ccStart = std::strlen(line);
         std::snprintf(
             line + ccStart,
@@ -1065,7 +1089,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 28u)
+    if (sceneVersion < 1u || sceneVersion > 29u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -2015,6 +2039,40 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                 static_cast<u64>(slotHigh),
                                 static_cast<u64>(slotLow)});
                             slotValues += static_cast<usize>(slotChars);
+                        }
+
+                        rec.mesh.castShadows = true;
+                        {
+                            unsigned int meshCastShadows = 1u;
+                            int shadowChars = 0;
+                            if (std::sscanf(slotValues, " SH %u%n", &meshCastShadows, &shadowChars) == 1)
+                            {
+                                rec.mesh.castShadows = (meshCastShadows != 0u);
+                                slotValues += static_cast<usize>(shadowChars);
+                            }
+                        }
+
+                        rec.mesh.subMeshCastShadows.clear();
+                        {
+                            unsigned int subMeshShadowCount = 0u;
+                            int smsChars = 0;
+                            if (std::sscanf(slotValues, " SMS %u%n", &subMeshShadowCount, &smsChars) == 1)
+                            {
+                                slotValues += static_cast<usize>(smsChars);
+                                rec.mesh.subMeshCastShadows.reserve(static_cast<usize>(subMeshShadowCount));
+                                for (u32 subMeshShadowIndex = 0; subMeshShadowIndex < subMeshShadowCount; ++subMeshShadowIndex)
+                                {
+                                    unsigned int subMeshCasts = 1u;
+                                    int subMeshChars = 0;
+                                    if (std::sscanf(slotValues, " %u%n", &subMeshCasts, &subMeshChars) != 1)
+                                    {
+                                        break;
+                                    }
+
+                                    rec.mesh.subMeshCastShadows.push_back(subMeshCasts != 0u ? 1u : 0u);
+                                    slotValues += static_cast<usize>(subMeshChars);
+                                }
+                            }
                         }
 
                         if (sceneVersion >= 20u)

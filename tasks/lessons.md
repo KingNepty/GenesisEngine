@@ -36,6 +36,7 @@
 - Emissive-shadow interaction rule: RT shadow masks can create dark contact fringes on emissive surfaces near depth/normal discontinuities; apply emissive-aware shadow attenuation (or edge-aware shadow filtering) so emissive glow is not outline-clipped by nearby occluders.
 - RT denoiser edge-preservation rule: avoid high default depth tolerances in RT shadow denoise/upscale (`depthSigma`, `depthThreshold`); permissive values bleed shadows across geometry boundaries and reintroduce dark outline artifacts even after shading-side mitigation.
 - Emissive-shadow contract rule: when requirement states emissive is unshadowed, do not gate bypass logic on RT-only flags; enforce mode-agnostic bypass (RT + CSM) in both deferred and forward shading paths.
+- Cast-shadows parity rule: when adding mesh-level cast-shadow controls, wire them through both CSM and RT occluder paths (shadow-map submission and TLAS instance population) and include per-submesh overrides where submesh/slot authoring exists.
 
 - When mesh/material import bugs are reported as "some slots still wrong", verify auto-assignment logic overwrites stale-but-valid slot IDs, not only empty slots.
 - When assigning a new mesh asset in Inspector, clear old material slots first to avoid carrying stale slot mappings into the new mesh.
@@ -49,6 +50,7 @@
 - Frustum culling guardrail: for Unity-style visibility, use conservative tests (authored bounds when available, sphere expansion under transform scale) and validate near-plane extraction per clip-space convention to avoid camera-front popping/false culls.
 - Build-stability rule: avoid relying on local helper lambdas captured into deep nested ECS callbacks on MSVC; prefer namespace-static helpers for culling/math utilities to prevent capture-resolution compiler errors and simpler diagnostics.
 - Telemetry validation rule: when a runtime metric appears static (e.g., draw calls), verify the producer path first (actual submission/culling) before only touching overlay UI plumbing.
+- Draw-call telemetry rule: never broaden draw-call counters beyond actual emitted command-group semantics (for example grouping all same-mesh draws regardless of submesh ranges) just to lower a number; if authored content still emits many ranges, reduce real API calls via mechanisms like grouped indirect draws.
 - RT shadow stability rule: never enable aggressive camera/screen-space ray-shadow skips by default (screen-space caster culling, tiny-caster pruning, depth-LOD ray skipping, fully-lit reuse); gate them to explicit stress/perf mode because they can cause angle-dependent shadow loss and temporal artifacts.
 - Editor UX rule: if a panel exposes persistent knobs (Preferences/Render/PostProcess), wire explicit load/save in project-local config and save on change; do not rely on shutdown-only persistence or scene-save assumptions.
 - Settings parser rule: in key/value config loaders that support both ints and floats, never run a permissive `%d` parse before float parsing without trailing-token validation; partial int matches on float values will silently skip float keys and break persistence.

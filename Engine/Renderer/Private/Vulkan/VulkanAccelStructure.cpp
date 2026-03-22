@@ -31,6 +31,7 @@ bool VulkanAccelStructure::Initialize(VulkanDevice* device, VulkanMemory* memory
 
     m_device = device;
     m_memory = memory;
+    m_warnedBlasCapacity = false;
 
     LoadFunctionPointers();
 
@@ -146,6 +147,7 @@ void VulkanAccelStructure::Shutdown()
 
     m_device = nullptr;
     m_memory = nullptr;
+    m_warnedBlasCapacity = false;
 }
 
 // ── BLAS ─────────────────────────────────────────────────────────────────────
@@ -187,8 +189,13 @@ bool VulkanAccelStructure::BuildBLAS(
 
     if (m_blasCount >= kMaxBLAS)
     {
-        GEN_LOG_WARN(Core::Log::Category::Renderer,
-            "[AccelStruct] BLAS limit reached (%u)", kMaxBLAS);
+        if (!m_warnedBlasCapacity)
+        {
+            m_warnedBlasCapacity = true;
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "[AccelStruct] BLAS limit reached (%u); additional unique meshes will skip RT BLAS",
+                kMaxBLAS);
+        }
         return false;
     }
 

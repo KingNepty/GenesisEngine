@@ -1,3 +1,126 @@
+# TODO - Stress Map Draw-Call Batching Regression (2026-03-22)
+
+## Plan
+- [x] Audit runtime/editor submission paths and renderer draw emission for instancing compatibility.
+- [x] Sort scene draws by instancing-compatible key (mesh/submesh/pipeline class/transparency class).
+- [x] Replace per-item scene draws with instanced runs (`instanceCount > 1`) in main bindless passes.
+- [x] Preserve RT/TLAS metadata indexing by keeping per-draw transform/material buffers unchanged.
+- [x] Build `GenesisEditor` and verify integration.
+
+## Review
+- Root cause: scene rendering still emitted one indexed draw per queued item (`instanceCount = 1`) across bindless scene passes, while draw sorting only grouped by mesh. Repeated grass/tree instances with identical mesh/material were not instanced at draw-command emission.
+- Fixes in `Renderer.cpp`:
+	- upgraded sort key from mesh-only to instancing-compatible grouping (transparency class, skinning path, mesh cache index, index range).
+	- added compatibility checks for contiguous instanced runs and emitted batched `vkCmdDrawIndexed(..., instanceCount = runLength, ...)` in:
+		- prepass opaque bindless pass,
+		- deferred GBuffer opaque pass,
+		- transparent forward bindless pass,
+		- non-offscreen fallback bindless scene pass.
+	- updated frame overlay draw/batch counters to report instanced batch count (instead of raw submitted draw items).
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0) after integration changes.
+
+## Follow-up (315 draw calls persisted)
+- Additional root cause: in editor path, imported meshes were keyed by runtime `AssetHandleBase` (`BuildMeshKey(handle)`), and those handles can churn across lookups, fragmenting renderer mesh-cache identity for otherwise identical assets.
+- Additional fix: switched editor imported-mesh submission key to stable asset identity (`BuildAssetKey(mesh.meshAssetId)`), while primitives still use handle-based keying.
+- Expected outcome: identical grass entities now reuse the same renderer mesh cache entry and can be merged into instanced batches instead of behaving like unique meshes.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0) with the follow-up patch.
+
+## Follow-up 2 (overlay still showed 315/315)
+- Additional root cause: overlay counters were still computed from strict instancing-equality runs (same mesh + same index range), which does not reflect same-mesh logical batching when content is authored as many submesh ranges.
+- Additional fix: `frameInstancedBatchCount` now groups by logical draw-call compatibility (same mesh cache entry + skinning class + transparency class) instead of strict index-range equality.
+- Expected outcome: `Draw Calls (Last Frame)` / `Batches` now represent grouped same-mesh submission calls in heavy foliage maps, rather than one-per-submesh-range accounting.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+## Follow-up 3 (still 315 after telemetry correction)
+- Root cause: even with instancing, scenes authored as many submesh index ranges on the same mesh still emitted one indexed API draw per range.
+- Fix: switched primary scene mesh passes to grouped `vkCmdDrawIndexedIndirect` submission (per mesh/pipeline/transparency class) using per-frame indirect command buffers, preserving per-draw material/transform indexing via `firstInstance`.
+- Scope: prepass opaque, deferred GBuffer opaque, and transparent forward passes; selection-ID/mask paths remain per-draw for correct picking/outline behavior.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+## Follow-up 4 (deeper analysis for persistent 315 / batch=1 overlay)
+- Root cause clarification: the editor overlay was mixing different layers of renderer accounting. `sceneDrawCount` is the number of submitted scene items before batching, while `frameInstancedBatchCount` is the number of compatible scene batch groups. In a foliage stress map that can legitimately read as `315` submitted items and `1` batch group at the same time.
+- Additional analysis finding: editor mode uses the offscreen viewport path, so the grouped indirect scene submission is active there; the legacy framegraph fallback path is not the primary explanation for the editor-side `315` reading.
+- Additional fix: added explicit main-scene diagnostics so the overlay now reports:
+	- recorded main-scene graphics commands,
+	- logical main-scene draws executed (sum of indirect `drawCount`),
+	- submitted scene items before batching,
+	- scene batch groups.
+- Expected outcome: the overlay now distinguishes real scene command count from authored scene-item count, making it clear whether the remaining cost comes from submission volume, batch grouping, or another pass.
+
+## Follow-up 5 (true instanced indirect for identical submeshes)
+- Root cause: the MDI path still built one `VkDrawIndexedIndirectCommand` per submitted scene item with `instanceCount = 1`, so we reduced API command count but not logical scene draws. Identical grass instances using the same mesh, submesh range, and material still executed as hundreds of logical indirect draws.
+- Fix in `Renderer.cpp`:
+	- strengthened scene sort order to include full material state after mesh/submesh ordering,
+	- compacted identical scene items into a smaller indirect-command list,
+	- emitted each compacted indirect command with `instanceCount > 1` and `firstInstance = firstSceneDrawIndex`, preserving per-instance transform/material indexing in shaders via `gl_InstanceIndex`,
+	- updated prepass, GBuffer, and transparent scene passes to dispatch from the compact indirect-command list rather than from raw submitted scene-item indices.
+- Expected outcome: repeated identical submeshes now collapse into true GPU instances inside the indirect buffer, so `Main Scene Logical Draws` should fall materially on repeated foliage scenes while `Submitted Scene Items` can remain high.
+
+## Follow-up 6 (stress-map submission root-cause tracing)
+
+### Plan
+- [x] Extend stress-map submission log payload with submesh index ranges (`indexOffset`, `indexCount`).
+- [ ] Re-run `GenesisEditor` on the stress scene and capture updated `StressMapDebug` lines.
+- [ ] Group captured tuples by mesh + index range to verify whether repeated foliage is flattened into unique submesh ranges.
+- [ ] Trace the dominant mesh asset back through importer output (`.gena` submesh table + source scene hierarchy) and confirm whether instance nodes were baked/flattened.
+- [ ] Propose importer/content pipeline changes to preserve reusable instancing (separate mesh assets + placed instances) when authoring data contains repeated nodes.
+
+### Notes
+- Current stress-map logs already show one dominant entity submitting 315 submeshes on a single mesh key.
+- Added index-range logging is the next discriminator to prove whether those submissions are mostly unique geometry ranges versus true repeated instance candidates.
+
+## Follow-up 7 (contiguous submesh range merge in renderer)
+
+### Plan
+- [x] Add safe contiguous-range merge rules in indirect command build (same mesh/material/transform, non-skinned).
+- [x] Preserve existing instancing behavior for truly identical submesh ranges.
+- [ ] Re-run stress map and compare `Main Scene Logical Draws` before/after.
+
+### Review
+- Root cause refinement: stress map showed one dominant entity with many contiguous submeshes sharing material state and transform, but renderer still emitted one logical indirect draw per range.
+- Fix: `Renderer.cpp` indirect command construction now merges adjacent compatible ranges into one larger indexed indirect command (`indexCount` accumulation), which reduces logical draws without changing selection-path submission semantics.
+
+## Follow-up 8 (step 1: importer-side submesh compaction)
+
+### Plan
+- [x] Add importer-side contiguous submesh compaction by material slot after slot remap.
+- [x] Keep compaction lossless for geometry/material semantics (only merge adjacent ranges with same compact material index).
+- [x] Build `GenesisImporter` to verify tool integration.
+
+### Review
+- Root cause support: stress logs showed long runs of contiguous fixed-size submeshes with identical material slot, which are expensive as separate scene items.
+- Fix: `GenesisImporter` now merges adjacent submeshes when `materialIndex` matches and index ranges are contiguous, reducing authored submesh count in generated `.gena` assets before runtime submission.
+- Visibility: importer output now prints `Submesh compaction: X -> Y` when compaction occurred.
+
+## Follow-up 9 (step 2: preserve source node instancing metadata)
+
+### Plan
+- [x] Add importer flag to preserve source node-instancing metadata during mesh import.
+- [x] Capture per-node mesh instance records (node name, source mesh index, material slot, world transform).
+- [x] Emit companion instance manifest in extracted folder for downstream scene reconstruction.
+- [x] Build `GenesisImporter` and validate integration.
+
+### Review
+- Root cause: current mesh import bakes node transforms directly into vertex positions, which loses source instancing structure and makes downstream scene reconstruction impossible.
+- Fix: added `--preserve-node-instancing` mode in `GenesisImporter` that writes `<asset>_instances.ginst` containing all source node mesh instances and world transforms while keeping current `.gena` output path intact.
+- Scope: this is step-2 groundwork for true instance-preserving scene import; runtime draw reduction requires consuming this manifest when reconstructing scene entities.
+
+# TODO - RT BLAS Capacity Overflow on Stress Map (2026-03-22)
+
+## Plan
+- [x] Reproduce/log-trace the BLAS capacity warning path for stress scenes.
+- [x] Raise hard BLAS pool capacity to cover stress-map unique submesh counts.
+- [x] Prevent noisy per-draw warning spam once BLAS capacity is reached.
+- [x] Build `GenesisEditor` and validate renderer integration.
+
+## Review
+- Root cause: acceleration-structure BLAS storage was capped at `256` (`kMaxBLAS`), while the stress scene submits more unique submesh BLAS keys than this limit, causing build failures after the cap is reached.
+- Capacity fix: raised `kMaxBLAS` from `256` to `1024` in `VulkanAccelStructure.h`.
+- Log-stability fix:
+	- `VulkanAccelStructure::BuildBLAS` now emits the cap warning once per lifecycle instead of every failed attempt.
+	- RT TLAS build loop in `Renderer.cpp` now detects capacity saturation and emits a single concise `[RTShadow] BLAS capacity reached` warning instead of spamming one failure per draw.
+- Verification: `Build_CMakeTools` completed successfully (Debug build), including recompilation of `VulkanAccelStructure.cpp`, `VulkanRTShadows.cpp`, and `Renderer.cpp`, and produced `GenesisEditor.exe` (exit code 0).
+
 # TODO - Mesh Selection FPS Regression (2026-03-22)
 
 ## Plan
@@ -2442,3 +2565,41 @@
 	- Existing `F9`/`F10` shortcuts continue to work.
 - Renderer now registers ImGui texture descriptors for offscreen debug buffers and exposes a typed debug-view texture API.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` completed and linked `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Mesh Cast Shadows Toggle (2026-03-22)
+
+## Plan
+- [x] Add mesh-level `castShadows` ECS data with default `true`.
+- [x] Expose `Cast Shadows` checkbox in Mesh inspector.
+- [x] Propagate mesh shadow flag through runtime/editor draw submission and shadow pass filtering.
+- [x] Persist mesh shadow flag in scene serializer while keeping backward compatibility.
+- [x] Build `GenesisEditor` and verify integration.
+
+## Review
+- Added `castShadows` to `Scene::MeshComponent` with default value `true`.
+- Added `Cast Shadows` checkbox in mesh inspector next to `Visible`.
+- Added per-draw `castShadows` in `Render::BindlessMeshDrawDesc` and renderer queue item; shadow pass now skips scene draws where this flag is `false`.
+- Wired the flag from both editor submission (`EditorApp`) and runtime submission (`MainLoop`) into each submitted submesh draw.
+- Scene persistence now writes an optional `SH` token in each entity mesh suffix and reads it back; missing token defaults to `true` for compatibility with older scenes.
+- Verification: `Build_CMakeTools` compiled all modified modules but final `GenesisEditor` link failed with `LNK1168` because `build/bin/Debug/GenesisEditor.exe` was locked by a running process; `get_errors` reports no diagnostics in modified files.
+
+# TODO - Mesh Cast Shadows Follow-up (RT + Submesh Controls) (2026-03-22)
+
+## Plan
+- [x] Fix RT shadow path so non-casting mesh draws are excluded from TLAS/occluders.
+- [x] Add per-submesh cast-shadow data on `MeshComponent` with default-true fallback.
+- [x] Expose per-slot/per-submesh Cast Shadows toggles in Mesh inspector.
+- [x] Propagate mesh + submesh shadow flags through editor/runtime submesh submission.
+- [x] Persist submesh cast-shadow overrides in scene serialization with backward compatibility.
+- [x] Build `GenesisEditor` and verify diagnostics.
+
+## Review
+- Root cause 1: previous fix only gated CSM (`RecordShadowPass`) and did not gate RT TLAS/BLAS instance population, so entities still occluded directional RT shadows when mesh Cast Shadows was disabled.
+- Root cause 2: mesh cast-shadow control was only mesh-level; no submesh-level control existed in ECS or inspector.
+- Fixes:
+	- RT path now skips `sceneDrawQueue` entries with `draw.castShadows == false` when building BLAS/TLAS instances.
+	- `Scene::MeshComponent` now supports per-submesh shadow overrides (`subMeshCastShadows`) with helper APIs and default-true behavior when no override exists.
+	- Inspector Mesh > Materials slot UI now exposes `Cast Shadows` per slot/submesh and keeps arrays aligned on add/remove/reset operations.
+	- Runtime and editor submesh submission now set draw cast flag as `mesh.castShadows && mesh.GetSubMeshCastShadows(subMeshIndex)`.
+	- Scene serializer now writes/reads optional `SMS` token for submesh cast-shadow values and scene format version was bumped to `GENESIS_SCENE 29` with updated load gate.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0), and `get_errors` reports no diagnostics in modified files.

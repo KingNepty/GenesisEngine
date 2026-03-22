@@ -1028,6 +1028,8 @@ void MainLoop::Run()
                             for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                             {
                                 Render::BindlessMeshDrawDesc subDraw = draw;
+                                const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
+                                subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
                                 subDraw.enableSkinning = entityEnableSkinning;
                                 subDraw.bonePaletteOffset = entityBonePaletteOffset;
                                 subDraw.boneCount = entityBoneCount;
@@ -1168,6 +1170,8 @@ void MainLoop::Run()
                         for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
                         {
                             Render::BindlessMeshDrawDesc subDraw = draw;
+                            const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
+                            subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
                             subDraw.enableSkinning = entityEnableSkinning;
                             subDraw.bonePaletteOffset = entityBonePaletteOffset;
                             subDraw.boneCount = entityBoneCount;

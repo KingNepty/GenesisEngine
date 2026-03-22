@@ -29,7 +29,7 @@ class VulkanMemory;
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-static constexpr u32 kMaxBLAS                = 256;    ///< Max unique meshes with BLAS.
+static constexpr u32 kMaxBLAS                = 1024;   ///< Max unique meshes with BLAS.
 static constexpr u32 kMaxTLASInstances       = 2048;   ///< Max instances in scene TLAS.
 static constexpr u32 kMaxFramesInFlightAccel = 3;      ///< Triple-buffered instance data.
 
@@ -212,6 +212,7 @@ private:
     PFN_vkGetAccelerationStructureDeviceAddressKHR m_vkGetASDeviceAddress = nullptr;
     PFN_vkGetBufferDeviceAddressKHR m_vkGetBufferDeviceAddress = nullptr;
     bool m_fnPtrsLoaded = false;
+    bool m_warnedBlasCapacity = false;
 };
 
 } // namespace Genesis::Render

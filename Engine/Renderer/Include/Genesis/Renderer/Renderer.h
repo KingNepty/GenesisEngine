@@ -165,6 +165,7 @@ struct BindlessMeshDrawDesc
     Vec3            emissiveColor = Vec3::Zero();
     f32             emissiveIntensity = 1.0f;
     u32             emissiveTextureIndex = Genesis::kInvalidIndex;
+    bool            castShadows = true;
     u32             editorSelectionObjectId = 0;
     u32             editorSelectionFlags = 0;
 };
@@ -386,11 +387,18 @@ public:
     /// @brief Returns whether VSync is currently enabled.
     [[nodiscard]] bool IsVSyncEnabled() const;
 
-    /// @brief Returns the number of Vulkan draw calls recorded in the previous frame.
+    /// @brief Returns the number of main-scene graphics draw commands recorded in the previous frame.
     [[nodiscard]] u32 GetLastFrameDrawCallCount() const;
 
-    /// @brief Returns total batches recorded in the previous frame.
+    /// @brief Returns total scene batch groups recorded in the previous frame.
     [[nodiscard]] u32 GetLastFrameBatchCount() const;
+
+    /// @brief Returns the logical main-scene draws executed in the previous frame.
+    /// For indirect multi-draw, this is the sum of drawCount across recorded commands.
+    [[nodiscard]] u32 GetLastFrameLogicalDrawCount() const;
+
+    /// @brief Returns the number of submitted scene items before batching in the previous frame.
+    [[nodiscard]] u32 GetLastFrameSceneItemCount() const;
 
     /// @brief Returns static-batch count recorded in the previous frame.
     [[nodiscard]] u32 GetLastFrameStaticBatchCount() const;
