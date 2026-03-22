@@ -539,7 +539,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 29");
+    AppendLine(output, "GENESIS_SCENE 30");
 
     char line[4096] = {};
     std::snprintf(
@@ -999,6 +999,18 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             static_cast<unsigned long long>(m.emissiveTextureAssetId.high),
             static_cast<unsigned long long>(m.emissiveTextureAssetId.low));
 
+        const usize rwStart = std::strlen(line);
+        std::snprintf(
+            line + rwStart,
+            sizeof(line) - rwStart,
+            " RW %u %u %.9g %.9g %.9g %.9g",
+            rs.enableWind ? 1u : 0u,
+            rs.freezeWindTime ? 1u : 0u,
+            rs.windSpeed,
+            rs.windStrength,
+            rs.windDirection.x,
+            rs.windDirection.y);
+
         AppendLine(output, line);
     }
 
@@ -1089,7 +1101,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 29u)
+    if (sceneVersion < 1u || sceneVersion > 30u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -2908,6 +2920,26 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         }
         rec.renderSettings.enableFrustumCulling = (enableFrustumCulling != 0);
         rec.renderSettings.enableOcclusionCulling = (enableOcclusionCulling != 0);
+        if (sceneVersion >= 30u)
+        {
+            const char* rwToken = std::strstr(line, " RW ");
+            if (rwToken != nullptr)
+            {
+                unsigned int enableWind = rec.renderSettings.enableWind ? 1u : 0u;
+                unsigned int freezeWindTime = rec.renderSettings.freezeWindTime ? 1u : 0u;
+                static_cast<void>(std::sscanf(
+                    rwToken,
+                    " RW %u %u %f %f %f %f",
+                    &enableWind,
+                    &freezeWindTime,
+                    &rec.renderSettings.windSpeed,
+                    &rec.renderSettings.windStrength,
+                    &rec.renderSettings.windDirection.x,
+                    &rec.renderSettings.windDirection.y));
+                rec.renderSettings.enableWind = (enableWind != 0u);
+                rec.renderSettings.freezeWindTime = (freezeWindTime != 0u);
+            }
+        }
         rec.postProcessSettings.enableSSAO = (enableSSAO != 0);
         rec.postProcessSettings.enableFog = (enableFog != 0);
         rec.postProcessSettings.enableExposure = (enableExposure != 0);

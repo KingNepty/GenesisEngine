@@ -55,6 +55,13 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedE
     changed |= ImGui::Checkbox("Enable Frustum Culling", &settings.enableFrustumCulling);
     changed |= ImGui::Checkbox("Enable Occlusion Culling", &settings.enableOcclusionCulling);
 
+    ImGui::SeparatorText("Wind");
+    changed |= ImGui::Checkbox("Enable Wind", &settings.enableWind);
+    changed |= ImGui::Checkbox("Freeze Wind Time", &settings.freezeWindTime);
+    changed |= ImGui::DragFloat("Wind Speed", &settings.windSpeed, 0.01f, 0.0f, 10.0f, "%.3f");
+    changed |= ImGui::DragFloat("Wind Strength", &settings.windStrength, 0.01f, 0.0f, 8.0f, "%.3f");
+    changed |= ImGui::DragFloat2("Wind Direction", &settings.windDirection.x, 0.01f, -1.0f, 1.0f, "%.3f");
+
     ImGui::TextDisabled("Occlusion culling is currently stored as scene config only.");
 
     ImGui::End();

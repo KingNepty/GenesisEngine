@@ -57,6 +57,11 @@ struct MaterialComponent
     Vec3         emissiveColor = Vec3::Zero();
     f32          emissiveIntensity = 1.0f;
     Asset::AssetID emissiveTextureAssetId{};
+    bool         windEnabled = false;
+    f32          windAmplitude = 0.04f;
+    f32          windFrequency = 1.0f;
+    f32          windStiffness = 0.35f;
+    f32          windGustStrength = 0.20f;
 };
 
 } // namespace Genesis::Scene

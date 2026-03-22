@@ -2369,6 +2369,16 @@ void EditorApp::LoadEditorSettings()
                 loadedRenderSettings.enableOcclusionCulling = enabled;
                 hasRenderSettings = true;
             }
+            else if (std::strcmp(key, "Render.EnableWind") == 0)
+            {
+                loadedRenderSettings.enableWind = enabled;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Render.FreezeWindTime") == 0)
+            {
+                loadedRenderSettings.freezeWindTime = enabled;
+                hasRenderSettings = true;
+            }
             else if (std::strcmp(key, "Post.EnableSSAO") == 0)
             {
                 loadedPostProcess.enableSSAO = enabled;
@@ -2497,6 +2507,26 @@ void EditorApp::LoadEditorSettings()
             else if (std::strcmp(key, "ColliderOutlineColorB") == 0)
             {
                 m_preferences.colliderOutlineColor.z = floatValue;
+            }
+            else if (std::strcmp(key, "Render.WindSpeed") == 0)
+            {
+                loadedRenderSettings.windSpeed = floatValue;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Render.WindStrength") == 0)
+            {
+                loadedRenderSettings.windStrength = floatValue;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Render.WindDirectionX") == 0)
+            {
+                loadedRenderSettings.windDirection.x = floatValue;
+                hasRenderSettings = true;
+            }
+            else if (std::strcmp(key, "Render.WindDirectionY") == 0)
+            {
+                loadedRenderSettings.windDirection.y = floatValue;
+                hasRenderSettings = true;
             }
             else if (std::strcmp(key, "Post.SSAORadius") == 0)
             {
@@ -2887,6 +2917,12 @@ void EditorApp::SaveEditorSettings() const
                 registry.GetComponent<Scene::RenderSettingsComponent>(renderEntity);
             std::fprintf(file, "Render.EnableFrustumCulling=%d\n", settings.enableFrustumCulling ? 1 : 0);
             std::fprintf(file, "Render.EnableOcclusionCulling=%d\n", settings.enableOcclusionCulling ? 1 : 0);
+            std::fprintf(file, "Render.EnableWind=%d\n", settings.enableWind ? 1 : 0);
+            std::fprintf(file, "Render.FreezeWindTime=%d\n", settings.freezeWindTime ? 1 : 0);
+            std::fprintf(file, "Render.WindSpeed=%.6f\n", settings.windSpeed);
+            std::fprintf(file, "Render.WindStrength=%.6f\n", settings.windStrength);
+            std::fprintf(file, "Render.WindDirectionX=%.6f\n", settings.windDirection.x);
+            std::fprintf(file, "Render.WindDirectionY=%.6f\n", settings.windDirection.y);
         }
 
         ECS::Entity postEntity = FindFirstPostProcessSettingsEntity(registry);
@@ -3435,6 +3471,7 @@ void EditorApp::RunFrame()
         m_selectionSystem.BeginRenderableRegistration();
         bool enableFrustumCulling = true;
         bool enableOcclusionCulling = false;
+        Render::WindSettings windSettings{};
         Scene::AntiAliasingMode antiAliasingMode = Scene::AntiAliasingMode::None;
         bool enableSSAO = false;
         f32 ssaoRadius = 0.5f;
@@ -3469,7 +3506,14 @@ void EditorApp::RunFrame()
             {
                 enableFrustumCulling = settings.enableFrustumCulling;
                 enableOcclusionCulling = settings.enableOcclusionCulling;
+                windSettings.enabled = settings.enableWind;
+                windSettings.freezeTime = settings.freezeWindTime;
+                windSettings.speed = settings.windSpeed;
+                windSettings.strength = settings.windStrength;
+                windSettings.direction = settings.windDirection;
             });
+
+        renderer.SetWindSettings(windSettings);
 
         (void)enableOcclusionCulling;
         ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> postProcessQuery(*ctx.registry);
@@ -3961,6 +4005,11 @@ void EditorApp::RunFrame()
                         subDraw.emissiveColor = resolvedMaterial.emissiveColor;
                         subDraw.emissiveIntensity = resolvedMaterial.emissiveIntensity;
                         subDraw.emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
+                        subDraw.windEnabled = resolvedMaterial.windEnabled;
+                        subDraw.windAmplitude = resolvedMaterial.windAmplitude;
+                        subDraw.windFrequency = resolvedMaterial.windFrequency;
+                        subDraw.windStiffness = resolvedMaterial.windStiffness;
+                        subDraw.windGustStrength = resolvedMaterial.windGustStrength;
                     }
 
                     if (hasLocalBounds)

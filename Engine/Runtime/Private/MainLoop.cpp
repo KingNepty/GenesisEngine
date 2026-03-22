@@ -529,6 +529,7 @@ void MainLoop::Run()
 
             bool enableFrustumCulling = true;
             bool enableOcclusionCulling = false;
+            Render::WindSettings windSettings{};
             if (m_ctx->registry != nullptr)
             {
                 ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> renderSettingsQuery(*m_ctx->registry);
@@ -536,8 +537,14 @@ void MainLoop::Run()
                 {
                     enableFrustumCulling = settings.enableFrustumCulling;
                     enableOcclusionCulling = settings.enableOcclusionCulling;
+                    windSettings.enabled = settings.enableWind;
+                    windSettings.freezeTime = settings.freezeWindTime;
+                    windSettings.speed = settings.windSpeed;
+                    windSettings.strength = settings.windStrength;
+                    windSettings.direction = settings.windDirection;
                 });
             }
+            renderer.SetWindSettings(windSettings);
 
             Frustum cameraFrustum{};
             bool hasCameraFrustum = false;
@@ -1096,6 +1103,11 @@ void MainLoop::Run()
                                     subDraw.emissiveColor = material->emissiveColor;
                                     subDraw.emissiveIntensity = material->emissiveIntensity;
                                     subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
+                                    subDraw.windEnabled = material->windEnabled;
+                                    subDraw.windAmplitude = material->windAmplitude;
+                                    subDraw.windFrequency = material->windFrequency;
+                                    subDraw.windStiffness = material->windStiffness;
+                                    subDraw.windGustStrength = material->windGustStrength;
                                 }
                                 renderer.SubmitBindlessMeshDraw(subDraw);
                             }
@@ -1238,6 +1250,11 @@ void MainLoop::Run()
                                 subDraw.emissiveColor = material->emissiveColor;
                                 subDraw.emissiveIntensity = material->emissiveIntensity;
                                 subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
+                                subDraw.windEnabled = material->windEnabled;
+                                subDraw.windAmplitude = material->windAmplitude;
+                                subDraw.windFrequency = material->windFrequency;
+                                subDraw.windStiffness = material->windStiffness;
+                                subDraw.windGustStrength = material->windGustStrength;
                             }
                             renderer.SubmitBindlessMeshDraw(subDraw);
                         }

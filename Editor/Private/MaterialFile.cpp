@@ -384,6 +384,30 @@ bool LoadMaterialFromGmat(const char* absolutePath,
                     static_cast<u64>(low)};
             }
         }
+        else if (std::strcmp(key, "windEnabled") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw))
+            {
+                parsed.windEnabled = (raw != 0u);
+            }
+        }
+        else if (std::strcmp(key, "windAmplitude") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.windAmplitude));
+        }
+        else if (std::strcmp(key, "windFrequency") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.windFrequency));
+        }
+        else if (std::strcmp(key, "windStiffness") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.windStiffness));
+        }
+        else if (std::strcmp(key, "windGustStrength") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.windGustStrength));
+        }
     }
 
     std::fclose(file);
@@ -444,6 +468,11 @@ bool SaveMaterialToGmat(const char* absolutePath,
                  "emissiveTextureAsset=%llu %llu\n",
                  static_cast<unsigned long long>(material.emissiveTextureAssetId.high),
                  static_cast<unsigned long long>(material.emissiveTextureAssetId.low));
+    std::fprintf(file, "windEnabled=%u\n", material.windEnabled ? 1u : 0u);
+    std::fprintf(file, "windAmplitude=%.9g\n", material.windAmplitude);
+    std::fprintf(file, "windFrequency=%.9g\n", material.windFrequency);
+    std::fprintf(file, "windStiffness=%.9g\n", material.windStiffness);
+    std::fprintf(file, "windGustStrength=%.9g\n", material.windGustStrength);
 
     const int closeResult = std::fclose(file);
     return closeResult == 0;

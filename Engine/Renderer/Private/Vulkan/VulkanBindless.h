@@ -52,7 +52,18 @@ struct GpuTransform
     f32 mvp[16];     ///< Column-major viewProj * model.
     f32 model[16];   ///< Column-major model (world) matrix.
     u32 skinning[4]; ///< x=bone palette offset, y=bone count, z=skinning enabled.
+    f32 windPhase;
+    f32 windStrength;
+    f32 windDirOffset;
+    f32 windPad0;
+    f32 windTime;
+    f32 windSpeed;
+    f32 windGlobalStrength;
+    f32 windEnabled;
+    f32 windDirection[2];
+    f32 windPad1[2];
 };
+static_assert(sizeof(GpuTransform) == 192, "GpuTransform ABI must match GLSL std430 (192 bytes)");
 
 /// @brief Per-material data stored in the material SSBO.
 struct GpuMaterial
@@ -72,13 +83,14 @@ struct GpuMaterial
     f32 uvOffset[2];    ///< UV offset (x, y).
     f32 uvScrollSpeed[2];   ///< UV scroll speed (u/s, v/s).
     f32 uvRotationSpeed;    ///< UV rotation speed in radians per second.
-    f32 pad2;
-    f32 padAlignEmissive[2]; ///< std430 padding before vec4 emissive (offsets 88–95).
+    f32 windAmplitude;
+    f32 windFrequency;
+    f32 windStiffness;
     f32 emissiveColor[4]; ///< xyz = emissive tint, w = intensity multiplier.
     u32 emissiveTextureIndex; ///< Bindless texture; ~0u = sample albedo texture instead.
-    u32 padE0;
-    u32 padE1;
-    u32 padE2;
+    u32 windEnabled;
+    f32 windGustStrength;
+    f32 padE1;
 };
 static_assert(sizeof(GpuMaterial) == 128, "GpuMaterial ABI must match GLSL std430 (128 bytes)");
 

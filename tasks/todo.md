@@ -258,6 +258,27 @@
 - Root cause follow-up: contact-edge halo artifacts persisted from a combination of high local contrast at depth discontinuities and insufficient stabilization in the half-res upscale fallback path.
 - Shader sampling fix: added a conservative RT visibility clamp (`0.02..0.98`) in `LightingPass.frag.glsl`, `DeferredLighting.frag.glsl`, and `Bindless.frag.glsl` to avoid hard black/white edge ringing.
 - Denoiser fix: `ShadowSpatialDenoise.comp.glsl` and `ShadowUpscale.comp.glsl` now use slightly tighter depth rejection cutoff plus edge-only contrast compression; upscale fallback now picks the best depth-matching sample instead of generic UV fallback.
+
+# TODO - GPU Wind System for Instanced Foliage (2026-03-22)
+
+## Plan
+- [x] Add engine-level wind parameters/state in renderer API and per-frame update/upload.
+- [x] Extend per-instance GPU transform payload with deterministic wind variation (phase/intensity/direction offset).
+- [x] Extend material authoring/runtime GPU material payload with wind controls.
+- [x] Implement vertex wind deformation in bindless + shadow vertex shaders without breaking instancing/MDI batching.
+- [x] Add editor controls for material wind and global wind settings.
+- [x] Persist wind settings in `.gmat`, scene serializer, and editor settings.
+- [x] Build `GenesisEditor` and verify diagnostics are clean.
+
+## Review
+- Added renderer-level `WindSettings` and `Renderer::SetWindSettings(...)`, then wired runtime + editor submission to feed scene-level wind controls every frame.
+- Extended `GpuTransform` with per-instance stochastic terms (`windPhase`, `windStrength`, `windDirOffset`) and global wind payload copied per draw (`time/speed/strength/enabled/direction`).
+- Preserved batching compatibility by including material wind parameters in draw material-state sorting/equality checks.
+- Extended `GpuMaterial` ABI (kept at 128 bytes) with wind toggles/tuning (`windEnabled`, `windAmplitude`, `windFrequency`, `windStiffness`, `windGustStrength`) and mirrored layout in all material-reading shaders.
+- Implemented wind deformation in `Bindless.vert.glsl`, `BindlessSkinned.vert.glsl`, `Shadow.vert.glsl`, `ShadowSkinned.vert.glsl`, and `EditorSelectionMask.vert.glsl` to keep lit/shadow/selection passes spatially consistent.
+- Added material editor wind UI and global wind controls in Render Settings panel.
+- Persisted wind material fields in `.gmat` (`LoadMaterialFromGmat`/`SaveMaterialToGmat`), scene render settings in serializer via `RW` token with scene version bump to `30`, and editor settings keys under `Render.*`.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0), including shader recompilation and full editor link.
 - Runtime tuning: `Renderer.cpp` denoiser defaults/live updates changed to `spatialSigma=0.90` and `depthSigma=0.10` (from `0.75` / `0.12`) for smoother penumbra with stronger edge preservation.
 - Path parity improvement: bindless forward path now applies the same emissive shadow bypass behavior as the other lighting paths.
 - Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (Debug; shader recompilation + C++ compile/link complete, exit code 0).

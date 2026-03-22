@@ -72,6 +72,15 @@ struct EditorSelectionRenderConfig
     u32                      selectionRectHeight = 0;
 };
 
+struct WindSettings
+{
+    bool enabled = true;
+    bool freezeTime = false;
+    f32  speed = 1.0f;
+    f32  strength = 1.0f;
+    Vec2 direction = Vec2(1.0f, 0.0f);
+};
+
 struct EditorWireCubeMeshDesc
 {
     Span<const Vec3> vertices{};
@@ -165,6 +174,11 @@ struct BindlessMeshDrawDesc
     Vec3            emissiveColor = Vec3::Zero();
     f32             emissiveIntensity = 1.0f;
     u32             emissiveTextureIndex = Genesis::kInvalidIndex;
+    bool            windEnabled = false;
+    f32             windAmplitude = 0.04f;
+    f32             windFrequency = 1.0f;
+    f32             windStiffness = 0.35f;
+    f32             windGustStrength = 0.20f;
     bool            castShadows = true;
     u32             editorSelectionObjectId = 0;
     u32             editorSelectionFlags = 0;
@@ -505,6 +519,9 @@ public:
     /// @details SSAO, fog, exposure (manual/auto), tone mapping, gamma, and
     ///          color grading saturation are implemented.
     void SetPostProcessSettings(const PostProcessStageSettings& settings);
+
+    /// @brief Sets scene-global wind simulation parameters.
+    void SetWindSettings(const WindSettings& settings);
 
     // ── Shadow Mode (Phase 15-RT) ───────────────────────────────────────────
 

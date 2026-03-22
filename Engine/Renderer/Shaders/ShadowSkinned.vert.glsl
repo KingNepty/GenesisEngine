@@ -7,11 +7,53 @@ struct GpuTransform
     mat4 mvp;
     mat4 model;
     uvec4 skinning; // x=palette offset, y=bone count, z=enabled
+    float windPhase;
+    float windStrength;
+    float windDirOffset;
+    float windPad0;
+    float windTime;
+    float windSpeed;
+    float windGlobalStrength;
+    float windEnabled;
+    vec2 windDirection;
+    vec2 windPad1;
 };
 
 layout(set = 1, binding = 0) readonly buffer TransformBuffer
 {
     GpuTransform transforms[];
+};
+
+struct GpuMaterial
+{
+    uint textureIndex;
+    uint materialType;
+    uint alphaType;
+    uint pad0;
+    vec4 baseColor;
+    float roughness;
+    float specular;
+    float metallic;
+    float alphaCutoff;
+    uint uvType;
+    uint pad1;
+    vec2 uvTiling;
+    vec2 uvOffset;
+    vec2 uvScrollSpeed;
+    float uvRotationSpeed;
+    float windAmplitude;
+    float windFrequency;
+    float windStiffness;
+    vec4 emissiveColor;
+    uint emissiveTextureIndex;
+    uint windEnabled;
+    float windGustStrength;
+    float padE1;
+};
+
+layout(set = 1, binding = 1) readonly buffer MaterialBuffer
+{
+    GpuMaterial materials[];
 };
 
 layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
@@ -46,6 +88,60 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 3) in vec4 inTangent;
 layout(location = 4) in uvec4 inBoneIndices;
 layout(location = 5) in vec4 inBoneWeights;
+
+vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model)
+{
+    GpuTransform tr = transforms[drawIndex];
+    GpuMaterial mat = materials[drawIndex];
+
+    if (tr.windEnabled < 0.5 || mat.windEnabled == 0u)
+    {
+        return localPos;
+    }
+
+    vec2 dir = tr.windDirection;
+    float dirLenSq = dot(dir, dir);
+    if (dirLenSq < 1e-6)
+    {
+        dir = vec2(1.0, 0.0);
+    }
+    else
+    {
+        dir *= inversesqrt(dirLenSq);
+    }
+
+    float angle = tr.windDirOffset;
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 dirRot = vec2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
+
+    mat3 model3 = mat3(model);
+    mat3 invModel3 = transpose(model3);
+    vec3 localDir3 = normalize(invModel3 * vec3(dirRot.x, 0.0, dirRot.y));
+    vec2 localDir = normalize(localDir3.xz);
+
+    float phase = tr.windTime * tr.windSpeed * max(mat.windFrequency, 0.0) + tr.windPhase;
+    float wave1 = sin(phase + localPos.x * 0.30);
+    float wave2 = sin(phase * 1.70 + localPos.z * 0.50);
+    float windWave = wave1 * 0.7 + wave2 * 0.3;
+
+    float gust = sin(tr.windTime * 0.27 + float(drawIndex) * 0.13);
+    float gustScale = 1.0 + (gust * 0.5 + 0.5) * max(mat.windGustStrength, 0.0);
+
+    float heightFactor = smoothstep(0.0, 1.0, max(localPos.y, 0.0));
+    float stiffness = clamp(mat.windStiffness, 0.0, 1.0);
+    float bendMask = pow(heightFactor, mix(1.0, 4.0, stiffness));
+
+    float displacement = windWave
+        * tr.windGlobalStrength
+        * tr.windStrength
+        * max(mat.windAmplitude, 0.0)
+        * gustScale
+        * bendMask;
+
+    localPos.xz += localDir * displacement;
+    return localPos;
+}
 
 mat4 BuildSkinMatrix(uint paletteOffset, uint boneCount, uvec4 indices, vec4 weights)
 {
@@ -93,6 +189,8 @@ void main()
             inBoneWeights);
         skinnedPos = skin * vec4(inPosition, 1.0);
     }
+
+    skinnedPos.xyz = ApplyWindToLocalPosition(drawIndex, skinnedPos.xyz, transformData.model);
 
     gl_Position = scene.cascadeViewProj[pc.cascadeIndex] * transformData.model * skinnedPos;
 }

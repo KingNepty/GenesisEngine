@@ -40,13 +40,14 @@ struct GpuMaterial
     vec2 uvOffset;
     vec2 uvScrollSpeed;
     float uvRotationSpeed;
-    float pad2;
-    vec2 padAlignEmissive;
+    float windAmplitude;
+    float windFrequency;
+    float windStiffness;
     vec4 emissiveColor;
     uint emissiveTextureIndex;
-    uint padE0;
-    uint padE1;
-    uint padE2;
+    uint windEnabled;
+    float windGustStrength;
+    float padE1;
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer

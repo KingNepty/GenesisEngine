@@ -135,6 +135,26 @@ struct MonitorRefreshInfo
     return std::bit_cast<u32>(value);
 }
 
+[[nodiscard]] u32 HashU32(u32 x)
+{
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+
+[[nodiscard]] f32 HashToUnitFloat(u32 seed)
+{
+    return static_cast<f32>(HashU32(seed) & 0x00FFFFFFu) / 16777216.0f;
+}
+
+[[nodiscard]] f32 HashToRange(u32 seed, f32 minValue, f32 maxValue)
+{
+    return minValue + (maxValue - minValue) * HashToUnitFloat(seed);
+}
+
 [[nodiscard]] bool IsTaaMode(AntiAliasingMode mode)
 {
     return mode == AntiAliasingMode::TAA;
@@ -536,6 +556,11 @@ struct Renderer::Impl
         Vec3  emissiveColor = Vec3::Zero();
         f32   emissiveIntensity = 1.0f;
         u32   emissiveTextureIndex = kInvalidIndex;
+        bool  windEnabled = false;
+        f32   windAmplitude = 0.04f;
+        f32   windFrequency = 1.0f;
+        f32   windStiffness = 0.35f;
+        f32   windGustStrength = 0.20f;
         u32   editorSelectionObjectId = 0;
         u32   editorSelectionFlags = 0;
     };
@@ -740,6 +765,10 @@ struct Renderer::Impl
     f32            ssaoBias = 0.025f;
     f32            ssaoIntensity = 1.0f;
     PostProcessStageSettings postProcessSettings{};
+    WindSettings windSettings{};
+    f32 windTimeSeconds = 0.0f;
+    bool windTimeInitialized = false;
+    std::chrono::steady_clock::time_point windLastUpdateTime{};
     VkSampleCountFlagBits gbufferSampleCount = VK_SAMPLE_COUNT_1_BIT;
 
     // Per-frame draw/batch counters used by editor overlay APIs.
@@ -1812,13 +1841,34 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
     }
     m_impl->gbufferStridePipelineCount = 0;
     m_impl->gbufferSampleCount = resolvedSamples;
-
     if (m_impl->offscreenEnabled && m_impl->viewportWidth > 0 && m_impl->viewportHeight > 0)
     {
         const u32 width = m_impl->viewportWidth;
         const u32 height = m_impl->viewportHeight;
         ShutdownOffscreenViewport();
         static_cast<void>(InitializeOffscreenViewport(width, height));
+    }
+}
+
+void Renderer::SetWindSettings(const WindSettings& settings)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    m_impl->windSettings = settings;
+    m_impl->windSettings.speed = std::max(settings.speed, 0.0f);
+    m_impl->windSettings.strength = std::max(settings.strength, 0.0f);
+
+    const f32 dirLenSq =
+        settings.direction.x * settings.direction.x +
+        settings.direction.y * settings.direction.y;
+    if (dirLenSq > 1.0e-6f)
+    {
+        const f32 invLen = 1.0f / std::sqrt(dirLenSq);
+        m_impl->windSettings.direction = Vec2(settings.direction.x * invLen, settings.direction.y * invLen);
+    }
+    else
+    {
+        m_impl->windSettings.direction = Vec2(1.0f, 0.0f);
     }
 }
 
@@ -2642,6 +2692,18 @@ bool Renderer::SetupBindlessDemo()
     identity.mvp[10] = 1.0f; identity.mvp[15] = 1.0f;
     identity.model[0]  = 1.0f; identity.model[5]  = 1.0f;
     identity.model[10] = 1.0f; identity.model[15] = 1.0f;
+    identity.windPhase = 0.0f;
+    identity.windStrength = 1.0f;
+    identity.windDirOffset = 0.0f;
+    identity.windPad0 = 0.0f;
+    identity.windTime = 0.0f;
+    identity.windSpeed = 1.0f;
+    identity.windGlobalStrength = 1.0f;
+    identity.windEnabled = 0.0f;
+    identity.windDirection[0] = 1.0f;
+    identity.windDirection[1] = 0.0f;
+    identity.windPad1[0] = 0.0f;
+    identity.windPad1[1] = 0.0f;
 
     // White material pointing at the test texture (slot 0)
     GpuMaterial mat{};
@@ -2664,11 +2726,17 @@ bool Renderer::SetupBindlessDemo()
     mat.uvScrollSpeed[0] = 0.0f;
     mat.uvScrollSpeed[1] = 0.0f;
     mat.uvRotationSpeed = 0.0f;
+    mat.windAmplitude = 0.04f;
+    mat.windFrequency = 1.0f;
+    mat.windStiffness = 0.35f;
     mat.emissiveColor[0] = 0.0f;
     mat.emissiveColor[1] = 0.0f;
     mat.emissiveColor[2] = 0.0f;
     mat.emissiveColor[3] = 1.0f;
     mat.emissiveTextureIndex = kInvalidIndex;
+    mat.windEnabled = 0u;
+    mat.windGustStrength = 0.20f;
+    mat.padE1 = 0.0f;
 
     for (u32 i = 0; i < kMaxFramesInFlight; ++i)
     {
@@ -4366,6 +4434,11 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.emissiveColor = draw.emissiveColor;
     queued.emissiveIntensity = draw.emissiveIntensity;
     queued.emissiveTextureIndex = draw.emissiveTextureIndex;
+    queued.windEnabled = draw.windEnabled;
+    queued.windAmplitude = draw.windAmplitude;
+    queued.windFrequency = draw.windFrequency;
+    queued.windStiffness = draw.windStiffness;
+    queued.windGustStrength = draw.windGustStrength;
     queued.editorSelectionObjectId = draw.editorSelectionObjectId;
     queued.editorSelectionFlags = draw.editorSelectionFlags;
 
@@ -4507,6 +4580,26 @@ void Renderer::DrawSubmittedBindlessMeshes()
         if (lhs.emissiveTextureIndex != rhs.emissiveTextureIndex)
         {
             return lhs.emissiveTextureIndex < rhs.emissiveTextureIndex ? -1 : 1;
+        }
+        if (lhs.windEnabled != rhs.windEnabled)
+        {
+            return lhs.windEnabled ? 1 : -1;
+        }
+        if (lhs.windAmplitude != rhs.windAmplitude)
+        {
+            return PackFloatBits(lhs.windAmplitude) < PackFloatBits(rhs.windAmplitude) ? -1 : 1;
+        }
+        if (lhs.windFrequency != rhs.windFrequency)
+        {
+            return PackFloatBits(lhs.windFrequency) < PackFloatBits(rhs.windFrequency) ? -1 : 1;
+        }
+        if (lhs.windStiffness != rhs.windStiffness)
+        {
+            return PackFloatBits(lhs.windStiffness) < PackFloatBits(rhs.windStiffness) ? -1 : 1;
+        }
+        if (lhs.windGustStrength != rhs.windGustStrength)
+        {
+            return PackFloatBits(lhs.windGustStrength) < PackFloatBits(rhs.windGustStrength) ? -1 : 1;
         }
 
         return 0;
@@ -4732,6 +4825,20 @@ void Renderer::DrawSubmittedBindlessMeshes()
     const f32 uvTimeSeconds = static_cast<f32>(
         std::chrono::duration<double>(uvNow - m_impl->statsStartTime).count());
 
+    if (!m_impl->windTimeInitialized)
+    {
+        m_impl->windLastUpdateTime = uvNow;
+        m_impl->windTimeInitialized = true;
+    }
+    const f32 windDeltaTime = std::max(
+        0.0f,
+        static_cast<f32>(std::chrono::duration<double>(uvNow - m_impl->windLastUpdateTime).count()));
+    m_impl->windLastUpdateTime = uvNow;
+    if (m_impl->windSettings.enabled && !m_impl->windSettings.freezeTime)
+    {
+        m_impl->windTimeSeconds += windDeltaTime;
+    }
+
     for (u32 i = 0; i < m_impl->sceneDrawCount; ++i)
     {
         const auto& draw = m_impl->sceneDrawQueue[i];
@@ -4748,6 +4855,24 @@ void Renderer::DrawSubmittedBindlessMeshes()
         m_impl->sceneGpuTransforms[i].skinning[1] = draw.enableSkinning ? draw.boneCount : 0u;
         m_impl->sceneGpuTransforms[i].skinning[2] = draw.enableSkinning ? 1u : 0u;
         m_impl->sceneGpuTransforms[i].skinning[3] = 0u;
+
+        const u64 meshKey = m_impl->sceneMeshCache[draw.meshCacheIndex].meshKey;
+        const u32 meshSeedA = static_cast<u32>(meshKey & 0xFFFFFFFFull);
+        const u32 meshSeedB = static_cast<u32>((meshKey >> 32u) & 0xFFFFFFFFull);
+        const u32 drawSeed = HashU32(meshSeedA ^ HashU32(meshSeedB) ^ HashU32(i + 1u));
+
+        m_impl->sceneGpuTransforms[i].windPhase = HashToRange(drawSeed ^ 0x13579BDFu, 0.0f, 100.0f);
+        m_impl->sceneGpuTransforms[i].windStrength = HashToRange(drawSeed ^ 0x2468ACE1u, 0.8f, 1.2f);
+        m_impl->sceneGpuTransforms[i].windDirOffset = HashToRange(drawSeed ^ 0xA5A5A5A5u, -0.35f, 0.35f);
+        m_impl->sceneGpuTransforms[i].windPad0 = 0.0f;
+        m_impl->sceneGpuTransforms[i].windTime = m_impl->windTimeSeconds;
+        m_impl->sceneGpuTransforms[i].windSpeed = m_impl->windSettings.speed;
+        m_impl->sceneGpuTransforms[i].windGlobalStrength = m_impl->windSettings.strength;
+        m_impl->sceneGpuTransforms[i].windEnabled = m_impl->windSettings.enabled ? 1.0f : 0.0f;
+        m_impl->sceneGpuTransforms[i].windDirection[0] = m_impl->windSettings.direction.x;
+        m_impl->sceneGpuTransforms[i].windDirection[1] = m_impl->windSettings.direction.y;
+        m_impl->sceneGpuTransforms[i].windPad1[0] = 0.0f;
+        m_impl->sceneGpuTransforms[i].windPad1[1] = 0.0f;
 
         auto& mat = m_impl->sceneGpuMaterials[i];
         mat.textureIndex = draw.textureIndex;
@@ -4769,11 +4894,17 @@ void Renderer::DrawSubmittedBindlessMeshes()
         mat.uvScrollSpeed[0] = draw.uvScrollSpeed.x;
         mat.uvScrollSpeed[1] = draw.uvScrollSpeed.y;
         mat.uvRotationSpeed = draw.uvRotationSpeed * uvTimeSeconds;
+        mat.windAmplitude = draw.windAmplitude;
+        mat.windFrequency = draw.windFrequency;
+        mat.windStiffness = draw.windStiffness;
         mat.emissiveColor[0] = draw.emissiveColor.x;
         mat.emissiveColor[1] = draw.emissiveColor.y;
         mat.emissiveColor[2] = draw.emissiveColor.z;
         mat.emissiveColor[3] = draw.emissiveIntensity;
         mat.emissiveTextureIndex = draw.emissiveTextureIndex;
+        mat.windEnabled = draw.windEnabled ? 1u : 0u;
+        mat.windGustStrength = draw.windGustStrength;
+        mat.padE1 = 0.0f;
 
         auto& selection = m_impl->sceneGpuSelection[i];
         selection.objectId = draw.editorSelectionObjectId;

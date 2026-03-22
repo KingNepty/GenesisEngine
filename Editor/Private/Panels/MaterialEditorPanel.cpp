@@ -306,6 +306,16 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         ImGui::TreePop();
     }
 
+    if (ImGui::TreeNodeEx("Wind", kSectionFlags))
+    {
+        ImGui::Checkbox("Enable Wind", &material.windEnabled);
+        ImGui::SliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
+        ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
+        ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
+        ImGui::SliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
+        ImGui::TreePop();
+    }
+
     if (ImGui::TreeNodeEx("Texture Maps", kSectionFlags))
     {
         char albedoLabel[256] = {};
