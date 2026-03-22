@@ -437,6 +437,87 @@ struct ImportedMaterialSlot
     return true;
 }
 
+struct ImportedMeshWindInfo
+{
+    bool valid = false;
+    bool hasWindMask = false;
+    Asset::GenaWindDistribution distribution = Asset::GenaWindDistribution::None;
+};
+
+[[nodiscard]] bool TryResolveImportedMeshWindInfo(const Asset::AssetDatabase* assetDatabase,
+                                                  const char* projectRoot,
+                                                  Asset::AssetID meshAssetId,
+                                                  ImportedMeshWindInfo& outInfo)
+{
+    outInfo = ImportedMeshWindInfo{};
+
+    std::filesystem::path runtimePath;
+    if (!TryResolveAbsoluteRuntimePath(assetDatabase, projectRoot, meshAssetId, runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    outInfo.valid = true;
+    outInfo.hasWindMask = meshView.hasWindMask;
+    outInfo.distribution = meshView.windDistribution;
+    return true;
+}
+
+[[nodiscard]] const char* WindDistributionToLabel(const ImportedMeshWindInfo& info)
+{
+    if (info.hasWindMask)
+    {
+        return "Vertex Color (R)";
+    }
+
+    switch (info.distribution)
+    {
+        case Asset::GenaWindDistribution::Uniform:
+            return "Fallback: Uniform";
+        case Asset::GenaWindDistribution::Gradient:
+            return "Fallback: Gradient";
+        case Asset::GenaWindDistribution::Random:
+            return "Fallback: Random";
+        case Asset::GenaWindDistribution::VertexColor:
+            return "Vertex Color (R)";
+        case Asset::GenaWindDistribution::None:
+        default:
+            return "Fallback: Gradient";
+    }
+}
+
 void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
                                         ECS::Entity entity,
                                         const Asset::AssetDatabase* assetDatabase,
@@ -1059,10 +1140,21 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     static u32 s_cachedImportedSlotCount = 0;
     static bool s_importedSlotsCacheValid = false;
     static bool s_showAllMaterialSlots = false;
+    static ECS::Entity s_cachedWindInfoEntity = ECS::Entity::Invalid();
+    static Asset::AssetID s_cachedWindInfoMeshAssetId = Asset::AssetID::Invalid();
+    static const Asset::AssetDatabase* s_cachedWindInfoAssetDatabase = nullptr;
+    static std::string s_cachedWindInfoProjectRoot;
+    static ImportedMeshWindInfo s_cachedWindInfo{};
+    static bool s_windInfoCacheValid = false;
 
     auto invalidateImportedSlotsCache = [&]()
     {
         s_importedSlotsCacheValid = false;
+    };
+
+    auto invalidateWindInfoCache = [&]()
+    {
+        s_windInfoCacheValid = false;
     };
 
     i32 geometryType = static_cast<i32>(mesh->geometryType);
@@ -1090,6 +1182,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         }
 
         invalidateImportedSlotsCache();
+        invalidateWindInfoCache();
     };
 
     char meshSlotLabel[256] = {};
@@ -1166,6 +1259,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                 return;
             }
             invalidateImportedSlotsCache();
+            invalidateWindInfoCache();
         }
     }
 
@@ -1204,10 +1298,42 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                 }
 
                 ApplyGeneratedColliderForMeshAsset(registry, entity, assetDatabase, projectRoot, mesh->meshAssetId);
+                invalidateWindInfoCache();
             }
         }
         GEN_LOG_INFO(Core::Log::Category::Editor,
                      "[Inspector] Assigned mesh AssetID via built-in asset dialog");
+    }
+
+    const std::string windProjectRootKey = (projectRoot != nullptr) ? std::string(projectRoot) : std::string();
+    const bool shouldRefreshWindInfo =
+        !s_windInfoCacheValid ||
+        (s_cachedWindInfoEntity != entity) ||
+        (s_cachedWindInfoMeshAssetId != mesh->meshAssetId) ||
+        (s_cachedWindInfoAssetDatabase != assetDatabase) ||
+        (s_cachedWindInfoProjectRoot != windProjectRootKey);
+    if (shouldRefreshWindInfo)
+    {
+        ImportedMeshWindInfo info{};
+        static_cast<void>(TryResolveImportedMeshWindInfo(assetDatabase, projectRoot, mesh->meshAssetId, info));
+        s_cachedWindInfo = info;
+        s_cachedWindInfoEntity = entity;
+        s_cachedWindInfoMeshAssetId = mesh->meshAssetId;
+        s_cachedWindInfoAssetDatabase = assetDatabase;
+        s_cachedWindInfoProjectRoot = windProjectRootKey;
+        s_windInfoCacheValid = true;
+    }
+
+    if (mesh->meshAssetId.IsValid())
+    {
+        if (s_cachedWindInfo.valid)
+        {
+            ImGui::TextDisabled("Wind Distribution: %s", WindDistributionToLabel(s_cachedWindInfo));
+        }
+        else
+        {
+            ImGui::TextDisabled("Wind Distribution: Unknown");
+        }
     }
 
     auto syncLegacyMaterial = [&]()

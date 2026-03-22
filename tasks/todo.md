@@ -1,3 +1,39 @@
+# TODO - Reimport Material Preservation (2026-03-22)
+
+# TODO - Editable Wind Distribution in Material Editor (2026-03-22)
+
+## Plan
+- [x] Replace read-only wind distribution display with editable control in Material Editor.
+- [x] Promote wind distribution to a persisted material enum (`MaterialComponent` + `.gmat` parse/save).
+- [x] Propagate the enum through runtime/editor draw submission and renderer GPU material packing.
+- [x] Update wind deformation shaders to honor all distribution modes (Vertex Color, Uniform, Gradient, Random).
+- [x] Build `GenesisEditor` to validate integration and ABI alignment.
+
+## Review
+- Root cause: Material Editor only displayed mesh-derived distribution text while runtime deformation behavior was still driven by a binary `windUseVertexMask` toggle.
+- Fixes:
+	- Added `WindDistributionType` enum to material authoring data and replaced the legacy boolean in scene/render contracts.
+	- Material Editor now exposes `Distribution` as an editable combo in the Wind section.
+	- `.gmat` read/write now persists `windDistributionType` and still reads/writes legacy `windUseVertexMask` for compatibility.
+	- Renderer/shader ABI now uses `windDistributionType` and vertex deformation selects mask source by mode.
+- Verification: `Build_CMakeTools` for `GenesisEditor` succeeded (result code 0), including all affected shaders and C++ modules.
+
+## Plan
+- [x] Trace mesh reimport extraction flow and confirm where extracted `.gmat` files are reset.
+- [x] Preserve existing extracted material files on reimport.
+- [x] Keep default generation only for newly discovered material files.
+- [x] Build `GenesisImporter` and verify integration.
+
+## Review
+- Root cause: `ImportMaterialSlotsAndTextures` deleted all `<mesh>_mat*` extracted files before regeneration, then rewrote every `.gmat`. This reset authored material values back to importer defaults on each reimport.
+- Fix in `Tools/GenesisImporter/Main.cpp`:
+	- `WriteMaterialSlotGmat(...)` now returns early when target `.gmat` already exists, preserving authored values.
+	- Reimport cleanup now skips `.gmat` files entirely and only removes old extracted texture artifacts when texture extraction is enabled.
+- Behavioral result:
+	- Existing extracted materials keep user-edited values after reimport.
+	- Newly introduced material slots still get freshly generated default `.gmat` files.
+- Verification: CMake target `GenesisImporter` built successfully (result code 0).
+
 # TODO - Stress Map Draw-Call Batching Regression (2026-03-22)
 
 ## Plan

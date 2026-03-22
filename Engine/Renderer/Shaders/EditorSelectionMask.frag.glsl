@@ -26,8 +26,8 @@ struct GpuMaterial
     vec4 emissiveColor;
     uint emissiveTextureIndex;
     uint windEnabled;
+    uint windDistributionType;
     float windGustStrength;
-    float padE1;
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer

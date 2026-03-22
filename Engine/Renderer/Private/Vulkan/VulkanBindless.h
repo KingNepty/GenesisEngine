@@ -89,8 +89,8 @@ struct GpuMaterial
     f32 emissiveColor[4]; ///< xyz = emissive tint, w = intensity multiplier.
     u32 emissiveTextureIndex; ///< Bindless texture; ~0u = sample albedo texture instead.
     u32 windEnabled;
+    u32 windDistributionType;
     f32 windGustStrength;
-    f32 padE1;
 };
 static_assert(sizeof(GpuMaterial) == 128, "GpuMaterial ABI must match GLSL std430 (128 bytes)");
 

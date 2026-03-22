@@ -28,6 +28,7 @@ namespace
 const char* kMaterialTypeNames[] = { "Lit", "Unlit", "Translucent" };
 const char* kAlphaTypeNames[] = { "Opaque", "Masked", "Transparent" };
 const char* kUVTypeNames[] = { "Repeat", "Wrap" };
+const char* kWindDistributionTypeNames[] = { "Vertex Color (R)", "Uniform", "Gradient", "Random" };
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
 
 [[nodiscard]] const char* GetFileNameFromPath(const char* path)
@@ -309,6 +310,11 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
     if (ImGui::TreeNodeEx("Wind", kSectionFlags))
     {
         ImGui::Checkbox("Enable Wind", &material.windEnabled);
+        i32 windDistributionType = static_cast<i32>(material.windDistributionType);
+        if (ImGui::Combo("Distribution", &windDistributionType, kWindDistributionTypeNames, 4))
+        {
+            material.windDistributionType = static_cast<Scene::WindDistributionType>(windDistributionType);
+        }
         ImGui::SliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
         ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
         ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
@@ -355,6 +361,7 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         ImGui::TreePop();
     }
 }
+
 } // anonymous namespace
 
 bool MaterialEditorPanel::OpenMaterialAssetFromPath(const char* assetPath,

@@ -143,7 +143,8 @@ ParseGenaMesh(const GenaDocument& document)
 
     if (document.typeMetadata.Size() != sizeof(GenaMeshMetadata)
         && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx)
-        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx2))
+        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx2)
+        && document.typeMetadata.Size() != sizeof(GenaMeshMetadataEx3))
     {
         return Result<GenaMeshView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
     }
@@ -151,10 +152,21 @@ ParseGenaMesh(const GenaDocument& document)
     GenaMeshMetadata metadata{};
     GenaMeshMetadataEx metadataEx{};
     GenaMeshMetadataEx2 metadataEx2{};
+    GenaMeshMetadataEx3 metadataEx3{};
     const bool hasExtendedMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx)
-        || document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2);
-    const bool hasAnimationMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2);
-    if (hasAnimationMetadata)
+        || document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2)
+        || document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx3);
+    const bool hasAnimationMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx2)
+        || document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx3);
+    const bool hasWindMetadata = document.typeMetadata.Size() == sizeof(GenaMeshMetadataEx3);
+    if (hasWindMetadata)
+    {
+        std::memcpy(&metadataEx3, document.typeMetadata.Data(), sizeof(GenaMeshMetadataEx3));
+        metadataEx2 = metadataEx3.baseEx2;
+        metadataEx = metadataEx2.baseEx;
+        metadata = metadataEx.base;
+    }
+    else if (hasAnimationMetadata)
     {
         std::memcpy(&metadataEx2, document.typeMetadata.Data(), sizeof(GenaMeshMetadataEx2));
         metadataEx = metadataEx2.baseEx;
@@ -276,6 +288,18 @@ ParseGenaMesh(const GenaDocument& document)
         view.animationData = Span<const u8>(
             document.payload.Data() + metadataEx2.animationDataOffset,
             metadataEx2.animationDataSize);
+    }
+
+    if (hasWindMetadata)
+    {
+        view.hasWindMask = (metadataEx3.hasWindMask != 0u);
+        view.windDistribution = static_cast<GenaWindDistribution>(metadataEx3.windDistribution);
+    }
+    else
+    {
+        // Legacy mesh metadata had only implicit height-gradient wind behavior.
+        view.hasWindMask = false;
+        view.windDistribution = GenaWindDistribution::Gradient;
     }
 
     return Result<GenaMeshView, GenaReadError>::Ok(view);

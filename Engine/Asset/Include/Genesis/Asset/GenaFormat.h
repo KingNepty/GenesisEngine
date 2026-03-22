@@ -43,6 +43,16 @@ enum class GenaTextureFormat : u32
     BGRA8Srgb    = 6,
 };
 
+/// @brief Wind mask distribution source encoded in mesh metadata.
+enum class GenaWindDistribution : u32
+{
+    None = 0,
+    Uniform = 1,
+    Gradient = 2,
+    Random = 3,
+    VertexColor = 4,
+};
+
 /// @brief Fixed file header (16 bytes).
 struct GenaHeader
 {
@@ -204,6 +214,18 @@ struct GenaMeshMetadataEx2
     u32 animationDataSize = 0;
 };
 
+/// @brief Extended mesh metadata with wind-mask source information.
+/// @details Backward-compatible extension of GenaMeshMetadataEx2.
+struct GenaMeshMetadataEx3
+{
+    GenaMeshMetadataEx2 baseEx2{};
+
+    u32 hasWindMask = 0;       ///< 1 when authored vertex-color wind mask exists.
+    u32 windDistribution = 0;  ///< GenaWindDistribution as u32.
+    u32 reserved0 = 0;
+    u32 reserved1 = 0;
+};
+
 /// @brief Texture-specific type metadata block.
 struct GenaTextureMetadata
 {
@@ -230,6 +252,7 @@ static_assert(sizeof(GenaVec3Keyframe) == 16, "GenaVec3Keyframe must be 16 bytes
 static_assert(sizeof(GenaQuatKeyframe) == 20, "GenaQuatKeyframe must be 20 bytes");
 static_assert(sizeof(GenaMeshMetadataEx) == 48, "GenaMeshMetadataEx must be 48 bytes");
 static_assert(sizeof(GenaMeshMetadataEx2) == 72, "GenaMeshMetadataEx2 must be 72 bytes");
+static_assert(sizeof(GenaMeshMetadataEx3) == 88, "GenaMeshMetadataEx3 must be 88 bytes");
 static_assert(sizeof(GenaTextureMetadata) == 32, "GenaTextureMetadata must be 32 bytes");
 
 } // namespace Genesis::Asset

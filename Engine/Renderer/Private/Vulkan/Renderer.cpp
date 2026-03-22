@@ -557,6 +557,7 @@ struct Renderer::Impl
         f32   emissiveIntensity = 1.0f;
         u32   emissiveTextureIndex = kInvalidIndex;
         bool  windEnabled = false;
+        u32   windDistributionType = 0;
         f32   windAmplitude = 0.04f;
         f32   windFrequency = 1.0f;
         f32   windStiffness = 0.35f;
@@ -2735,8 +2736,8 @@ bool Renderer::SetupBindlessDemo()
     mat.emissiveColor[3] = 1.0f;
     mat.emissiveTextureIndex = kInvalidIndex;
     mat.windEnabled = 0u;
+    mat.windDistributionType = 0u;
     mat.windGustStrength = 0.20f;
-    mat.padE1 = 0.0f;
 
     for (u32 i = 0; i < kMaxFramesInFlight; ++i)
     {
@@ -4435,6 +4436,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.emissiveIntensity = draw.emissiveIntensity;
     queued.emissiveTextureIndex = draw.emissiveTextureIndex;
     queued.windEnabled = draw.windEnabled;
+    queued.windDistributionType = static_cast<u32>(draw.windDistributionType);
     queued.windAmplitude = draw.windAmplitude;
     queued.windFrequency = draw.windFrequency;
     queued.windStiffness = draw.windStiffness;
@@ -4584,6 +4586,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
         if (lhs.windEnabled != rhs.windEnabled)
         {
             return lhs.windEnabled ? 1 : -1;
+        }
+        if (lhs.windDistributionType != rhs.windDistributionType)
+        {
+            return lhs.windDistributionType < rhs.windDistributionType ? -1 : 1;
         }
         if (lhs.windAmplitude != rhs.windAmplitude)
         {
@@ -4903,8 +4909,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
         mat.emissiveColor[3] = draw.emissiveIntensity;
         mat.emissiveTextureIndex = draw.emissiveTextureIndex;
         mat.windEnabled = draw.windEnabled ? 1u : 0u;
+        mat.windDistributionType = draw.windDistributionType;
         mat.windGustStrength = draw.windGustStrength;
-        mat.padE1 = 0.0f;
 
         auto& selection = m_impl->sceneGpuSelection[i];
         selection.objectId = draw.editorSelectionObjectId;

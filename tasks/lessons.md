@@ -1,5 +1,6 @@
 # Lessons
 
+- Authoring-UI ownership rule: if a material property affects runtime shading behavior, expose it as an editable persisted control in Material Editor rather than a read-only informational label.
 - Material-override scope rule: never globally prefer entity `MaterialComponent` over slot-linked material assets in render submission; live editing overrides must be explicitly asset-scoped (targeted AssetID/path) to avoid whole-scene material contamination.
 - Vulkan layout-lifecycle rule: whenever GPU images are recreated (resize/destroy/create), reset associated "initialized/layout-valid" state flags immediately; stale flags can make descriptors expect `GENERAL` while the new image is still `UNDEFINED`.
 - Material cache coherence rule: when editor UI saves an asset-backed material (`.gmat`), immediately invalidate or refresh any runtime/editor cache keyed by that material AssetID; otherwise switching edits can show stale/default values from cache and look like cross-material reverts.

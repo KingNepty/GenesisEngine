@@ -392,6 +392,24 @@ bool LoadMaterialFromGmat(const char* absolutePath,
                 parsed.windEnabled = (raw != 0u);
             }
         }
+        else if (std::strcmp(key, "windUseVertexMask") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw))
+            {
+                parsed.windDistributionType = (raw != 0u)
+                    ? Scene::WindDistributionType::VertexColor
+                    : Scene::WindDistributionType::Gradient;
+            }
+        }
+        else if (std::strcmp(key, "windDistributionType") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw) && raw <= static_cast<u32>(Scene::WindDistributionType::Random))
+            {
+                parsed.windDistributionType = static_cast<Scene::WindDistributionType>(raw);
+            }
+        }
         else if (std::strcmp(key, "windAmplitude") == 0)
         {
             static_cast<void>(ParseF32(value, parsed.windAmplitude));
@@ -469,6 +487,13 @@ bool SaveMaterialToGmat(const char* absolutePath,
                  static_cast<unsigned long long>(material.emissiveTextureAssetId.high),
                  static_cast<unsigned long long>(material.emissiveTextureAssetId.low));
     std::fprintf(file, "windEnabled=%u\n", material.windEnabled ? 1u : 0u);
+    std::fprintf(
+        file,
+        "windUseVertexMask=%u\n",
+        material.windDistributionType == Scene::WindDistributionType::VertexColor ? 1u : 0u);
+    std::fprintf(file,
+                 "windDistributionType=%u\n",
+                 static_cast<u32>(material.windDistributionType));
     std::fprintf(file, "windAmplitude=%.9g\n", material.windAmplitude);
     std::fprintf(file, "windFrequency=%.9g\n", material.windFrequency);
     std::fprintf(file, "windStiffness=%.9g\n", material.windStiffness);

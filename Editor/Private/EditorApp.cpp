@@ -4006,6 +4006,8 @@ void EditorApp::RunFrame()
                         subDraw.emissiveIntensity = resolvedMaterial.emissiveIntensity;
                         subDraw.emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
                         subDraw.windEnabled = resolvedMaterial.windEnabled;
+                        subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
+                            static_cast<u32>(resolvedMaterial.windDistributionType));
                         subDraw.windAmplitude = resolvedMaterial.windAmplitude;
                         subDraw.windFrequency = resolvedMaterial.windFrequency;
                         subDraw.windStiffness = resolvedMaterial.windStiffness;

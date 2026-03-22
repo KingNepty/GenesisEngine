@@ -108,6 +108,44 @@ struct ImportedNodeInstance
     aiMatrix4x4 worldTransform{};
 };
 
+enum class WindFallbackMode : std::uint8_t
+{
+    Uniform = 0,
+    Gradient,
+    Random,
+};
+
+[[nodiscard]] std::uint32_t HashWindVertexSeed(std::uint32_t value)
+{
+    value ^= value >> 16;
+    value *= 0x7feb352dU;
+    value ^= value >> 15;
+    value *= 0x846ca68bU;
+    value ^= value >> 16;
+    return value;
+}
+
+[[nodiscard]] float HashToUnitFloat(std::uint32_t seed)
+{
+    const std::uint32_t hashed = HashWindVertexSeed(seed);
+    return static_cast<float>(hashed & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
+}
+
+[[nodiscard]] GenaWindDistribution ToWindDistribution(WindFallbackMode mode)
+{
+    switch (mode)
+    {
+        case WindFallbackMode::Uniform:
+            return GenaWindDistribution::Uniform;
+        case WindFallbackMode::Gradient:
+            return GenaWindDistribution::Gradient;
+        case WindFallbackMode::Random:
+            return GenaWindDistribution::Random;
+        default:
+            return GenaWindDistribution::Gradient;
+    }
+}
+
 void CompactContiguousSubMeshesByMaterial(std::vector<ImportedSubMesh>& subMeshes)
 {
     if (subMeshes.size() <= 1)
@@ -593,12 +631,14 @@ void AppendNodeMeshes(
     const aiNode* node,
     const aiMatrix4x4& parentTransform,
     bool flipUvV,
+    WindFallbackMode windFallbackMode,
     std::vector<MeshVertex>& outVertices,
     std::vector<std::uint32_t>& outIndices,
     const std::unordered_map<std::string, std::uint32_t>* boneIndexByName,
     std::vector<ImportedSubMesh>* outSubMeshes,
     std::unordered_set<unsigned int>* outMaterialSlots,
-    std::vector<ImportedNodeInstance>* outNodeInstances)
+    std::vector<ImportedNodeInstance>* outNodeInstances,
+    bool* outHasAuthoredWindMask)
 {
     if (!scene || !node)
     {
@@ -659,6 +699,37 @@ void AppendNodeMeshes(
         const std::uint32_t baseVertex = static_cast<std::uint32_t>(outVertices.size());
         outVertices.reserve(outVertices.size() + mesh->mNumVertices);
 
+        bool meshHasVertexColorMask = false;
+        for (unsigned int colorChannel = 0; colorChannel < AI_MAX_NUMBER_OF_COLOR_SETS; ++colorChannel)
+        {
+            if (mesh->HasVertexColors(colorChannel))
+            {
+                meshHasVertexColorMask = true;
+                break;
+            }
+        }
+        if (meshHasVertexColorMask && outHasAuthoredWindMask != nullptr)
+        {
+            *outHasAuthoredWindMask = true;
+        }
+
+        float minVertexY = std::numeric_limits<float>::max();
+        float maxVertexY = std::numeric_limits<float>::lowest();
+        if (!meshHasVertexColorMask)
+        {
+            for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
+            {
+                const aiVector3D transformedPosition = worldTransform * mesh->mVertices[vertexIndex];
+                minVertexY = std::min(minVertexY, transformedPosition.y);
+                maxVertexY = std::max(maxVertexY, transformedPosition.y);
+            }
+            if (minVertexY > maxVertexY)
+            {
+                minVertexY = 0.0f;
+                maxVertexY = 1.0f;
+            }
+        }
+
         for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
         {
             MeshVertex vertex{};
@@ -687,23 +758,50 @@ void AppendNodeMeshes(
             if (mesh->HasTangentsAndBitangents())
             {
                 const aiVector3D tangent = mesh->mTangents[vertexIndex];
-                const aiVector3D bitangent = mesh->mBitangents[vertexIndex];
                 vertex.tx = tangent.x;
                 vertex.ty = tangent.y;
                 vertex.tz = tangent.z;
-
-                const aiVector3D n(vertex.nx, vertex.ny, vertex.nz);
-                const aiVector3D c = n ^ tangent;
-                const float handedness = ((c * bitangent) < 0.0f) ? -1.0f : 1.0f;
-                vertex.tw = handedness;
             }
             else
             {
                 vertex.tx = 1.0f;
                 vertex.ty = 0.0f;
                 vertex.tz = 0.0f;
-                vertex.tw = 1.0f;
             }
+
+            float windMask = 1.0f;
+            if (meshHasVertexColorMask)
+            {
+                const aiColor4D& color = mesh->mColors[0][vertexIndex];
+                windMask = std::clamp(color.r, 0.0f, 1.0f);
+            }
+            else
+            {
+                switch (windFallbackMode)
+                {
+                    case WindFallbackMode::Uniform:
+                        windMask = 1.0f;
+                        break;
+                    case WindFallbackMode::Gradient:
+                    {
+                        const float denom = std::max(maxVertexY - minVertexY, 1.0e-4f);
+                        windMask = std::clamp((vertex.py - minVertexY) / denom, 0.0f, 1.0f);
+                        break;
+                    }
+                    case WindFallbackMode::Random:
+                    {
+                        const std::uint32_t seed =
+                            (meshIndex * 73856093u) ^ (vertexIndex * 19349663u) ^ 0x9E3779B9u;
+                        windMask = HashToUnitFloat(seed);
+                        break;
+                    }
+                    default:
+                        windMask = 1.0f;
+                        break;
+                }
+            }
+
+            vertex.tw = windMask;
 
             outVertices.push_back(vertex);
         }
@@ -844,12 +942,14 @@ void AppendNodeMeshes(
             node->mChildren[childIndex],
             worldTransform,
             flipUvV,
+            windFallbackMode,
             outVertices,
             outIndices,
             boneIndexByName,
             outSubMeshes,
             outMaterialSlots,
-            outNodeInstances);
+            outNodeInstances,
+            outHasAuthoredWindMask);
     }
 }
 
@@ -1345,6 +1445,13 @@ void WriteMaterialSlotGmat(
         return;
     }
 
+    // Preserve authored material values on reimport. Existing extracted material
+    // files should only be replaced when explicitly edited by the user.
+    if (std::filesystem::exists(outputPath))
+    {
+        return;
+    }
+
     std::filesystem::create_directories(outputPath.parent_path());
 
     aiColor4D baseColor(1.0f, 1.0f, 1.0f, 1.0f);
@@ -1409,8 +1516,8 @@ void ImportMaterialSlotsAndTextures(
     std::filesystem::create_directories(outputDir);
     const std::string meshStem = SanitizeToken(inputPath.stem().string());
 
-    // Clear previous generated slot artifacts for this mesh so slot mapping
-    // stays one-to-one across reimports.
+    // Clear previous generated texture artifacts for this mesh so slot mapping
+    // stays one-to-one across reimports, but keep existing material files.
     {
         std::error_code ec;
         for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(outputDir, ec))
@@ -1423,6 +1530,17 @@ void ImportMaterialSlotsAndTextures(
             const std::string fileName = entry.path().filename().string();
             const std::string prefix = meshStem + "_mat";
             if (fileName.rfind(prefix, 0) != 0)
+            {
+                continue;
+            }
+
+            const std::string ext = entry.path().extension().string();
+            if (ext == ".gmat")
+            {
+                continue;
+            }
+
+            if (!extractTextures)
             {
                 continue;
             }
@@ -1756,7 +1874,8 @@ void ExtractAnimationClips(
     const std::filesystem::path& outputPath,
     bool extractTextures,
     bool extractMaterials,
-    bool preserveNodeInstancing)
+    bool preserveNodeInstancing,
+    WindFallbackMode windFallbackMode)
 {
     // Material auto-setup relies on extracted texture files.
     if (extractMaterials)
@@ -1815,18 +1934,22 @@ void ExtractAnimationClips(
         ExtractAnimationClips(scene, boneIndexByName, animationClips);
     }
 
+    bool hasAuthoredWindMask = false;
+
     const aiMatrix4x4 identity;
     AppendNodeMeshes(
         scene,
         scene->mRootNode,
         identity,
         flipUvV,
+        windFallbackMode,
         vertices,
         indices,
         hasSkeleton ? &boneIndexByName : nullptr,
         &subMeshes,
         &usedMaterialSlots,
-        preserveNodeInstancing ? &nodeInstances : nullptr);
+        preserveNodeInstancing ? &nodeInstances : nullptr,
+        &hasAuthoredWindMask);
 
     if (vertices.empty() || indices.empty())
     {
@@ -2087,25 +2210,30 @@ void ExtractAnimationClips(
         }
     }
 
-    GenaMeshMetadataEx2 meshMetadata{};
-    meshMetadata.baseEx.base.vertexCount = static_cast<std::uint32_t>(vertices.size());
-    meshMetadata.baseEx.base.indexCount = static_cast<std::uint32_t>(indices.size());
-    meshMetadata.baseEx.base.vertexStride = static_cast<std::uint32_t>(sizeof(MeshVertex));
-    meshMetadata.baseEx.base.indexElementSize = static_cast<std::uint32_t>(sizeof(std::uint32_t));
-    meshMetadata.baseEx.base.vertexDataOffset = 0;
-    meshMetadata.baseEx.base.vertexDataSize = static_cast<std::uint32_t>(vertexBytes);
-    meshMetadata.baseEx.base.indexDataOffset = static_cast<std::uint32_t>(vertexBytes);
-    meshMetadata.baseEx.base.indexDataSize = static_cast<std::uint32_t>(indexBytes);
-    meshMetadata.baseEx.subMeshCount = static_cast<std::uint32_t>(subMeshes.size());
-    meshMetadata.baseEx.subMeshDataOffset = static_cast<std::uint32_t>(subMeshDataOffset);
-    meshMetadata.baseEx.subMeshDataSize = static_cast<std::uint32_t>(subMeshBytes);
-    meshMetadata.baseEx.reserved0 = 0;
-    meshMetadata.skeletonBoneCount = static_cast<std::uint32_t>(skeletonBones.size());
-    meshMetadata.skeletonDataOffset = static_cast<std::uint32_t>(skeletonDataOffset);
-    meshMetadata.skeletonDataSize = static_cast<std::uint32_t>(skeletonBytes);
-    meshMetadata.animationClipCount = static_cast<std::uint32_t>(animationClips.size());
-    meshMetadata.animationDataOffset = static_cast<std::uint32_t>(animationDataOffset);
-    meshMetadata.animationDataSize = static_cast<std::uint32_t>(animationBytes);
+    GenaMeshMetadataEx3 meshMetadata{};
+    meshMetadata.baseEx2.baseEx.base.vertexCount = static_cast<std::uint32_t>(vertices.size());
+    meshMetadata.baseEx2.baseEx.base.indexCount = static_cast<std::uint32_t>(indices.size());
+    meshMetadata.baseEx2.baseEx.base.vertexStride = static_cast<std::uint32_t>(sizeof(MeshVertex));
+    meshMetadata.baseEx2.baseEx.base.indexElementSize = static_cast<std::uint32_t>(sizeof(std::uint32_t));
+    meshMetadata.baseEx2.baseEx.base.vertexDataOffset = 0;
+    meshMetadata.baseEx2.baseEx.base.vertexDataSize = static_cast<std::uint32_t>(vertexBytes);
+    meshMetadata.baseEx2.baseEx.base.indexDataOffset = static_cast<std::uint32_t>(vertexBytes);
+    meshMetadata.baseEx2.baseEx.base.indexDataSize = static_cast<std::uint32_t>(indexBytes);
+    meshMetadata.baseEx2.baseEx.subMeshCount = static_cast<std::uint32_t>(subMeshes.size());
+    meshMetadata.baseEx2.baseEx.subMeshDataOffset = static_cast<std::uint32_t>(subMeshDataOffset);
+    meshMetadata.baseEx2.baseEx.subMeshDataSize = static_cast<std::uint32_t>(subMeshBytes);
+    meshMetadata.baseEx2.baseEx.reserved0 = 0;
+    meshMetadata.baseEx2.skeletonBoneCount = static_cast<std::uint32_t>(skeletonBones.size());
+    meshMetadata.baseEx2.skeletonDataOffset = static_cast<std::uint32_t>(skeletonDataOffset);
+    meshMetadata.baseEx2.skeletonDataSize = static_cast<std::uint32_t>(skeletonBytes);
+    meshMetadata.baseEx2.animationClipCount = static_cast<std::uint32_t>(animationClips.size());
+    meshMetadata.baseEx2.animationDataOffset = static_cast<std::uint32_t>(animationDataOffset);
+    meshMetadata.baseEx2.animationDataSize = static_cast<std::uint32_t>(animationBytes);
+    meshMetadata.hasWindMask = hasAuthoredWindMask ? 1u : 0u;
+    meshMetadata.windDistribution = static_cast<std::uint32_t>(
+        hasAuthoredWindMask ? GenaWindDistribution::VertexColor : ToWindDistribution(windFallbackMode));
+    meshMetadata.reserved0 = 0u;
+    meshMetadata.reserved1 = 0u;
 
     if (!WriteGenaFile(outputPath, GenaAssetType::Mesh, &meshMetadata, sizeof(meshMetadata), payload))
     {
@@ -2140,16 +2268,39 @@ void ExtractAnimationClips(
         sourceMaterialSlots);
 
     std::cout << "Imported mesh: " << inputPath.string() << " -> " << outputPath.string() << "\n";
-    std::cout << "  Vertices: " << meshMetadata.baseEx.base.vertexCount << ", Indices: " << meshMetadata.baseEx.base.indexCount << "\n";
-    std::cout << "  Vertex stride: " << meshMetadata.baseEx.base.vertexStride << " bytes\n";
-    std::cout << "  Submeshes: " << meshMetadata.baseEx.subMeshCount << "\n";
+    std::cout << "  Vertices: " << meshMetadata.baseEx2.baseEx.base.vertexCount << ", Indices: " << meshMetadata.baseEx2.baseEx.base.indexCount << "\n";
+    std::cout << "  Vertex stride: " << meshMetadata.baseEx2.baseEx.base.vertexStride << " bytes\n";
+    std::cout << "  Submeshes: " << meshMetadata.baseEx2.baseEx.subMeshCount << "\n";
     if (sourceSubMeshCount != subMeshes.size())
     {
         std::cout << "  Submesh compaction: " << sourceSubMeshCount << " -> " << subMeshes.size() << "\n";
     }
     std::cout << "  Material slots: " << sourceMaterialSlots.size() << "\n";
-    std::cout << "  Skeleton bones: " << meshMetadata.skeletonBoneCount << "\n";
-    std::cout << "  Animation clips: " << meshMetadata.animationClipCount << "\n";
+    std::cout << "  Skeleton bones: " << meshMetadata.baseEx2.skeletonBoneCount << "\n";
+    std::cout << "  Animation clips: " << meshMetadata.baseEx2.animationClipCount << "\n";
+    std::cout << "  Wind mask source: ";
+    if (hasAuthoredWindMask)
+    {
+        std::cout << "VertexColor(R)\n";
+    }
+    else
+    {
+        switch (windFallbackMode)
+        {
+            case WindFallbackMode::Uniform:
+                std::cout << "Fallback-Uniform\n";
+                break;
+            case WindFallbackMode::Gradient:
+                std::cout << "Fallback-Gradient\n";
+                break;
+            case WindFallbackMode::Random:
+                std::cout << "Fallback-Random\n";
+                break;
+            default:
+                std::cout << "Fallback-Gradient\n";
+                break;
+        }
+    }
     std::cout << "  UV V flip: " << (flipUvV ? "enabled" : "disabled") << " (extension: " << meshExt << ")\n";
     return true;
 }
@@ -2164,10 +2315,37 @@ void ExtractAnimationClips(
     return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp";
 }
 
+[[nodiscard]] bool TryParseWindFallbackMode(const std::string& rawValue, WindFallbackMode& outMode)
+{
+    std::string value = rawValue;
+    for (char& c : value)
+    {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    if (value == "uniform")
+    {
+        outMode = WindFallbackMode::Uniform;
+        return true;
+    }
+    if (value == "gradient")
+    {
+        outMode = WindFallbackMode::Gradient;
+        return true;
+    }
+    if (value == "random")
+    {
+        outMode = WindFallbackMode::Random;
+        return true;
+    }
+
+    return false;
+}
+
 [[nodiscard]] void PrintUsage()
 {
     std::cout << "GenesisImporter usage:\n";
-    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [--extract-textures] [--extract-materials] [--preserve-node-instancing]\n";
+    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [--extract-textures] [--extract-materials] [--preserve-node-instancing] [--wind-fallback uniform|gradient|random]\n";
     std::cout << "\n";
     std::cout << "Examples:\n";
     std::cout << "  GenesisImporter --input hero.gltf --output hero_mesh.gena --type mesh\n";
@@ -2184,6 +2362,7 @@ int main(int argc, char** argv)
     bool extractTextures = true;
     bool extractMaterials = true;
     bool preserveNodeInstancing = false;
+    WindFallbackMode windFallbackMode = WindFallbackMode::Gradient;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -2217,6 +2396,16 @@ int main(int argc, char** argv)
         else if (arg == "--preserve-node-instancing")
         {
             preserveNodeInstancing = true;
+        }
+        else if (arg == "--wind-fallback" && (i + 1) < argc)
+        {
+            const std::string fallbackArg = argv[++i];
+            if (!TryParseWindFallbackMode(fallbackArg, windFallbackMode))
+            {
+                std::cerr << "Invalid --wind-fallback value: " << fallbackArg
+                          << " (expected uniform|gradient|random)\n";
+                return 1;
+            }
         }
         else
         {
@@ -2265,7 +2454,13 @@ int main(int argc, char** argv)
     bool success = false;
     if (typeArg == "mesh")
     {
-        success = ImportMesh(inputPath, outputPath, extractTextures, extractMaterials, preserveNodeInstancing);
+        success = ImportMesh(
+            inputPath,
+            outputPath,
+            extractTextures,
+            extractMaterials,
+            preserveNodeInstancing,
+            windFallbackMode);
     }
     else if (typeArg == "texture")
     {

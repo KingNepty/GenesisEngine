@@ -35,6 +35,15 @@ enum class UVType : u32
     Wrap = 1,
 };
 
+/// @brief Wind displacement weight distribution mode.
+enum class WindDistributionType : u32
+{
+    VertexColor = 0,
+    Uniform = 1,
+    Gradient = 2,
+    Random = 3,
+};
+
 /// @brief Authoring material data stored on scene entities.
 struct MaterialComponent
 {
@@ -58,6 +67,7 @@ struct MaterialComponent
     f32          emissiveIntensity = 1.0f;
     Asset::AssetID emissiveTextureAssetId{};
     bool         windEnabled = false;
+    WindDistributionType windDistributionType = WindDistributionType::VertexColor;
     f32          windAmplitude = 0.04f;
     f32          windFrequency = 1.0f;
     f32          windStiffness = 0.35f;

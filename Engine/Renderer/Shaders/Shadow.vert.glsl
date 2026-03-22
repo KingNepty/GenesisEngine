@@ -51,8 +51,8 @@ struct GpuMaterial
     vec4 emissiveColor;
     uint emissiveTextureIndex;
     uint windEnabled;
+    uint windDistributionType;
     float windGustStrength;
-    float padE1;
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer
@@ -86,7 +86,18 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inTexCoord;
 layout(location = 3) in vec4 inTangent;
 
-vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model)
+const uint kWindDistributionVertexColor = 0u;
+const uint kWindDistributionUniform = 1u;
+const uint kWindDistributionGradient = 2u;
+const uint kWindDistributionRandom = 3u;
+
+float ComputeWindRandomMask(vec3 localPos, uint drawIndex)
+{
+    vec3 seed = localPos + vec3(float(drawIndex) * 0.173, float(drawIndex) * 0.317, float(drawIndex) * 0.071);
+    return fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model, float vertexWindMask)
 {
     GpuTransform tr = transforms[drawIndex];
     GpuMaterial mat = materials[drawIndex];
@@ -126,8 +137,27 @@ vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model)
     float gustScale = 1.0 + (gust * 0.5 + 0.5) * max(mat.windGustStrength, 0.0);
 
     float heightFactor = smoothstep(0.0, 1.0, max(localPos.y, 0.0));
+    float vertexMask = clamp(vertexWindMask, 0.0, 1.0);
+    float randomMask = ComputeWindRandomMask(localPos, drawIndex);
+    float maskSource = vertexMask;
+    if (mat.windDistributionType == kWindDistributionUniform)
+    {
+        maskSource = 1.0;
+    }
+    else if (mat.windDistributionType == kWindDistributionGradient)
+    {
+        maskSource = heightFactor;
+    }
+    else if (mat.windDistributionType == kWindDistributionRandom)
+    {
+        maskSource = randomMask;
+    }
+    else if (mat.windDistributionType != kWindDistributionVertexColor)
+    {
+        maskSource = vertexMask;
+    }
     float stiffness = clamp(mat.windStiffness, 0.0, 1.0);
-    float bendMask = pow(heightFactor, mix(1.0, 4.0, stiffness));
+    float bendMask = pow(maskSource, mix(1.0, 4.0, stiffness));
 
     float displacement = windWave
         * tr.windGlobalStrength
@@ -144,6 +174,6 @@ void main()
 {
     uint drawIndex = pc.transformIndex + gl_InstanceIndex;
     mat4 model = transforms[drawIndex].model;
-    vec3 localPos = ApplyWindToLocalPosition(drawIndex, inPosition, model);
+    vec3 localPos = ApplyWindToLocalPosition(drawIndex, inPosition, model, inTangent.w);
     gl_Position = scene.cascadeViewProj[pc.cascadeIndex] * model * vec4(localPos, 1.0);
 }

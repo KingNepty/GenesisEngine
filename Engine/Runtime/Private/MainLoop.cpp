@@ -246,6 +246,8 @@ bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCache
         cache.subMeshData = Span<const u8>{};
         cache.subMeshCount = 0;
         cache.subMeshStride = 0;
+        cache.hasWindMask = false;
+        cache.windDistribution = Asset::GenaWindDistribution::None;
     }
 
     if (currentState != Asset::AssetLoadState::Loaded)
@@ -275,6 +277,8 @@ bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCache
                 cache.subMeshData = meshView.subMeshData;
                 cache.subMeshCount = meshView.subMeshCount;
                 cache.subMeshStride = meshView.subMeshStride;
+                cache.hasWindMask = meshView.hasWindMask;
+                cache.windDistribution = meshView.windDistribution;
                 cache.valid = true;
             }
         }
@@ -1104,6 +1108,8 @@ void MainLoop::Run()
                                     subDraw.emissiveIntensity = material->emissiveIntensity;
                                     subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
                                     subDraw.windEnabled = material->windEnabled;
+                                    subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
+                                        static_cast<u32>(material->windDistributionType));
                                     subDraw.windAmplitude = material->windAmplitude;
                                     subDraw.windFrequency = material->windFrequency;
                                     subDraw.windStiffness = material->windStiffness;
@@ -1251,6 +1257,8 @@ void MainLoop::Run()
                                 subDraw.emissiveIntensity = material->emissiveIntensity;
                                 subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
                                 subDraw.windEnabled = material->windEnabled;
+                                subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
+                                    static_cast<u32>(material->windDistributionType));
                                 subDraw.windAmplitude = material->windAmplitude;
                                 subDraw.windFrequency = material->windFrequency;
                                 subDraw.windStiffness = material->windStiffness;

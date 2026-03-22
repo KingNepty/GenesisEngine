@@ -117,6 +117,8 @@ struct GenaMeshView
     u32             skeletonBoneStride = 0;
     Span<const u8>  animationData;
     u32             animationClipCount = 0;
+    bool            hasWindMask = false;
+    GenaWindDistribution windDistribution = GenaWindDistribution::None;
 
     [[nodiscard]] u64 GetDependency(usize index) const
     {
@@ -177,6 +179,11 @@ struct GenaMeshView
     [[nodiscard]] bool HasAnimations() const
     {
         return animationClipCount > 0 && animationData.Data() != nullptr;
+    }
+
+    [[nodiscard]] bool HasAuthoredWindMask() const
+    {
+        return hasWindMask;
     }
 
     [[nodiscard]] AABB GetSubMeshBounds(usize index) const

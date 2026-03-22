@@ -83,6 +83,8 @@ private:
         Span<const u8>        subMeshData{};
         u32                   subMeshCount = 0;
         u32                   subMeshStride = 0;
+        bool                  hasWindMask = false;
+        Asset::GenaWindDistribution windDistribution = Asset::GenaWindDistribution::None;
     };
 
     [[nodiscard]] bool TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCacheEntry& outMesh);
