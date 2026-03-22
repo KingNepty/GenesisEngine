@@ -27,4 +27,5 @@ genesis_add_module(
         Genesis::Gameplay
     PRIVATE_DEPS
         Genesis::JobSystem
+        Genesis::Asset
 )

@@ -76,6 +76,10 @@ struct SerializedEntity
     AnimationPlayerComponent   animationPlayer{};
     bool                                   hasCharacterController = false;
     Gameplay::CharacterControllerComponent characterController{};
+    bool                            hasGameplayTagSet = false;
+    Gameplay::GameplayTagSetComponent gameplayTagSet{};
+    bool                    hasAbility = false;
+    Gameplay::AbilityComponent ability{};
     bool                         hasCollider = false;
     Physics::ColliderComponent   collider{};
 };
@@ -457,6 +461,50 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<Gameplay::GameplayTagSetComponent>> gameplayTagSetQuery(registry);
+    gameplayTagSetQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Gameplay::GameplayTagSetComponent& gameplayTagSet)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasGameplayTagSet = true;
+            records[*existing].gameplayTagSet = gameplayTagSet;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasGameplayTagSet = true;
+        rec.gameplayTagSet = gameplayTagSet;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<Gameplay::AbilityComponent>> abilityQuery(registry);
+    abilityQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Gameplay::AbilityComponent& ability)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasAbility = true;
+            records[*existing].ability = ability;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasAbility = true;
+        rec.ability = ability;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     ECS::Query<ECS::Read<Physics::ColliderComponent>> colliderQuery(registry);
     colliderQuery.ForEachWithEntity([&](ECS::Entity entity, const Physics::ColliderComponent& collider)
     {
@@ -491,7 +539,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 24");
+    AppendLine(output, "GENESIS_SCENE 26");
 
     char line[4096] = {};
     std::snprintf(
@@ -533,9 +581,18 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Gameplay::CharacterControllerComponent cc = rec.hasCharacterController
             ? rec.characterController
             : Gameplay::CharacterControllerComponent{};
+        const Gameplay::GameplayTagSetComponent gt = rec.hasGameplayTagSet
+            ? rec.gameplayTagSet
+            : Gameplay::GameplayTagSetComponent{};
+        const Gameplay::AbilityComponent ability = rec.hasAbility
+            ? rec.ability
+            : Gameplay::AbilityComponent{};
         const Physics::ColliderComponent col = rec.hasCollider
             ? rec.collider
             : Physics::ColliderComponent{};
+        const char* meshRuntimePathToken = (col.meshRuntimePath[0] != '\0')
+            ? col.meshRuntimePath
+            : "-";
         const AnimationPlayerComponent ap = rec.hasAnimationPlayer
             ? rec.animationPlayer
             : AnimationPlayerComponent{};
@@ -808,7 +865,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + colStart,
             sizeof(line) - colStart,
-            " COL %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+            " COL %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %s",
             rec.hasCollider ? 1u : 0u,
             static_cast<u32>(col.type),
             col.isTrigger ? 1u : 0u,
@@ -827,7 +884,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             col.planeExtents.z,
             col.meshBoundsHalfExtents.x,
             col.meshBoundsHalfExtents.y,
-            col.meshBoundsHalfExtents.z);
+            col.meshBoundsHalfExtents.z,
+            col.meshRuntimePath[0] != '\0' ? 1u : 0u,
+            meshRuntimePathToken);
 
         const usize animStart = std::strlen(line);
         std::snprintf(
@@ -841,6 +900,54 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             ap.speed,
             ap.selectedClipIndex,
             ap.currentTime);
+
+        const u32 tagCount = std::min(gt.tagCount, Gameplay::GameplayTagSetComponent::kMaxTags);
+        const usize tagStart = std::strlen(line);
+        std::snprintf(
+            line + tagStart,
+            sizeof(line) - tagStart,
+            " GT %u %u",
+            rec.hasGameplayTagSet ? 1u : 0u,
+            tagCount);
+        for (u32 tagIndex = 0; tagIndex < tagCount; ++tagIndex)
+        {
+            const usize tagValueStart = std::strlen(line);
+            std::snprintf(
+                line + tagValueStart,
+                sizeof(line) - tagValueStart,
+                " %llu",
+                static_cast<unsigned long long>(gt.tags[tagIndex].id.GetHash()));
+        }
+
+        const u32 abilitySlotCount = std::min(ability.slotCount, Gameplay::AbilityComponent::kMaxAbilities);
+        const usize abilityStart = std::strlen(line);
+        std::snprintf(
+            line + abilityStart,
+            sizeof(line) - abilityStart,
+            " AB %u %u %u",
+            rec.hasAbility ? 1u : 0u,
+            ability.enabled ? 1u : 0u,
+            abilitySlotCount);
+        for (u32 slotIndex = 0; slotIndex < abilitySlotCount; ++slotIndex)
+        {
+            const Gameplay::AbilitySlot& slot = ability.slots[slotIndex];
+            const usize slotStart = std::strlen(line);
+            std::snprintf(
+                line + slotStart,
+                sizeof(line) - slotStart,
+                " %llu %llu %.9g %.9g %u %u %u %u %llu %llu %llu",
+                static_cast<unsigned long long>(slot.abilityTag.GetHash()),
+                static_cast<unsigned long long>(slot.inputAction.GetHash()),
+                slot.cooldownSeconds,
+                slot.durationSeconds,
+                slot.activateOnPressed ? 1u : 0u,
+                slot.activateOnHeld ? 1u : 0u,
+                slot.endOnRelease ? 1u : 0u,
+                slot.autoActivateOnBeginPlay ? 1u : 0u,
+                static_cast<unsigned long long>(slot.requiredTag.id.GetHash()),
+                static_cast<unsigned long long>(slot.blockedTag.id.GetHash()),
+                static_cast<unsigned long long>(slot.grantTagWhileActive.id.GetHash()));
+        }
 
         AppendLine(output, line);
     }
@@ -932,7 +1039,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 24u)
+    if (sceneVersion < 1u || sceneVersion > 26u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1942,38 +2049,85 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                 unsigned int isTrigger = 0;
                                 unsigned int layerMask = 0xFFFFFFFFu;
                                 unsigned int useMeshBounds = 0;
+                                unsigned int hasMeshRuntimePath = 0;
+                                char meshRuntimePath[512] = {};
                                 int colChars = 0;
-                                const int colParsed = std::sscanf(
-                                    slotValues + static_cast<usize>(ccChars),
-                                    " COL %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f%n",
-                                    &hasCollider,
-                                    &colliderType,
-                                    &isTrigger,
-                                    &layerMask,
-                                    &useMeshBounds,
-                                    &rec.collider.halfExtents.x,
-                                    &rec.collider.halfExtents.y,
-                                    &rec.collider.halfExtents.z,
-                                    &rec.collider.radius,
-                                    &rec.collider.height,
-                                    &rec.collider.centerOffset.x,
-                                    &rec.collider.centerOffset.y,
-                                    &rec.collider.centerOffset.z,
-                                    &rec.collider.planeExtents.x,
-                                    &rec.collider.planeExtents.y,
-                                    &rec.collider.planeExtents.z,
-                                    &rec.collider.meshBoundsHalfExtents.x,
-                                    &rec.collider.meshBoundsHalfExtents.y,
-                                    &rec.collider.meshBoundsHalfExtents.z,
-                                    &colChars);
-                                if (colParsed == 19)
+                                int colParsed = 0;
+                                if (sceneVersion >= 26u)
+                                {
+                                    colParsed = std::sscanf(
+                                        slotValues + static_cast<usize>(ccChars),
+                                        " COL %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f %u %511s%n",
+                                        &hasCollider,
+                                        &colliderType,
+                                        &isTrigger,
+                                        &layerMask,
+                                        &useMeshBounds,
+                                        &rec.collider.halfExtents.x,
+                                        &rec.collider.halfExtents.y,
+                                        &rec.collider.halfExtents.z,
+                                        &rec.collider.radius,
+                                        &rec.collider.height,
+                                        &rec.collider.centerOffset.x,
+                                        &rec.collider.centerOffset.y,
+                                        &rec.collider.centerOffset.z,
+                                        &rec.collider.planeExtents.x,
+                                        &rec.collider.planeExtents.y,
+                                        &rec.collider.planeExtents.z,
+                                        &rec.collider.meshBoundsHalfExtents.x,
+                                        &rec.collider.meshBoundsHalfExtents.y,
+                                        &rec.collider.meshBoundsHalfExtents.z,
+                                        &hasMeshRuntimePath,
+                                        meshRuntimePath,
+                                        &colChars);
+                                }
+                                else
+                                {
+                                    colParsed = std::sscanf(
+                                        slotValues + static_cast<usize>(ccChars),
+                                        " COL %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f%n",
+                                        &hasCollider,
+                                        &colliderType,
+                                        &isTrigger,
+                                        &layerMask,
+                                        &useMeshBounds,
+                                        &rec.collider.halfExtents.x,
+                                        &rec.collider.halfExtents.y,
+                                        &rec.collider.halfExtents.z,
+                                        &rec.collider.radius,
+                                        &rec.collider.height,
+                                        &rec.collider.centerOffset.x,
+                                        &rec.collider.centerOffset.y,
+                                        &rec.collider.centerOffset.z,
+                                        &rec.collider.planeExtents.x,
+                                        &rec.collider.planeExtents.y,
+                                        &rec.collider.planeExtents.z,
+                                        &rec.collider.meshBoundsHalfExtents.x,
+                                        &rec.collider.meshBoundsHalfExtents.y,
+                                        &rec.collider.meshBoundsHalfExtents.z,
+                                        &colChars);
+                                }
+
+                                const bool colParsedOk = (sceneVersion >= 26u)
+                                    ? (colParsed == 21)
+                                    : (colParsed == 19);
+                                if (colParsedOk)
                                 {
                                     rec.hasCollider = (hasCollider != 0u);
-                                    const u32 typeValue = std::min(colliderType, 3u);
+                                    const u32 typeValue = std::min(colliderType, 4u);
                                     rec.collider.type = static_cast<Physics::ColliderType>(typeValue);
                                     rec.collider.isTrigger = (isTrigger != 0u);
                                     rec.collider.layerMask = layerMask;
                                     rec.collider.useMeshBounds = (useMeshBounds != 0u);
+                                    rec.collider.meshRuntimePath[0] = '\0';
+                                    if (sceneVersion >= 26u && hasMeshRuntimePath != 0u
+                                        && meshRuntimePath[0] != '\0' && std::strcmp(meshRuntimePath, "-") != 0)
+                                    {
+                                        std::snprintf(rec.collider.meshRuntimePath,
+                                                      sizeof(rec.collider.meshRuntimePath),
+                                                      "%s",
+                                                      meshRuntimePath);
+                                    }
                                 }
 
                                 if (sceneVersion >= 24u)
@@ -1984,16 +2138,29 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         ++animSuffix;
                                     }
 
-                                    const int animParsed = std::sscanf(
-                                        animSuffix,
-                                        "AN %u %u %u %u %f %d %f",
-                                        &hasSkeletalMesh,
-                                        &hasSkeletalPose,
-                                        &hasAnimationPlayer,
-                                        &animationPlaying,
-                                        &animationSpeed,
-                                        &animationClipIndex,
-                                        &animationCurrentTime);
+                                    int animChars = 0;
+                                    const int animParsed = (sceneVersion >= 25u)
+                                        ? std::sscanf(
+                                            animSuffix,
+                                            "AN %u %u %u %u %f %d %f%n",
+                                            &hasSkeletalMesh,
+                                            &hasSkeletalPose,
+                                            &hasAnimationPlayer,
+                                            &animationPlaying,
+                                            &animationSpeed,
+                                            &animationClipIndex,
+                                            &animationCurrentTime,
+                                            &animChars)
+                                        : std::sscanf(
+                                            animSuffix,
+                                            "AN %u %u %u %u %f %d %f",
+                                            &hasSkeletalMesh,
+                                            &hasSkeletalPose,
+                                            &hasAnimationPlayer,
+                                            &animationPlaying,
+                                            &animationSpeed,
+                                            &animationClipIndex,
+                                            &animationCurrentTime);
                                     if (animParsed == 7)
                                     {
                                         rec.hasSkeletalMesh = (hasSkeletalMesh != 0u);
@@ -2007,6 +2174,119 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         rec.animationPlayer.nextClip = nullptr;
                                         rec.animationPlayer.blendDuration = 0.0f;
                                         rec.animationPlayer.blendTime = 0.0f;
+
+                                        if (sceneVersion >= 25u)
+                                        {
+                                            const char* extraSuffix = animSuffix + static_cast<usize>(animChars);
+
+                                            while (*extraSuffix == ' ' || *extraSuffix == '\t')
+                                            {
+                                                ++extraSuffix;
+                                            }
+
+                                            unsigned int hasGameplayTagSet = 0;
+                                            unsigned int gameplayTagCount = 0;
+                                            int gtChars = 0;
+                                            const int gtParsed = std::sscanf(
+                                                extraSuffix,
+                                                "GT %u %u%n",
+                                                &hasGameplayTagSet,
+                                                &gameplayTagCount,
+                                                &gtChars);
+                                            if (gtParsed == 2)
+                                            {
+                                                rec.hasGameplayTagSet = (hasGameplayTagSet != 0u);
+                                                rec.gameplayTagSet = Gameplay::GameplayTagSetComponent{};
+
+                                                const u32 maxTagCount = std::min(
+                                                    static_cast<u32>(gameplayTagCount),
+                                                    Gameplay::GameplayTagSetComponent::kMaxTags);
+                                                const char* tagValues = extraSuffix + static_cast<usize>(gtChars);
+                                                for (u32 tagIndex = 0; tagIndex < maxTagCount; ++tagIndex)
+                                                {
+                                                    unsigned long long tagHash = 0;
+                                                    int tagValueChars = 0;
+                                                    if (std::sscanf(tagValues, " %llu%n", &tagHash, &tagValueChars) != 1)
+                                                    {
+                                                        break;
+                                                    }
+
+                                                    rec.gameplayTagSet.tags[rec.gameplayTagSet.tagCount++].id =
+                                                        StringId::FromHash(static_cast<u64>(tagHash));
+                                                    tagValues += static_cast<usize>(tagValueChars);
+                                                }
+
+                                                unsigned int hasAbility = 0;
+                                                unsigned int abilityEnabled = 1;
+                                                unsigned int abilitySlotCount = 0;
+                                                int abChars = 0;
+                                                const int abParsed = std::sscanf(
+                                                    tagValues,
+                                                    " AB %u %u %u%n",
+                                                    &hasAbility,
+                                                    &abilityEnabled,
+                                                    &abilitySlotCount,
+                                                    &abChars);
+                                                if (abParsed == 3)
+                                                {
+                                                    rec.hasAbility = (hasAbility != 0u);
+                                                    rec.ability = Gameplay::AbilityComponent{};
+                                                    rec.ability.enabled = (abilityEnabled != 0u);
+
+                                                    const u32 maxAbilityCount = std::min(
+                                                        static_cast<u32>(abilitySlotCount),
+                                                        Gameplay::AbilityComponent::kMaxAbilities);
+                                                    const char* abilityValues = tagValues + static_cast<usize>(abChars);
+                                                    for (u32 slotIndex = 0; slotIndex < maxAbilityCount; ++slotIndex)
+                                                    {
+                                                        unsigned long long abilityTagHash = 0;
+                                                        unsigned long long inputActionHash = 0;
+                                                        unsigned int activateOnPressed = 0;
+                                                        unsigned int activateOnHeld = 0;
+                                                        unsigned int endOnRelease = 0;
+                                                        unsigned int autoActivate = 0;
+                                                        unsigned long long requiredTagHash = 0;
+                                                        unsigned long long blockedTagHash = 0;
+                                                        unsigned long long grantTagHash = 0;
+                                                        int slotChars = 0;
+
+                                                        const int slotParsed = std::sscanf(
+                                                            abilityValues,
+                                                            " %llu %llu %f %f %u %u %u %u %llu %llu %llu%n",
+                                                            &abilityTagHash,
+                                                            &inputActionHash,
+                                                            &rec.ability.slots[slotIndex].cooldownSeconds,
+                                                            &rec.ability.slots[slotIndex].durationSeconds,
+                                                            &activateOnPressed,
+                                                            &activateOnHeld,
+                                                            &endOnRelease,
+                                                            &autoActivate,
+                                                            &requiredTagHash,
+                                                            &blockedTagHash,
+                                                            &grantTagHash,
+                                                            &slotChars);
+                                                        if (slotParsed != 11)
+                                                        {
+                                                            break;
+                                                        }
+
+                                                        Gameplay::AbilitySlot& slot = rec.ability.slots[slotIndex];
+                                                        slot.abilityTag = StringId::FromHash(static_cast<u64>(abilityTagHash));
+                                                        slot.inputAction = StringId::FromHash(static_cast<u64>(inputActionHash));
+                                                        slot.activateOnPressed = (activateOnPressed != 0u);
+                                                        slot.activateOnHeld = (activateOnHeld != 0u);
+                                                        slot.endOnRelease = (endOnRelease != 0u);
+                                                        slot.autoActivateOnBeginPlay = (autoActivate != 0u);
+                                                        slot.requiredTag.id = StringId::FromHash(static_cast<u64>(requiredTagHash));
+                                                        slot.blockedTag.id = StringId::FromHash(static_cast<u64>(blockedTagHash));
+                                                        slot.grantTagWhileActive.id = StringId::FromHash(static_cast<u64>(grantTagHash));
+
+                                                        ++rec.ability.slotCount;
+                                                        abilityValues += static_cast<usize>(slotChars);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2658,6 +2938,16 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasCharacterController)
         {
             registry.AddComponent<Gameplay::CharacterControllerComponent>(entity, rec.characterController);
+        }
+
+        if (rec.hasGameplayTagSet)
+        {
+            registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity, rec.gameplayTagSet);
+        }
+
+        if (rec.hasAbility)
+        {
+            registry.AddComponent<Gameplay::AbilityComponent>(entity, rec.ability);
         }
 
         if (rec.hasCollider)

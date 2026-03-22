@@ -20,9 +20,19 @@
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/SceneSerializer.h>
+#include <Genesis/Scene/World.h>
+#include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Core/Math/AABB.h>
 #include <Genesis/Core/Math/GlmConfig.h>
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Core/Memory/SystemAllocator.h>
 #include <imgui.h>
 #include <ImGuizmo.h>
 
@@ -974,6 +984,239 @@ static void ClearViewportMeshViewCache()
     return camera.position + camera.Forward() * 5.0f;
 }
 
+[[nodiscard]] static Genesis::u64 BuildEntityKey(Genesis::ECS::Entity entity)
+{
+    return static_cast<Genesis::u64>(entity.index)
+        | (static_cast<Genesis::u64>(entity.generation) << 32ull);
+}
+
+[[nodiscard]] static Genesis::ECS::Entity LookupMappedEntity(
+    const std::unordered_map<Genesis::u64, Genesis::ECS::Entity>& map,
+    Genesis::ECS::Entity sourceEntity)
+{
+    const auto it = map.find(BuildEntityKey(sourceEntity));
+    return (it != map.end()) ? it->second : Genesis::ECS::Entity::Invalid();
+}
+
+[[nodiscard]] static bool InstantiatePrefabAtPosition(
+    const std::filesystem::path& prefabPath,
+    Genesis::Runtime::EngineContext& ctx,
+    const Genesis::Vec3& worldPosition,
+    Genesis::ECS::Entity& outPrimaryEntity)
+{
+    outPrimaryEntity = Genesis::ECS::Entity::Invalid();
+    if (ctx.registry == nullptr || ctx.systemAllocator == nullptr)
+    {
+        return false;
+    }
+
+    Genesis::Scene::World prefabWorld(ctx.systemAllocator, "ViewportPrefabWorld");
+    Genesis::Scene::SceneSerializer serializer(ctx.systemAllocator);
+    const std::string prefabPathString = prefabPath.generic_string();
+    auto loadResult = serializer.LoadWorld(prefabWorld, Genesis::StringView(prefabPathString.c_str()));
+    if (loadResult.IsError())
+    {
+        return false;
+    }
+
+    Genesis::ECS::Registry& src = prefabWorld.GetRegistry();
+    Genesis::ECS::Registry& dst = *ctx.registry;
+
+    std::vector<Genesis::ECS::Entity> sourceEntities{};
+    std::unordered_map<Genesis::u64, Genesis::ECS::Entity> entityMap{};
+    sourceEntities.reserve(128);
+    entityMap.reserve(128);
+
+    const auto& archetypes = src.GetArchetypes();
+    for (Genesis::usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        Genesis::ECS::Archetype* archetype = archetypes[ai];
+        const Genesis::u32 chunkCount = archetype->GetChunkCount();
+        for (Genesis::u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            const Genesis::ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+            const Genesis::ECS::Entity* entities = archetype->GetEntityArray(ci);
+            for (Genesis::u32 row = 0; row < chunk.count; ++row)
+            {
+                const Genesis::ECS::Entity srcEntity = entities[row];
+                const Genesis::ECS::Entity dstEntity = dst.CreateEntity();
+                entityMap.emplace(BuildEntityKey(srcEntity), dstEntity);
+                sourceEntities.push_back(srcEntity);
+            }
+        }
+    }
+
+    if (sourceEntities.empty())
+    {
+        return false;
+    }
+
+    for (const Genesis::ECS::Entity srcEntity : sourceEntities)
+    {
+        const Genesis::ECS::Entity dstEntity = LookupMappedEntity(entityMap, srcEntity);
+        if (!dstEntity.IsValid())
+        {
+            continue;
+        }
+
+        if (const auto* tx = src.TryGetComponent<Genesis::Scene::TransformComponent>(srcEntity))
+        {
+            Genesis::Scene::TransformComponent copy = *tx;
+            copy.parent = Genesis::ECS::Entity::Invalid();
+            copy.dirty = true;
+            dst.AddComponent<Genesis::Scene::TransformComponent>(dstEntity, copy);
+        }
+        if (const auto* mesh = src.TryGetComponent<Genesis::Scene::MeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::MeshComponent>(dstEntity, *mesh);
+        }
+        if (const auto* skelMesh = src.TryGetComponent<Genesis::Scene::SkeletalMeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::SkeletalMeshComponent>(dstEntity, *skelMesh);
+        }
+        if (const auto* animPlayer = src.TryGetComponent<Genesis::Scene::AnimationPlayerComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::AnimationPlayerComponent>(dstEntity, *animPlayer);
+        }
+        if (const auto* skelPose = src.TryGetComponent<Genesis::Scene::SkeletalPoseComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::SkeletalPoseComponent>(dstEntity, *skelPose);
+        }
+        if (const auto* material = src.TryGetComponent<Genesis::Scene::MaterialComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::MaterialComponent>(dstEntity, *material);
+        }
+        if (const auto* name = src.TryGetComponent<Genesis::Scene::NameComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::NameComponent>(dstEntity, *name);
+        }
+        if (const auto* cam = src.TryGetComponent<Genesis::Scene::CameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::CameraComponent>(dstEntity, *cam);
+        }
+        if (const auto* light = src.TryGetComponent<Genesis::Scene::DirectionalLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::DirectionalLightComponent>(dstEntity, *light);
+        }
+        if (const auto* skylight = src.TryGetComponent<Genesis::Scene::SkylightComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::SkylightComponent>(dstEntity, *skylight);
+        }
+        if (const auto* skybox = src.TryGetComponent<Genesis::Scene::SkyboxComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::SkyboxComponent>(dstEntity, *skybox);
+        }
+        if (const auto* point = src.TryGetComponent<Genesis::Scene::PointLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::PointLightComponent>(dstEntity, *point);
+        }
+        if (const auto* spot = src.TryGetComponent<Genesis::Scene::SpotLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Scene::SpotLightComponent>(dstEntity, *spot);
+        }
+        if (const auto* collider = src.TryGetComponent<Genesis::Physics::ColliderComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Physics::ColliderComponent>(dstEntity, *collider);
+        }
+        if (const auto* controller = src.TryGetComponent<Genesis::Gameplay::CharacterControllerComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::CharacterControllerComponent>(dstEntity, *controller);
+        }
+        if (const auto* cameraFollow = src.TryGetComponent<Genesis::Gameplay::CameraFollowComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::CameraFollowComponent>(dstEntity, *cameraFollow);
+        }
+        if (const auto* health = src.TryGetComponent<Genesis::Gameplay::HealthComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::HealthComponent>(dstEntity, *health);
+        }
+        if (const auto* team = src.TryGetComponent<Genesis::Gameplay::TeamComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::TeamComponent>(dstEntity, *team);
+        }
+        if (const auto* interactable = src.TryGetComponent<Genesis::Gameplay::InteractableComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::InteractableComponent>(dstEntity, *interactable);
+        }
+        if (const auto* damageOnContact = src.TryGetComponent<Genesis::Gameplay::DamageOnContactComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::DamageOnContactComponent>(dstEntity, *damageOnContact);
+        }
+        if (const auto* lifetime = src.TryGetComponent<Genesis::Gameplay::LifetimeComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::LifetimeComponent>(dstEntity, *lifetime);
+        }
+        if (const auto* gameplayTags = src.TryGetComponent<Genesis::Gameplay::GameplayTagSetComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::GameplayTagSetComponent>(dstEntity, *gameplayTags);
+        }
+        if (const auto* ability = src.TryGetComponent<Genesis::Gameplay::AbilityComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::AbilityComponent>(dstEntity, *ability);
+        }
+    }
+
+    std::vector<Genesis::ECS::Entity> rootEntities{};
+    rootEntities.reserve(sourceEntities.size());
+    Genesis::Vec3 sourcePrimaryRootPos = Genesis::Vec3::Zero();
+    bool havePrimaryRoot = false;
+
+    for (const Genesis::ECS::Entity srcEntity : sourceEntities)
+    {
+        const Genesis::ECS::Entity dstEntity = LookupMappedEntity(entityMap, srcEntity);
+        if (!dstEntity.IsValid())
+        {
+            continue;
+        }
+
+        auto* srcTx = src.TryGetComponent<Genesis::Scene::TransformComponent>(srcEntity);
+        auto* dstTx = dst.TryGetComponent<Genesis::Scene::TransformComponent>(dstEntity);
+        if (srcTx == nullptr || dstTx == nullptr)
+        {
+            continue;
+        }
+
+        const Genesis::ECS::Entity mappedParent = LookupMappedEntity(entityMap, srcTx->parent);
+        if (mappedParent.IsValid())
+        {
+            dstTx->parent = mappedParent;
+        }
+        else
+        {
+            dstTx->parent = Genesis::ECS::Entity::Invalid();
+            rootEntities.push_back(dstEntity);
+            if (!havePrimaryRoot)
+            {
+                sourcePrimaryRootPos = srcTx->localPosition;
+                havePrimaryRoot = true;
+                outPrimaryEntity = dstEntity;
+            }
+        }
+        dstTx->dirty = true;
+    }
+
+    if (!outPrimaryEntity.IsValid())
+    {
+        outPrimaryEntity = LookupMappedEntity(entityMap, sourceEntities.front());
+    }
+
+    const Genesis::Vec3 offset = worldPosition - sourcePrimaryRootPos;
+    for (const Genesis::ECS::Entity root : rootEntities)
+    {
+        auto* rootTx = dst.TryGetComponent<Genesis::Scene::TransformComponent>(root);
+        if (rootTx == nullptr)
+        {
+            continue;
+        }
+        rootTx->localPosition.x += offset.x;
+        rootTx->localPosition.y += offset.y;
+        rootTx->localPosition.z += offset.z;
+        rootTx->dirty = true;
+    }
+
+    return outPrimaryEntity.IsValid();
+}
+
 } // anonymous namespace
 
 namespace Genesis::Editor
@@ -1064,7 +1307,7 @@ void ViewportPanel::Draw(EditorState& state,
     state.viewportScreenX = imageMin.x;
     state.viewportScreenY = imageMin.y;
 
-    // Drag-drop target: accept logical mesh assets and spawn on delivery.
+    // Drag-drop target: accept mesh assets and prefab (.gfab) scene assets.
     bool drawDropHighlight = false;
     if (ImGui::BeginDragDropTarget())
     {
@@ -1075,41 +1318,24 @@ void ViewportPanel::Draw(EditorState& state,
             if (payload->DataSize == sizeof(AssetDragDropPayload))
             {
                 const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
-                if (dropped->assetId.IsValid() && dropped->assetType == Asset::GenaAssetType::Mesh)
+                const bool isDroppedMesh = dropped->assetId.IsValid()
+                    && dropped->assetType == Asset::GenaAssetType::Mesh;
+                const bool isDroppedPrefab = dropped->assetType == Asset::GenaAssetType::Scene
+                    && dropped->runtimePath[0] != '\0';
+
+                if (isDroppedMesh || isDroppedPrefab)
                 {
                     drawDropHighlight = true;
 
                     if (payload->IsDelivery())
                     {
-                        const Asset::AssetDescriptor* descriptor = nullptr;
-                        if (ctx.assetDatabase != nullptr)
-                        {
-                            descriptor = ctx.assetDatabase->FindByID(dropped->assetId);
-                        }
-
-                        if (descriptor == nullptr ||
-                            descriptor->assetType != Asset::GenaAssetType::Mesh ||
-                            descriptor->runtimePath[0] == '\0')
+                        if (registry == nullptr)
                         {
                             GEN_LOG_WARN(Genesis::Core::Log::Category::Editor,
-                                         "[Viewport] Rejected dropped mesh asset: unresolved AssetID");
-                        }
-                        else if (registry == nullptr)
-                        {
-                            GEN_LOG_WARN(Genesis::Core::Log::Category::Editor,
-                                         "[Viewport] Rejected dropped mesh asset: registry unavailable");
+                                         "[Viewport] Rejected dropped asset: registry unavailable");
                         }
                         else
                         {
-                            // NOTE: Do NOT call assetManager->GetAsset<>() here.
-                            // The render loop in EditorApp resolves mesh assets
-                            // via GetAsset<EditorRuntimeMeshAssetTag>.  Registering
-                            // the same path under a different tag type would poison
-                            // the AssetRegistry entry with a TypeMismatch, causing
-                            // the render-time lookup to silently fail.
-                            // The AssetDatabase descriptor check above is sufficient
-                            // validation that the AssetID is a valid mesh.
-
                             const ImVec2 mousePos = ImGui::GetMousePos();
                             const f32 localX = mousePos.x - imageMin.x;
                             const f32 localY = mousePos.y - imageMin.y;
@@ -1127,22 +1353,62 @@ void ViewportPanel::Draw(EditorState& state,
                                 spawnPosition = ComputeFallbackPlacement(camera.GetCamera());
                             }
 
-                            auto* cmd = new SpawnMeshEntityCommand();
-                            cmd->registry = registry;
-                            cmd->meshAssetId = dropped->assetId;
-                            cmd->worldPosition = spawnPosition;
-                            cmd->worldRotation = Quat::Identity();
-                            cmd->worldScale = Vec3::One();
-                            undoRedo.Execute(cmd);
-
-                            if (cmd->createdEntity.IsValid())
+                            if (isDroppedMesh)
                             {
-                                state.selectedEntity = cmd->createdEntity;
-                                state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
-                                state.sceneDirty = true;
+                                const Asset::AssetDescriptor* descriptor = nullptr;
+                                if (ctx.assetDatabase != nullptr)
+                                {
+                                    descriptor = ctx.assetDatabase->FindByID(dropped->assetId);
+                                }
+                                if (descriptor == nullptr ||
+                                    descriptor->assetType != Asset::GenaAssetType::Mesh ||
+                                    descriptor->runtimePath[0] == '\0')
+                                {
+                                    GEN_LOG_WARN(Genesis::Core::Log::Category::Editor,
+                                                 "[Viewport] Rejected dropped mesh asset: unresolved AssetID");
+                                }
+                                else
+                                {
+                                    auto* cmd = new SpawnMeshEntityCommand();
+                                    cmd->registry = registry;
+                                    cmd->assetDatabase = ctx.assetDatabase;
+                                    cmd->meshAssetId = dropped->assetId;
+                                    cmd->worldPosition = spawnPosition;
+                                    cmd->worldRotation = Quat::Identity();
+                                    cmd->worldScale = Vec3::One();
+                                    undoRedo.Execute(cmd);
 
-                                GEN_LOG_INFO(Genesis::Core::Log::Category::Editor,
-                                             "[Viewport] Spawned mesh entity from AssetID");
+                                    if (cmd->createdEntity.IsValid())
+                                    {
+                                        state.selectedEntity = cmd->createdEntity;
+                                        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+                                        state.sceneDirty = true;
+
+                                        GEN_LOG_INFO(Genesis::Core::Log::Category::Editor,
+                                                     "[Viewport] Spawned mesh entity from AssetID");
+                                    }
+                                }
+                            }
+                            else if (isDroppedPrefab)
+                            {
+                                const std::filesystem::path prefabPath = ResolveRuntimePath(dropped->runtimePath);
+                                ECS::Entity createdPrimary = ECS::Entity::Invalid();
+                                if (!InstantiatePrefabAtPosition(prefabPath, ctx, spawnPosition, createdPrimary))
+                                {
+                                    GEN_LOG_WARN(Genesis::Core::Log::Category::Editor,
+                                                 "[Viewport] Failed to instantiate prefab from '%s'",
+                                                 dropped->runtimePath);
+                                }
+                                else
+                                {
+                                    state.selectedEntity = createdPrimary;
+                                    state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+                                    state.sceneDirty = true;
+
+                                    GEN_LOG_INFO(Genesis::Core::Log::Category::Editor,
+                                                 "[Viewport] Instantiated prefab: %s",
+                                                 prefabPath.generic_string().c_str());
+                                }
                             }
                         }
                     }

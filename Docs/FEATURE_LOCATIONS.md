@@ -18,7 +18,7 @@ This document maps every major engine feature to its source files. All paths are
 | Mesh SubMesh Bounds Metadata (legacy + extended table compatibility) | `Engine/Asset/Include/Genesis/Asset/GenaFormat.h` / `GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
 | Mesh SubMesh Authored Name Metadata (named extended submesh table) | `Engine/Asset/Include/Genesis/Asset/GenaFormat.h` / `GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
 | Import Settings | `Engine/Asset/Include/Genesis/Asset/ImportSettings.h` | — |
-| Import Settings Persistence (sidecar mesh extraction flags) | `Engine/Asset/Include/Genesis/Asset/ImportSettings.h` | `Engine/Asset/Private/AssetDescriptor.cpp` |
+| Import Settings Persistence (sidecar mesh extraction + collision generation flags) | `Engine/Asset/Include/Genesis/Asset/ImportSettings.h` | `Engine/Asset/Private/AssetDescriptor.cpp` |
 | Mesh Primitives | `Engine/Asset/Include/Genesis/Asset/MeshPrimitives.h` | `Engine/Asset/Private/MeshPrimitives.cpp` |
 
 ---
@@ -102,7 +102,7 @@ This document maps every major engine feature to its source files. All paths are
 |---------|--------|--------|
 | Physics Components (`PhysicsBodyComponent`, `ColliderComponent`) | `Engine/Physics/Include/Genesis/Physics/PhysicsComponents.h` | — |
 | Uniform Grid Broadphase | `Engine/Physics/Include/Genesis/Physics/PhysicsBroadphase.h` | `Engine/Physics/Private/PhysicsBroadphase.cpp` |
-| Primitive Narrowphase Contacts (Box/Sphere/Capsule/Plane broad support) | `Engine/Physics/Include/Genesis/Physics/PhysicsNarrowphase.h` | `Engine/Physics/Private/PhysicsNarrowphase.cpp` |
+| Primitive Narrowphase Contacts (Box/Sphere/Capsule/Plane + Mesh-as-bounds support) | `Engine/Physics/Include/Genesis/Physics/PhysicsNarrowphase.h` | `Engine/Physics/Private/PhysicsNarrowphase.cpp` |
 | Physics Queries (`Raycast`, `OverlapSphere`, `SweepCapsule`) | `Engine/Physics/Include/Genesis/Physics/PhysicsQueries.h` | `Engine/Physics/Private/PhysicsQueries.cpp` |
 | Physics Fixed-Step Resolution System | `Engine/Physics/Include/Genesis/Physics/PhysicsSystem.h` | `Engine/Physics/Private/PhysicsSystem.cpp` |
 | Gameplay Character Controller Physics System | `Engine/Physics/Include/Genesis/Physics/CharacterControllerSystem.h` | `Engine/Physics/Private/CharacterControllerSystem.cpp` |
@@ -180,6 +180,8 @@ This document maps every major engine feature to its source files. All paths are
 | Gameplay Event Queue (frame/fixed/deferred double buffers) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayEventQueue.h` | `Engine/Gameplay/Private/GameplayEventQueue.cpp` |
 | Gameplay Tags (`GameplayTag`, `GameplayTagRegistry`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayTag.h` | `Engine/Gameplay/Private/GameplayTag.cpp` |
 | Basic Gameplay Components (`CharacterController`, `CameraFollow`, `Health`, `Team`, `Interactable`, `DamageOnContact`, `Lifetime`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | — |
+| Gameplay Tag Container + Ability Components (`GameplayTagSetComponent`, `AbilityComponent`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | — |
+| Ability Execution System (`CanActivate/Activate/Tick/End` with event emission) | `Engine/Gameplay/Include/Genesis/Gameplay/AbilitySystem.h` | `Engine/Gameplay/Private/AbilitySystem.cpp` |
 
 ---
 
@@ -240,11 +242,12 @@ This document maps every major engine feature to its source files. All paths are
 | Editor Camera | `Editor/Include/Genesis/Editor/EditorCamera.h` | `Editor/Private/EditorCamera.cpp` |
 | Editor Preferences (project-local persistence via `.editor_settings.cfg`, includes VSync + Uncapped FPS toggles) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorApp.cpp` |
 | Editor Selection Visualization Settings (outline/bounds mode, color, thickness, padding) | `Editor/Include/Genesis/Editor/EditorPreferences.h` | `Editor/Private/EditorPreferences.cpp` |
-| Editor Collider Outline Visualization (true collider wire primitives: oriented box/plane, sphere, capsule; selected/all toggle, color settings persistence) | `Editor/Include/Genesis/Editor/EditorPreferences.h` / `Editor/Include/Genesis/Editor/EditorAssets.h` / `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorAssets.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
+| Editor Collider Outline Visualization (true collider wire primitives: oriented box/plane/mesh-bounds, sphere, capsule; selected/all toggle, color settings persistence) | `Editor/Include/Genesis/Editor/EditorPreferences.h` / `Editor/Include/Genesis/Editor/EditorAssets.h` / `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Editor/Private/EditorPreferences.cpp` / `Editor/Private/EditorAssets.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Editor Selection System (stable click pick, box selection, projected AABB debug) | `Editor/Include/Genesis/Editor/EditorSelectionSystem.h` | `Editor/Private/EditorSelectionSystem.cpp` |
 | Editor Reusable Assets (unit wire cube for bounds rendering) | `Editor/Include/Genesis/Editor/EditorAssets.h` | `Editor/Private/EditorAssets.cpp` |
 | Play Mode Runtime World Split (editor registry authoritative, runtime clone on Play/Stop discard) | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Runtime Play Startup Pipeline (clone -> gameplay-world configure -> action-map bind -> `OnBeginPlay`) | `Editor/Include/Genesis/Editor/EditorApp.h` / `Engine/Gameplay/Include/Genesis/Gameplay/GameplayWorld.h` | `Editor/Private/EditorApp.cpp` / `Engine/Gameplay/Private/GameplayWorld.cpp` |
+| Gameplay Ability Authoring + Runtime Registration (Ability/Tag components, inspector editing, play-mode subsystem registration) | `Engine/Gameplay/Include/Genesis/Gameplay/AbilitySystem.h` / `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | `Editor/Private/EditorApp.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` / `Engine/Scene/Private/SceneSerializer.cpp` |
 | Entity Naming Utility | `Editor/Include/Genesis/Editor/EntityNaming.h` | `Editor/Private/EntityNaming.cpp` |
 | Editor State | `Editor/Include/Genesis/Editor/EditorState.h` | `Editor/Private/EditorState.cpp` |
 | Gizmos | `Editor/Include/Genesis/Editor/Gizmos.h` | `Editor/Private/Gizmos.cpp` |
@@ -274,7 +277,7 @@ This document maps every major engine feature to its source files. All paths are
 | Hierarchy SubMesh Selection State (entity + submesh index) | `Editor/Include/Genesis/Editor/EditorState.h` | `Editor/Private/Panels/HierarchyPanel.cpp` / `EditorApp.cpp` |
 | Hierarchy Name Increment (duplicate labels) | `Editor/Include/Genesis/Editor/Panels/HierarchyPanel.h` | `Editor/Private/Panels/HierarchyPanel.cpp` |
 | Import Settings | `Editor/Include/Genesis/Editor/Panels/ImportSettingsPanel.h` | `Editor/Private/Panels/ImportSettingsPanel.cpp` |
-| Import Settings Mesh Extraction Toggles | `Editor/Include/Genesis/Editor/Panels/ImportSettingsPanel.h` | `Editor/Private/Panels/ImportSettingsPanel.cpp` |
+| Import Settings Mesh Extraction + Collision Generation Toggles | `Editor/Include/Genesis/Editor/Panels/ImportSettingsPanel.h` | `Editor/Private/Panels/ImportSettingsPanel.cpp` |
 | Inspector | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Built-in Asset Picker Dialog (Mesh/Material) | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Mesh Materials Slot Tree | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |

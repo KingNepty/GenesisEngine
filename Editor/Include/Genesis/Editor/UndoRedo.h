@@ -16,6 +16,7 @@
 #include <memory>
 
 namespace Genesis::ECS { class Registry; }
+namespace Genesis::Asset { class AssetDatabase; }
 
 namespace Genesis::Editor
 {
@@ -132,6 +133,7 @@ struct DeleteEntityCommand final : EditorCommand
 struct SpawnMeshEntityCommand final : EditorCommand
 {
     ECS::Registry*   registry = nullptr;
+    const Asset::AssetDatabase* assetDatabase = nullptr;
     Asset::AssetID   meshAssetId = Asset::AssetID::Invalid();
     Vec3             worldPosition = Vec3::Zero();
     Quat             worldRotation = Quat::Identity();

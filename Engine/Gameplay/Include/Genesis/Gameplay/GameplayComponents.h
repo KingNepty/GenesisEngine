@@ -6,6 +6,9 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/String/StringId.h>
 #include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/Gameplay/GameplayTag.h>
+
+#include <algorithm>
 
 namespace Genesis::Gameplay
 {
@@ -55,6 +58,120 @@ struct LifetimeComponent
 {
     f32 remainingSeconds = 0.0f;
     bool destroyWhenExpired = true;
+};
+
+struct GameplayTagSetComponent
+{
+    static constexpr u32 kMaxTags = 16;
+
+    GameplayTag tags[kMaxTags]{};
+    u32 tagCount = 0;
+
+    [[nodiscard]] bool HasTag(const GameplayTagRegistry& registry, GameplayTag tag, bool includeParents = true) const
+    {
+        if (!tag.IsValid())
+        {
+            return false;
+        }
+
+        const u32 count = std::min(tagCount, kMaxTags);
+        for (u32 i = 0; i < count; ++i)
+        {
+            const GameplayTag candidate = tags[i];
+            if (!candidate.IsValid())
+            {
+                continue;
+            }
+
+            if (candidate == tag)
+            {
+                return true;
+            }
+
+            if (includeParents && registry.IsChildOf(candidate, tag, true))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    [[nodiscard]] bool AddTag(GameplayTag tag)
+    {
+        if (!tag.IsValid())
+        {
+            return false;
+        }
+
+        if (tagCount >= kMaxTags)
+        {
+            return false;
+        }
+
+        for (u32 i = 0; i < tagCount; ++i)
+        {
+            if (tags[i] == tag)
+            {
+                return false;
+            }
+        }
+
+        tags[tagCount++] = tag;
+        return true;
+    }
+
+    [[nodiscard]] bool RemoveTag(GameplayTag tag)
+    {
+        for (u32 i = 0; i < tagCount; ++i)
+        {
+            if (tags[i] != tag)
+            {
+                continue;
+            }
+
+            const u32 last = tagCount - 1u;
+            tags[i] = tags[last];
+            tags[last] = GameplayTag{};
+            --tagCount;
+            return true;
+        }
+
+        return false;
+    }
+};
+
+struct AbilitySlot
+{
+    StringId abilityTag{};
+    StringId inputAction{};
+    f32 cooldownSeconds = 0.25f;
+    f32 durationSeconds = 0.25f;
+    bool activateOnPressed = true;
+    bool activateOnHeld = false;
+    bool endOnRelease = false;
+    bool autoActivateOnBeginPlay = false;
+    GameplayTag requiredTag{};
+    GameplayTag blockedTag{};
+    GameplayTag grantTagWhileActive{};
+};
+
+struct AbilityRuntimeState
+{
+    f32 cooldownRemaining = 0.0f;
+    f32 activeElapsed = 0.0f;
+    bool active = false;
+    bool beginPlayTriggered = false;
+};
+
+struct AbilityComponent
+{
+    static constexpr u32 kMaxAbilities = 4;
+
+    bool enabled = true;
+    u32 slotCount = 0;
+    AbilitySlot slots[kMaxAbilities]{};
+    AbilityRuntimeState runtime[kMaxAbilities]{};
 };
 
 } // namespace Genesis::Gameplay

@@ -83,6 +83,9 @@ public:
     /// @brief Consumes pending request to open the Material Editor panel.
     [[nodiscard]] bool ConsumeOpenMaterialEditorRequest();
 
+    /// @brief Consumes deferred "create prefab from selected entity" request.
+    [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
+
 private:
     /// @brief Scans the current directory and populates m_entries.
     void ScanDirectory(StringView path);
@@ -108,7 +111,7 @@ private:
     void DrawBreadcrumbs();
 
     /// @brief Draws the right-click context menu for the content area.
-    void DrawContextMenu(Asset::AssetImporter* importer);
+    void DrawContextMenu(EditorState& state, Asset::AssetImporter* importer);
 
     /// @brief Draws rename popup for file/folder entries.
     void DrawRenamePopup();
@@ -144,6 +147,8 @@ private:
     char m_renameSourcePath[512] = {};
     char m_renameNewName[128] = {};
     bool m_openRenamePopup = false;
+    bool m_requestCreatePrefab = false;
+    char m_prefabRequestDirectory[512] = {};
 };
 
 } // namespace Genesis::Editor

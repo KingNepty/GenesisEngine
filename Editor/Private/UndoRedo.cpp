@@ -4,12 +4,19 @@
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/SubMeshProxy.h>
 #include <Genesis/Editor/EntityNaming.h>
+#include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/GenaReader.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Log/Log.h>
+
+#include <fstream>
+#include <filesystem>
+#include <vector>
 
 namespace Genesis::Editor
 {
@@ -23,6 +30,157 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
     return registry != nullptr
         && registry->IsAlive(entity)
         && registry->HasComponent<Scene::TransformComponent>(entity);
+}
+
+[[nodiscard]] static std::filesystem::path ResolveRuntimePath(const char* runtimePath)
+{
+    if (runtimePath == nullptr || runtimePath[0] == '\0')
+    {
+        return {};
+    }
+
+    std::filesystem::path direct(runtimePath);
+    if (direct.is_absolute() && std::filesystem::exists(direct))
+    {
+        return direct;
+    }
+
+    std::filesystem::path probe = std::filesystem::current_path();
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const std::filesystem::path candidate = probe / direct;
+        if (std::filesystem::exists(candidate))
+        {
+            return candidate;
+        }
+
+        if (!probe.has_parent_path())
+        {
+            break;
+        }
+        probe = probe.parent_path();
+    }
+
+    return direct;
+}
+
+[[nodiscard]] static bool TryResolveMeshBoundsFromAsset(const Asset::AssetDescriptor& descriptor,
+                                                        Vec3& outCenter,
+                                                        Vec3& outHalfExtents)
+{
+    std::filesystem::path runtimePath = ResolveRuntimePath(descriptor.runtimePath);
+    if (runtimePath.empty() || !std::filesystem::exists(runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView mesh = meshResult.Value();
+    if (mesh.subMeshCount == 0 || !mesh.HasSubMeshBounds())
+    {
+        return false;
+    }
+
+    AABB localBounds{};
+    for (u32 i = 0; i < mesh.subMeshCount; ++i)
+    {
+        localBounds.Expand(mesh.GetSubMeshBounds(i));
+    }
+
+    if (!localBounds.IsValid())
+    {
+        return false;
+    }
+
+    outCenter = localBounds.Center();
+    outHalfExtents = localBounds.Extents();
+    return true;
+}
+
+static void MaybeAddGeneratedMeshCollider(ECS::Registry& registry,
+                                          ECS::Entity entity,
+                                          Asset::AssetID meshAssetId,
+                                          const Asset::AssetDatabase* assetDatabase)
+{
+    if (!meshAssetId.IsValid() || assetDatabase == nullptr)
+    {
+        return;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(meshAssetId);
+    if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Mesh)
+    {
+        return;
+    }
+
+    if (!descriptor->meshSettings.generateCollisions)
+    {
+        return;
+    }
+
+    Vec3 centerOffset = Vec3::Zero();
+    Vec3 halfExtents = Vec3(0.5f);
+    static_cast<void>(TryResolveMeshBoundsFromAsset(*descriptor, centerOffset, halfExtents));
+    halfExtents = Vec3::Max(halfExtents, Vec3(0.001f));
+
+    Physics::ColliderComponent* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+    if (collider == nullptr)
+    {
+        Physics::ColliderComponent generated{};
+        generated.type = Physics::ColliderType::Mesh;
+        generated.centerOffset = centerOffset;
+        generated.useMeshBounds = true;
+        generated.meshBoundsHalfExtents = halfExtents;
+        generated.halfExtents = halfExtents;
+        std::snprintf(generated.meshRuntimePath,
+                      sizeof(generated.meshRuntimePath),
+                      "%s",
+                      descriptor->runtimePath);
+        generated.dirty = true;
+        registry.AddComponent<Physics::ColliderComponent>(entity, generated);
+        return;
+    }
+
+    collider->type = Physics::ColliderType::Mesh;
+    collider->centerOffset = centerOffset;
+    collider->useMeshBounds = true;
+    collider->meshBoundsHalfExtents = halfExtents;
+    collider->halfExtents = halfExtents;
+    std::snprintf(collider->meshRuntimePath,
+                  sizeof(collider->meshRuntimePath),
+                  "%s",
+                  descriptor->runtimePath);
+    collider->dirty = true;
 }
 } // anonymous namespace
 
@@ -322,6 +480,8 @@ void SpawnMeshEntityCommand::Execute()
     registry->AddComponent<Scene::SkeletalMeshComponent>(createdEntity);
     registry->AddComponent<Scene::SkeletalPoseComponent>(createdEntity);
     registry->AddComponent<Scene::AnimationPlayerComponent>(createdEntity);
+
+    MaybeAddGeneratedMeshCollider(*registry, createdEntity, meshAssetId, assetDatabase);
 
     AssignUniqueEntityName(createdEntity, *registry, "Mesh");
 }

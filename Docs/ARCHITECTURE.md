@@ -1,8 +1,8 @@
 # Genesis Engine — Complete Architecture Design
 
-> Version: 1.0.0  
-> Status: Foundation Design (Pre-Implementation)  
-> Last Updated: 2026-02-28
+> Version: 1.1.0  
+> Status: Foundation + Implementation In Progress  
+> Last Updated: 2026-03-21
 
 ---
 
@@ -40,9 +40,9 @@ Genesis uses a strict layered architecture. Each layer may **only** depend on la
 │  Rule: Optional. Engine runs without editor.                │
 ├─────────────────────────────────────────────────────────────┤
 │  LAYER 3: HIGH-LEVEL ENGINE SYSTEMS                         │
-│  Scene, Physics, Audio, Animation, AI                       │
+│  Scene, Physics, Gameplay (Animation lives in Scene)        │
 │  Links: Layer 2 modules                                     │
-│  Rule: Compose Layer 2 systems. No cross-dependencies.      │
+│  Rule: Compose Layer 2 systems. Some mutual deps allowed.   │
 ├─────────────────────────────────────────────────────────────┤
 │  LAYER 2: ENGINE CORE SYSTEMS                               │
 │  ECS, JobSystem, Renderer, Asset, Platform, Runtime         │
@@ -71,8 +71,9 @@ Genesis uses a strict layered architecture. Each layer may **only** depend on la
 | Renderer       | 2     | Core, Platform (window handle only)    |
 | Asset          | 2     | Core, Platform (file I/O)              |
 | Runtime        | 2     | Core, Platform                         |
-| Scene          | 3     | Core, ECS, Asset                       |
-| Physics        | 3     | Core, ECS, JobSystem                   |
+| Scene          | 3     | Core, ECS, Asset, Physics, Gameplay    |
+| Physics        | 3     | Core, ECS, JobSystem, Scene, Gameplay  |
+| Gameplay       | 3     | Core, ECS, Platform                    |
 | Editor         | 4     | All Engine modules                     |
 | Game           | 5     | All Engine modules (public API only)   |
 
@@ -187,9 +188,8 @@ See [RENDERING_RULES.md](RENDERING_RULES.md) for full Vulkan architecture.
 | **AssetRegistry**    | Maps AssetId → metadata, type, path, load state.              |
 | **AssetLoader**      | Async loading via JobSystem. Priority queue.                   |
 | **AssetHandle<T>**   | Type-safe, ref-counted handle. Indirection through slot map.   |
-| **AssetCompiler**    | Offline: converts source assets to engine-native binary format.|
-| **AssetDatabase**    | Catalog of all known assets. Dependency tracking.              |
-| **HotReload**        | File watcher → recompile → swap. Editor-mode only.            |
+| **Genesis Importer** | Offline tool: converts FBX/source meshes to GENA binary format.|
+| **GenaReader**       | Runtime reader for GENA format (submesh bounds, names).       |
 
 **Rules:**
 - All assets accessed through handles. Never raw pointers.
@@ -202,10 +202,12 @@ See [RENDERING_RULES.md](RENDERING_RULES.md) for full Vulkan architecture.
 | Component              | Responsibility                                              |
 |------------------------|-------------------------------------------------------------|
 | **World**              | Top-level container. Owns ECS registry + scene data.        |
-| **TransformSystem**    | Hierarchical transforms. SoA storage. Dirty flag propagation.|
-| **Prefab**             | Entity templates. Instantiate as archetype.                  |
-| **SceneSerializer**    | Save/load world state. Binary + text formats.                |
-| **SceneManager**       | Multiple world support. Scene transitions.                   |
+| **TransformSystem**   | Hierarchical transforms. SoA storage. Dirty flag propagation.|
+| **Prefab**             | Entity templates. Instantiate as archetype.                 |
+| **SceneSerializer**   | Save/load world state. Binary format (colliders, gameplay). |
+| **SceneManager**      | Multiple world support. Scene transitions.                 |
+| **AnimationSystem**   | Skeletal animation: clip sampling, interpolation, bone matrices. |
+| **CameraSystem**      | Camera components and view/projection setup.                |
 
 **Rules:**
 - Transform is NOT in a scene graph tree. It's a flat SoA array with parent indices.
@@ -214,19 +216,36 @@ See [RENDERING_RULES.md](RENDERING_RULES.md) for full Vulkan architecture.
 
 ### 2.8 Physics (Layer 3) — `Engine/Physics/`
 
-| Component              | Responsibility                                              |
-|------------------------|-------------------------------------------------------------|
-| **PhysicsWorld**       | Broadphase + narrowphase. Integrates with ECS.              |
-| **CollisionSystem**    | AABB, OBB, sphere, capsule, convex hull.                    |
-| **RigidBodySystem**    | Velocity integration, constraints, solver.                  |
-| **PhysicsQuery**       | Raycasts, overlap tests, sweep tests.                       |
+| Component                | Responsibility                                              |
+|--------------------------|-------------------------------------------------------------|
+| **PhysicsBroadphase**    | Uniform-grid broadphase for collision pair generation.      |
+| **PhysicsNarrowphase**   | Primitive contacts: box, sphere, capsule, plane.            |
+| **PhysicsSystem**        | Fixed-step solver. Integrates with ECS.                     |
+| **PhysicsQueries**       | Raycast, overlap sphere, sweep capsule.                      |
+| **CharacterControllerSystem** | Kinematic controller; gameplay bridge (interact, damage, zones). |
 
 **Rules:**
 - Fixed timestep simulation (default 60Hz).
-- Physics data is ECS components. PhysicsWorld reads/writes them.
-- Broadphase parallelized via JobSystem.
+- Physics data is ECS components (`PhysicsBodyComponent`, `ColliderComponent`). PhysicsSystem reads/writes them.
+- Character controller drives camera follow and vertical-slice gameplay events.
 
-### 2.9 Runtime (Layer 2) — `Engine/Runtime/`
+### 2.9 Gameplay (Layer 3) — `Engine/Gameplay/`
+
+| Component               | Responsibility                                              |
+|-------------------------|-------------------------------------------------------------|
+| **GameplayWorld**       | Orchestrates gameplay subsystems; play-mode bootstrap.     |
+| **GameplaySubsystemRegistry** | Registers and runs gameplay systems.                 |
+| **InputActionRuntime**  | Evaluates input action maps (pressed/held/released, axes).  |
+| **GameplayEventQueue**  | Frame/fixed/deferred event dispatch (double-buffered).       |
+| **GameplayTag**         | Tag registry and tag containers on entities.                 |
+| **AbilitySystem**       | Ability activation/tick/end with event emission.            |
+| **GameplayComponents**  | CharacterController, CameraFollow, Health, Team, Interactable, etc. |
+
+**Rules:**
+- Gameplay layer depends only on Core, ECS, Platform.
+- Physics and Scene may depend on Gameplay for character-controller and serialization integration.
+
+### 2.10 Runtime (Layer 2) — `Engine/Runtime/`
 
 The **orchestrator**. Owns all systems, manages their lifetime, and runs the main loop.
 
@@ -244,7 +263,7 @@ The **orchestrator**. Owns all systems, manages their lifetime, and runs the mai
 - No singletons. No service locators. Systems receive dependencies via constructor injection.
 - Main loop: `PollInput → FixedUpdate(dt) → Update(dt) → PrepareRender → Render → Present`.
 
-### 2.10 Editor (Layer 4) — `Editor/`
+### 2.11 Editor (Layer 4) — `Editor/`
 
 The editor composes Runtime + Scene + Asset systems and provides authoring UI.
 
@@ -279,21 +298,21 @@ ALLOWED:
   ECS           → Core
   Renderer      → Core, Platform::WindowHandle (opaque handle only)
   Asset         → Core, Platform::FileSystem
-  Runtime       → Core, Platform, JobSystem, ECS, Renderer, Asset
-  Scene         → Core, ECS, Asset
-  Physics       → Core, ECS, JobSystem
+  Runtime       → Core, Platform, JobSystem, ECS, Renderer, Asset, Scene, Physics, Gameplay
+  Scene         → Core, ECS, Asset, Physics, Gameplay (private)
+  Physics       → Core, ECS, JobSystem, Scene, Gameplay
+  Gameplay      → Core, ECS, Platform
   Editor        → Everything in Engine
   Game          → Engine public API
 
 FORBIDDEN:
   Core          → ANYTHING in Engine
-  Platform      → ECS, Renderer, Asset, Scene, Physics
-  JobSystem     → ECS, Renderer, Asset, Scene, Physics, Platform
-  ECS           → Renderer, Asset, Scene, Physics, Platform, JobSystem
-  Renderer      → ECS, Asset, Scene, Physics, JobSystem
-  Asset         → ECS, Renderer, Scene, Physics, JobSystem
-  Scene         → Renderer, Physics, Platform, JobSystem
-  Physics       → Renderer, Asset, Scene, Platform
+  Platform      → ECS, Renderer, Asset, Scene, Physics, Gameplay
+  JobSystem     → ECS, Renderer, Asset, Scene, Physics, Gameplay, Platform
+  ECS           → Renderer, Asset, Scene, Physics, Gameplay, Platform, JobSystem
+  Renderer      → ECS, Asset, Scene, Physics, Gameplay, JobSystem
+  Asset         → ECS, Renderer, Scene, Physics, Gameplay, JobSystem
+  Gameplay      → Renderer, Asset, Scene, Physics
   Game          → Engine internals (Private/ headers)
 ```
 
@@ -656,17 +675,17 @@ jobSystem.WaitForCounter(&transformCounter);
 ### 8.1 Asset Pipeline
 
 ```
-SOURCE ASSETS              ASSET COMPILER              RUNTIME ASSETS
-(Editor/Content)           (Offline Tool)              (Engine loads these)
+SOURCE ASSETS              GENESIS IMPORTER             RUNTIME ASSETS
+(Editor/Content)           (Offline Tool)                (Engine loads these)
 
 model.fbx     ──────┐
-texture.png   ──────┤    ┌──────────────┐    ┌──────────────────┐
-shader.glsl   ──────┼───→│ AssetCompiler │───→│ .gena (binary)   │
-material.json ──────┤    │              │    │ .genm (metadata)  │
-scene.json    ──────┘    └──────────────┘    └──────────────────┘
+texture.png   ──────┤    ┌──────────────────┐    ┌──────────────────┐
+.gmat         ──────┼───→│ Genesis Importer │───→│ .gena (binary)    │
+                    │    │ (Tools/)         │    │ .gmat (material)  │
+                    │    └──────────────────┘    └──────────────────┘
 
-.gena = Genesis Asset (binary blob)
-.genm = Genesis Metadata (dependencies, type info)
+.gena = Genesis Asset (binary mesh, submesh metadata, materials)
+.gmat = Material definition (albedo, normal, etc.)
 ```
 
 ### 8.2 Asset Handle Model
@@ -890,8 +909,9 @@ int main(int argc, char* argv[]) {
 | 8     | ECS Registry          | Log                   | Core data store                   |
 | 9     | System Scheduler      | JobSystem, ECS        | Orchestrates ECS systems          |
 | 10    | Scene/World           | ECS                   | Uses ECS registry                 |
-| 11    | Physics               | ECS, JobSystem        | Reads/writes ECS components       |
-| 12    | Game Module           | Everything            | Last to init, first to shutdown   |
+| 11    | Physics               | ECS, JobSystem, Scene | Reads/writes ECS components       |
+| 12    | Gameplay/GameplayWorld | ECS, Platform         | Input actions, subsystems        |
+| 13    | Game Module           | Everything            | Last to init, first to shutdown   |
 
 ### 10.3 Main Loop
 
@@ -955,6 +975,7 @@ Genesis/
 │   ├── Asset/CMakeLists.txt    # STATIC library: Genesis::Asset
 │   ├── Scene/CMakeLists.txt    # STATIC library: Genesis::Scene
 │   ├── Physics/CMakeLists.txt  # STATIC library: Genesis::Physics
+│   ├── Gameplay/CMakeLists.txt # STATIC library: Genesis::Gameplay
 │   └── Runtime/CMakeLists.txt  # STATIC library: Genesis::Runtime
 ├── Editor/
 │   └── CMakeLists.txt          # EXECUTABLE: GenesisEditor
@@ -992,8 +1013,9 @@ target_link_libraries(GenesisCore
 | Genesis::ECS        | Genesis::Core            | —                       |
 | Genesis::Renderer   | Genesis::Core            | Vulkan, VMA             |
 | Genesis::Asset      | Genesis::Core            | Genesis::Platform       |
-| Genesis::Scene      | Genesis::Core, ::ECS     | Genesis::Asset          |
-| Genesis::Physics    | Genesis::Core, ::ECS     | Genesis::JobSystem      |
+| Genesis::Scene      | Genesis::Core, ::ECS     | Genesis::Asset, ::Physics, ::Gameplay |
+| Genesis::Physics    | Genesis::Core, ::ECS, ::Scene, ::Gameplay | Genesis::JobSystem |
+| Genesis::Gameplay   | Genesis::Core, ::ECS, ::Platform | —                    |
 | Genesis::Runtime    | ALL Engine modules       | —                       |
 | Sandbox             | Genesis::Runtime         | —                       |
 
@@ -1027,6 +1049,7 @@ Genesis/
 │
 ├── Docs/                                  # Architecture & design docs
 │   ├── ARCHITECTURE.md                    # This file
+│   ├── RT_SHADOWS_ARCHITECTURE.md         # Ray-traced shadows design
 │   ├── ENGINE_RULES.md
 │   ├── STYLE_GUIDE.md
 │   ├── RENDERING_RULES.md
@@ -1158,9 +1181,26 @@ Genesis/
 │   ├── Physics/
 │   │   ├── CMakeLists.txt
 │   │   ├── Include/Genesis/Physics/
-│   │   │   ├── PhysicsWorld.h
-│   │   │   ├── Collision.h
-│   │   │   └── RigidBody.h
+│   │   │   ├── PhysicsComponents.h
+│   │   │   ├── PhysicsBroadphase.h
+│   │   │   ├── PhysicsNarrowphase.h
+│   │   │   ├── PhysicsQueries.h
+│   │   │   ├── PhysicsSystem.h
+│   │   │   └── CharacterControllerSystem.h
+│   │   └── Private/
+│   │
+│   ├── Gameplay/
+│   │   ├── CMakeLists.txt
+│   │   ├── Include/Genesis/Gameplay/
+│   │   │   ├── GameplayWorld.h
+│   │   │   ├── GameplaySystem.h
+│   │   │   ├── GameplayComponents.h
+│   │   │   ├── GameplayTag.h
+│   │   │   ├── InputActionMap.h
+│   │   │   ├── InputActionRuntime.h
+│   │   │   ├── GameplayEventQueue.h
+│   │   │   ├── AbilitySystem.h
+│   │   │   └── GameplaySubsystemRegistry.h
 │   │   └── Private/
 │   │
 │   └── Runtime/
@@ -1196,12 +1236,9 @@ Genesis/
 │   └── fmt/                               # fmtlib (formatting)
 │
 ├── Tools/                                 # Offline tools
-│   ├── AssetCompiler/
-│   │   ├── CMakeLists.txt
-│   │   └── Private/Main.cpp
-│   └── ShaderCompiler/
+│   └── GenesisImporter/
 │       ├── CMakeLists.txt
-│       └── Private/Main.cpp
+│       └── Main.cpp                       # Mesh import to GENA
 │
 └── build/                                 # Out-of-source build (git-ignored)
 ```

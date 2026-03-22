@@ -160,7 +160,65 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
            std::strcmp(ext, ".ply")  == 0 ||
            std::strcmp(ext, ".stl")  == 0 ||
            std::strcmp(ext, ".x")    == 0 ||
-           std::strcmp(ext, ".blend") == 0;
+           std::strcmp(ext, ".blend") == 0 ||
+           std::strcmp(ext, ".gfab") == 0;
+}
+
+[[nodiscard]] bool IsPrefabExtension(const char* ext)
+{
+    return ext != nullptr && EqualsIgnoreCase(ext, ".gfab");
+}
+
+[[nodiscard]] std::filesystem::path BuildUniqueDuplicatePath(const std::filesystem::path& sourcePath)
+{
+    const std::filesystem::path directory = sourcePath.parent_path();
+    const std::string stem = sourcePath.stem().string();
+    const std::string extension = sourcePath.extension().string();
+
+    std::filesystem::path candidate = directory / (stem + "_Copy" + extension);
+    std::error_code ec;
+    if (!std::filesystem::exists(candidate, ec))
+    {
+        return candidate;
+    }
+
+    for (u32 i = 1; i < 1000; ++i)
+    {
+        char suffix[32] = {};
+        std::snprintf(suffix, sizeof(suffix), "_Copy_%03u", i);
+        candidate = directory / (stem + suffix + extension);
+        ec.clear();
+        if (!std::filesystem::exists(candidate, ec))
+        {
+            return candidate;
+        }
+    }
+
+    return std::filesystem::path();
+}
+
+[[nodiscard]] bool DuplicatePrefabSourceAsset(const char* sourcePath)
+{
+    if (sourcePath == nullptr || sourcePath[0] == '\0')
+    {
+        return false;
+    }
+
+    const std::filesystem::path source(sourcePath);
+    if (!source.has_extension() || !IsPrefabExtension(source.extension().string().c_str()))
+    {
+        return false;
+    }
+
+    const std::filesystem::path destination = BuildUniqueDuplicatePath(source);
+    if (destination.empty())
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::copy_file(source, destination, std::filesystem::copy_options::none, ec);
+    return !ec;
 }
 
 void NormalizePathSlashes(char* path)
@@ -282,6 +340,10 @@ void BuildLogicalDisplayName(const AssetBrowserEntry& entry, char* outLabel, usi
     if (std::strcmp(ext, ".gmat") == 0)
     {
         return Asset::GenaAssetType::Material;
+    }
+    if (std::strcmp(ext, ".gfab") == 0)
+    {
+        return Asset::GenaAssetType::Scene;
     }
 
     return Asset::GenaAssetType::Unknown;
@@ -607,7 +669,7 @@ void AssetBrowserPanel::Draw(
 
     ImGui::BeginChild("ContentArea", ImVec2(0, 0), ImGuiChildFlags_None);
     DrawContentArea(state, ctx, importer);
-    DrawContextMenu(importer);
+    DrawContextMenu(state, importer);
     DrawRenamePopup();
     ImGui::EndChild();
 
@@ -644,6 +706,24 @@ bool AssetBrowserPanel::ConsumeOpenMaterialEditorRequest()
     const bool requested = m_requestOpenMaterialEditor;
     m_requestOpenMaterialEditor = false;
     return requested;
+}
+
+bool AssetBrowserPanel::ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize)
+{
+    if (!m_requestCreatePrefab)
+    {
+        return false;
+    }
+
+    m_requestCreatePrefab = false;
+    if (outDirectory != nullptr && outDirectorySize > 0)
+    {
+        const usize len = std::strlen(m_prefabRequestDirectory);
+        const usize copyLen = (len < outDirectorySize - 1) ? len : (outDirectorySize - 1);
+        std::memcpy(outDirectory, m_prefabRequestDirectory, copyLen);
+        outDirectory[copyLen] = '\0';
+    }
+    return true;
 }
 
 void AssetBrowserPanel::ScanDirectory(StringView path)
@@ -1309,6 +1389,18 @@ void AssetBrowserPanel::DrawContentArea(
             // Context menu per item (grid view).
             if (ImGui::BeginPopupContextItem())
             {
+                if (!entry.isDirectory && IsPrefabExtension(entry.extension))
+                {
+                    if (ImGui::MenuItem("Duplicate"))
+                    {
+                        if (DuplicatePrefabSourceAsset(entry.relativePath))
+                        {
+                            m_needsRefresh = true;
+                        }
+                    }
+                    ImGui::Separator();
+                }
+
                 if (ImGui::MenuItem("Rename"))
                 {
                     std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
@@ -1348,20 +1440,32 @@ void AssetBrowserPanel::DrawContentArea(
             ImGui::PopStyleColor(3);
 
             // Drag source for spawnable logical assets only.
-            if (!entry.isDirectory &&
+            const bool canDragLogicalAsset =
+                !entry.isDirectory &&
                 entry.isSourceAsset &&
-                entry.assetId.IsValid() &&
-                IsSpawnableAssetType(entry.assetType))
+                IsSpawnableAssetType(entry.assetType) &&
+                (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
+            if (canDragLogicalAsset)
             {
                 if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
                 {
                     AssetDragDropPayload payload{};
                     payload.assetId = entry.assetId;
                     payload.assetType = entry.assetType;
-                    std::snprintf(payload.runtimePath,
-                                  sizeof(payload.runtimePath),
-                                  "%s",
-                                  entry.runtimePath);
+                    if (IsPrefabExtension(entry.extension))
+                    {
+                        std::snprintf(payload.runtimePath,
+                                      sizeof(payload.runtimePath),
+                                      "%s",
+                                      entry.relativePath);
+                    }
+                    else
+                    {
+                        std::snprintf(payload.runtimePath,
+                                      sizeof(payload.runtimePath),
+                                      "%s",
+                                      entry.runtimePath);
+                    }
 
                     ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
                                               &payload,
@@ -1481,20 +1585,32 @@ void AssetBrowserPanel::DrawAssetEntry(
     }
 
     // Drag source for spawnable logical assets.
-    if (!entry.isDirectory &&
+    const bool canDragLogicalAsset =
+        !entry.isDirectory &&
         entry.isSourceAsset &&
-        entry.assetId.IsValid() &&
-        IsSpawnableAssetType(entry.assetType))
+        IsSpawnableAssetType(entry.assetType) &&
+        (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
+    if (canDragLogicalAsset)
     {
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
         {
             AssetDragDropPayload payload{};
             payload.assetId = entry.assetId;
             payload.assetType = entry.assetType;
-            std::snprintf(payload.runtimePath,
-                          sizeof(payload.runtimePath),
-                          "%s",
-                          entry.runtimePath);
+            if (IsPrefabExtension(entry.extension))
+            {
+                std::snprintf(payload.runtimePath,
+                              sizeof(payload.runtimePath),
+                              "%s",
+                              entry.relativePath);
+            }
+            else
+            {
+                std::snprintf(payload.runtimePath,
+                              sizeof(payload.runtimePath),
+                              "%s",
+                              entry.runtimePath);
+            }
 
             ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
                                       &payload,
@@ -1511,6 +1627,18 @@ void AssetBrowserPanel::DrawAssetEntry(
     // Context menu per item.
     if (ImGui::BeginPopupContextItem())
     {
+        if (!entry.isDirectory && IsPrefabExtension(entry.extension))
+        {
+            if (ImGui::MenuItem("Duplicate"))
+            {
+                if (DuplicatePrefabSourceAsset(entry.relativePath))
+                {
+                    m_needsRefresh = true;
+                }
+            }
+            ImGui::Separator();
+        }
+
         if (ImGui::MenuItem("Rename"))
         {
             std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
@@ -1600,7 +1728,7 @@ void AssetBrowserPanel::DrawBreadcrumbs()
     }
 }
 
-void AssetBrowserPanel::DrawContextMenu(Asset::AssetImporter* importer)
+void AssetBrowserPanel::DrawContextMenu(EditorState& state, Asset::AssetImporter* importer)
 {
     if (ImGui::BeginPopupContextWindow("AssetBrowserContext", ImGuiPopupFlags_NoOpenOverItems | ImGuiPopupFlags_MouseButtonRight))
     {
@@ -1625,6 +1753,21 @@ void AssetBrowserPanel::DrawContextMenu(Asset::AssetImporter* importer)
                 {
                     m_needsRefresh = true;
                 }
+            }
+
+            const bool canCreatePrefab = state.HasSelection();
+            if (!canCreatePrefab)
+            {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::MenuItem("Prefab From Selection"))
+            {
+                std::snprintf(m_prefabRequestDirectory, sizeof(m_prefabRequestDirectory), "%s", m_currentDir);
+                m_requestCreatePrefab = true;
+            }
+            if (!canCreatePrefab)
+            {
+                ImGui::EndDisabled();
             }
 
             ImGui::EndMenu();

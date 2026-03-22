@@ -19,6 +19,7 @@
 #include <Genesis/Gameplay/GameplayWorld.h>
 #include <Genesis/Gameplay/InputActionMap.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Gameplay/AbilitySystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Physics/CharacterControllerSystem.h>
@@ -969,6 +970,93 @@ void NormalizeSlashes(std::string& path)
     }
 }
 
+[[nodiscard]] std::string MakePrefabSafeName(const char* rawName)
+{
+    std::string safe;
+    if (rawName == nullptr)
+    {
+        return std::string("Prefab");
+    }
+
+    const usize len = std::strlen(rawName);
+    safe.reserve(len);
+    for (usize i = 0; i < len; ++i)
+    {
+        const char c = rawName[i];
+        const bool isAlphaNum = (c >= 'a' && c <= 'z')
+                             || (c >= 'A' && c <= 'Z')
+                             || (c >= '0' && c <= '9');
+        if (isAlphaNum || c == '_' || c == '-')
+        {
+            safe.push_back(c);
+        }
+        else if (c == ' ')
+        {
+            safe.push_back('_');
+        }
+    }
+
+    if (safe.empty())
+    {
+        safe = "Prefab";
+    }
+    return safe;
+}
+
+[[nodiscard]] std::filesystem::path BuildUniquePrefabPath(
+    const std::filesystem::path& directory,
+    const char* baseName)
+{
+    const std::string safeBase = MakePrefabSafeName(baseName);
+    std::filesystem::path candidate = directory / (safeBase + ".gfab");
+    std::error_code ec;
+    if (!std::filesystem::exists(candidate, ec))
+    {
+        return candidate;
+    }
+
+    for (u32 i = 1; i < 1000; ++i)
+    {
+        char suffix[16] = {};
+        std::snprintf(suffix, sizeof(suffix), "_%03u", i);
+        candidate = directory / (safeBase + suffix + ".gfab");
+        ec.clear();
+        if (!std::filesystem::exists(candidate, ec))
+        {
+            return candidate;
+        }
+    }
+
+    return std::filesystem::path();
+}
+
+[[nodiscard]] bool IsEntityInSubtree(
+    ECS::Registry& registry,
+    ECS::Entity rootEntity,
+    ECS::Entity candidate)
+{
+    if (!registry.IsAlive(candidate))
+    {
+        return false;
+    }
+    if (candidate == rootEntity)
+    {
+        return true;
+    }
+
+    const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(candidate);
+    while (transform != nullptr && transform->parent.IsValid() && registry.IsAlive(transform->parent))
+    {
+        if (transform->parent == rootEntity)
+        {
+            return true;
+        }
+        transform = registry.TryGetComponent<Scene::TransformComponent>(transform->parent);
+    }
+
+    return false;
+}
+
 [[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
 {
     std::array<char, 65536> out{};
@@ -1273,6 +1361,199 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Gameplay::LifetimeComponent>(*dstEntity, *lifetime);
         }
+        if (const auto* gameplayTags = src.TryGetComponent<Gameplay::GameplayTagSetComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::GameplayTagSetComponent>(*dstEntity, *gameplayTags);
+        }
+        if (const auto* ability = src.TryGetComponent<Gameplay::AbilityComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::AbilityComponent>(*dstEntity, *ability);
+        }
+    }
+
+    for (usize i = 0; i < sourceEntities.Size(); ++i)
+    {
+        ECS::Entity srcEntity = sourceEntities[i];
+        ECS::Entity* mappedChild = entityMap.Find(srcEntity);
+        if (mappedChild == nullptr)
+        {
+            continue;
+        }
+
+        auto* srcTx = src.TryGetComponent<Scene::TransformComponent>(srcEntity);
+        auto* dstTx = dst.TryGetComponent<Scene::TransformComponent>(*mappedChild);
+        if (srcTx == nullptr || dstTx == nullptr)
+        {
+            continue;
+        }
+
+        if (!srcTx->parent.IsValid())
+        {
+            dstTx->parent = ECS::Entity::Invalid();
+            continue;
+        }
+
+        if (ECS::Entity* mappedParent = entityMap.Find(srcTx->parent); mappedParent != nullptr)
+        {
+            dstTx->parent = *mappedParent;
+        }
+        else
+        {
+            dstTx->parent = ECS::Entity::Invalid();
+        }
+    }
+}
+
+void CopyEntitySubtreeToRegistry(
+    ECS::Registry& src,
+    ECS::Entity rootEntity,
+    ECS::Registry& dst,
+    Core::Memory::Allocator* allocator)
+{
+    if (allocator == nullptr || !src.IsAlive(rootEntity))
+    {
+        return;
+    }
+
+    HashMap<ECS::Entity, ECS::Entity, ECS::EntityHash> entityMap(allocator);
+    Array<ECS::Entity> sourceEntities(allocator);
+
+    const auto& archetypes = src.GetArchetypes();
+    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    {
+        ECS::Archetype* archetype = archetypes[ai];
+        const u32 chunkCount = archetype->GetChunkCount();
+        for (u32 ci = 0; ci < chunkCount; ++ci)
+        {
+            const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+            const ECS::Entity* entities = archetype->GetEntityArray(ci);
+            for (u32 row = 0; row < chunk.count; ++row)
+            {
+                const ECS::Entity srcEntity = entities[row];
+                if (!IsEntityInSubtree(src, rootEntity, srcEntity))
+                {
+                    continue;
+                }
+
+                ECS::Entity dstEntity = dst.CreateEntity();
+                entityMap.Insert(srcEntity, dstEntity);
+                sourceEntities.PushBack(srcEntity);
+            }
+        }
+    }
+
+    for (usize i = 0; i < sourceEntities.Size(); ++i)
+    {
+        ECS::Entity srcEntity = sourceEntities[i];
+        ECS::Entity* dstEntity = entityMap.Find(srcEntity);
+        if (dstEntity == nullptr)
+        {
+            continue;
+        }
+
+        if (const auto* tx = src.TryGetComponent<Scene::TransformComponent>(srcEntity))
+        {
+            Scene::TransformComponent out = *tx;
+            out.parent = ECS::Entity::Invalid();
+            out.dirty  = true;
+            dst.AddComponent<Scene::TransformComponent>(*dstEntity, out);
+        }
+        if (const auto* mesh = src.TryGetComponent<Scene::MeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
+        }
+        if (const auto* skelMesh = src.TryGetComponent<Scene::SkeletalMeshComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkeletalMeshComponent>(*dstEntity, *skelMesh);
+        }
+        if (const auto* animPlayer = src.TryGetComponent<Scene::AnimationPlayerComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::AnimationPlayerComponent>(*dstEntity, *animPlayer);
+        }
+        if (const auto* skelPose = src.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkeletalPoseComponent>(*dstEntity, *skelPose);
+        }
+        if (const auto* material = src.TryGetComponent<Scene::MaterialComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::MaterialComponent>(*dstEntity, *material);
+        }
+        if (const auto* name = src.TryGetComponent<Scene::NameComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::NameComponent>(*dstEntity, *name);
+        }
+        if (const auto* cam = src.TryGetComponent<Scene::CameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::CameraComponent>(*dstEntity, *cam);
+        }
+        if (const auto* light = src.TryGetComponent<Scene::DirectionalLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::DirectionalLightComponent>(*dstEntity, *light);
+        }
+        if (const auto* skylight = src.TryGetComponent<Scene::SkylightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkylightComponent>(*dstEntity, *skylight);
+        }
+        if (const auto* skybox = src.TryGetComponent<Scene::SkyboxComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SkyboxComponent>(*dstEntity, *skybox);
+        }
+        if (const auto* point = src.TryGetComponent<Scene::PointLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::PointLightComponent>(*dstEntity, *point);
+        }
+        if (const auto* spot = src.TryGetComponent<Scene::SpotLightComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::SpotLightComponent>(*dstEntity, *spot);
+        }
+        if (const auto* renderSettings = src.TryGetComponent<Scene::RenderSettingsComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::RenderSettingsComponent>(*dstEntity, *renderSettings);
+        }
+        if (const auto* post = src.TryGetComponent<Scene::PostProcessSettingsComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::PostProcessSettingsComponent>(*dstEntity, *post);
+        }
+        if (const auto* collider = src.TryGetComponent<Physics::ColliderComponent>(srcEntity))
+        {
+            dst.AddComponent<Physics::ColliderComponent>(*dstEntity, *collider);
+        }
+        if (const auto* controller = src.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::CharacterControllerComponent>(*dstEntity, *controller);
+        }
+        if (const auto* cameraFollow = src.TryGetComponent<Gameplay::CameraFollowComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::CameraFollowComponent>(*dstEntity, *cameraFollow);
+        }
+        if (const auto* health = src.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::HealthComponent>(*dstEntity, *health);
+        }
+        if (const auto* team = src.TryGetComponent<Gameplay::TeamComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::TeamComponent>(*dstEntity, *team);
+        }
+        if (const auto* interactable = src.TryGetComponent<Gameplay::InteractableComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::InteractableComponent>(*dstEntity, *interactable);
+        }
+        if (const auto* damageOnContact = src.TryGetComponent<Gameplay::DamageOnContactComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::DamageOnContactComponent>(*dstEntity, *damageOnContact);
+        }
+        if (const auto* lifetime = src.TryGetComponent<Gameplay::LifetimeComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::LifetimeComponent>(*dstEntity, *lifetime);
+        }
+        if (const auto* gameplayTags = src.TryGetComponent<Gameplay::GameplayTagSetComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::GameplayTagSetComponent>(*dstEntity, *gameplayTags);
+        }
+        if (const auto* ability = src.TryGetComponent<Gameplay::AbilityComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::AbilityComponent>(*dstEntity, *ability);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -1420,6 +1701,14 @@ void CopyRegistryToRegistry(ECS::Registry& src,
     if (const auto* lifetime = registry.TryGetComponent<Gameplay::LifetimeComponent>(srcEntity))
     {
         registry.AddComponent<Gameplay::LifetimeComponent>(dstEntity, *lifetime);
+    }
+    if (const auto* gameplayTags = registry.TryGetComponent<Gameplay::GameplayTagSetComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::GameplayTagSetComponent>(dstEntity, *gameplayTags);
+    }
+    if (const auto* ability = registry.TryGetComponent<Gameplay::AbilityComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::AbilityComponent>(dstEntity, *ability);
     }
 
     return dstEntity;
@@ -1574,6 +1863,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_ctx->scheduler->Build();
 
     m_characterControllerSystem = new Physics::CharacterControllerSystem();
+    m_abilitySystem = new Gameplay::AbilitySystem();
 
     // Offscreen viewport for editor scene rendering.
     u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
@@ -1758,6 +2048,11 @@ void EditorApp::Shutdown()
     {
         delete m_characterControllerSystem;
         m_characterControllerSystem = nullptr;
+    }
+    if (m_abilitySystem != nullptr)
+    {
+        delete m_abilitySystem;
+        m_abilitySystem = nullptr;
     }
     m_animationSystem = nullptr;
 
@@ -3621,6 +3916,10 @@ void EditorApp::RunFrame()
                 if (m_showHierarchyPanel)
                 {
                     m_hierarchyPanel.Draw(m_state, *m_ctx, m_undoRedo, &m_showHierarchyPanel);
+                    if (m_hierarchyPanel.ConsumeCreatePrefabRequest())
+                    {
+                        static_cast<void>(CreatePrefabFromSelectedEntity(m_ProjectAssetsRoot / "Prefabs"));
+                    }
                 }
                 if (m_showInspectorPanel)
                 {
@@ -3717,6 +4016,12 @@ void EditorApp::RunFrame()
                         selectedMaterialPath.Data(),
                         m_cachedProjectRootStr.c_str()));
                     m_showMaterialEditorPanel = true;
+                }
+
+                char prefabDestination[512] = {};
+                if (m_assetBrowserPanel.ConsumeCreatePrefabRequest(prefabDestination, sizeof(prefabDestination)))
+                {
+                    static_cast<void>(CreatePrefabFromSelectedEntity(std::filesystem::path(prefabDestination)));
                 }
             }
 
@@ -3890,6 +4195,22 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
                 const Vec3 sourceHalfExtents = collider.useMeshBounds
                     ? collider.meshBoundsHalfExtents
                     : collider.halfExtents;
+                const Vec3 scaledHalfExtents(std::fabs(sourceHalfExtents.x * worldScaleX),
+                                             std::fabs(sourceHalfExtents.y * worldScaleY),
+                                             std::fabs(sourceHalfExtents.z * worldScaleZ));
+                const Vec3 size = scaledHalfExtents * 2.0f;
+                if (size.x <= kEpsilon || size.y <= kEpsilon || size.z <= kEpsilon)
+                {
+                    return;
+                }
+
+                draw.primitive = Render::EditorWirePrimitive::Cube;
+                draw.transform = Mat4x4::TRS(worldCenter, worldRotation, size);
+                break;
+            }
+            case Physics::ColliderType::Mesh:
+            {
+                const Vec3 sourceHalfExtents = collider.meshBoundsHalfExtents;
                 const Vec3 scaledHalfExtents(std::fabs(sourceHalfExtents.x * worldScaleX),
                                              std::fabs(sourceHalfExtents.y * worldScaleY),
                                              std::fabs(sourceHalfExtents.z * worldScaleZ));
@@ -4306,6 +4627,16 @@ void EditorApp::DrawMenuBar()
 
     if (ImGui::BeginMenu("Entity"))
     {
+        if (ImGui::MenuItem(
+                "Create Prefab From Selection",
+                nullptr,
+                false,
+                m_ctx != nullptr && m_ctx->registry != nullptr && m_state.HasSelection()))
+        {
+            static_cast<void>(CreatePrefabFromSelectedEntity(m_ProjectAssetsRoot / "Prefabs"));
+        }
+        ImGui::Separator();
+
         if (ImGui::BeginMenu("Create"))
         {
             if (ImGui::MenuItem("Empty"))
@@ -4775,6 +5106,57 @@ bool EditorApp::SaveCurrentScene()
     return SaveSceneToPath(savePath.c_str());
 }
 
+bool EditorApp::CreatePrefabFromSelectedEntity(const std::filesystem::path& destinationDirectory)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || m_ctx->systemAllocator == nullptr || !m_state.HasSelection())
+    {
+        return false;
+    }
+
+    ECS::Registry& sourceRegistry = *m_ctx->registry;
+    if (!sourceRegistry.IsAlive(m_state.selectedEntity))
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(destinationDirectory, ec);
+    if (ec)
+    {
+        GEN_LOG_ERROR(kLogCategory,
+                      "[EditorApp] Failed to create prefab directory: %s",
+                      destinationDirectory.string().c_str());
+        return false;
+    }
+
+    char selectedName[64] = {};
+    BuildEntityDisplayName(m_state.selectedEntity, sourceRegistry, selectedName, sizeof(selectedName));
+    const std::filesystem::path prefabPath = BuildUniquePrefabPath(destinationDirectory, selectedName);
+    if (prefabPath.empty())
+    {
+        GEN_LOG_ERROR(kLogCategory,
+                      "[EditorApp] Failed to allocate unique prefab name in: %s",
+                      destinationDirectory.string().c_str());
+        return false;
+    }
+
+    Scene::World prefabWorld(m_ctx->systemAllocator, "PrefabSaveWorld");
+    CopyEntitySubtreeToRegistry(sourceRegistry, m_state.selectedEntity, prefabWorld.GetRegistry(), m_ctx->systemAllocator);
+
+    Scene::SceneSerializer serializer(m_ctx->systemAllocator);
+    const std::string prefabPathString = prefabPath.generic_string();
+    auto result = serializer.SaveWorld(prefabWorld, StringView(prefabPathString.c_str()));
+    if (result.IsError())
+    {
+        GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to save prefab: %s", prefabPathString.c_str());
+        return false;
+    }
+
+    m_assetBrowserPanel.Refresh();
+    GEN_LOG_INFO(kLogCategory, "[EditorApp] Saved prefab: %s", prefabPathString.c_str());
+    return true;
+}
+
 void EditorApp::DuplicateSelectedEntity()
 {
     if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.HasSelection())
@@ -5126,6 +5508,10 @@ bool EditorApp::BeginRuntimePlaySession()
     if (m_characterControllerSystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_characterControllerSystem);
+    }
+    if (m_abilitySystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_abilitySystem);
     }
     m_gameplayWorld.BeginPlay();
 

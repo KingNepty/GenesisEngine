@@ -504,9 +504,8 @@ AdaptiveQuality():
 
 | Scenario | Memory |
 |----------|---:|
-| CSM only (Tier 0) | 64 MB (shadow atlas) |
-| Hybrid (Tier 1) | 64 MB + ~15 MB = ~79 MB |
-| Full RT (Tier 2) | ~25 MB (no atlas needed) |
+| RT-primary (production) | ~25 MB (no shadow atlas) |
+| CSMDebug (debug-only fallback) | ~64 MB (CSM atlas) + ~25 MB = ~89 MB |
 
 ---
 
@@ -514,7 +513,7 @@ AdaptiveQuality():
 
 ### GPU Timing Breakdown (Estimated)
 
-**Tier 2 — Full RT (RTX 3070 @ 1080p):**
+**HardwareRT tier (RTX 3070 @ 1080p):**
 
 | Pass | Time |
 |------|---:|
@@ -524,16 +523,15 @@ AdaptiveQuality():
 | Spatial denoise (2 passes) | 0.2 ms |
 | **Total** | **~0.8 ms** |
 
-**Tier 1 — Hybrid (GTX 1060 @ 1080p, half-res RT):**
+**SoftwareRT tier (no RT cores, half-res):**
 
 | Pass | Time |
 |------|---:|
-| CSM rasterization | 0.5 ms |
 | TLAS build | 0.1 ms |
 | RT shadow dispatch (half-res) | 1.0 ms |
 | Temporal + spatial denoise | 0.3 ms |
 | Upscale | 0.1 ms |
-| **Total** | **~2.0 ms** |
+| **Total** | **~1.5 ms** |
 
 ### Bottleneck Analysis
 
@@ -549,12 +547,12 @@ AdaptiveQuality():
 
 ## 11. Data Flow & Render Passes
 
-### Complete Frame Data Flow (Tier 1 Hybrid)
+### Complete Frame Data Flow (RT-Primary — Production)
 
 ```
 ┌────────────┐    ┌──────────────┐    ┌──────────────┐
-│DepthPrePass│───→│ Depth Buffer │───→│ RT Shadow    │
-│(rasterize) │    │ (D32_SFLOAT) │    │ Compute      │
+│ GBuffer /  │───→│ Depth Buffer │───→│ RT Shadow    │
+│ DepthPass  │    │ (D32_SFLOAT) │    │ Compute      │
 └────────────┘    └──────────────┘    │ Dispatch     │
                                        │              │
 ┌────────────┐    ┌──────────────┐    │ Reads:       │
@@ -583,34 +581,35 @@ AdaptiveQuality():
 │    length    │           │
 └──────────────┘           │
                             ▼
-┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-│ CSM Pass     │───→│ Shadow Atlas │───→│ Lighting     │
-│ (rasterize)  │    │ (D32_SFLOAT) │    │ Pass         │
-└──────────────┘    └──────────────┘    │ (fullscreen) │
-                                         │              │
-                            ┌───────────→│ Reads:       │
-                            │            │  - denoised  │
-                    denoised shadow      │    RT shadow │
-                                         │  - CSM atlas │
-                                         │  - depth     │
-                                         │  - GBuffer   │
-                                         │              │
-                                         │ Blends RT/CSM│
-                                         │ by distance  │
-                                         └──────────────┘
+                  ┌──────────────┐
+                  │ Lighting     │
+                  │ Pass         │
+                  │ (fullscreen) │
+                  │              │
+                  │ Reads:       │
+                  │  - denoised  │
+                  │    RT shadow │
+                  │  - depth     │
+                  │  - GBuffer   │
+                  └──────────────┘
 ```
+
+When `ShadowMode::CSMDebug` is active (debug-only), the CSM raster pass runs
+instead of RT. The lighting pass consumes either the denoised RT shadow mask or
+the CSM atlas. No blending between RT and CSM.
 
 ### Resource Lifetimes
 
 ```
-Frame N:
-  DepthPrePass:    depth        [CREATE ──── WRITE ──────────── READ ... READ]
+Frame N (RT-primary):
+  GBuffer/Depth:   depth        [CREATE ──── WRITE ──────────── READ ... READ]
   TLASBuild:       tlas         [BUILD ──────────── READ]
-  CSMPass:         shadowAtlas  [WRITE ──────────────────────── READ]
   RTShadowPass:    rawShadow    [CREATE ──── WRITE ─── READ]
   TemporalAccum:   accumShadow  [READ prev + WRITE curr ─── READ]
   SpatialDenoise:  denoisedShad [CREATE ──── WRITE ─────────── READ]
-  LightingPass:    reads all shadow data
+  LightingPass:    reads denoised RT shadow mask
+  
+  CSMDebug only (when active): CSMPass writes shadow atlas; lighting reads it instead of RT.
   
   Persistent across frames:
     - Shadow history A/B (ping-pong)

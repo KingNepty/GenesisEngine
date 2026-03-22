@@ -76,6 +76,14 @@ private:
                                           ECS::Registry& registry,
                                           UndoRedoSystem& undoRedo);
 
+    void DrawGameplayTagSetComponent(ECS::Entity entity,
+                                     ECS::Registry& registry,
+                                     UndoRedoSystem& undoRedo);
+
+    void DrawAbilityComponent(ECS::Entity entity,
+                              ECS::Registry& registry,
+                              UndoRedoSystem& undoRedo);
+
     void DrawColliderComponent(ECS::Entity entity,
                                ECS::Registry& registry,
                                UndoRedoSystem& undoRedo);

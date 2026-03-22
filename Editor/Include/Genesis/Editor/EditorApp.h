@@ -43,6 +43,7 @@ namespace Genesis::Platform { class FileWatcher; }
 namespace Genesis::Render { class Renderer; }
 namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
 namespace Genesis::Physics { class CharacterControllerSystem; }
+namespace Genesis::Gameplay { class AbilitySystem; }
 namespace Genesis::Scene { class AnimationSystem; }
 
 namespace Genesis::Editor
@@ -147,6 +148,9 @@ private:
 
     /// @brief Duplicates the selected entity and its core components.
     void DuplicateSelectedEntity();
+
+    /// @brief Saves the selected entity hierarchy as a .gfab prefab.
+    [[nodiscard]] bool CreatePrefabFromSelectedEntity(const std::filesystem::path& destinationDirectory);
 
     /// @brief Creates an empty entity with Transform and selects it.
     void CreateEmptyEntity();
@@ -264,6 +268,7 @@ private:
     Asset::AssetImporter*    m_assetImporter = nullptr;
     Platform::FileWatcher*   m_fileWatcher   = nullptr;
     Physics::CharacterControllerSystem* m_characterControllerSystem = nullptr;
+    Gameplay::AbilitySystem* m_abilitySystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;
 
     std::filesystem::path m_ProjectRoot;

@@ -242,12 +242,14 @@ Result<void, AssetDescriptorError> SaveDescriptor(const AssetDescriptor& desc,
     const u8 meshOptimize    = desc.meshSettings.optimizeMeshes    ? 1u : 0u;
     const u8 meshExtractTextures = desc.meshSettings.extractTextures ? 1u : 0u;
     const u8 meshExtractMaterials = desc.meshSettings.extractMaterials ? 1u : 0u;
+    const u8 meshGenerateCollisions = desc.meshSettings.generateCollisions ? 1u : 0u;
     ok = ok && WriteField(f, &meshGenNormals,  sizeof(meshGenNormals));
     ok = ok && WriteField(f, &meshGenTangents, sizeof(meshGenTangents));
     ok = ok && WriteField(f, &meshJoinVerts,   sizeof(meshJoinVerts));
     ok = ok && WriteField(f, &meshOptimize,    sizeof(meshOptimize));
     ok = ok && WriteField(f, &meshExtractTextures, sizeof(meshExtractTextures));
     ok = ok && WriteField(f, &meshExtractMaterials, sizeof(meshExtractMaterials));
+    ok = ok && WriteField(f, &meshGenerateCollisions, sizeof(meshGenerateCollisions));
     ok = ok && WriteField(f, &desc.meshSettings.scaleFactor, sizeof(desc.meshSettings.scaleFactor));
 
     // ── Variable-length: dependencies ─────────────────────────────────────
@@ -381,6 +383,7 @@ Result<AssetDescriptor, AssetDescriptorError> LoadDescriptor(StringView sidecarP
     // Mesh import settings
     u8 meshGenNormals = 0u, meshGenTangents = 0u, meshJoinVerts = 0u, meshOptimize = 0u;
     u8 meshExtractTextures = 0u, meshExtractMaterials = 0u;
+    u8 meshGenerateCollisions = 0u;
     ok = ok && ReadField(f, &meshGenNormals,  sizeof(meshGenNormals));
     ok = ok && ReadField(f, &meshGenTangents, sizeof(meshGenTangents));
     ok = ok && ReadField(f, &meshJoinVerts,   sizeof(meshJoinVerts));
@@ -390,6 +393,10 @@ Result<AssetDescriptor, AssetDescriptorError> LoadDescriptor(StringView sidecarP
         ok = ok && ReadField(f, &meshExtractTextures, sizeof(meshExtractTextures));
         ok = ok && ReadField(f, &meshExtractMaterials, sizeof(meshExtractMaterials));
     }
+    if (version >= 3u)
+    {
+        ok = ok && ReadField(f, &meshGenerateCollisions, sizeof(meshGenerateCollisions));
+    }
     ok = ok && ReadField(f, &desc.meshSettings.scaleFactor, sizeof(desc.meshSettings.scaleFactor));
     desc.meshSettings.generateNormals    = (meshGenNormals  != 0u);
     desc.meshSettings.generateTangents   = (meshGenTangents != 0u);
@@ -397,6 +404,7 @@ Result<AssetDescriptor, AssetDescriptorError> LoadDescriptor(StringView sidecarP
     desc.meshSettings.optimizeMeshes     = (meshOptimize    != 0u);
     desc.meshSettings.extractTextures    = (meshExtractTextures != 0u);
     desc.meshSettings.extractMaterials   = (meshExtractMaterials != 0u);
+    desc.meshSettings.generateCollisions = (meshGenerateCollisions != 0u);
 
     // ── Variable-length: dependencies ─────────────────────────────────────
     desc.dependencyCount = depCount;

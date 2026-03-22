@@ -12,6 +12,7 @@ genesis_add_module(
         Private/GameplayTag.cpp
         Private/GameplayEventQueue.cpp
         Private/InputActionRuntime.cpp
+        Private/AbilitySystem.cpp
         Private/GameplaySubsystemRegistry.cpp
         Private/GameplayWorld.cpp
     HEADERS
@@ -19,6 +20,7 @@ genesis_add_module(
         Include/Genesis/Gameplay/GameplayEventQueue.h
         Include/Genesis/Gameplay/InputActionMap.h
         Include/Genesis/Gameplay/InputActionRuntime.h
+        Include/Genesis/Gameplay/AbilitySystem.h
         Include/Genesis/Gameplay/GameplayComponents.h
         Include/Genesis/Gameplay/GameplaySystem.h
         Include/Genesis/Gameplay/GameplaySubsystemRegistry.h

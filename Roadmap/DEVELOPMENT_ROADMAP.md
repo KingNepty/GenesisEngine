@@ -93,7 +93,7 @@ Current gaps to close for shippable gameplay loop: gameplay framework, gameplay-
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Ability/action execution layer | Lightweight ability model (`CanActivate`, `Activate`, `Tick`, `End`) using tags + events. | Gameplay Tags, Event Bus |
+| Ability/action execution layer | ✅ Done - added `AbilityComponent` + `GameplayTagSetComponent` data model and `AbilitySystem` runtime flow (`CanActivate`, `Activate`, `Tick`, `End`) emitting gameplay events with tag-gated activation. | Gameplay Tags, Event Bus |
 | Prefab/archetype gameplay templates | Reusable entity templates with component overrides for rapid content iteration. | Scene + Asset |
 | Damage/faction rules | Systems for damage routing, team checks, invulnerability windows, death events. | Event Bus, Tags |
 

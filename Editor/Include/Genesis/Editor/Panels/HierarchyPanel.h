@@ -38,6 +38,9 @@ public:
               UndoRedoSystem& undoRedo,
               bool* pOpen = nullptr);
 
+    /// @brief Consumes deferred "create prefab from selected entity" request.
+    [[nodiscard]] bool ConsumeCreatePrefabRequest();
+
 private:
     void DrawEntityNode(ECS::Entity entity,
                         EditorState& state,
@@ -49,6 +52,7 @@ private:
                          UndoRedoSystem& undoRedo);
 
     bool m_requestDelete = false;
+    bool m_requestCreatePrefab = false;
     ECS::Entity m_dragSource = ECS::Entity::Invalid();
 };
 

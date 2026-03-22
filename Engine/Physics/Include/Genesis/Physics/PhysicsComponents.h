@@ -16,6 +16,7 @@ enum class ColliderType : u8
     Sphere,
     Capsule,
     Plane,
+    Mesh,
 };
 
 struct PhysicsBodyComponent
@@ -48,6 +49,7 @@ struct ColliderComponent
     // Optional mesh-driven local bounds if provided by authoring tools.
     bool useMeshBounds = false;
     Vec3 meshBoundsHalfExtents = Vec3(0.5f);
+    char meshRuntimePath[512] = {};
 
     // WORLD (computed).
     Vec3 worldCenter = Vec3::Zero();

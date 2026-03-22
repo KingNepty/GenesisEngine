@@ -1,3 +1,66 @@
+# TODO - Mesh Collider Import + Auto-Generation (2026-03-21)
+
+## Plan
+- [x] Add mesh import setting `generateCollisions` and persist it in `.genasset` sidecars.
+- [x] Add `Generate Collisions` checkbox in the Import Settings panel.
+- [x] Introduce new `Physics::ColliderType::Mesh` and wire physics sync/query/contact paths.
+- [x] Update scene serialization/deserialization and inspector collider UI for the new collider type.
+- [x] Auto-create/update mesh collider on editor mesh spawn and mesh assignment when import setting enables collisions.
+- [x] Build `GenesisEditor` and resolve integration errors.
+
+## Review
+- Added `MeshImportSettings::generateCollisions` and persisted it in `.genasset` sidecars by bumping descriptor version from `2` to `3` with backward-compatible load gates.
+- Added `Generate Collisions` to the mesh section of `ImportSettingsPanel` and left existing mesh extraction behavior unchanged.
+- Added new collider enum `Physics::ColliderType::Mesh`; narrowphase sync now treats mesh colliders as mesh-bounds-driven oriented boxes, and contact dispatch maps mesh-vs-primitive pairs through existing robust box/obb paths.
+- Updated collider serialization compatibility (`SceneSerializer` load clamp now accepts collider type value `4`) and inspector authoring UI to expose/configure `Mesh` colliders.
+- Added editor-side automatic collider generation from imported mesh bounds (using `.gena` submesh bounds) when `generateCollisions` is enabled:
+	- Drag-dropping mesh assets into viewport (spawn command path).
+	- Assigning mesh assets in inspector (drag/drop and picker paths).
+- Updated feature-location docs for collision generation import setting and mesh-collider support.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully.
+
+## Per-Triangle Follow-Up (2026-03-22)
+
+### Plan
+- [x] Add collider metadata needed by runtime triangle queries (`meshRuntimePath`) and preserve it in scene save/load.
+- [x] Implement cached triangle-mesh loading from `.gena` runtime path in physics query pipeline.
+- [x] Route mesh-collider `Raycast` and `SweepCapsule` through triangle tests with fallback behavior when triangle data is unavailable.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+### Performance Stabilization (2026-03-22)
+- [x] Remove repeated world-space triangle transform work from per-sweep steps by caching world triangle positions per collider transform version.
+- [x] Add broadphase swept-AABB rejection before narrowphase capsule sweep contact checks.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+### Performance Review
+- Optimized mesh query hot path in `PhysicsQueries.cpp` by caching transformed triangle vertex buffers keyed by entity and transform version, then reusing them across repeated `SweepCapsule` calls in the same play loop.
+- Updated raycast and capsule-triangle paths to consume cached world-space positions instead of re-transforming every triangle vertex inside every contact test.
+- Added swept capsule AABB broadphase guard so colliders outside the sweep volume are rejected before any triangle narrowphase work.
+- Verification: `Build_CMakeTools` completed successfully for `GenesisEditor` after optimization.
+
+# TODO - Phase 2.2 Ability/Action Execution Layer (2026-03-21)
+
+## Plan
+- [x] Add gameplay ability data components and tag-container component.
+- [x] Implement `AbilitySystem` with `CanActivate`, `Activate`, `Tick`, and `End` flow.
+- [x] Wire `AbilitySystem` into editor play-mode subsystem registration and lifecycle.
+- [x] Add Inspector add/remove/edit support for ability + gameplay tag container components.
+- [x] Update runtime clone/duplicate paths to preserve new gameplay components.
+- [x] Add scene serializer save/load support for ability/tag components with version bump + backward compatibility.
+- [x] Update feature-location docs and Phase 2 roadmap status for delivered scope.
+- [x] Build `GenesisEditor` and resolve integration errors.
+
+## Review
+- Added Phase 2.2 gameplay data model in `GameplayComponents.h`: `GameplayTagSetComponent`, `AbilitySlot`, `AbilityRuntimeState`, and `AbilityComponent`.
+- Added `AbilitySystem` with fixed-tick `CanActivate -> Activate -> Tick -> End` lifecycle and gameplay event emission (`Ability.Activate`, `Ability.Tick`, `Ability.End`).
+- Activation now supports input-driven triggers (`Pressed`/`Held`), begin-play auto-trigger, cooldowns, optional fixed duration, optional end-on-release, required/blocked tag gates, and temporary granted tags while active.
+- Wired runtime play-mode registration in `EditorApp` and lifecycle ownership (`new/delete`) for `AbilitySystem`.
+- Extended edit/play continuity: clone and duplicate paths now copy `GameplayTagSetComponent` and `AbilityComponent`.
+- Extended inspector authoring: Add Component menu entries + property drawers for gameplay tag hashes and ability slots/runtime state.
+- Scene persistence upgraded to `GENESIS_SCENE 25`, with new `GT` and `AB` suffix records saved/loaded while preserving compatibility for older scene versions.
+- Updated docs: feature-locations mapping and roadmap Phase 2 ability row now reflect delivered scope.
+- Verification: `Build_CMakeTools` for target `GenesisEditor` succeeded after integration.
+
 # TODO - Skeletal Mesh + Animation System (2026-03-21)
 
 ## Plan

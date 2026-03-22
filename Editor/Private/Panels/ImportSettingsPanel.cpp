@@ -236,6 +236,11 @@ void ImportSettingsPanel::DrawMeshSettings()
         m_dirty = true;
     }
 
+    if (ImGui::Checkbox("Generate Collisions", &mesh.generateCollisions))
+    {
+        m_dirty = true;
+    }
+
     if (mesh.extractMaterials && !mesh.extractTextures)
     {
         mesh.extractTextures = true;

@@ -30,6 +30,7 @@ struct MeshImportSettings
     bool  optimizeMeshes       = true;   ///< Optimize for cache locality.
     bool  extractTextures      = true;   ///< Extract textures to <mesh>_extracted.
     bool  extractMaterials     = true;   ///< Extract materials to <mesh>_extracted.
+    bool  generateCollisions   = false;  ///< Auto-create mesh collider in editor flows.
     f32   scaleFactor          = 1.0f;   ///< Uniform scale applied on import.
 };
 

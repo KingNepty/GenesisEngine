@@ -32,6 +32,13 @@
 namespace Genesis::Editor
 {
 
+bool HierarchyPanel::ConsumeCreatePrefabRequest()
+{
+    const bool requested = m_requestCreatePrefab;
+    m_requestCreatePrefab = false;
+    return requested;
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 static void BuildBaseEntityLabel(char* buffer, usize bufferSize,
@@ -468,6 +475,11 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
     {
         state.selectedEntity = entity;
         state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        if (ImGui::MenuItem("Create Prefab"))
+        {
+            m_requestCreatePrefab = true;
+        }
+        ImGui::Separator();
         if (ImGui::MenuItem("Delete"))
         {
             m_requestDelete = true;

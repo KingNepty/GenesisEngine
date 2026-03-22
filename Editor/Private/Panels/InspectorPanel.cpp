@@ -9,6 +9,7 @@
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/GenaReader.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -370,6 +372,128 @@ struct ImportedMaterialSlot
     return true;
 }
 
+[[nodiscard]] bool TryResolveImportedMeshBounds(const Asset::AssetDatabase* assetDatabase,
+                                                const char* projectRoot,
+                                                Asset::AssetID meshAssetId,
+                                                Vec3& outCenter,
+                                                Vec3& outHalfExtents)
+{
+    std::filesystem::path runtimePath;
+    if (!TryResolveAbsoluteRuntimePath(assetDatabase, projectRoot, meshAssetId, runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    if (meshView.subMeshCount == 0 || !meshView.HasSubMeshBounds())
+    {
+        return false;
+    }
+
+    AABB bounds{};
+    for (u32 i = 0; i < meshView.subMeshCount; ++i)
+    {
+        bounds.Expand(meshView.GetSubMeshBounds(i));
+    }
+
+    if (!bounds.IsValid())
+    {
+        return false;
+    }
+
+    outCenter = bounds.Center();
+    outHalfExtents = bounds.Extents();
+    return true;
+}
+
+void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
+                                        ECS::Entity entity,
+                                        const Asset::AssetDatabase* assetDatabase,
+                                        const char* projectRoot,
+                                        Asset::AssetID meshAssetId)
+{
+    if (assetDatabase == nullptr || !meshAssetId.IsValid())
+    {
+        return;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(meshAssetId);
+    if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Mesh)
+    {
+        return;
+    }
+
+    if (!descriptor->meshSettings.generateCollisions)
+    {
+        return;
+    }
+
+    Vec3 centerOffset = Vec3::Zero();
+    Vec3 halfExtents = Vec3(0.5f);
+    static_cast<void>(TryResolveImportedMeshBounds(assetDatabase, projectRoot, meshAssetId, centerOffset, halfExtents));
+    halfExtents = Vec3::Max(halfExtents, Vec3(0.001f));
+
+    auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+    if (collider == nullptr)
+    {
+        Physics::ColliderComponent generated{};
+        generated.type = Physics::ColliderType::Mesh;
+        generated.centerOffset = centerOffset;
+        generated.useMeshBounds = true;
+        generated.meshBoundsHalfExtents = halfExtents;
+        generated.halfExtents = halfExtents;
+        std::snprintf(generated.meshRuntimePath,
+                      sizeof(generated.meshRuntimePath),
+                      "%s",
+                      descriptor->runtimePath);
+        generated.dirty = true;
+        registry.AddComponent<Physics::ColliderComponent>(entity, generated);
+        return;
+    }
+
+    collider->type = Physics::ColliderType::Mesh;
+    collider->centerOffset = centerOffset;
+    collider->useMeshBounds = true;
+    collider->meshBoundsHalfExtents = halfExtents;
+    collider->halfExtents = halfExtents;
+    std::snprintf(collider->meshRuntimePath,
+                  sizeof(collider->meshRuntimePath),
+                  "%s",
+                  descriptor->runtimePath);
+    collider->dirty = true;
+}
+
 [[nodiscard]] bool ParseSlotIndexFromFileName(const std::string& fileName,
                                               const std::string& prefix,
                                               u32& outSlotIndex)
@@ -652,6 +776,8 @@ void InspectorPanel::Draw(EditorState& state,
     DrawCameraComponent(entity, registry, undoRedo);
     DrawAnimationPlayerComponent(entity, registry, undoRedo);
     DrawCharacterControllerComponent(entity, registry, undoRedo);
+    DrawGameplayTagSetComponent(entity, registry, undoRedo);
+    DrawAbilityComponent(entity, registry, undoRedo);
     DrawColliderComponent(entity, registry, undoRedo);
 
     ImGui::End();
@@ -682,6 +808,8 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasCamera = registry.HasComponent<Scene::CameraComponent>(entity);
     const bool hasMaterial = registry.HasComponent<Scene::MaterialComponent>(entity);
     const bool hasCharacterController = registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
+    const bool hasGameplayTagSet = registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity);
+    const bool hasAbility = registry.HasComponent<Gameplay::AbilityComponent>(entity);
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
 
     if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
@@ -771,6 +899,18 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasGameplayTagSet && ImGui::MenuItem("Gameplay Tag Set"))
+    {
+        registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (!hasAbility && ImGui::MenuItem("Ability"))
+    {
+        registry.AddComponent<Gameplay::AbilityComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (!hasCollider && ImGui::MenuItem("Collider"))
     {
         registry.AddComponent<Physics::ColliderComponent>(entity);
@@ -778,7 +918,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     }
 
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
-        && hasCamera && hasMaterial && hasCharacterController && hasCollider)
+        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasCollider)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -993,6 +1133,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                     {
                         return;
                     }
+                    ApplyGeneratedColliderForMeshAsset(registry, entity, assetDatabase, projectRoot, mesh->meshAssetId);
                     GEN_LOG_INFO(Core::Log::Category::Editor,
                                  "[Inspector] Assigned mesh AssetID to mesh component");
                 }
@@ -1059,6 +1200,8 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                 {
                     return;
                 }
+
+                ApplyGeneratedColliderForMeshAsset(registry, entity, assetDatabase, projectRoot, mesh->meshAssetId);
             }
         }
         GEN_LOG_INFO(Core::Log::Category::Editor,
@@ -1880,6 +2023,148 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
     }
 }
 
+void InspectorPanel::DrawGameplayTagSetComponent(ECS::Entity entity,
+                                                 ECS::Registry& registry,
+                                                 UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* tagSet = registry.TryGetComponent<Gameplay::GameplayTagSetComponent>(entity);
+    if (tagSet == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Gameplay Tag Set", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    u32 tagCount = std::min(tagSet->tagCount, Gameplay::GameplayTagSetComponent::kMaxTags);
+    for (u32 i = 0; i < tagCount; ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+        u64 tagHash = tagSet->tags[i].id.GetHash();
+        if (ImGui::InputScalar("Tag Hash", ImGuiDataType_U64, &tagHash))
+        {
+            tagSet->tags[i].id = StringId::FromHash(tagHash);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Remove"))
+        {
+            const u32 last = tagSet->tagCount - 1u;
+            tagSet->tags[i] = tagSet->tags[last];
+            tagSet->tags[last] = Gameplay::GameplayTag{};
+            --tagSet->tagCount;
+            ImGui::PopID();
+            break;
+        }
+        ImGui::PopID();
+    }
+
+    if (tagSet->tagCount < Gameplay::GameplayTagSetComponent::kMaxTags)
+    {
+        if (ImGui::Button("Add Tag"))
+        {
+            tagSet->tags[tagSet->tagCount++] = Gameplay::GameplayTag{};
+        }
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##GameplayTagSet"))
+    {
+        registry.RemoveComponent<Gameplay::GameplayTagSetComponent>(entity);
+        return;
+    }
+}
+
+void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
+                                          ECS::Registry& registry,
+                                          UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* ability = registry.TryGetComponent<Gameplay::AbilityComponent>(entity);
+    if (ability == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Ability", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::Checkbox("Enabled", &ability->enabled);
+
+    i32 slotCount = static_cast<i32>(ability->slotCount);
+    if (ImGui::InputInt("Slot Count", &slotCount))
+    {
+        slotCount = std::clamp(slotCount, 0, static_cast<i32>(Gameplay::AbilityComponent::kMaxAbilities));
+        ability->slotCount = static_cast<u32>(slotCount);
+    }
+
+    const u32 clampedCount = std::min(ability->slotCount, Gameplay::AbilityComponent::kMaxAbilities);
+    for (u32 i = 0; i < clampedCount; ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::CollapsingHeader("Slot", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            Gameplay::AbilitySlot& slot = ability->slots[i];
+            const Gameplay::AbilityRuntimeState& runtime = ability->runtime[i];
+
+            u64 abilityTagHash = slot.abilityTag.GetHash();
+            if (ImGui::InputScalar("Ability Tag Hash", ImGuiDataType_U64, &abilityTagHash))
+            {
+                slot.abilityTag = StringId::FromHash(abilityTagHash);
+            }
+
+            u64 inputActionHash = slot.inputAction.GetHash();
+            if (ImGui::InputScalar("Input Action Hash", ImGuiDataType_U64, &inputActionHash))
+            {
+                slot.inputAction = StringId::FromHash(inputActionHash);
+            }
+
+            ImGui::DragFloat("Cooldown", &slot.cooldownSeconds, 0.01f, 0.0f, 60.0f, "%.2f");
+            ImGui::DragFloat("Duration", &slot.durationSeconds, 0.01f, 0.0f, 60.0f, "%.2f");
+            ImGui::Checkbox("Activate On Pressed", &slot.activateOnPressed);
+            ImGui::Checkbox("Activate On Held", &slot.activateOnHeld);
+            ImGui::Checkbox("End On Release", &slot.endOnRelease);
+            ImGui::Checkbox("Auto Activate On BeginPlay", &slot.autoActivateOnBeginPlay);
+
+            u64 requiredTagHash = slot.requiredTag.id.GetHash();
+            if (ImGui::InputScalar("Required Tag Hash", ImGuiDataType_U64, &requiredTagHash))
+            {
+                slot.requiredTag.id = StringId::FromHash(requiredTagHash);
+            }
+
+            u64 blockedTagHash = slot.blockedTag.id.GetHash();
+            if (ImGui::InputScalar("Blocked Tag Hash", ImGuiDataType_U64, &blockedTagHash))
+            {
+                slot.blockedTag.id = StringId::FromHash(blockedTagHash);
+            }
+
+            u64 grantTagHash = slot.grantTagWhileActive.id.GetHash();
+            if (ImGui::InputScalar("Grant Tag While Active Hash", ImGuiDataType_U64, &grantTagHash))
+            {
+                slot.grantTagWhileActive.id = StringId::FromHash(grantTagHash);
+            }
+
+            ImGui::Text("Runtime Active: %s", runtime.active ? "yes" : "no");
+            ImGui::Text("Runtime Elapsed: %.2f", runtime.activeElapsed);
+            ImGui::Text("Runtime Cooldown: %.2f", runtime.cooldownRemaining);
+        }
+        ImGui::PopID();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Ability"))
+    {
+        registry.RemoveComponent<Gameplay::AbilityComponent>(entity);
+        return;
+    }
+}
+
 void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
                                            ECS::Registry& registry,
                                            UndoRedoSystem& undoRedo)
@@ -1897,13 +2182,17 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         return;
     }
 
-    const char* typeNames[] = { "Box", "Sphere", "Capsule", "Plane" };
+    const char* typeNames[] = { "Box", "Sphere", "Capsule", "Plane", "Mesh" };
     i32 colliderType = static_cast<i32>(collider->type);
-    colliderType = std::clamp(colliderType, 0, 3);
+    colliderType = std::clamp(colliderType, 0, 4);
     bool colliderChanged = false;
-    if (ImGui::Combo("Type", &colliderType, typeNames, 4))
+    if (ImGui::Combo("Type", &colliderType, typeNames, 5))
     {
         collider->type = static_cast<Physics::ColliderType>(colliderType);
+        if (collider->type == Physics::ColliderType::Mesh)
+        {
+            collider->useMeshBounds = true;
+        }
         colliderChanged = true;
     }
 
@@ -1932,6 +2221,12 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
             break;
         case Physics::ColliderType::Plane:
             colliderChanged |= ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");
+            break;
+        case Physics::ColliderType::Mesh:
+            collider->useMeshBounds = true;
+            ImGui::TextDisabled("Mesh collider uses imported local mesh bounds.");
+            colliderChanged |= ImGui::DragFloat3("Mesh Bounds Half Extents", &collider->meshBoundsHalfExtents.x,
+                              0.01f, 0.01f, 1000.0f, "%.2f");
             break;
         default:
             break;

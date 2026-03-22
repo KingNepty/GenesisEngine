@@ -1,9 +1,19 @@
-### 0. Architectures
-- See Docs/ARCHITECTURE.md
-- See Docs/RT_SHADOWS_ARCHITECTURE.md
-### 0.1. Verification
-- Check `tasks/lessons. md` to see if you have some mistakes to avoid during the process of the task
-- If the user mentions that his request was previously fixed, or the issue 'came back' : analyze `tasks/lessons. md` to verify how the issue was fixed
+## Genesis — engine context (brief)
+
+**What this is:** Genesis is a **Vulkan-first**, modular **C++ game engine** (editor + runtime). Work should stay aligned with a **strict layered architecture**: foundation → core systems (ECS, renderer, assets, …) → high-level systems (scene, physics, gameplay) → editor → **games** that consume the engine **only through its public API** (no fork-the-engine fixes in game code).
+
+**How to decide where code goes:** New engine features belong in the appropriate `Engine/` module and layer per dependency rules; game-specific logic belongs in the **game layer** (e.g. `Editor/Games/Sandbox`), not inside core engine modules unless it is genuinely reusable.
+
+**Pointers (read these for domain detail):**
+- **`Docs/ARCHITECTURE.md`** — layers, module responsibilities, dependency rules, ECS, assets, scene, jobs, init flow, folder layout; **update this** when you add or change architecture.
+- **`Docs/FEATURE_LOCATIONS.md`** — where major features live in source; **update this** when you add or relocate features.
+- **`Docs/RT_SHADOWS_ARCHITECTURE.md`** — real-time shadows / related rendering notes; **update this** when you add or change architecture.
+- **`Docs/IMPLEMENTED_FEATURES.md`** — high-level “what exists” snapshot, if present (keep in sync when you change surfaced behavior).
+
+
+### 0. Verification
+- Check `tasks/lessons.md` to see if you have some mistakes to avoid during the process of the task
+- If the user mentions that his request was previously fixed, or the issue 'came back' : analyze `tasks/lessons.md` to verify how the issue was fixed
 ### 1. Plan Mode Default
 - Enter plan mode for ANY non-trivial task (3+ steps or architectural decisions)
 - If something goes sideways, STOP and re-plan immediately — don't keep pushing
@@ -15,7 +25,7 @@
 - For complex problems, throw more compute at it via subagents
 - One task per subagent for focused execution
 ### 3. Self-Improvement Loop
-- After ANY correction from the user: update `tasks/lessons. md` with the pattern
+- After ANY correction from the user: update `tasks/lessons.md` with the pattern
 - Write rules for yourself that prevent the same mistake
 - Ruthlessly iterate on these lessons until mistake rate drops
 - Review lessons at session start for relevant project
@@ -40,10 +50,8 @@
 2. **Verify Plan**: Check in before starting implementation
 3. **Track Progress**: Mark items complete as you go
 4. **Explain Changes**: High-level summary at each step
-5. **Document Results**: Add review section to `tasks/todo. md`
-6. **Capture Lessons**: Update `tasks/lessons. md` after corrections
+5. **Document Results**: Add review section to `tasks/todo.md`
+6. **Capture Lessons**: Update `tasks/lessons.md` after corrections
 ## Core Principles
 - **Simplicity First**: Make every change as simple as possible. Impact minimal code. It still need to be efficient and performant changes. Senior developper standards.
 - **No Laziness**: Find root causes. No temporary fixes. Senior developer standards.
-- If you need to locate some features, use Docs/FEATURE_LOCATIONS.md. If you add new features, update the file with the newer features and put their locations.
-- If you add/change some Docs/xxx_architecture.md, update the correct file with the features you have changed/added.

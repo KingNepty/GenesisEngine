@@ -5,12 +5,19 @@
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
+#include <Genesis/Asset/GenaReader.h>
 #include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace Genesis::Physics
 {
@@ -24,6 +31,27 @@ static constexpr f32 kSweepStepDistanceFactor = 0.5f;
 static constexpr u32 kDebugLogInterval = 60u;
 static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
 
+struct TriangleMeshData
+{
+    std::vector<Vec3> positions{};
+    std::vector<u32> indices{};
+    bool valid = false;
+};
+
+struct WorldTriangleMeshData
+{
+    u32 transformVersion = std::numeric_limits<u32>::max();
+    std::vector<Vec3> worldPositions{};
+};
+
+static std::unordered_map<std::string, TriangleMeshData> s_triangleMeshCache;
+static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
+
+[[nodiscard]] static u64 MakeEntityKey(ECS::Entity entity)
+{
+    return (static_cast<u64>(entity.generation) << 32u) | static_cast<u64>(entity.index);
+}
+
 [[nodiscard]] static u32 ColliderTypeToIndex(ColliderType type)
 {
     switch (type)
@@ -32,6 +60,7 @@ static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
         case ColliderType::Sphere: return 1u;
         case ColliderType::Capsule: return 2u;
         case ColliderType::Plane: return 3u;
+        case ColliderType::Mesh: return 4u;
         default: return 0u;
     }
 }
@@ -54,6 +83,453 @@ static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
     }
     return true;
 }
+
+[[nodiscard]] static Mat4x4 EffectiveWorldMatrix(const Scene::TransformComponent& tx)
+{
+    if (!tx.parent.IsValid())
+    {
+        return Mat4x4::TRS(tx.localPosition, tx.localRotation, tx.localScale);
+    }
+    return tx.worldMatrix;
+}
+
+[[nodiscard]] static std::filesystem::path ResolveRuntimePath(const char* runtimePath)
+{
+    if (runtimePath == nullptr || runtimePath[0] == '\0')
+    {
+        return {};
+    }
+
+    std::filesystem::path direct(runtimePath);
+    if (direct.is_absolute() && std::filesystem::exists(direct))
+    {
+        return direct;
+    }
+
+    std::filesystem::path probe = std::filesystem::current_path();
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const std::filesystem::path candidate = probe / direct;
+        if (std::filesystem::exists(candidate))
+        {
+            return candidate;
+        }
+
+        if (!probe.has_parent_path())
+        {
+            break;
+        }
+        probe = probe.parent_path();
+    }
+
+    return direct;
+}
+
+[[nodiscard]] static bool LoadTriangleMeshFromRuntimePath(const char* runtimePath, TriangleMeshData& outData)
+{
+    outData = TriangleMeshData{};
+    std::filesystem::path resolved = ResolveRuntimePath(runtimePath);
+    if (resolved.empty() || !std::filesystem::exists(resolved))
+    {
+        return false;
+    }
+
+    std::ifstream file(resolved, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    if (meshView.vertexCount == 0 || meshView.indexCount < 3 || meshView.vertexStride < (sizeof(f32) * 3u))
+    {
+        return false;
+    }
+
+    outData.positions.resize(meshView.vertexCount);
+    for (u32 i = 0; i < meshView.vertexCount; ++i)
+    {
+        const u8* vtx = meshView.vertexData.Data() + static_cast<usize>(i) * static_cast<usize>(meshView.vertexStride);
+        f32 px = 0.0f;
+        f32 py = 0.0f;
+        f32 pz = 0.0f;
+        std::memcpy(&px, vtx + 0, sizeof(f32));
+        std::memcpy(&py, vtx + sizeof(f32), sizeof(f32));
+        std::memcpy(&pz, vtx + sizeof(f32) * 2u, sizeof(f32));
+        outData.positions[i] = Vec3(px, py, pz);
+    }
+
+    outData.indices.resize(meshView.indexCount);
+    if (meshView.indexElementSize == 2u)
+    {
+        for (u32 i = 0; i < meshView.indexCount; ++i)
+        {
+            u16 value = 0u;
+            std::memcpy(&value,
+                        meshView.indexData.Data() + static_cast<usize>(i) * sizeof(u16),
+                        sizeof(u16));
+            outData.indices[i] = static_cast<u32>(value);
+        }
+    }
+    else if (meshView.indexElementSize == 4u)
+    {
+        for (u32 i = 0; i < meshView.indexCount; ++i)
+        {
+            u32 value = 0u;
+            std::memcpy(&value,
+                        meshView.indexData.Data() + static_cast<usize>(i) * sizeof(u32),
+                        sizeof(u32));
+            outData.indices[i] = value;
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    outData.valid = (outData.indices.size() >= 3u && outData.positions.size() >= 3u);
+    return outData.valid;
+}
+
+[[nodiscard]] static const TriangleMeshData* GetTriangleMeshData(const PhysicsColliderComponent& collider)
+{
+    if (collider.meshRuntimePath[0] == '\0')
+    {
+        return nullptr;
+    }
+
+    const std::string key(collider.meshRuntimePath);
+    auto it = s_triangleMeshCache.find(key);
+    if (it != s_triangleMeshCache.end())
+    {
+        return it->second.valid ? &it->second : nullptr;
+    }
+
+    TriangleMeshData loaded{};
+    static_cast<void>(LoadTriangleMeshFromRuntimePath(collider.meshRuntimePath, loaded));
+    const auto [insertedIt, _] = s_triangleMeshCache.emplace(key, std::move(loaded));
+    return insertedIt->second.valid ? &insertedIt->second : nullptr;
+}
+
+[[nodiscard]] static const std::vector<Vec3>* GetWorldTrianglePositions(ECS::Entity entity,
+                                                                        const Scene::TransformComponent& tx,
+                                                                        const TriangleMeshData& mesh)
+{
+    const u64 key = MakeEntityKey(entity);
+    auto [it, inserted] = s_worldTriangleMeshCache.emplace(key, WorldTriangleMeshData{});
+    WorldTriangleMeshData& cached = it->second;
+
+    const bool requiresRebuild = inserted
+        || cached.transformVersion != tx.version
+        || cached.worldPositions.size() != mesh.positions.size();
+    if (!requiresRebuild)
+    {
+        return &cached.worldPositions;
+    }
+
+    const Mat4x4 world = EffectiveWorldMatrix(tx);
+    cached.worldPositions.resize(mesh.positions.size());
+    for (usize i = 0; i < mesh.positions.size(); ++i)
+    {
+        cached.worldPositions[i] = world.TransformPoint(mesh.positions[i]);
+    }
+    cached.transformVersion = tx.version;
+    return &cached.worldPositions;
+}
+
+[[nodiscard]] static Vec3 ClosestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c)
+{
+    const Vec3 ab = b - a;
+    const Vec3 ac = c - a;
+    const Vec3 ap = p - a;
+
+    const f32 d1 = ab.Dot(ap);
+    const f32 d2 = ac.Dot(ap);
+    if (d1 <= 0.0f && d2 <= 0.0f)
+    {
+        return a;
+    }
+
+    const Vec3 bp = p - b;
+    const f32 d3 = ab.Dot(bp);
+    const f32 d4 = ac.Dot(bp);
+    if (d3 >= 0.0f && d4 <= d3)
+    {
+        return b;
+    }
+
+    const f32 vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+    {
+        const f32 v = d1 / (d1 - d3);
+        return a + ab * v;
+    }
+
+    const Vec3 cp = p - c;
+    const f32 d5 = ab.Dot(cp);
+    const f32 d6 = ac.Dot(cp);
+    if (d6 >= 0.0f && d5 <= d6)
+    {
+        return c;
+    }
+
+    const f32 vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+    {
+        const f32 w = d2 / (d2 - d6);
+        return a + ac * w;
+    }
+
+    const f32 va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+    {
+        const Vec3 bc = c - b;
+        const f32 w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b + bc * w;
+    }
+
+    const f32 denom = 1.0f / (va + vb + vc);
+    const f32 v = vb * denom;
+    const f32 w = vc * denom;
+    return a + ab * v + ac * w;
+}
+
+[[nodiscard]] static bool RayTriangleIntersect(const Ray& ray,
+                                               const Vec3& a,
+                                               const Vec3& b,
+                                               const Vec3& c,
+                                               f32& outDistance,
+                                               Vec3& outNormal)
+{
+    const Vec3 rayDir = Vec3(ray.direction);
+    const Vec3 edge1 = b - a;
+    const Vec3 edge2 = c - a;
+    const Vec3 pvec = rayDir.Cross(edge2);
+    const f32 det = edge1.Dot(pvec);
+    if (std::fabs(det) < kEpsilon)
+    {
+        return false;
+    }
+
+    const f32 invDet = 1.0f / det;
+    const Vec3 tvec = ray.origin - a;
+    const f32 u = tvec.Dot(pvec) * invDet;
+    if (u < 0.0f || u > 1.0f)
+    {
+        return false;
+    }
+
+    const Vec3 qvec = tvec.Cross(edge1);
+    const f32 v = rayDir.Dot(qvec) * invDet;
+    if (v < 0.0f || (u + v) > 1.0f)
+    {
+        return false;
+    }
+
+    const f32 t = edge2.Dot(qvec) * invDet;
+    if (t < 0.0f)
+    {
+        return false;
+    }
+
+    outDistance = t;
+    outNormal = edge1.Cross(edge2).NormalizedSafe();
+    return true;
+}
+
+[[nodiscard]] static bool SphereTriangleContact(const Vec3& center,
+                                                f32 radius,
+                                                const Vec3& a,
+                                                const Vec3& b,
+                                                const Vec3& c,
+                                                Vec3& outNormal,
+                                                f32& outPenetration)
+{
+    const Vec3 closest = ClosestPointOnTriangle(center, a, b, c);
+    const Vec3 delta = center - closest;
+    const f32 distSq = delta.LengthSquared();
+    const f32 radiusSq = radius * radius;
+    if (distSq >= radiusSq)
+    {
+        return false;
+    }
+
+    if (distSq > kEpsilon)
+    {
+        const f32 dist = std::sqrt(distSq);
+        outNormal = delta / dist;
+        outPenetration = radius - dist;
+        return true;
+    }
+
+    outNormal = Vec3(b - a).Cross(Vec3(c - a)).NormalizedSafe();
+    if (outNormal.LengthSquared() <= kEpsilon)
+    {
+        outNormal = Vec3::Up();
+    }
+    outPenetration = radius;
+    return true;
+}
+
+[[nodiscard]] static bool RaycastTriangleMesh(const Ray& ray,
+                                              f32 maxDistance,
+                                              const TriangleMeshData& mesh,
+                                              const std::vector<Vec3>& worldPositions,
+                                              f32& outDistance,
+                                              Vec3& outNormal)
+{
+    bool hit = false;
+    f32 bestDistance = maxDistance;
+    Vec3 bestNormal = Vec3::Up();
+
+    for (usize i = 0; i + 2u < mesh.indices.size(); i += 3u)
+    {
+        const u32 ia = mesh.indices[i + 0u];
+        const u32 ib = mesh.indices[i + 1u];
+        const u32 ic = mesh.indices[i + 2u];
+        if (ia >= mesh.positions.size() || ib >= mesh.positions.size() || ic >= mesh.positions.size())
+        {
+            continue;
+        }
+
+        const Vec3 a = worldPositions[ia];
+        const Vec3 b = worldPositions[ib];
+        const Vec3 c = worldPositions[ic];
+
+        f32 t = 0.0f;
+        Vec3 n = Vec3::Up();
+        if (!RayTriangleIntersect(ray, a, b, c, t, n))
+        {
+            continue;
+        }
+
+        if (t <= bestDistance)
+        {
+            bestDistance = t;
+            bestNormal = n;
+            hit = true;
+        }
+    }
+
+    if (!hit)
+    {
+        return false;
+    }
+
+    outDistance = bestDistance;
+    outNormal = bestNormal;
+    return true;
+}
+
+[[nodiscard]] static bool CapsuleTriangleMeshContact(const Vec3& center,
+                                                     f32 halfHeight,
+                                                     f32 radius,
+                                                     const TriangleMeshData& mesh,
+                                                     const std::vector<Vec3>& worldPositions,
+                                                     Vec3& outNormal,
+                                                     f32& outPenetration)
+{
+    const Vec3 upAxis = Vec3::Up();
+    const Vec3 segA = center - upAxis * std::max(halfHeight, 0.0f);
+    const Vec3 segB = center + upAxis * std::max(halfHeight, 0.0f);
+    const Vec3 capsuleMin(
+        std::min(segA.x, segB.x) - radius,
+        std::min(segA.y, segB.y) - radius,
+        std::min(segA.z, segB.z) - radius);
+    const Vec3 capsuleMax(
+        std::max(segA.x, segB.x) + radius,
+        std::max(segA.y, segB.y) + radius,
+        std::max(segA.z, segB.z) + radius);
+
+    bool hit = false;
+    f32 bestPenetration = 0.0f;
+    Vec3 bestNormal = Vec3::Up();
+
+    for (usize tri = 0; tri + 2u < mesh.indices.size(); tri += 3u)
+    {
+        const u32 ia = mesh.indices[tri + 0u];
+        const u32 ib = mesh.indices[tri + 1u];
+        const u32 ic = mesh.indices[tri + 2u];
+        if (ia >= mesh.positions.size() || ib >= mesh.positions.size() || ic >= mesh.positions.size())
+        {
+            continue;
+        }
+
+        const Vec3 a = worldPositions[ia];
+        const Vec3 b = worldPositions[ib];
+        const Vec3 c = worldPositions[ic];
+
+        const Vec3 triMin(
+            std::min(a.x, std::min(b.x, c.x)),
+            std::min(a.y, std::min(b.y, c.y)),
+            std::min(a.z, std::min(b.z, c.z)));
+        const Vec3 triMax(
+            std::max(a.x, std::max(b.x, c.x)),
+            std::max(a.y, std::max(b.y, c.y)),
+            std::max(a.z, std::max(b.z, c.z)));
+
+        if (triMax.x < capsuleMin.x || triMin.x > capsuleMax.x
+            || triMax.y < capsuleMin.y || triMin.y > capsuleMax.y
+            || triMax.z < capsuleMin.z || triMin.z > capsuleMax.z)
+        {
+            continue;
+        }
+
+        for (u32 sample = 0; sample < 5u; ++sample)
+        {
+            const f32 t = static_cast<f32>(sample) / 4.0f;
+            const Vec3 sphereCenter = Vec3::Lerp(segA, segB, t);
+
+            Vec3 n = Vec3::Up();
+            f32 penetration = 0.0f;
+            if (!SphereTriangleContact(sphereCenter, radius, a, b, c, n, penetration))
+            {
+                continue;
+            }
+
+            if (!hit || penetration > bestPenetration)
+            {
+                hit = true;
+                bestPenetration = penetration;
+                bestNormal = n;
+            }
+        }
+    }
+
+    if (!hit)
+    {
+        return false;
+    }
+
+    outNormal = bestNormal;
+    outPenetration = bestPenetration;
+    return true;
+}
 } // namespace
 
 bool Raycast(
@@ -69,7 +545,7 @@ bool Raycast(
     u32 testedColliders = 0;
     u32 passedFilter = 0;
     u32 excludedSelf = 0;
-    u32 typeCounts[4]{};
+    u32 typeCounts[5]{};
 
     const Vec3 rayDir = Vec3(ray.direction).NormalizedSafe();
     const Vec3 rayInv(
@@ -114,6 +590,34 @@ bool Raycast(
             return;
         }
 
+        if (collider.type == ColliderType::Mesh)
+        {
+            const TriangleMeshData* mesh = GetTriangleMeshData(collider);
+            if (mesh != nullptr)
+            {
+                const std::vector<Vec3>* worldPositions = GetWorldTrianglePositions(entity, tx, *mesh);
+                if (worldPositions == nullptr || worldPositions->size() != mesh->positions.size())
+                {
+                    return;
+                }
+
+                f32 hitDistance = 0.0f;
+                Vec3 hitNormal = Vec3::Up();
+                if (!RaycastTriangleMesh(ray, bestDistance, *mesh, *worldPositions, hitDistance, hitNormal))
+                {
+                    return;
+                }
+
+                bestDistance = hitDistance;
+                outHit.entity = entity;
+                outHit.distance = hitDistance;
+                outHit.point = ray.PointAt(hitDistance);
+                outHit.normal = hitNormal;
+                found = true;
+                return;
+            }
+        }
+
         bestDistance = tMin;
         outHit.entity = entity;
         outHit.distance = tMin;
@@ -130,7 +634,7 @@ bool Raycast(
     {
         GEN_LOG_INFO(
             kLogCategory,
-            "[PhysicsQueries::Raycast] avg=%.4fms tested=%u passed=%u excludedSelf=%u types(B/S/C/P)=(%u/%u/%u/%u) found=%d closest=%.4f origin=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f) maxDist=%.3f",
+            "[PhysicsQueries::Raycast] avg=%.4fms tested=%u passed=%u excludedSelf=%u types(B/S/C/P/M)=(%u/%u/%u/%u/%u) found=%d closest=%.4f origin=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f) maxDist=%.3f",
             s_raycastMs / static_cast<f64>(s_raycastFrames),
             testedColliders,
             passedFilter,
@@ -139,6 +643,7 @@ bool Raycast(
             typeCounts[1],
             typeCounts[2],
             typeCounts[3],
+            typeCounts[4],
             found ? 1 : 0,
             found ? bestDistance : -1.0f,
             ray.origin.x,
@@ -234,12 +739,19 @@ bool SweepCapsule(
     u32 testedColliders = 0;
     u32 passedFilter = 0;
     u32 excludedSelf = 0;
-    u32 typeCounts[4]{};
+    u32 typeCounts[5]{};
     const f32 stepDistance = std::max(capsuleRadius * kSweepStepDistanceFactor, 0.01f);
     const i32 sweepSteps = std::clamp(
         static_cast<i32>(std::ceil(distance / stepDistance)),
         kSweepMinSteps,
         kSweepMaxSteps);
+    const Vec3 capsuleExtents(capsuleRadius,
+                              capsuleHalfHeight + capsuleRadius,
+                              capsuleRadius);
+    const Vec3 sweepEndCenter = capsuleCenter + direction * distance;
+    const AABB sweepBounds(
+        Vec3::Min(capsuleCenter, sweepEndCenter) - capsuleExtents,
+        Vec3::Max(capsuleCenter, sweepEndCenter) + capsuleExtents);
 
     ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
     query.ForEachWithEntity([&](ECS::Entity entity,
@@ -261,36 +773,84 @@ bool SweepCapsule(
 
         SyncColliderWorldData(tx, collider);
 
+        if (!collider.worldBounds.Intersects(sweepBounds))
+        {
+            return;
+        }
+
+        const TriangleMeshData* meshTriangleData = nullptr;
+        const bool useMeshTriangles = (collider.type == ColliderType::Mesh)
+            && ((meshTriangleData = GetTriangleMeshData(collider)) != nullptr);
+        const std::vector<Vec3>* worldTrianglePositions = nullptr;
+        if (useMeshTriangles)
+        {
+            worldTrianglePositions = GetWorldTrianglePositions(entity, tx, *meshTriangleData);
+            if (worldTrianglePositions == nullptr || worldTrianglePositions->size() != meshTriangleData->positions.size())
+            {
+                return;
+            }
+        }
+
         // Handle start-overlap explicitly so callers don't miss grounded contacts
         // when the capsule begins touching/penetrating due to integration drift.
         {
-            Scene::TransformComponent startTx{};
-            startTx.localPosition = capsuleCenter;
-
-            PhysicsColliderComponent startCollider{};
-            startCollider.type = ColliderType::Capsule;
-            startCollider.radius = capsuleRadius;
-            startCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
-            startCollider.layerMask = 0xFFFFFFFFu;
-            SyncColliderWorldData(startTx, startCollider);
-
-            ContactManifold startManifold{};
-            if (ComputeContact(ECS::Entity::Invalid(), startTx, startCollider, entity, tx, collider, startManifold))
+            if (useMeshTriangles)
             {
-                if (startManifold.penetration <= kStartOverlapPenetrationEpsilon)
+                Vec3 startNormal = Vec3::Up();
+                f32 startPenetration = 0.0f;
+                if (CapsuleTriangleMeshContact(
+                        capsuleCenter,
+                        capsuleHalfHeight,
+                        capsuleRadius,
+                        *meshTriangleData,
+                    *worldTrianglePositions,
+                        startNormal,
+                        startPenetration))
                 {
-                    // Ignore tiny touching/nearly-touching start contacts so short
-                    // downward probes don't report grounded too early at fraction 0.
+                    if (startPenetration <= kStartOverlapPenetrationEpsilon)
+                    {
+                        return;
+                    }
+
+                    found = true;
+                    bestFraction = 0.0f;
+                    outHit.entity = entity;
+                    outHit.fraction = 0.0f;
+                    outHit.normal = startNormal;
+                    outHit.point = capsuleCenter;
                     return;
                 }
+            }
+            else
+            {
+                Scene::TransformComponent startTx{};
+                startTx.localPosition = capsuleCenter;
 
-                found = true;
-                bestFraction = 0.0f;
-                outHit.entity = entity;
-                outHit.fraction = 0.0f;
-                outHit.normal = startManifold.normal;
-                outHit.point = startTx.localPosition;
-                return;
+                PhysicsColliderComponent startCollider{};
+                startCollider.type = ColliderType::Capsule;
+                startCollider.radius = capsuleRadius;
+                startCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
+                startCollider.layerMask = 0xFFFFFFFFu;
+                SyncColliderWorldData(startTx, startCollider);
+
+                ContactManifold startManifold{};
+                if (ComputeContact(ECS::Entity::Invalid(), startTx, startCollider, entity, tx, collider, startManifold))
+                {
+                    if (startManifold.penetration <= kStartOverlapPenetrationEpsilon)
+                    {
+                        // Ignore tiny touching/nearly-touching start contacts so short
+                        // downward probes don't report grounded too early at fraction 0.
+                        return;
+                    }
+
+                    found = true;
+                    bestFraction = 0.0f;
+                    outHit.entity = entity;
+                    outHit.fraction = 0.0f;
+                    outHit.normal = startManifold.normal;
+                    outHit.point = startTx.localPosition;
+                    return;
+                }
             }
         }
 
@@ -302,26 +862,53 @@ bool SweepCapsule(
                 break;
             }
 
-            Scene::TransformComponent tempTx{};
-            tempTx.localPosition = capsuleCenter + direction * (distance * fraction);
+            const Vec3 sweepCenter = capsuleCenter + direction * (distance * fraction);
 
-            PhysicsColliderComponent tempCollider{};
-            tempCollider.type = ColliderType::Capsule;
-            tempCollider.radius = capsuleRadius;
-            tempCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
-            tempCollider.layerMask = 0xFFFFFFFFu;
-            SyncColliderWorldData(tempTx, tempCollider);
-
-            ContactManifold manifold{};
-            if (ComputeContact(ECS::Entity::Invalid(), tempTx, tempCollider, entity, tx, collider, manifold))
+            if (useMeshTriangles)
             {
-                found = true;
-                bestFraction = fraction;
-                outHit.entity = entity;
-                outHit.fraction = fraction;
-                outHit.normal = manifold.normal;
-                outHit.point = tempTx.localPosition;
-                break;
+                Vec3 contactNormal = Vec3::Up();
+                f32 contactPenetration = 0.0f;
+                if (CapsuleTriangleMeshContact(
+                        sweepCenter,
+                        capsuleHalfHeight,
+                        capsuleRadius,
+                        *meshTriangleData,
+                    *worldTrianglePositions,
+                        contactNormal,
+                        contactPenetration))
+                {
+                    found = true;
+                    bestFraction = fraction;
+                    outHit.entity = entity;
+                    outHit.fraction = fraction;
+                    outHit.normal = contactNormal;
+                    outHit.point = sweepCenter;
+                    break;
+                }
+            }
+            else
+            {
+                Scene::TransformComponent tempTx{};
+                tempTx.localPosition = sweepCenter;
+
+                PhysicsColliderComponent tempCollider{};
+                tempCollider.type = ColliderType::Capsule;
+                tempCollider.radius = capsuleRadius;
+                tempCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
+                tempCollider.layerMask = 0xFFFFFFFFu;
+                SyncColliderWorldData(tempTx, tempCollider);
+
+                ContactManifold manifold{};
+                if (ComputeContact(ECS::Entity::Invalid(), tempTx, tempCollider, entity, tx, collider, manifold))
+                {
+                    found = true;
+                    bestFraction = fraction;
+                    outHit.entity = entity;
+                    outHit.fraction = fraction;
+                    outHit.normal = manifold.normal;
+                    outHit.point = tempTx.localPosition;
+                    break;
+                }
             }
         }
     });

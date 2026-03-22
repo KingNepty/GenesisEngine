@@ -1,12 +1,10 @@
 GENESIS_GMAT 1
 materialType=0
-alphaType=1
+alphaType=0
 roughness=0.5
 specular=0.5
 metallic=0
 alphaCutoff=0.5
-baseColor=0.800000012 0.800000012 0.800000012 1
+baseColor=0.8 0.8 0.8 1
 textureIndex=0
-albedoTextureAsset=15817360288176141884 17874879881312085753
-normalTextureAsset=0 0
-normalMapIntensity=1
+albedoTexture=KF_mat17_s04_ha_03_5800_albedo.png

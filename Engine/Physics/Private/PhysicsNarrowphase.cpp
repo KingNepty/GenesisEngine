@@ -62,7 +62,7 @@ struct OrientedBox
 {
     const Mat4x4 world = EffectiveWorldMatrix(tx);
 
-    const Vec3 sourceHalfExtents = collider.useMeshBounds
+    const Vec3 sourceHalfExtents = (collider.type == ColliderType::Mesh || collider.useMeshBounds)
         ? collider.meshBoundsHalfExtents
         : collider.halfExtents;
 
@@ -435,6 +435,16 @@ void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponen
             collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
             break;
         }
+        case ColliderType::Mesh:
+        {
+            collider.worldHalfExtents = ComputeWorldBoxHalfExtents(tx, collider);
+            collider.worldRadius = Max3(collider.worldHalfExtents.x,
+                                        collider.worldHalfExtents.y,
+                                        collider.worldHalfExtents.z);
+            collider.worldHeight = collider.worldHalfExtents.y * 2.0f;
+            collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
+            break;
+        }
         case ColliderType::Sphere:
         {
             const Mat4x4 world = EffectiveWorldMatrix(tx);
@@ -544,61 +554,64 @@ bool ComputeContact(
     f32 penetration = 0.0f;
     bool hit = false;
 
-    if (colA.type == ColliderType::Box && colB.type == ColliderType::Box)
+    const ColliderType typeA = (colA.type == ColliderType::Mesh) ? ColliderType::Box : colA.type;
+    const ColliderType typeB = (colB.type == ColliderType::Mesh) ? ColliderType::Box : colB.type;
+
+    if (typeA == ColliderType::Box && typeB == ColliderType::Box)
     {
         hit = SolveAABBAABB(ComputeWorldAABB(txA, colA), ComputeWorldAABB(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Sphere && colB.type == ColliderType::Sphere)
+    else if (typeA == ColliderType::Sphere && typeB == ColliderType::Sphere)
     {
         hit = SolveSphereSphere(colA.worldCenter, colA.worldRadius, colB.worldCenter, colB.worldRadius,
                                 normal, penetration);
     }
-    else if (colA.type == ColliderType::Sphere && colB.type == ColliderType::Box)
+    else if (typeA == ColliderType::Sphere && typeB == ColliderType::Box)
     {
         hit = SolveSphereAABB(colA.worldCenter, colA.worldRadius, ComputeWorldAABB(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Box && colB.type == ColliderType::Sphere)
+    else if (typeA == ColliderType::Box && typeB == ColliderType::Sphere)
     {
         hit = SolveSphereAABB(colB.worldCenter, colB.worldRadius, ComputeWorldAABB(txA, colA), normal, penetration);
         normal = normal * -1.0f;
     }
-    else if (colA.type == ColliderType::Sphere && colB.type == ColliderType::Capsule)
+    else if (typeA == ColliderType::Sphere && typeB == ColliderType::Capsule)
     {
         hit = SolveSphereCapsule(colA.worldCenter, colA.worldRadius, ComputeWorldCapsule(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Sphere)
+    else if (typeA == ColliderType::Capsule && typeB == ColliderType::Sphere)
     {
         hit = SolveSphereCapsule(colB.worldCenter, colB.worldRadius, ComputeWorldCapsule(txA, colA), normal, penetration);
         normal = normal * -1.0f;
     }
-    else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Capsule)
+    else if (typeA == ColliderType::Capsule && typeB == ColliderType::Capsule)
     {
         hit = SolveCapsuleCapsule(ComputeWorldCapsule(txA, colA), ComputeWorldCapsule(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Sphere && colB.type == ColliderType::Plane)
+    else if (typeA == ColliderType::Sphere && typeB == ColliderType::Plane)
     {
         hit = SolveSphereAABB(colA.worldCenter, colA.worldRadius, ComputeWorldAABB(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Plane && colB.type == ColliderType::Sphere)
+    else if (typeA == ColliderType::Plane && typeB == ColliderType::Sphere)
     {
         hit = SolveSphereAABB(colB.worldCenter, colB.worldRadius, ComputeWorldAABB(txA, colA), normal, penetration);
         normal = normal * -1.0f;
     }
-    else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Box)
+    else if (typeA == ColliderType::Capsule && typeB == ColliderType::Box)
     {
         hit = SolveCapsuleOBB(ComputeWorldCapsule(txA, colA), ComputeWorldOrientedBox(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Box && colB.type == ColliderType::Capsule)
+    else if (typeA == ColliderType::Box && typeB == ColliderType::Capsule)
     {
         hit = SolveCapsuleOBB(ComputeWorldCapsule(txB, colB), ComputeWorldOrientedBox(txA, colA), normal, penetration);
         normal = normal * -1.0f;
     }
-    else if (colA.type == ColliderType::Capsule && colB.type == ColliderType::Plane)
+    else if (typeA == ColliderType::Capsule && typeB == ColliderType::Plane)
     {
         // Plane collider is represented by finite extents in world AABB space.
         hit = SolveCapsuleAABB(ComputeWorldCapsule(txA, colA), ComputeWorldAABB(txB, colB), normal, penetration);
     }
-    else if (colA.type == ColliderType::Plane && colB.type == ColliderType::Capsule)
+    else if (typeA == ColliderType::Plane && typeB == ColliderType::Capsule)
     {
         hit = SolveCapsuleAABB(ComputeWorldCapsule(txB, colB), ComputeWorldAABB(txA, colA), normal, penetration);
         normal = normal * -1.0f;
