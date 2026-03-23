@@ -82,6 +82,8 @@ struct SerializedEntity
     Gameplay::AbilityComponent ability{};
     bool                         hasCollider = false;
     Physics::ColliderComponent   collider{};
+    bool                          hasPhysicsBody = false;
+    Physics::PhysicsBodyComponent physicsBody{};
 };
 
 void AppendLine(String& dst, const char* text)
@@ -526,6 +528,27 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<Physics::PhysicsBodyComponent>> physicsBodyQuery(registry);
+    physicsBodyQuery.ForEachWithEntity([&](ECS::Entity entity, const Physics::PhysicsBodyComponent& physicsBody)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasPhysicsBody = true;
+            records[*existing].physicsBody = physicsBody;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasPhysicsBody = true;
+        rec.physicsBody = physicsBody;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     for (usize i = 0; i < records.Size(); ++i)
     {
         if (!records[i].hasTransform || !records[i].transform.parent.IsValid())
@@ -539,7 +562,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 30");
+    AppendLine(output, "GENESIS_SCENE 31");
 
     char line[4096] = {};
     std::snprintf(
@@ -590,6 +613,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Physics::ColliderComponent col = rec.hasCollider
             ? rec.collider
             : Physics::ColliderComponent{};
+        const Physics::PhysicsBodyComponent pb = rec.hasPhysicsBody
+            ? rec.physicsBody
+            : Physics::PhysicsBodyComponent{};
         const char* meshRuntimePathToken = (col.meshRuntimePath[0] != '\0')
             ? col.meshRuntimePath
             : "-";
@@ -1011,6 +1037,26 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             rs.windDirection.x,
             rs.windDirection.y);
 
+        const usize pbStart = std::strlen(line);
+        std::snprintf(
+            line + pbStart,
+            sizeof(line) - pbStart,
+            " PB %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %u",
+            rec.hasPhysicsBody ? 1u : 0u,
+            pb.mass,
+            pb.inverseMass,
+            pb.friction,
+            pb.linearDamping,
+            pb.angularDamping,
+            pb.velocity.x,
+            pb.velocity.y,
+            pb.velocity.z,
+            pb.angularVelocity.x,
+            pb.angularVelocity.y,
+            pb.angularVelocity.z,
+            pb.isStatic ? 1u : 0u,
+            pb.useGravity ? 1u : 0u);
+
         AppendLine(output, line);
     }
 
@@ -1101,7 +1147,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 30u)
+    if (sceneVersion < 1u || sceneVersion > 31u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1192,6 +1238,9 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int hasSkeletalMesh = 0;
         unsigned int hasSkeletalPose = 0;
         unsigned int hasAnimationPlayer = 0;
+        unsigned int hasPhysicsBody = 0;
+        unsigned int physicsBodyIsStatic = 0;
+        unsigned int physicsBodyUseGravity = 1;
         unsigned int animationPlaying = 1;
         f32 animationSpeed = 1.0f;
         int animationClipIndex = 0;
@@ -2940,6 +2989,36 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 rec.renderSettings.freezeWindTime = (freezeWindTime != 0u);
             }
         }
+        if (sceneVersion >= 31u)
+        {
+            const char* pbToken = std::strstr(line, " PB ");
+            if (pbToken != nullptr)
+            {
+                const int pbParsed = std::sscanf(
+                    pbToken,
+                    " PB %u %f %f %f %f %f %f %f %f %f %f %f %u %u",
+                    &hasPhysicsBody,
+                    &rec.physicsBody.mass,
+                    &rec.physicsBody.inverseMass,
+                    &rec.physicsBody.friction,
+                    &rec.physicsBody.linearDamping,
+                    &rec.physicsBody.angularDamping,
+                    &rec.physicsBody.velocity.x,
+                    &rec.physicsBody.velocity.y,
+                    &rec.physicsBody.velocity.z,
+                    &rec.physicsBody.angularVelocity.x,
+                    &rec.physicsBody.angularVelocity.y,
+                    &rec.physicsBody.angularVelocity.z,
+                    &physicsBodyIsStatic,
+                    &physicsBodyUseGravity);
+                if (pbParsed == 14)
+                {
+                    rec.hasPhysicsBody = (hasPhysicsBody != 0u);
+                    rec.physicsBody.isStatic = (physicsBodyIsStatic != 0u);
+                    rec.physicsBody.useGravity = (physicsBodyUseGravity != 0u);
+                }
+            }
+        }
         rec.postProcessSettings.enableSSAO = (enableSSAO != 0);
         rec.postProcessSettings.enableFog = (enableFog != 0);
         rec.postProcessSettings.enableExposure = (enableExposure != 0);
@@ -3115,6 +3194,13 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasCollider)
         {
             registry.AddComponent<Physics::ColliderComponent>(entity, rec.collider);
+        }
+
+        if (rec.hasPhysicsBody)
+        {
+            Physics::PhysicsBodyComponent physicsBody = rec.physicsBody;
+            Physics::UpdateInverseMass(physicsBody);
+            registry.AddComponent<Physics::PhysicsBodyComponent>(entity, physicsBody);
         }
     }
 

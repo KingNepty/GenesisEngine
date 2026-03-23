@@ -9,6 +9,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/gtx/norm.hpp>
 
 namespace Genesis::Physics
 {
@@ -16,6 +20,103 @@ namespace Genesis::Physics
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Physics;
+static constexpr f32 kGroundSupportDotThreshold = 0.6f;
+static constexpr f32 kSleepLinearThreshold = 0.03f;
+static constexpr f32 kSleepAngularThreshold = 0.08f;
+static constexpr f32 kSleepDelaySeconds = 0.45f;
+
+[[nodiscard]] static f32 ComputeAngularSupportRadius(const ColliderComponent& collider)
+{
+    const f32 maxHalfExtent = std::max(collider.worldHalfExtents.x,
+                            std::max(collider.worldHalfExtents.y, collider.worldHalfExtents.z));
+    switch (collider.type)
+    {
+        case ColliderType::Sphere:
+            return std::max(collider.worldRadius, 0.05f);
+        case ColliderType::Capsule:
+            return std::max(collider.worldHeight * 0.5f, collider.worldRadius);
+        case ColliderType::Plane:
+            return std::max(maxHalfExtent, 0.05f);
+        case ColliderType::Mesh:
+            return std::max(maxHalfExtent, 0.05f);
+        case ColliderType::Box:
+        default:
+            return std::max(maxHalfExtent, 0.05f);
+    }
+}
+
+static void ApplyGroundAlignmentTorque(const Scene::TransformComponent& tx,
+                                       const ColliderComponent& collider,
+                                       const Vec3& supportNormal,
+                                       f32 deltaTime,
+                                       PhysicsBodyComponent& body)
+{
+    if (body.isStatic || !body.useGravity)
+    {
+        return;
+    }
+
+    // Only apply on upward support contacts (ground-like collisions).
+    if (supportNormal.Dot(Vec3::Up()) < kGroundSupportDotThreshold)
+    {
+        return;
+    }
+
+    const Vec3 localUp = tx.localRotation.GetUp();
+    const Vec3 worldUp = Vec3::Up();
+    const Vec3 tiltVector = localUp.Cross(worldUp);
+    const f32 tiltLenSq = tiltVector.LengthSquared();
+    const f32 tiltSin = std::sqrt(tiltLenSq);
+
+    // Deadzone prevents tiny contact-normal jitter from injecting angular drift.
+    if (tiltSin < 0.02f)
+    {
+        const f32 settleFactor = std::clamp(1.0f - 12.0f * deltaTime, 0.0f, 1.0f);
+        body.angularVelocity.x *= settleFactor;
+        body.angularVelocity.z *= settleFactor;
+        return;
+    }
+
+    // Approximate gravity-induced toppling acceleration.
+    const f32 supportRadius = ComputeAngularSupportRadius(collider);
+    Vec3 angularAccel = tiltVector * (9.81f / supportRadius);
+    const f32 accelLen = angularAccel.Length();
+    if (accelLen > 12.0f)
+    {
+        angularAccel *= (12.0f / accelLen);
+    }
+
+    body.angularVelocity += angularAccel * deltaTime;
+}
+
+static void ApplyContactFrictionTorque(PhysicsBodyComponent& body,
+                                       const Vec3& supportNormal,
+                                       f32 friction,
+                                       f32 deltaTime)
+{
+    if (body.isStatic || body.isSleeping)
+    {
+        return;
+    }
+
+    if (supportNormal.Dot(Vec3::Up()) < kGroundSupportDotThreshold)
+    {
+        return;
+    }
+
+    const Vec3 n = supportNormal.NormalizedSafe();
+    const Vec3 angularVel = body.angularVelocity;
+    const Vec3 spinAroundNormal = n * angularVel.Dot(n);
+    const Vec3 rollSpin = angularVel - spinAroundNormal;
+
+    const f32 rollingRate = std::max(0.0f, friction * 9.0f);
+    const f32 torsionalRate = std::max(0.0f, friction * 3.0f);
+    const f32 rollingFactor = std::clamp(rollingRate * deltaTime, 0.0f, 1.0f);
+    const f32 torsionalFactor = std::clamp(torsionalRate * deltaTime, 0.0f, 1.0f);
+
+    body.angularVelocity -= rollSpin * rollingFactor;
+    body.angularVelocity -= spinAroundNormal * torsionalFactor;
+}
 }
 
 PhysicsSystem::PhysicsSystem()
@@ -66,25 +167,57 @@ void PhysicsSystem::Update(
         }
     }
 
-    // Integrate non-kinematic bodies.
-    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>> integrationQuery(registry);
-    integrationQuery.ForEach([deltaTime](Scene::TransformComponent& tx, PhysicsBodyComponent& body)
+    // Integrate only entities that have both a body and a collider.
+    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>, ECS::Read<ColliderComponent>> integrationQuery(registry);
+    integrationQuery.ForEach([deltaTime](Scene::TransformComponent& tx, PhysicsBodyComponent& body, [[maybe_unused]] const ColliderComponent& collider)
     {
-        if (body.kinematic)
+        UpdateInverseMass(body);
+        if (body.isStatic)
         {
+            body.velocity = glm::vec3(0.0f);
+            body.angularVelocity = glm::vec3(0.0f);
             return;
+        }
+
+        if (body.isSleeping)
+        {
+            const bool hasWakeVelocity = glm::length2(body.velocity) > (kSleepLinearThreshold * kSleepLinearThreshold)
+                                      || glm::length2(body.angularVelocity) > (kSleepAngularThreshold * kSleepAngularThreshold);
+            if (!hasWakeVelocity)
+            {
+                body.velocity = glm::vec3(0.0f);
+                body.angularVelocity = glm::vec3(0.0f);
+                return;
+            }
+
+            body.isSleeping = false;
+            body.sleepTimer = 0.0f;
         }
 
         if (body.useGravity)
         {
-            body.linearVelocity.y += -9.81f * deltaTime;
+            body.velocity.y += -9.81f * deltaTime;
         }
 
-        tx.localPosition += body.linearVelocity * deltaTime;
+        const f32 linearDampingFactor = glm::clamp(1.0f - body.linearDamping * deltaTime, 0.0f, 1.0f);
+        const f32 angularDampingFactor = glm::clamp(1.0f - body.angularDamping * deltaTime, 0.0f, 1.0f);
+        body.velocity *= linearDampingFactor;
+        body.angularVelocity *= angularDampingFactor;
+
+        tx.localPosition += body.velocity * deltaTime;
+        if (glm::length2(body.angularVelocity) > kEpsilon)
+        {
+            const f32 angularSpeed = glm::length(body.angularVelocity);
+            const glm::vec3 axis = body.angularVelocity / angularSpeed;
+            const Quat deltaRotation = Quat::FromAxisAngle(axis, angularSpeed * deltaTime);
+            tx.localRotation = Quat(deltaRotation * tx.localRotation).Normalized();
+        }
+
         tx.dirty = true;
     });
 
     ResolveContacts(deltaTime, registry);
+    UpdateSleepStates(deltaTime, registry);
 
     static u32 s_physicsFrames = 0;
     static f64 s_physicsMs = 0.0;
@@ -100,6 +233,9 @@ void PhysicsSystem::Update(
 
 void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registry& registry)
 {
+    m_contactedDynamicBodies.clear();
+    m_supportedDynamicBodies.clear();
+
     for (const ContactManifold& c : m_contacts)
     {
         Scene::TransformComponent* txA = registry.TryGetComponent<Scene::TransformComponent>(c.entityA);
@@ -119,8 +255,35 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
             continue;
         }
 
-        const f32 invMassA = (bodyA != nullptr && !bodyA->kinematic) ? std::max(bodyA->inverseMass, 0.0f) : 0.0f;
-        const f32 invMassB = (bodyB != nullptr && !bodyB->kinematic) ? std::max(bodyB->inverseMass, 0.0f) : 0.0f;
+        if (bodyA != nullptr)
+        {
+            UpdateInverseMass(*bodyA);
+        }
+        if (bodyB != nullptr)
+        {
+            UpdateInverseMass(*bodyB);
+        }
+
+        const f32 invMassA = (bodyA != nullptr && !bodyA->isStatic) ? std::max(bodyA->inverseMass, 0.0f) : 0.0f;
+        const f32 invMassB = (bodyB != nullptr && !bodyB->isStatic) ? std::max(bodyB->inverseMass, 0.0f) : 0.0f;
+
+        if (bodyA != nullptr && invMassA > 0.0f)
+        {
+            m_contactedDynamicBodies.insert(c.entityA);
+            if (Vec3(-c.normal).Dot(Vec3::Up()) >= kGroundSupportDotThreshold)
+            {
+                m_supportedDynamicBodies.insert(c.entityA);
+            }
+        }
+        if (bodyB != nullptr && invMassB > 0.0f)
+        {
+            m_contactedDynamicBodies.insert(c.entityB);
+            if (c.normal.Dot(Vec3::Up()) >= kGroundSupportDotThreshold)
+            {
+                m_supportedDynamicBodies.insert(c.entityB);
+            }
+        }
+
         const f32 invMassSum = invMassA + invMassB;
         if (invMassSum <= kEpsilon)
         {
@@ -144,9 +307,21 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
             txB->dirty = true;
         }
 
+        // Keep gravity-driven toppling active on support contacts even at near-rest.
+        if (bodyA != nullptr && invMassA > 0.0f)
+        {
+            ApplyGroundAlignmentTorque(*txA, *colA, -c.normal, deltaTime, *bodyA);
+            ApplyContactFrictionTorque(*bodyA, -c.normal, std::max(bodyA->friction, 0.0f), deltaTime);
+        }
+        if (bodyB != nullptr && invMassB > 0.0f)
+        {
+            ApplyGroundAlignmentTorque(*txB, *colB, c.normal, deltaTime, *bodyB);
+            ApplyContactFrictionTorque(*bodyB, c.normal, std::max(bodyB->friction, 0.0f), deltaTime);
+        }
+
         // Velocity projection.
-        Vec3 velA = (bodyA != nullptr) ? bodyA->linearVelocity : Vec3::Zero();
-        Vec3 velB = (bodyB != nullptr) ? bodyB->linearVelocity : Vec3::Zero();
+        glm::vec3 velA = (bodyA != nullptr) ? bodyA->velocity : glm::vec3(0.0f);
+        glm::vec3 velB = (bodyB != nullptr) ? bodyB->velocity : glm::vec3(0.0f);
         const Vec3 relVel = velB - velA;
         const f32 velAlongNormal = relVel.Dot(c.normal);
         if (velAlongNormal > 0.0f)
@@ -154,21 +329,119 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
             continue;
         }
 
-        const f32 restitutionA = (bodyA != nullptr) ? bodyA->restitution : 0.0f;
-        const f32 restitutionB = (bodyB != nullptr) ? bodyB->restitution : 0.0f;
-        const f32 e = std::min(restitutionA, restitutionB);
+        const f32 e = 0.0f;
         const f32 impulseMag = -(1.0f + e) * velAlongNormal / invMassSum;
         const Vec3 impulse = c.normal * impulseMag;
+        const Vec3 combinedLinearImpulse = impulse;
 
         if (bodyA != nullptr && invMassA > 0.0f)
         {
-            bodyA->linearVelocity -= impulse * invMassA;
+            bodyA->velocity -= impulse * invMassA;
         }
         if (bodyB != nullptr && invMassB > 0.0f)
         {
-            bodyB->linearVelocity += impulse * invMassB;
+            bodyB->velocity += impulse * invMassB;
+        }
+
+        // Coulomb-style friction impulse along contact tangent.
+        const Vec3 tangentRaw = relVel - c.normal * velAlongNormal;
+        const f32 tangentLenSq = tangentRaw.LengthSquared();
+        const Vec3 tangent = (tangentLenSq > kEpsilon)
+            ? (tangentRaw / std::sqrt(tangentLenSq))
+            : Vec3::Zero();
+        const f32 jt = (tangentLenSq > kEpsilon)
+            ? (-relVel.Dot(tangent) / invMassSum)
+            : 0.0f;
+        const f32 frictionA = (bodyA != nullptr) ? std::max(bodyA->friction, 0.0f) : 0.0f;
+        const f32 frictionB = (bodyB != nullptr) ? std::max(bodyB->friction, 0.0f) : 0.0f;
+        const f32 mu = std::sqrt(frictionA * frictionB);
+        const f32 frictionMag = std::clamp(jt, -impulseMag * mu, impulseMag * mu);
+        const Vec3 frictionImpulse = tangent * frictionMag;
+        const Vec3 combinedImpulse = combinedLinearImpulse + frictionImpulse;
+
+        if (bodyA != nullptr && invMassA > 0.0f)
+        {
+            bodyA->velocity -= frictionImpulse * invMassA;
+        }
+        if (bodyB != nullptr && invMassB > 0.0f)
+        {
+            bodyB->velocity += frictionImpulse * invMassB;
+        }
+
+        // Approximate contact-point angular impulse from support lever arm.
+        if (bodyA != nullptr && invMassA > 0.0f)
+        {
+            const f32 supportRadiusA = ComputeAngularSupportRadius(*colA);
+            const Vec3 leverA = Vec3(-txA->localRotation.GetUp()).NormalizedSafe();
+            const Vec3 contactOffsetA = (leverA.LengthSquared() > kEpsilon) ? (leverA * supportRadiusA) : (-c.normal * supportRadiusA);
+            const Vec3 impulseOnA = -combinedImpulse;
+            ApplyAngularImpulse(*bodyA, contactOffsetA.Cross(impulseOnA));
+            bodyA->isSleeping = false;
+            bodyA->sleepTimer = 0.0f;
+        }
+        if (bodyB != nullptr && invMassB > 0.0f)
+        {
+            const f32 supportRadiusB = ComputeAngularSupportRadius(*colB);
+            const Vec3 leverB = Vec3(txB->localRotation.GetUp()).NormalizedSafe();
+            const Vec3 contactOffsetB = (leverB.LengthSquared() > kEpsilon) ? (leverB * supportRadiusB) : (c.normal * supportRadiusB);
+            const Vec3 impulseOnB = combinedImpulse;
+            ApplyAngularImpulse(*bodyB, contactOffsetB.Cross(impulseOnB));
+            bodyB->isSleeping = false;
+            bodyB->sleepTimer = 0.0f;
         }
     }
+}
+
+void PhysicsSystem::UpdateSleepStates(f32 deltaTime, ECS::Registry& registry)
+{
+    ECS::Query<ECS::Write<PhysicsBodyComponent>> sleepQuery(registry);
+    sleepQuery.ForEachWithEntity([&](ECS::Entity entity, PhysicsBodyComponent& body)
+    {
+        UpdateInverseMass(body);
+        if (body.isStatic)
+        {
+            body.isSleeping = false;
+            body.sleepTimer = 0.0f;
+            return;
+        }
+
+        const f32 linearSpeedSq = glm::length2(body.velocity);
+        const f32 angularSpeedSq = glm::length2(body.angularVelocity);
+        const bool belowSleepSpeed = linearSpeedSq <= (kSleepLinearThreshold * kSleepLinearThreshold)
+                                  && angularSpeedSq <= (kSleepAngularThreshold * kSleepAngularThreshold);
+        const bool hasSupport = (m_supportedDynamicBodies.find(entity) != m_supportedDynamicBodies.end());
+        const bool hasContact = (m_contactedDynamicBodies.find(entity) != m_contactedDynamicBodies.end());
+
+        if (body.isSleeping)
+        {
+            const bool shouldWake = !belowSleepSpeed || (!hasSupport && !hasContact);
+            if (shouldWake)
+            {
+                body.isSleeping = false;
+                body.sleepTimer = 0.0f;
+            }
+            else
+            {
+                body.velocity = glm::vec3(0.0f);
+                body.angularVelocity = glm::vec3(0.0f);
+            }
+            return;
+        }
+
+        if (!hasSupport || !belowSleepSpeed)
+        {
+            body.sleepTimer = 0.0f;
+            return;
+        }
+
+        body.sleepTimer += deltaTime;
+        if (body.sleepTimer >= kSleepDelaySeconds)
+        {
+            body.isSleeping = true;
+            body.velocity = glm::vec3(0.0f);
+            body.angularVelocity = glm::vec3(0.0f);
+        }
+    });
 }
 
 } // namespace Genesis::Physics

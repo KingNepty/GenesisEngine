@@ -857,6 +857,7 @@ void InspectorPanel::Draw(EditorState& state,
     DrawCameraComponent(entity, registry, undoRedo);
     DrawAnimationPlayerComponent(entity, registry, undoRedo);
     DrawCharacterControllerComponent(entity, registry, undoRedo);
+    DrawPhysicsBodyComponent(entity, registry, undoRedo);
     DrawGameplayTagSetComponent(entity, registry, undoRedo);
     DrawAbilityComponent(entity, registry, undoRedo);
     DrawColliderComponent(entity, registry, undoRedo);
@@ -892,6 +893,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasGameplayTagSet = registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity);
     const bool hasAbility = registry.HasComponent<Gameplay::AbilityComponent>(entity);
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
+    const bool hasPhysicsBody = registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
 
     if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
     {
@@ -998,8 +1000,16 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasPhysicsBody && ImGui::MenuItem("Physics Body"))
+    {
+        Physics::PhysicsBodyComponent body{};
+        Physics::UpdateInverseMass(body);
+        registry.AddComponent<Physics::PhysicsBodyComponent>(entity, body);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
-        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasCollider)
+        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasCollider && hasPhysicsBody)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -2162,6 +2172,75 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
         if (registry.HasComponent<Gameplay::CharacterControllerComponent>(entity))
         {
             registry.RemoveComponent<Gameplay::CharacterControllerComponent>(entity);
+        }
+        return;
+    }
+}
+
+void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
+                                              ECS::Registry& registry,
+                                              UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(entity);
+    if (body == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Physics Body", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
+    if (!hasCollider)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Requires ColliderComponent");
+    }
+
+    bool changed = false;
+    changed |= ImGui::Checkbox("Static", &body->isStatic);
+    changed |= ImGui::Checkbox("Use Gravity", &body->useGravity);
+
+    if (body->isStatic)
+    {
+        ImGui::BeginDisabled();
+    }
+
+    changed |= ImGui::DragFloat("Mass", &body->mass, 0.05f, 0.001f, 100000.0f, "%.3f");
+    changed |= ImGui::DragFloat("Friction", &body->friction, 0.01f, 0.0f, 2.0f, "%.3f");
+    changed |= ImGui::DragFloat("Linear Damping", &body->linearDamping, 0.001f, 0.0f, 10.0f, "%.3f");
+    changed |= ImGui::DragFloat("Angular Damping", &body->angularDamping, 0.001f, 0.0f, 10.0f, "%.3f");
+    changed |= ImGui::DragFloat3("Velocity", &body->velocity.x, 0.01f, -10000.0f, 10000.0f, "%.3f");
+    changed |= ImGui::DragFloat3("Angular Velocity", &body->angularVelocity.x, 0.01f, -10000.0f, 10000.0f, "%.3f");
+
+    if (body->isStatic)
+    {
+        ImGui::EndDisabled();
+    }
+
+    body->mass = std::max(body->mass, 0.0f);
+    body->friction = std::max(body->friction, 0.0f);
+    body->linearDamping = std::max(body->linearDamping, 0.0f);
+    body->angularDamping = std::max(body->angularDamping, 0.0f);
+
+    Physics::UpdateInverseMass(*body);
+    ImGui::Text("Inverse Mass: %.6f", body->inverseMass);
+
+    if (changed && body->isStatic)
+    {
+        body->velocity = glm::vec3(0.0f);
+        body->angularVelocity = glm::vec3(0.0f);
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##PhysicsBody"))
+    {
+        if (registry.HasComponent<Physics::PhysicsBodyComponent>(entity))
+        {
+            registry.RemoveComponent<Physics::PhysicsBodyComponent>(entity);
         }
         return;
     }

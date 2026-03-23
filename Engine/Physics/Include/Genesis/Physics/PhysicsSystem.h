@@ -7,6 +7,7 @@
 #include <Genesis/Physics/PhysicsBroadphase.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 
+#include <unordered_set>
 #include <vector>
 
 namespace Genesis::Physics
@@ -23,9 +24,12 @@ public:
 
 private:
     void ResolveContacts(f32 deltaTime, ECS::Registry& registry);
+    void UpdateSleepStates(f32 deltaTime, ECS::Registry& registry);
 
     UniformGridBroadphase m_broadphase{};
     std::vector<ContactManifold> m_contacts{};
+    std::unordered_set<ECS::Entity, ECS::EntityHash> m_contactedDynamicBodies{};
+    std::unordered_set<ECS::Entity, ECS::EntityHash> m_supportedDynamicBodies{};
 };
 
 } // namespace Genesis::Physics

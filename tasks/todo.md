@@ -2660,3 +2660,89 @@
 	- Runtime and editor submesh submission now set draw cast flag as `mesh.castShadows && mesh.GetSubMeshCastShadows(subMeshIndex)`.
 	- Scene serializer now writes/reads optional `SMS` token for submesh cast-shadow values and scene format version was bumped to `GENESIS_SCENE 29` with updated load gate.
 - Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0), and `get_errors` reports no diagnostics in modified files.
+
+# TODO - PhysicsBodyComponent ECS Upgrade (2026-03-23)
+
+## Plan
+- [x] Upgrade `PhysicsBodyComponent` to static/dynamic body contract with mass/inverseMass, damping, and linear/angular velocities.
+- [x] Add ECS-friendly force/impulse utility functions for linear and angular motion.
+- [x] Integrate the new body contract into `PhysicsSystem` update/resolve flow with collider-aware simulation guards.
+- [x] Build `GenesisEditor` to verify compile and integration.
+
+## Review
+- Implemented requested body fields in `PhysicsBodyComponent`: `mass`, `inverseMass`, `friction`, `linearDamping`, `angularDamping`, `velocity`, `angularVelocity`, `isStatic`.
+- Added inline helpers in `PhysicsComponents.h` for ECS/runtime use:
+	- `UpdateInverseMass(PhysicsBodyComponent&)`
+	- `ApplyForce(PhysicsBodyComponent&, const glm::vec3&)`
+	- `ApplyImpulse(PhysicsBodyComponent&, const glm::vec3&)`
+	- `ApplyTorque(PhysicsBodyComponent&, const glm::vec3&)`
+	- `ApplyAngularImpulse(PhysicsBodyComponent&, const glm::vec3&)`
+- Updated `PhysicsSystem` integration and contact resolution:
+	- simulation loop now requires `ColliderComponent` + `PhysicsBodyComponent` + `TransformComponent` to integrate,
+	- static bodies are treated as immutable and ignored by force/impulse integration,
+	- gravity + linear/angular damping are applied per-step,
+	- transform position and rotation are integrated from `velocity` / `angularVelocity`,
+	- contact response now uses new body semantics and includes tangent friction impulse based on component friction.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+## Follow-up
+- Restored `useGravity` in `PhysicsBodyComponent` and gated gravity integration on that flag in `PhysicsSystem`.
+- Added full Inspector support for `Physics Body`:
+	- panel drawer with editable static/body parameters,
+	- explicit `Use Gravity` checkbox,
+	- Add/Remove component workflow in Add Component popup.
+- Extended editor clone/copy paths to include `PhysicsBodyComponent` so authoring/play-mode and duplication preserve the component.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+## Follow-up 2 - Grounded Rotation Naturalness
+
+### Plan
+- [x] Diagnose why tilted grounded bodies stall without tipping despite gravity.
+- [x] Add angular impulse generation from collision impulses so contact response feeds `angularVelocity`.
+- [x] Add grounded gravity-alignment torque for dynamic bodies so tilted boxes topple naturally on support contacts.
+- [x] Keep angular integration driven by `angularVelocity` using stable axis-angle quaternion updates.
+- [x] Build `GenesisEditor` and verify integration.
+
+### Review
+- Root cause: `angularVelocity` was integrated into rotation, but contact resolution only changed linear velocity and did not generate rotational response from collisions/support, so tilted resting shapes could freeze in unrealistic orientations.
+- Fixes in `PhysicsSystem.cpp`:
+	- Added support-radius estimation per collider shape for lever-arm approximation.
+	- Added angular impulse from contact impulse (`r x J`) for both bodies during contact resolution.
+	- Added grounded gravity toppling torque on upward support contacts to encourage stable resting orientation under gravity.
+	- Switched rotation integration from Euler delta to axis-angle quaternion update derived from `angularVelocity`.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+### Follow-up 3 - Frozen Rotation Guard
+- Root cause refinement: grounded toppling torque and angular response were still bypassed in common resting-contact paths due to early `continue` branches (`velAlongNormal > 0` and zero-tangent friction branch).
+- Additional fixes:
+	- Applied ground-alignment torque immediately after positional correction so support contacts always feed angular motion, including near-rest frames.
+	- Removed zero-tangent early exit and computed zero friction impulse instead, preserving downstream angular-response logic.
+	- Improved contact lever-arm estimate using body up-axis direction rather than only contact normal so collision impulses can produce non-zero angular impulse on tilted bodies.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+### Follow-up 4 - PhysicsBody Scene Persistence
+- Root cause: `PhysicsBodyComponent` was added to editor add/copy/duplicate flows but not to scene serializer save/load paths, so bodies disappeared after scene reopen.
+- Fixes in `SceneSerializer.cpp`:
+	- Added `hasPhysicsBody` + `physicsBody` to serialized records.
+	- Added ECS save query for `Physics::PhysicsBodyComponent`.
+	- Added new `PB` serialized token section and bumped scene version from `30` to `31`.
+	- Extended loader accepted version gate to `31` and added `PB` parse path.
+	- Added runtime component creation on load (`AddComponent<PhysicsBodyComponent>`) with inverse-mass normalization.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+### Follow-up 5 - Grounded Angular Drift Stabilization
+- Root cause: support-alignment torque normalized near-zero tilt axes while grounded, amplifying tiny contact jitter into long low-speed X/Z rotation drift.
+- Fixes in `PhysicsSystem.cpp`:
+	- Replaced normalized-axis torque with non-normalized tilt-vector acceleration (`localUp x worldUp`) to avoid noise amplification.
+	- Added grounded tilt deadzone; below threshold, apply settle damping to X/Z angular velocity instead of injecting new torque.
+	- Tightened support-normal gating and clamped max alignment angular acceleration.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+### Follow-up 6 - Friction Torque + Sleep System
+- Root cause: grounded bodies could keep residual angular velocity indefinitely because only global damping acted, with no robust contact-level rotational friction and no deterministic sleep cutover for micro-motion.
+- Fixes in `PhysicsSystem`/`PhysicsBodyComponent`:
+	- Added contact friction torque that damps rolling spin and torsional spin on support contacts using component friction.
+	- Added dynamic-body contact/support tracking sets and a sleep state machine (`isSleeping`, `sleepTimer`) to stop persistent low-energy motion.
+	- Added wake-on-force/impulse/torque and wake-on-significant-velocity behavior.
+	- Added integration early-out for sleeping bodies and stable sleep thresholds/delay.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).

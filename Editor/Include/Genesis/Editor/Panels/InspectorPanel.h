@@ -76,6 +76,10 @@ private:
                                           ECS::Registry& registry,
                                           UndoRedoSystem& undoRedo);
 
+    void DrawPhysicsBodyComponent(ECS::Entity entity,
+                                  ECS::Registry& registry,
+                                  UndoRedoSystem& undoRedo);
+
     void DrawGameplayTagSetComponent(ECS::Entity entity,
                                      ECS::Registry& registry,
                                      UndoRedoSystem& undoRedo);

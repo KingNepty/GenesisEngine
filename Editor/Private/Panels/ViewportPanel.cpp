@@ -1118,6 +1118,10 @@ static void ClearViewportMeshViewCache()
         {
             dst.AddComponent<Genesis::Physics::ColliderComponent>(dstEntity, *collider);
         }
+        if (const auto* body = src.TryGetComponent<Genesis::Physics::PhysicsBodyComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Physics::PhysicsBodyComponent>(dstEntity, *body);
+        }
         if (const auto* controller = src.TryGetComponent<Genesis::Gameplay::CharacterControllerComponent>(srcEntity))
         {
             dst.AddComponent<Genesis::Gameplay::CharacterControllerComponent>(dstEntity, *controller);

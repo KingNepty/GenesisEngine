@@ -1385,6 +1385,10 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Physics::ColliderComponent>(*dstEntity, *collider);
         }
+        if (const auto* body = src.TryGetComponent<Physics::PhysicsBodyComponent>(srcEntity))
+        {
+            dst.AddComponent<Physics::PhysicsBodyComponent>(*dstEntity, *body);
+        }
         if (const auto* controller = src.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
         {
             dst.AddComponent<Gameplay::CharacterControllerComponent>(*dstEntity, *controller);
@@ -1570,6 +1574,10 @@ void CopyEntitySubtreeToRegistry(
         {
             dst.AddComponent<Physics::ColliderComponent>(*dstEntity, *collider);
         }
+        if (const auto* body = src.TryGetComponent<Physics::PhysicsBodyComponent>(srcEntity))
+        {
+            dst.AddComponent<Physics::PhysicsBodyComponent>(*dstEntity, *body);
+        }
         if (const auto* controller = src.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
         {
             dst.AddComponent<Gameplay::CharacterControllerComponent>(*dstEntity, *controller);
@@ -1725,6 +1733,10 @@ void CopyEntitySubtreeToRegistry(
     if (const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(srcEntity))
     {
         registry.AddComponent<Physics::ColliderComponent>(dstEntity, *collider);
+    }
+    if (const auto* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(srcEntity))
+    {
+        registry.AddComponent<Physics::PhysicsBodyComponent>(dstEntity, *body);
     }
     if (const auto* controller = registry.TryGetComponent<Gameplay::CharacterControllerComponent>(srcEntity))
     {

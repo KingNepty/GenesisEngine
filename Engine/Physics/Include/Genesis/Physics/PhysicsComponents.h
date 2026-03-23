@@ -7,6 +7,10 @@
 #include <Genesis/Core/Math/AABB.h>
 #include <Genesis/ECS/Entity.h>
 
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/vec3.hpp>
+
 namespace Genesis::Physics
 {
 
@@ -23,10 +27,15 @@ struct PhysicsBodyComponent
 {
     f32 mass = 1.0f;
     f32 inverseMass = 1.0f;
-    Vec3 linearVelocity = Vec3::Zero();
-    f32 restitution = 0.0f;
-    bool kinematic = false;
+    f32 friction = 0.5f;
+    f32 linearDamping = 0.01f;
+    f32 angularDamping = 0.05f;
+    glm::vec3 velocity = glm::vec3(0.0f);
+    glm::vec3 angularVelocity = glm::vec3(0.0f);
+    bool isStatic = false;
     bool useGravity = true;
+    bool isSleeping = false;
+    f32 sleepTimer = 0.0f;
 };
 
 struct ColliderComponent
@@ -75,6 +84,97 @@ struct ContactPairComponent
 [[nodiscard]] inline bool LayersCanCollide(const ColliderComponent& a, const ColliderComponent& b)
 {
     return (a.layerMask & b.layerMask) != 0u;
+}
+
+/// @brief Recomputes inverse mass from current body type and mass.
+/// @details Call this after external mass/body-type edits to keep updates fast.
+inline void UpdateInverseMass(PhysicsBodyComponent& body)
+{
+    if (body.isStatic || body.mass <= 0.0f)
+    {
+        body.inverseMass = 0.0f;
+        return;
+    }
+
+    body.inverseMass = 1.0f / body.mass;
+}
+
+/// @brief Adds a force contribution as velocity delta for the current simulation step.
+/// @details ECS systems typically scale forces by `deltaTime` before calling this helper.
+inline void ApplyForce(PhysicsBodyComponent& body, const glm::vec3& force)
+{
+    if (body.isStatic)
+    {
+        return;
+    }
+
+    body.isSleeping = false;
+    body.sleepTimer = 0.0f;
+
+    if (body.inverseMass <= 0.0f)
+    {
+        UpdateInverseMass(body);
+    }
+
+    body.velocity += force * body.inverseMass;
+}
+
+/// @brief Instantly changes linear velocity by impulse.
+inline void ApplyImpulse(PhysicsBodyComponent& body, const glm::vec3& impulse)
+{
+    if (body.isStatic)
+    {
+        return;
+    }
+
+    body.isSleeping = false;
+    body.sleepTimer = 0.0f;
+
+    if (body.inverseMass <= 0.0f)
+    {
+        UpdateInverseMass(body);
+    }
+
+    body.velocity += impulse * body.inverseMass;
+}
+
+/// @brief Adds torque contribution as angular velocity delta.
+/// @details Uses inverse mass as a lightweight stand-in until inertia tensors are introduced.
+inline void ApplyTorque(PhysicsBodyComponent& body, const glm::vec3& torque)
+{
+    if (body.isStatic)
+    {
+        return;
+    }
+
+    body.isSleeping = false;
+    body.sleepTimer = 0.0f;
+
+    if (body.inverseMass <= 0.0f)
+    {
+        UpdateInverseMass(body);
+    }
+
+    body.angularVelocity += torque * body.inverseMass;
+}
+
+/// @brief Instantly changes angular velocity by angular impulse.
+inline void ApplyAngularImpulse(PhysicsBodyComponent& body, const glm::vec3& angularImpulse)
+{
+    if (body.isStatic)
+    {
+        return;
+    }
+
+    body.isSleeping = false;
+    body.sleepTimer = 0.0f;
+
+    if (body.inverseMass <= 0.0f)
+    {
+        UpdateInverseMass(body);
+    }
+
+    body.angularVelocity += angularImpulse * body.inverseMass;
 }
 
 } // namespace Genesis::Physics
