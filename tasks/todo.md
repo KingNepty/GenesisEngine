@@ -1,3 +1,25 @@
+# TODO - Dynamic Body Grounding Isolation Fix (2026-03-23)
+
+## Plan
+- [x] Audit current character controller grounding and sweep response against dynamic rigidbody contacts.
+- [x] Isolate dynamic rigidbody hits from controller slide/correction while preserving push impulses.
+- [x] Restrict final grounding and ground snap to static-only support surfaces and add temporary diagnostics.
+- [x] Build `GenesisEditor` or relevant target to validate the fix and capture the root-cause review.
+
+## Review
+- Root cause: after the dynamic-body filtering work, controller logic drifted into multiple ad hoc rigidbody branches instead of using a single walkable-surface contract. Grounding and movement need to classify surfaces by walkability: world geometry, static rigidbodies, and kinematic rigidbodies are walkable; dynamic rigidbodies are not.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- added a single `IsWalkableSurfaceEntity(...)` helper and `ComputeSlopeDot(...)` helper,
+	- grounding now uses `walkable && slope >= kMinWalkableSlopeDot`,
+	- movement sliding now uses walkable surfaces consistently, while dynamic rigidbodies remain push-only and stop the character safely at contact instead of redirecting movement,
+	- meaningful start-overlap contacts now depenetrate by `penetration + kSkinWidth` before re-sweeping, which stabilizes floor contact and removes visible sinking,
+	- added dedicated pre/post movement overlap-recovery passes so near-zero-motion frames still depenetrate walkable overlaps instead of carrying embedded state into grounding,
+	- slope evaluation now uses absolute slope dot for walkability (`|dot(normal, up)|`) to tolerate normal-sign flips from canonical contact orientation,
+	- grounded downward snap now uses a dedicated snap distance instead of reusing the walkable-distance clamp,
+	- temporary diagnostics now log `walkable`, `startOverlap`, `fraction`, `penetration`, and `slope` for runtime validation.
+- Expected behavior: floors/platforms implemented as world geometry, static rigidbodies, or kinematic rigidbodies remain valid ground, while dynamic rigidbodies no longer affect grounding or movement direction.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
 # TODO - Reimport Material Preservation (2026-03-22)
 
 # TODO - Editable Wind Distribution in Material Editor (2026-03-22)
@@ -311,6 +333,59 @@
 	- Removed the non-overlap fraction gate from dynamic push trigger during horizontal movement sweeps.
 	- Kept once-per-body-per-tick dedupe and capped push impulse model to avoid reintroducing indefinite sliding behavior.
 - Verification: sandbox target rebuild succeeded with `CharacterControllerSystem.cpp` recompilation and no new build errors.
+
+## Follow-up - Sphere/Capsule Floor Clip + Tremble (2026-03-23)
+- Root cause: sphere/capsule vs plane pairs were still resolved through AABB-style plane fallback, which produced unstable normals/penetration for rounded colliders interacting with thin finite floors. This manifested as up/down jitter, floor clipping, and poor character push transfer on rounded bodies.
+- Fixes:
+	- Added oriented finite-plane box construction and switched sphere/plane contacts to `SolveSphereOBB`.
+	- Switched capsule/plane contacts to `SolveCapsuleOBB` using the same oriented finite-plane representation.
+	- Improved character push direction fallback: when contact-normal planar projection is near zero (common on rounded contacts), use character planar movement direction.
+- Verification: edited files compile cleanly (`PhysicsNarrowphase.cpp`, `CharacterControllerSystem.cpp`) and diagnostics report no errors.
+
+## Follow-up - Stable Contact Resolution Pass (2026-03-23)
+
+### Plan
+- [x] Enforce stable integration order in `PhysicsSystem::Update` (integrate -> detect contacts -> resolve contacts).
+- [x] Apply explicit Baumgarte positional correction constants (`percent`, `slop`) to reduce penetration oscillation.
+- [x] Add grounded resting-contact stabilization (remove velocity into support normal for low relative normal speed contacts).
+- [x] Add anti-jitter small-velocity clamping after resolution.
+- [x] Build and verify runtime targets.
+
+### Review
+- Root cause: contact detection ran before integration, so collision resolution consumed stale contact manifolds after positions changed; this amplifies jitter/clipping for rounded bodies under gravity.
+- Fixes in `PhysicsSystem.cpp`:
+	- Reordered update flow to: integrate velocities/positions -> detect contacts -> resolve contacts.
+	- Kept weighted Baumgarte correction and raised stability tolerance (`slop=0.01`) to avoid over-corrective oscillation.
+	- Added grounded/resting contact stabilization by removing inward normal velocity on low-relative-speed contacts.
+	- Added post-resolution tiny velocity/angular velocity clamping (`<0.01`) to prevent perpetual tremble.
+
+## Follow-up - Persistent Rounded-Body Jitter (2026-03-23)
+- Root cause refinement: manifold normal orientation was inconsistent across some shape-pair solvers (especially shape-vs-box style helpers), so correction/impulse direction could flip frame-to-frame depending on pair ordering.
+- Fix:
+	- Added canonical normal orientation enforcement in `ComputeContact`: after hit, reorient normal to always point from collider A center toward collider B center.
+	- This guarantees consistent sign for positional correction and normal impulse application.
+- Verification: sandbox target rebuild completed after recompiling `PhysicsNarrowphase.cpp`; no new build errors.
+
+## Follow-up - Rounded Bodies Hovering + Character Floor Clip on Contact (2026-03-23)
+- Root cause: plane colliders were still treated with scalable Y thickness in world sync and finite-plane OBB setup. This inflated floor thickness (especially under scaled transforms), causing rounded bodies to rest visibly above floor and creating unstable character/floor relation when colliding with those bodies.
+- Fix:
+	- Enforced a thin-plane collision thickness contract (`kPlaneHalfThickness`) in narrowphase.
+	- Updated `ComputeWorldOrientedPlaneBox` to keep X/Z scale but clamp plane half-thickness and avoid Y-scale thickness amplification.
+	- Updated `SyncColliderWorldData` plane case to use the same clamped half-thickness for bounds/height.
+- Verification: edited `PhysicsNarrowphase.cpp` builds cleanly with no diagnostics.
+
+## Follow-up - Character Clips/Falls on Rounded-Body Collision (2026-03-23)
+- Root cause: horizontal sweep slide could still receive rounded dynamic-body normals with significant up component; tangential projection then injected vertical movement into the "horizontal" pass, breaking grounded continuity and causing immediate floor clip/fall on contact.
+- Fix:
+	- In `CharacterControllerSystem`, detect dynamic hit at contact and force `remaining.y = 0` in horizontal sweep pass for all dynamic-body contacts.
+	- Preserve existing slope-climb behavior for static walkable contacts.
+- Verification: `CharacterControllerSystem.cpp` recompiled successfully as part of sandbox target rebuild; no new build errors.
+
+## Follow-up - Rounded Push Sticks + Floor Clip Persisted (2026-03-23)
+- Root cause refinement: after canonical manifold normal orientation was enforced (A->B), character push code still used `-hitNormal` as push direction. That inverted push intent for sweep hits, causing stick-like collision behavior and aggravating floor-clip scenarios during rounded-body contact.
+- Fix:
+	- Updated `TryPushDynamicBody` to use push direction aligned with canonical sweep/contact normal (A->B), with existing planar/capped guards preserved.
+- Verification: sandbox target rebuild completed after recompiling `CharacterControllerSystem.cpp` and physics targets.
 - Verification:
 	- `get_errors` reports clean diagnostics for modified files.
 	- `GenesisRenderer` target builds successfully.

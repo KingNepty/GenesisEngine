@@ -819,6 +819,8 @@ bool SweepCapsule(
                     bestFraction = 0.0f;
                     outHit.entity = entity;
                     outHit.fraction = 0.0f;
+                    outHit.penetration = startPenetration;
+                    outHit.startOverlap = true;
                     outHit.normal = startNormal;
                     outHit.point = capsuleCenter;
                     return;
@@ -850,6 +852,8 @@ bool SweepCapsule(
                     bestFraction = 0.0f;
                     outHit.entity = entity;
                     outHit.fraction = 0.0f;
+                    outHit.penetration = startManifold.penetration;
+                    outHit.startOverlap = true;
                     outHit.normal = startManifold.normal;
                     outHit.point = startTx.localPosition;
                     return;
@@ -884,6 +888,8 @@ bool SweepCapsule(
                     bestFraction = fraction;
                     outHit.entity = entity;
                     outHit.fraction = fraction;
+                    outHit.penetration = contactPenetration;
+                    outHit.startOverlap = false;
                     outHit.normal = contactNormal;
                     outHit.point = sweepCenter;
                     break;
@@ -908,6 +914,8 @@ bool SweepCapsule(
                     bestFraction = fraction;
                     outHit.entity = entity;
                     outHit.fraction = fraction;
+                    outHit.penetration = manifold.penetration;
+                    outHit.startOverlap = false;
                     outHit.normal = manifold.normal;
                     outHit.point = tempTx.localPosition;
                     break;

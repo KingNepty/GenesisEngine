@@ -13,6 +13,7 @@ namespace Genesis::Physics
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Physics;
+static constexpr f32 kPlaneHalfThickness = 0.02f;
 
 [[nodiscard]] static Vec3 AbsVec3(Vec3 v)
 {
@@ -81,6 +82,37 @@ struct OrientedBox
     out.halfExtents = Vec3(std::fabs(sourceHalfExtents.x * scaleX),
                            std::fabs(sourceHalfExtents.y * scaleY),
                            std::fabs(sourceHalfExtents.z * scaleZ));
+    return out;
+}
+
+[[nodiscard]] static OrientedBox ComputeWorldOrientedPlaneBox(const Scene::TransformComponent& tx, const ColliderComponent& collider)
+{
+    const Mat4x4 world = EffectiveWorldMatrix(tx);
+
+    const f32 scaleX = world.TransformDirection(Vec3::Right()).Length();
+    const f32 scaleZ = world.TransformDirection(Vec3::Forward()).Length();
+    const f32 planeHalfY = std::min(std::fabs(collider.planeExtents.y), kPlaneHalfThickness);
+
+    glm::mat3 worldBasis(world.Glm());
+    if (scaleX > kEpsilon) { worldBasis[0] /= scaleX; }
+    // Keep plane local-up orientation, but do not amplify collision thickness by Y scale.
+    const f32 basisYLen = glm::length(worldBasis[1]);
+    if (basisYLen > kEpsilon)
+    {
+        worldBasis[1] /= basisYLen;
+    }
+    else
+    {
+        worldBasis[1] = glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+    if (scaleZ > kEpsilon) { worldBasis[2] /= scaleZ; }
+
+    OrientedBox out{};
+    out.center = ComputeWorldCenter(tx, collider);
+    out.rotation = Quat(glm::quat_cast(worldBasis)).Normalized();
+    out.halfExtents = Vec3(std::fabs(collider.planeExtents.x * scaleX),
+                           planeHalfY,
+                           std::fabs(collider.planeExtents.z * scaleZ));
     return out;
 }
 
@@ -397,6 +429,27 @@ struct OrientedBox
     outNormal = box.rotation.RotateVector(localNormal).NormalizedSafe();
     return true;
 }
+
+[[nodiscard]] static bool SolveSphereOBB(
+    const Vec3& sphereCenter,
+    f32 sphereRadius,
+    const OrientedBox& box,
+    Vec3& outNormal,
+    f32& outPenetration)
+{
+    const Quat invRotation = box.rotation.Inverse();
+    const Vec3 localCenter = invRotation.RotateVector(sphereCenter - box.center);
+    const AABB localBox = AABB::FromCenterExtents(Vec3::Zero(), box.halfExtents);
+
+    Vec3 localNormal = Vec3::Up();
+    if (!SolveSphereAABB(localCenter, sphereRadius, localBox, localNormal, outPenetration))
+    {
+        return false;
+    }
+
+    outNormal = box.rotation.RotateVector(localNormal).NormalizedSafe();
+    return true;
+}
 } // namespace
 
 void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponent& collider)
@@ -485,14 +538,15 @@ void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponen
             const Mat4x4 world = EffectiveWorldMatrix(tx);
             const Vec3 worldX = world.TransformDirection(Vec3(collider.planeExtents.x, 0.0f, 0.0f));
             const Vec3 upAxis = world.TransformDirection(Vec3::Up()).NormalizedSafe();
-            const Vec3 worldY = upAxis * collider.planeExtents.y;
+            const f32 planeHalfY = std::min(std::fabs(collider.planeExtents.y), kPlaneHalfThickness);
+            const Vec3 worldY = upAxis * planeHalfY;
             const Vec3 worldZ = world.TransformDirection(Vec3(0.0f, 0.0f, collider.planeExtents.z));
 
             collider.worldHalfExtents = AbsVec3(worldX) + AbsVec3(worldY) + AbsVec3(worldZ);
             collider.worldRadius = Max3(collider.worldHalfExtents.x,
                                         collider.worldHalfExtents.y,
                                         collider.worldHalfExtents.z);
-            collider.worldHeight = collider.worldHalfExtents.y * 2.0f;
+            collider.worldHeight = planeHalfY * 2.0f;
             collider.worldBounds = AABB::FromCenterExtents(collider.worldCenter, collider.worldHalfExtents);
             break;
         }
@@ -590,11 +644,19 @@ bool ComputeContact(
     }
     else if (typeA == ColliderType::Sphere && typeB == ColliderType::Plane)
     {
-        hit = SolveSphereAABB(colA.worldCenter, colA.worldRadius, ComputeWorldAABB(txB, colB), normal, penetration);
+        hit = SolveSphereOBB(colA.worldCenter,
+                             colA.worldRadius,
+                             ComputeWorldOrientedPlaneBox(txB, colB),
+                             normal,
+                             penetration);
     }
     else if (typeA == ColliderType::Plane && typeB == ColliderType::Sphere)
     {
-        hit = SolveSphereAABB(colB.worldCenter, colB.worldRadius, ComputeWorldAABB(txA, colA), normal, penetration);
+        hit = SolveSphereOBB(colB.worldCenter,
+                             colB.worldRadius,
+                             ComputeWorldOrientedPlaneBox(txA, colA),
+                             normal,
+                             penetration);
         normal = normal * -1.0f;
     }
     else if (typeA == ColliderType::Capsule && typeB == ColliderType::Box)
@@ -608,12 +670,17 @@ bool ComputeContact(
     }
     else if (typeA == ColliderType::Capsule && typeB == ColliderType::Plane)
     {
-        // Plane collider is represented by finite extents in world AABB space.
-        hit = SolveCapsuleAABB(ComputeWorldCapsule(txA, colA), ComputeWorldAABB(txB, colB), normal, penetration);
+        hit = SolveCapsuleOBB(ComputeWorldCapsule(txA, colA),
+                              ComputeWorldOrientedPlaneBox(txB, colB),
+                              normal,
+                              penetration);
     }
     else if (typeA == ColliderType::Plane && typeB == ColliderType::Capsule)
     {
-        hit = SolveCapsuleAABB(ComputeWorldCapsule(txB, colB), ComputeWorldAABB(txA, colA), normal, penetration);
+        hit = SolveCapsuleOBB(ComputeWorldCapsule(txB, colB),
+                              ComputeWorldOrientedPlaneBox(txA, colA),
+                              normal,
+                              penetration);
         normal = normal * -1.0f;
     }
     else
@@ -625,6 +692,16 @@ bool ComputeContact(
     if (!hit)
     {
         return false;
+    }
+
+    // Normalize manifold convention: contact normal must point from A to B.
+    // Several shape-pair helpers compute normals in local "shape-vs-box" space
+    // and can return opposite orientation; inconsistent normal direction causes
+    // positional correction and normal-impulse sign flips (visible jitter).
+    const Vec3 toB = Vec3(colB.worldCenter - colA.worldCenter);
+    if (toB.LengthSquared() > kEpsilon && normal.Dot(toB) < 0.0f)
+    {
+        normal = normal * -1.0f;
     }
 
     outContact.entityA = entityA;

@@ -37,6 +37,8 @@ struct SweepHit
     Vec3 point = Vec3::Zero();
     Vec3 normal = Vec3::Up();
     f32 fraction = 1.0f;
+    f32 penetration = 0.0f;
+    bool startOverlap = false;
 };
 
 [[nodiscard]] bool Raycast(

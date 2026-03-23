@@ -26,11 +26,16 @@ static constexpr auto kLogCategory = Core::Log::Category::Physics;
 static constexpr f32 kSkinWidth = 0.02f;
 static constexpr f32 kGroundProbeDistance = kSkinWidth + 0.1f;
 static constexpr f32 kMaxGroundDistance = kSkinWidth + 0.05f;
-static constexpr f32 kSlopeThresholdDot = 0.75f;
+static constexpr f32 kMinWalkableSlopeDot = 0.5f;
+static constexpr f32 kGroundSnapDistance = 0.1f;
 static constexpr f32 kGroundGraceTime = 0.1f;
 static constexpr f32 kMinSweepDistance = 0.0001f;
 static constexpr i32 kMaxSweepIterations = 2;
 static constexpr f32 kStartOverlapFractionEpsilon = 0.0001f;
+static constexpr f32 kStartOverlapResolvePenetrationEpsilon = 0.0005f;
+static constexpr f32 kStartOverlapDepenetrationScale = 1.1f;
+static constexpr i32 kOverlapRecoveryIterations = 4;
+static constexpr f32 kOverlapRecoverySweepDistance = 0.05f;
 static constexpr f32 kTangentialContactDotThreshold = 0.2f;
 static constexpr f32 kAirborneDownwardBias = -0.01f;
 static constexpr f32 kCharacterPushImpulseScale = 0.08f;
@@ -106,6 +111,26 @@ static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
     return (body != nullptr) && IsDynamicBody(*body);
 }
 
+[[nodiscard]] static bool IsRigidBodyEntity(ECS::Registry& registry, ECS::Entity entity)
+{
+    return registry.TryGetComponent<PhysicsBodyComponent>(entity) != nullptr;
+}
+
+[[nodiscard]] static bool IsWalkableSurfaceEntity(ECS::Registry& registry, ECS::Entity entity)
+{
+    return !IsDynamicRigidBodyEntity(registry, entity);
+}
+
+[[nodiscard]] static f32 ComputeSlopeDot(const Vec3& normal)
+{
+    return normal.Dot(Vec3::Up());
+}
+
+[[nodiscard]] static f32 ComputeSlopeDotAbs(const Vec3& normal)
+{
+    return std::fabs(ComputeSlopeDot(normal));
+}
+
 static void TryPushDynamicBody(ECS::Registry& registry,
                                ECS::Entity hitEntity,
                                const Vec3& hitNormal,
@@ -117,13 +142,19 @@ static void TryPushDynamicBody(ECS::Registry& registry,
         return;
     }
 
-    const Vec3 pushDir = Vec3(-hitNormal.x, 0.0f, -hitNormal.z).NormalizedSafe();
+    const Vec3 planarVelocity = Vec3(characterVelocity.x, 0.0f, characterVelocity.z);
+    // Sweep/contact normals are canonicalized as A->B (character->hit body).
+    // Push impulse direction should follow that same outward direction.
+    Vec3 pushDir = Vec3(hitNormal.x, 0.0f, hitNormal.z).NormalizedSafe();
+    if (pushDir.LengthSquared() <= kEpsilon)
+    {
+        pushDir = planarVelocity.NormalizedSafe();
+    }
     if (pushDir.LengthSquared() <= kEpsilon)
     {
         return;
     }
 
-    const Vec3 planarVelocity = Vec3(characterVelocity.x, 0.0f, characterVelocity.z);
     const f32 speedIntoBody = std::max(0.0f, planarVelocity.Dot(pushDir));
     if (speedIntoBody <= kCharacterPushMinSpeed)
     {
@@ -148,6 +179,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
     static f32 s_groundedClock = 0.0f;
     static std::unordered_map<u64, f32> s_lastGroundedTime;
+    static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
     s_groundedClock += fixedDt;
 
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
@@ -197,6 +229,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             .includeTriggers = false,
             .excludeEntity = entity,
         };
+        const u64 controllerMemoryKey = GroundMemoryKey(entity);
 
         // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);
@@ -215,6 +248,63 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         // STEP 2: Build desired displacement using current velocity state.
         Vec3 displacement = controller.velocity * fixedDt;
+
+        auto recoverWalkableStartOverlaps = [&]()
+        {
+            for (i32 iteration = 0; iteration < kOverlapRecoveryIterations; ++iteration)
+            {
+                PhysicsQueryFilter recoverFilter = collisionFilter;
+                bool resolvedAny = false;
+
+                for (i32 skip = 0; skip < kGroundProbeMaxDynamicSkips; ++skip)
+                {
+                    SweepHit overlapHit{};
+                    const bool hasOverlap = SweepCapsule(
+                        *registry,
+                        center,
+                        std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
+                        collider.radius,
+                        Vec3::Up(),
+                        kOverlapRecoverySweepDistance,
+                        recoverFilter,
+                        overlapHit);
+
+                    if (!hasOverlap || overlapHit.entity == entity)
+                    {
+                        break;
+                    }
+
+                    if (!overlapHit.startOverlap ||
+                        overlapHit.penetration <= kStartOverlapResolvePenetrationEpsilon)
+                    {
+                        break;
+                    }
+
+                    const bool walkable = IsWalkableSurfaceEntity(*registry, overlapHit.entity);
+                    const f32 slopeDotAbs = ComputeSlopeDotAbs(overlapHit.normal);
+                    if (!walkable || slopeDotAbs < kMinWalkableSlopeDot)
+                    {
+                        recoverFilter.excludeEntitySecondary = overlapHit.entity;
+                        continue;
+                    }
+
+                    const Vec3 depenetrationDelta =
+                        overlapHit.normal * (-(overlapHit.penetration + kSkinWidth) * kStartOverlapDepenetrationScale);
+                    position = Vec3(position + depenetrationDelta);
+                    center = CenterFromFeet(position, feetToCenter);
+                    resolvedAny = true;
+                    break;
+                }
+
+                if (!resolvedAny)
+                {
+                    break;
+                }
+            }
+        };
+
+        // Resolve overlap drift even on near-zero movement frames.
+        recoverWalkableStartOverlaps();
 
         // STEP 3: Sweep + slide movement.
         // Resolve horizontal and vertical movement separately so tiny downward
@@ -246,14 +336,60 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     break;
                 }
 
-                if (IsDynamicRigidBodyEntity(*registry, hit.entity)
-                    && horizontalPass)
+                const bool hitDynamic = IsDynamicRigidBodyEntity(*registry, hit.entity);
+                const bool hitWalkableSurface = IsWalkableSurfaceEntity(*registry, hit.entity);
+                const f32 normalDotUp = ComputeSlopeDot(hit.normal);
+                const f32 normalDotUpAbs = std::fabs(normalDotUp);
+
+                // Recover from meaningful start-overlap before relying on the hit for
+                // slide or grounding. The extra skin width keeps the controller from
+                // re-entering the same contact on the next sweep.
+                if (hit.startOverlap && hit.penetration > kStartOverlapResolvePenetrationEpsilon)
                 {
+                    const Vec3 depenetrationDelta =
+                        hit.normal * (-(hit.penetration + kSkinWidth) * kStartOverlapDepenetrationScale);
+                    position = Vec3(position + depenetrationDelta);
+                    center = CenterFromFeet(position, feetToCenter);
+                    lastHitNormal = hit.normal;
+                    if (updateSweepDistance)
+                    {
+                        sweepHitDistance = 0.0f;
+                    }
+
+                    if (hitDynamic)
+                    {
+                        const u64 pushedKey = GroundMemoryKey(hit.entity);
+                        if (pushedBodiesThisFrame.insert(pushedKey).second)
+                        {
+                            TryPushDynamicBody(*registry, hit.entity, hit.normal, controller.velocity);
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (hitDynamic)
+                {
+                    const f32 hitT = std::clamp(hit.fraction, 0.0f, 1.0f);
+                    const Vec3 toContact = remaining * hitT;
+                    position = Vec3(position + toContact);
+                    center = CenterFromFeet(position, feetToCenter);
+                    lastHitNormal = hit.normal;
+                    if (updateSweepDistance)
+                    {
+                        sweepHitDistance = hitDistance;
+                    }
+
                     const u64 pushedKey = GroundMemoryKey(hit.entity);
                     if (pushedBodiesThisFrame.insert(pushedKey).second)
                     {
                         TryPushDynamicBody(*registry, hit.entity, hit.normal, controller.velocity);
                     }
+
+                    // Dynamic bodies can be pushed, but they must not redirect the
+                    // character's movement direction. Stop at contact and let the next
+                    // frame continue once the body has moved.
+                    break;
                 }
 
                 // If sweep starts in overlap but requested movement is mostly
@@ -291,9 +427,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 {
                     remaining = Vec3(unresolved - hit.normal * unresolved.Dot(hit.normal));
 
-                    // Preserve climb component when sliding on valid slope ground,
-                    // but block artificial vertical changes on walls.
-                    if (hit.normal.Dot(up) <= kSlopeThresholdDot)
+                    // Preserve climb component only on walkable slopes.
+                    if (!hitWalkableSurface || normalDotUpAbs <= kMinWalkableSlopeDot)
                     {
                         remaining.y = 0.0f;
                     }
@@ -312,6 +447,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         moveWithSweepSlide(Vec3(displacement.x, 0.0f, displacement.z), false, true);
         moveWithSweepSlide(Vec3(0.0f, displacement.y, 0.0f), true, false);
+
+        // Resolve residual overlap generated during movement before grounding.
+        recoverWalkableStartOverlaps();
 
         // STEP 4: Recompute grounded AFTER movement.
         center = CenterFromFeet(position, feetToCenter);
@@ -354,30 +492,52 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                         return false;
                     }
 
-                    if (IsDynamicRigidBodyEntity(*registry, hit.entity))
+                    const bool isWalkableSurface = IsWalkableSurfaceEntity(*registry, hit.entity);
+                    const bool isRigidBody = IsRigidBodyEntity(*registry, hit.entity);
+                    const f32 slopeDotAbsForLog = ComputeSlopeDotAbs(hit.normal);
+                    const u64 groundHitSignature =
+                        GroundMemoryKey(hit.entity) ^ (isWalkableSurface ? (1ull << 63u) : 0ull);
+                    u64& lastGroundHitSignature = s_lastGroundHitLogSignature[controllerMemoryKey];
+                    if (lastGroundHitSignature != groundHitSignature)
+                    {
+                        GEN_LOG_INFO(
+                            kLogCategory,
+                            "[CharacterController] ground-hit entity=%u:%u walkable=%d startOverlap=%d fraction=%.4f penetration=%.4f slope=%.4f",
+                            hit.entity.index,
+                            hit.entity.generation,
+                            isWalkableSurface ? 1 : 0,
+                            hit.startOverlap ? 1 : 0,
+                            hit.fraction,
+                            hit.penetration,
+                            slopeDotAbsForLog);
+                        lastGroundHitSignature = groundHitSignature;
+                    }
+
+                    if (!isWalkableSurface)
                     {
                         groundFilter.excludeEntitySecondary = hit.entity;
                         continue;
                     }
 
                     const f32 hitDistance = kGroundProbeDistance * std::clamp(hit.fraction, 0.0f, 1.0f);
-                    const f32 normalDotUp = hit.normal.Dot(up);
+                    const f32 normalDotUp = ComputeSlopeDot(hit.normal);
+                    const f32 normalDotUpAbs = std::fabs(normalDotUp);
 
                     if (!out.hasHit || hitDistance < out.hitDistance)
                     {
                         out.hasHit = true;
                         out.hitDistance = hitDistance;
                         out.normal = hit.normal;
-                        out.normalDotUp = normalDotUp;
+                        out.normalDotUp = normalDotUpAbs;
                     }
 
-                    if (normalDotUp >= kSlopeThresholdDot)
+                    if (normalDotUpAbs >= kMinWalkableSlopeDot)
                     {
                         out.hasWalkableHit = true;
                         if (hitDistance < out.walkableDistance)
                         {
                             out.walkableDistance = hitDistance;
-                            out.walkableNormalDotUp = normalDotUp;
+                            out.walkableNormalDotUp = normalDotUpAbs;
                         }
 
                         if (hitDistance <= kMaxGroundDistance)
@@ -385,9 +545,18 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                             out.validGround = true;
                             out.hitDistance = hitDistance;
                             out.normal = hit.normal;
-                            out.normalDotUp = normalDotUp;
+                            out.normalDotUp = normalDotUpAbs;
                             return true;
                         }
+                    }
+
+                    // Static/kinematic rigidbody side contacts can occlude the floor
+                    // directly beneath the character. Keep searching past those
+                    // non-walkable hits instead of terminating the probe early.
+                    if (isRigidBody)
+                    {
+                        groundFilter.excludeEntitySecondary = hit.entity;
+                        continue;
                     }
 
                     return false;
@@ -426,11 +595,10 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         GroundProbeResult postMoveGround = probeGround(center);
         bool finalGrounded = postMoveGround.validGround;
 
-        const u64 memoryKey = GroundMemoryKey(entity);
-        auto itLastGrounded = s_lastGroundedTime.find(memoryKey);
+        auto itLastGrounded = s_lastGroundedTime.find(controllerMemoryKey);
         if (itLastGrounded == s_lastGroundedTime.end())
         {
-            itLastGrounded = s_lastGroundedTime.emplace(memoryKey, -1000.0f).first;
+            itLastGrounded = s_lastGroundedTime.emplace(controllerMemoryKey, -1000.0f).first;
         }
         f32& lastGroundedTime = itLastGrounded->second;
         if (finalGrounded)
@@ -458,7 +626,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         // STEP 6: Snap to ground after movement.
         if (finalGrounded && postMoveGround.validGround)
         {
-            const f32 snapDistance = std::clamp(postMoveGround.hitDistance, 0.0f, kMaxGroundDistance);
+            const f32 snapDistance = std::clamp(postMoveGround.hitDistance, 0.0f, kGroundSnapDistance);
             if (snapDistance > kMinSweepDistance)
             {
                 position = Vec3(position + Vec3::Down() * snapDistance);

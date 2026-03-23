@@ -25,6 +25,10 @@ static constexpr f32 kGroundSupportDotThreshold = 0.6f;
 static constexpr f32 kSleepLinearThreshold = 0.03f;
 static constexpr f32 kSleepAngularThreshold = 0.08f;
 static constexpr f32 kSleepDelaySeconds = 0.45f;
+static constexpr f32 kPositionalCorrectionPercent = 0.8f;
+static constexpr f32 kPositionalCorrectionSlop = 0.01f;
+static constexpr f32 kGroundedRelativeSpeedThreshold = 0.1f;
+static constexpr f32 kVelocityRestClamp = 0.01f;
 
 [[nodiscard]] static f32 ComputeAngularSupportRadius(const ColliderComponent& collider)
 {
@@ -152,28 +156,6 @@ void PhysicsSystem::Update(
     const auto startTime = std::chrono::high_resolution_clock::now();
     m_contacts.clear();
 
-    m_broadphase.Rebuild(registry);
-    for (const BroadphaseCandidate& candidate : m_broadphase.Candidates())
-    {
-        const Scene::TransformComponent* txA = registry.TryGetComponent<Scene::TransformComponent>(candidate.a);
-        const Scene::TransformComponent* txB = registry.TryGetComponent<Scene::TransformComponent>(candidate.b);
-        PhysicsColliderComponent* colA = registry.TryGetComponent<PhysicsColliderComponent>(candidate.a);
-        PhysicsColliderComponent* colB = registry.TryGetComponent<PhysicsColliderComponent>(candidate.b);
-        if (txA == nullptr || txB == nullptr || colA == nullptr || colB == nullptr)
-        {
-            continue;
-        }
-
-        SyncColliderWorldData(*txA, *colA);
-        SyncColliderWorldData(*txB, *colB);
-
-        ContactManifold manifold{};
-        if (ComputeContact(candidate.a, *txA, *colA, candidate.b, *txB, *colB, manifold))
-        {
-            m_contacts.push_back(manifold);
-        }
-    }
-
     // Integrate only entities that have both a body and a collider.
     ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>, ECS::Read<ColliderComponent>> integrationQuery(registry);
     integrationQuery.ForEach([deltaTime](Scene::TransformComponent& tx, PhysicsBodyComponent& body, [[maybe_unused]] const ColliderComponent& collider)
@@ -226,7 +208,50 @@ void PhysicsSystem::Update(
         tx.dirty = true;
     });
 
+    // Detect contacts after integration so resolution uses up-to-date positions.
+    m_broadphase.Rebuild(registry);
+    for (const BroadphaseCandidate& candidate : m_broadphase.Candidates())
+    {
+        const Scene::TransformComponent* txA = registry.TryGetComponent<Scene::TransformComponent>(candidate.a);
+        const Scene::TransformComponent* txB = registry.TryGetComponent<Scene::TransformComponent>(candidate.b);
+        PhysicsColliderComponent* colA = registry.TryGetComponent<PhysicsColliderComponent>(candidate.a);
+        PhysicsColliderComponent* colB = registry.TryGetComponent<PhysicsColliderComponent>(candidate.b);
+        if (txA == nullptr || txB == nullptr || colA == nullptr || colB == nullptr)
+        {
+            continue;
+        }
+
+        SyncColliderWorldData(*txA, *colA);
+        SyncColliderWorldData(*txB, *colB);
+
+        ContactManifold manifold{};
+        if (ComputeContact(candidate.a, *txA, *colA, candidate.b, *txB, *colB, manifold))
+        {
+            m_contacts.push_back(manifold);
+        }
+    }
+
     ResolveContacts(deltaTime, registry);
+
+    // Anti-jitter: clamp tiny residual velocities after contact resolution.
+    ECS::Query<ECS::Write<PhysicsBodyComponent>> restClampQuery(registry);
+    restClampQuery.ForEach([](PhysicsBodyComponent& body)
+    {
+        if (!IsDynamicBody(body))
+        {
+            return;
+        }
+
+        if (glm::length(body.velocity) < kVelocityRestClamp)
+        {
+            body.velocity = glm::vec3(0.0f);
+        }
+        if (glm::length(body.angularVelocity) < kVelocityRestClamp)
+        {
+            body.angularVelocity = glm::vec3(0.0f);
+        }
+    });
+
     UpdateSleepStates(deltaTime, registry);
 
     static u32 s_physicsFrames = 0;
@@ -309,8 +334,8 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
         }
 
         // Positional correction.
-        const f32 slop = 0.001f;
-        const f32 percent = 0.8f;
+        const f32 slop = kPositionalCorrectionSlop;
+        const f32 percent = kPositionalCorrectionPercent;
         const f32 correctionMag = std::max(c.penetration - slop, 0.0f) * percent / invMassSum;
         const Vec3 correction = c.normal * correctionMag;
 
@@ -342,6 +367,30 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
         glm::vec3 velB = (bodyB != nullptr) ? bodyB->velocity : glm::vec3(0.0f);
         const Vec3 relVel = velB - velA;
         const f32 velAlongNormal = relVel.Dot(c.normal);
+
+        const bool groundedContact = (c.penetration > 0.0f)
+            && (std::fabs(velAlongNormal) < kGroundedRelativeSpeedThreshold);
+        if (groundedContact)
+        {
+            if (bodyA != nullptr && invMassA > 0.0f)
+            {
+                const Vec3 normalA = -c.normal;
+                const f32 vnSelfA = Vec3(bodyA->velocity).Dot(normalA);
+                if (vnSelfA < 0.0f)
+                {
+                    bodyA->velocity -= normalA * vnSelfA;
+                }
+            }
+            if (bodyB != nullptr && invMassB > 0.0f)
+            {
+                const f32 vnSelfB = Vec3(bodyB->velocity).Dot(c.normal);
+                if (vnSelfB < 0.0f)
+                {
+                    bodyB->velocity -= c.normal * vnSelfB;
+                }
+            }
+        }
+
         if (velAlongNormal > 0.0f)
         {
             continue;
