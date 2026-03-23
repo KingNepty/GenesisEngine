@@ -212,6 +212,71 @@ Do not mix kinematic controller and rigidbody resolution
 
 ---
 
+### Physics – Character Walkable Contract
+
+❌ WRONG:
+Driving grounding/slide from ad hoc rigidbody filters or one-off branches
+
+✅ CORRECT:
+Use one walkable predicate everywhere: world geometry + static + kinematic are walkable, dynamic is not
+
+RULE:
+Grounding, slope checks, and sweep-slide must share the same walkable-surface contract
+
+---
+
+### Physics – Slope Sign Robustness
+
+❌ WRONG:
+Using signed `dot(normal, up)` directly when contact normal orientation can flip
+
+✅ CORRECT:
+Use sign-robust slope evaluation (`abs(dot(normal, up))`) for walkability decisions
+
+RULE:
+Walkability checks must be invariant to normal sign conventions
+
+---
+
+### Physics – Overlap Recovery Stability
+
+❌ WRONG:
+Only depenetrating during movement sweeps and skipping recovery on near-zero-motion frames
+
+✅ CORRECT:
+Run dedicated overlap recovery before and after movement, even when requested displacement is tiny
+
+RULE:
+Embedded walkable overlaps must be resolved every frame before final grounded evaluation
+
+---
+
+### Gameplay Input – Default Movement Bindings
+
+❌ WRONG:
+Binding duplicate keyboard movement inputs (for example both WASD and arrow keys) when the intended control scheme is WASD-only
+
+✅ CORRECT:
+Keep the default gameplay movement action map aligned to the intended scheme and remove redundant directional bindings at the shared action-map definition
+
+RULE:
+Character-controller keyboard movement bindings must be defined once in the runtime action map and should not include extra default keys beyond the approved scheme
+
+---
+
+### Physics – Skin Width Depenetration
+
+❌ WRONG:
+Resolving overlap with penetration depth only
+
+✅ CORRECT:
+Resolve by `penetration + skinWidth` (with small safety scale) and then re-sweep
+
+RULE:
+Depenetration must include contact offset to avoid immediate re-overlap jitter/sink
+
+---
+
 ### Rendering – Debug Views
 
 ❌ WRONG:
@@ -250,3 +315,7 @@ Known bugs must NEVER come back
 * Post-process control not wired to shader
 * Depth used without linearization
 * Fix applied to only one render path
+* Walkable surface logic split across multiple inconsistent branches
+* Signed slope checks causing floor misclassification on normal flip
+* Overlap recovery only on movement frames (idle overlap persists)
+* Penetration-only depenetration causing re-overlap jitter and floor sink

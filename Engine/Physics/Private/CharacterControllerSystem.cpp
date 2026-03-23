@@ -645,20 +645,20 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             ? postMoveGround.normalDotUp
             : (postMoveGround.hasWalkableHit ? postMoveGround.walkableNormalDotUp : -1.0f);
 
-        if (finalGrounded)
-        {
-            GEN_LOG_INFO(
-                kLogCategory,
-                "[CharacterController] grounded=1 groundDist=%.4f groundDotUp=%.4f lastGroundedTime=%.3f sweepHitNormal=(%.3f,%.3f,%.3f) velocityY=%.4f sweepHitDist=%.4f",
-                groundDistanceForLog,
-                groundDotUpForLog,
-                lastGroundedTime,
-                lastHitNormal.x,
-                lastHitNormal.y,
-                lastHitNormal.z,
-                controller.velocity.y,
-                sweepHitDistance);
-        }
+       // if (finalGrounded)
+       // {
+           // GEN_LOG_INFO(
+           //     kLogCategory,
+           //     "[CharacterController] grounded=1 groundDist=%.4f groundDotUp=%.4f lastGroundedTime=%.3f sweepHitNormal=(%.3f,%.3f,%.3f) velocityY=%.4f sweepHitDist=%.4f",
+           //     groundDistanceForLog,
+           //     groundDotUpForLog,
+           //     lastGroundedTime,
+           //     lastHitNormal.x,
+           //     lastHitNormal.y,
+           //     lastHitNormal.z,
+           //     controller.velocity.y,
+           //     sweepHitDistance);
+       // }
     });
 }
 

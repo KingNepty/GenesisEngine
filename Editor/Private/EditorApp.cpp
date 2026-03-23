@@ -5815,10 +5815,6 @@ void EditorApp::BuildDefaultRuntimeActionMap()
     addGameBinding(StringId("Move.Forward"), Platform::Key::S, Gameplay::InputBindingType::AxisNegative, 1.0f);
     addGameBinding(StringId("Move.Right"), Platform::Key::D, Gameplay::InputBindingType::AxisPositive, 1.0f);
     addGameBinding(StringId("Move.Right"), Platform::Key::A, Gameplay::InputBindingType::AxisNegative, 1.0f);
-    addGameBinding(StringId("Move.Forward"), Platform::Key::Up, Gameplay::InputBindingType::AxisPositive, 1.0f);
-    addGameBinding(StringId("Move.Forward"), Platform::Key::Down, Gameplay::InputBindingType::AxisNegative, 1.0f);
-    addGameBinding(StringId("Move.Right"), Platform::Key::Right, Gameplay::InputBindingType::AxisPositive, 1.0f);
-    addGameBinding(StringId("Move.Right"), Platform::Key::Left, Gameplay::InputBindingType::AxisNegative, 1.0f);
     addGameBinding(StringId("Jump"), Platform::Key::Space, Gameplay::InputBindingType::Button, 1.0f);
     addGameBinding(StringId("Interact"), Platform::Key::E, Gameplay::InputBindingType::Button, 1.0f);
 }

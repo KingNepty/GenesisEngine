@@ -1,3 +1,16 @@
+# TODO - Character Controller Arrow-Key Unbinding (2026-03-23)
+
+## Plan
+- [x] Inspect the character-controller movement input path and identify where arrow keys are bound.
+- [x] Remove arrow-key bindings from the default gameplay movement action map while preserving WASD bindings.
+- [x] Build `GenesisEditor` to verify the input map change compiles cleanly.
+- [x] Update review notes and lessons after verification.
+
+## Review
+- Root cause: the character controller itself only consumes `Move.Forward` and `Move.Right` action values, but the editor's shared runtime action map still registered the arrow keys as additional default keyboard bindings for those actions.
+- Fix: removed the `Up`, `Down`, `Left`, and `Right` default movement bindings from `EditorApp.cpp`, leaving WASD as the only keyboard movement scheme for the character controller.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
 # TODO - Dynamic Body Grounding Isolation Fix (2026-03-23)
 
 ## Plan
