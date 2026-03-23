@@ -1,3 +1,18 @@
+# TODO - Character Controller Idle Slope Slide Fix (2026-03-24)
+
+## Plan
+- [x] Inspect slope grounding/overlap recovery path for idle-motion drift source.
+- [x] Prevent idle downslope drift while preserving existing grounded, snap, and movement contracts.
+- [x] Build `GenesisEditor` to verify integration compiles cleanly.
+- [x] Update anti-regression lessons.
+
+## Review
+- Root cause: walkable start-overlap recovery depenetrated along full contact normal, which can include a lateral downslope component on sloped support contacts and cause visible idle sliding.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- changed walkable overlap recovery depenetration to axis-vertical (`Vec3::Up()` scaled by penetration + skin width),
+	- preserved existing filtering (walkable + slope-valid) and iteration behavior.
+- Verification: `Build_CMakeTools` completed successfully (result code 0), and the local warning-only diagnostics in the touched file were cleaned.
+
 # TODO - Character Controller Jump Takeoff Regression (2026-03-24)
 
 ## Plan

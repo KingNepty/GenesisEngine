@@ -290,6 +290,19 @@ Depenetration must include contact offset to avoid immediate re-overlap jitter/s
 
 ---
 
+### Physics – Idle Slope Stability
+
+❌ WRONG:
+Resolving walkable support start-overlaps along full contact normal
+
+✅ CORRECT:
+Resolve walkable support overlaps with vertical-only depenetration to avoid injecting lateral downslope drift while standing idle
+
+RULE:
+Walkable overlap recovery for character support should be axis-vertical unless movement intent requires tangential slide
+
+---
+
 ### Physics – Jump Vertical Integration
 
 ❌ WRONG:

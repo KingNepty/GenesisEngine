@@ -300,8 +300,11 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                         continue;
                     }
 
-                    const Vec3 depenetrationDelta =
-                        overlapHit.normal * (-(overlapHit.penetration + kSkinWidth) * kStartOverlapDepenetrationScale);
+                    // Keep support recovery axis-vertical on walkable contacts so
+                    // overlap correction cannot inject lateral downslope drift.
+                    const f32 depenetrationDepth =
+                        (overlapHit.penetration + kSkinWidth) * kStartOverlapDepenetrationScale;
+                    const Vec3 depenetrationDelta = Vec3::Up() * depenetrationDepth;
                     position = Vec3(position + depenetrationDelta);
                     center = CenterFromFeet(position, feetToCenter);
                     resolvedAny = true;
@@ -661,13 +664,6 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         tx.localPosition = center;
         tx.dirty = true;
         controller.grounded = finalGrounded;
-
-        const f32 groundDistanceForLog = postMoveGround.validGround
-            ? postMoveGround.hitDistance
-            : (postMoveGround.hasWalkableHit ? postMoveGround.walkableDistance : -1.0f);
-        const f32 groundDotUpForLog = postMoveGround.validGround
-            ? postMoveGround.normalDotUp
-            : (postMoveGround.hasWalkableHit ? postMoveGround.walkableNormalDotUp : -1.0f);
 
        // if (finalGrounded)
        // {
