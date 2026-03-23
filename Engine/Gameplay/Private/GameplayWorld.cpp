@@ -23,6 +23,17 @@ void GameplayWorld::SetInputContext(StringId context)
     m_inputActions.SetActiveContext(context);
 }
 
+void GameplayWorld::SyncInput(const Platform::Input* input)
+{
+    m_lastInput = input;
+    if (!m_isPlaying || input == nullptr)
+    {
+        return;
+    }
+
+    m_inputActions.Update(*input);
+}
+
 void GameplayWorld::BeginPlay()
 {
     m_isPlaying = true;
@@ -51,12 +62,12 @@ void GameplayWorld::TickFixed(f32 fixedDt, const Platform::Input* input)
         return;
     }
 
-    m_lastInput = input;
-    m_events.BeginFixedTick();
-    if (input != nullptr)
+    if (input != nullptr && input != m_lastInput)
     {
-        m_inputActions.Update(*input);
+        SyncInput(input);
     }
+
+    m_events.BeginFixedTick();
 
     if (m_scheduler != nullptr && m_registry != nullptr)
     {
@@ -64,6 +75,7 @@ void GameplayWorld::TickFixed(f32 fixedDt, const Platform::Input* input)
     }
 
     m_subsystems.OnFixedUpdate(*this, fixedDt);
+    m_inputActions.ConsumeTransientFlags();
 }
 
 void GameplayWorld::TickUpdate(f32 dt)

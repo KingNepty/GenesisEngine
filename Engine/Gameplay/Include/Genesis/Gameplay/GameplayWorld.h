@@ -30,6 +30,7 @@ public:
 
     void SetInputActionMap(const InputActionMap* actionMap);
     void SetInputContext(StringId context);
+    void SyncInput(const Platform::Input* input);
 
     void BeginPlay();
     void EndPlay();

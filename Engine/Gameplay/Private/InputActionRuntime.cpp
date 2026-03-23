@@ -68,7 +68,8 @@ void InputActionRuntime::Update(const Platform::Input& input)
     for (InputActionState& state : m_states)
     {
         state.value = 0.0f;
-        state.flags = InputActionFlags::None;
+        state.flags = static_cast<InputActionFlags>(static_cast<u8>(state.flags)
+            & (static_cast<u8>(InputActionFlags::Pressed) | static_cast<u8>(InputActionFlags::Released)));
     }
 
     for (const InputActionBinding& binding : m_map->bindings)
@@ -144,6 +145,15 @@ void InputActionRuntime::Update(const Platform::Input& input)
         {
             state.value = 0.0f;
         }
+    }
+}
+
+void InputActionRuntime::ConsumeTransientFlags()
+{
+    for (InputActionState& state : m_states)
+    {
+        state.flags = static_cast<InputActionFlags>(static_cast<u8>(state.flags)
+            & static_cast<u8>(InputActionFlags::Held));
     }
 }
 

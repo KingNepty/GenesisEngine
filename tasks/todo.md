@@ -1,3 +1,19 @@
+# TODO - Jump Input Action Recovery (2026-03-24)
+
+## Plan
+- [x] Trace the jump input action from default binding through action-runtime evaluation to character-controller consumption.
+- [x] Fix the action-runtime/fixed-tick interaction so transient button presses are not dropped when no fixed step occurs on the press frame.
+- [x] Build `GenesisEditor` to verify the gameplay input changes compile cleanly.
+- [x] Update review notes and lessons after verification.
+
+## Review
+- Root cause: `Jump` is edge-triggered (`IsPressed()`), but gameplay action states were only refreshed inside `GameplayWorld::TickFixed()`. When a press happened on a render frame that executed no fixed step, the input edge was gone by the next fixed tick, so jump never fired.
+- Fix:
+	- added frame-level `GameplayWorld::SyncInput(...)` and call it once per frame from `EditorApp` immediately after platform input is updated,
+	- changed `InputActionRuntime` to latch `Pressed`/`Released` transitions across render frames until gameplay consumes them,
+	- clear transient flags only after a fixed-step gameplay tick finishes, so one-frame presses survive until the first fixed tick but do not retrigger across multiple fixed steps in the same frame.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
 # TODO - Character Controller Arrow-Key Unbinding (2026-03-23)
 
 ## Plan

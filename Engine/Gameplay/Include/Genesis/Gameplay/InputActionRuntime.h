@@ -59,6 +59,7 @@ public:
     [[nodiscard]] StringId GetActiveContext() const { return m_activeContext; }
 
     void Update(const Platform::Input& input);
+    void ConsumeTransientFlags();
 
     [[nodiscard]] const InputActionState* FindAction(StringId action) const;
 

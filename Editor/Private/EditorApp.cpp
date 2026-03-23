@@ -3005,6 +3005,7 @@ void EditorApp::RunFrame()
 
     // ── Frame begin ─────────────────────────────────────────────────────
     platform.BeginFrame();
+    m_gameplayWorld.SyncInput(&ctx.GetInput());
 
     if (ctx.frameAllocator)
     {

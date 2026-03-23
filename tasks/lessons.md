@@ -264,6 +264,19 @@ Character-controller keyboard movement bindings must be defined once in the runt
 
 ---
 
+### Gameplay Input – Fixed-Step Edge Latching
+
+❌ WRONG:
+Evaluating edge-triggered gameplay actions only inside fixed-step ticks, so short button presses are missed when no fixed update runs on the press frame
+
+✅ CORRECT:
+Sample gameplay input every render frame, latch `Pressed`/`Released` transitions, and consume those transient flags after the first fixed tick that reads them
+
+RULE:
+Edge-triggered gameplay actions must survive render/fixed timestep skew without retriggering across multiple fixed ticks in the same frame
+
+---
+
 ### Physics – Skin Width Depenetration
 
 ❌ WRONG:
