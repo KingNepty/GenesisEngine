@@ -290,6 +290,19 @@ Depenetration must include contact offset to avoid immediate re-overlap jitter/s
 
 ---
 
+### Physics – Jump Vertical Integration
+
+❌ WRONG:
+Forcing airborne `velocity.y` with `min(velocity.y, negativeBias)` and applying full jump impulse in a single fixed tick
+
+✅ CORRECT:
+Preserve positive upward velocity (`max` against downward bias) and distribute jump impulse over a short fixed-step ramp window
+
+RULE:
+Jump integration must never clamp away upward takeoff velocity, and jump impulse blending must be deterministic per fixed step
+
+---
+
 ### Rendering – Debug Views
 
 ❌ WRONG:
@@ -332,3 +345,4 @@ Known bugs must NEVER come back
 * Signed slope checks causing floor misclassification on normal flip
 * Overlap recovery only on movement frames (idle overlap persists)
 * Penetration-only depenetration causing re-overlap jitter and floor sink
+* Airborne vertical clamp that collapses positive jump velocity into negative bias

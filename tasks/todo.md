@@ -1,3 +1,33 @@
+# TODO - Character Controller Jump Takeoff Regression (2026-03-24)
+
+## Plan
+- [x] Inspect the character-controller jump + grounding path and identify why jump height is clipped.
+- [x] Restore additive jump impulse behavior and preserve airborne takeoff while upward velocity is active.
+- [x] Build `GenesisEditor` to verify the physics/gameplay integration compiles cleanly.
+- [x] Record anti-regression notes in `tasks/lessons.md`.
+
+## Review
+- Root cause: jump takeoff was regressed by two coupled behaviors in `CharacterControllerSystem`:
+	- jump impulse used assignment (`velocity.y = jumpVelocity`) instead of additive impulse, removing the previous `currentVel + jumpVelocity` behavior,
+	- grounded reacquisition (including grace/snap) still ran during upward takeoff, which clipped jump ascent into a short pop.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- changed jump takeoff to additive impulse (`velocity.y += jumpVelocity`),
+	- added `jumpTakeoffActive` (`velocity.y > 0`) and gated grounded reacquisition/grace while active,
+	- kept existing grounding and snap behavior unchanged once upward velocity is exhausted.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
+## Follow-up (Jump Ramp + Airborne Clamp)
+- Root cause refinement: airborne gravity used `std::min(velocity.y, kAirborneDownwardBias)` with a negative bias, which forced positive upward velocity to negative after takeoff and produced the visible short-hop pop.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- replaced the airborne clamp with a descent-only bias (`if velocity.y < 0 => min(velocity.y, bias)`) so positive jump velocity is preserved while falling remains unbiased,
+	- replaced one-tick jump impulse application with a short ramped impulse integration over fixed ticks so takeoff blends smoothly toward the configured jump contribution.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
+## Follow-up 2 (Gravity Restore)
+- Root cause: the previous clamp direction (`max`) accidentally capped downward speed at the bias value, effectively disabling normal gravity acceleration while airborne.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`: apply downward bias only when descending, and keep full gravity integration for airborne motion.
+- Verification: `Build_CMakeTools` target `GenesisEditor` completed successfully (result code 0).
+
 # TODO - Jump Input Action Recovery (2026-03-24)
 
 ## Plan

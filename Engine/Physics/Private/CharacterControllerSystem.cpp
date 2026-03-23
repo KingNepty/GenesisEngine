@@ -42,6 +42,7 @@ static constexpr f32 kCharacterPushImpulseScale = 0.08f;
 static constexpr f32 kCharacterPushMaxDeltaSpeed = 0.6f;
 static constexpr f32 kCharacterPushMinSpeed = 0.15f;
 static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
+static constexpr f32 kJumpImpulseRampTime = 0.12f;
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
 {
@@ -180,6 +181,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     static f32 s_groundedClock = 0.0f;
     static std::unordered_map<u64, f32> s_lastGroundedTime;
     static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
+    static std::unordered_map<u64, f32> s_jumpImpulseRemaining;
     s_groundedClock += fixedDt;
 
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
@@ -230,6 +232,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             .excludeEntity = entity,
         };
         const u64 controllerMemoryKey = GroundMemoryKey(entity);
+        f32& jumpImpulseRemaining = s_jumpImpulseRemaining[controllerMemoryKey];
 
         // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);
@@ -243,7 +246,16 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         // Use previous frame grounding only for jump takeoff intent.
         if (controller.grounded && jumpPressed)
         {
-            controller.velocity.y = controller.jumpVelocity;
+            jumpImpulseRemaining = std::max(jumpImpulseRemaining, controller.jumpVelocity);
+        }
+
+        if (jumpImpulseRemaining > 0.0f)
+        {
+            const f32 rampTime = std::max(kJumpImpulseRampTime, 0.001f);
+            const f32 jumpAccel = controller.jumpVelocity / rampTime;
+            const f32 appliedJump = std::min(jumpImpulseRemaining, jumpAccel * fixedDt);
+            controller.velocity.y += appliedJump;
+            jumpImpulseRemaining -= appliedJump;
         }
 
         // STEP 2: Build desired displacement using current velocity state.
@@ -592,8 +604,11 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             return out;
         };
 
+        const bool jumpTakeoffActive = controller.velocity.y > 0.0f;
+
         GroundProbeResult postMoveGround = probeGround(center);
-        bool finalGrounded = postMoveGround.validGround;
+        // Preserve jump takeoff: do not reacquire ground while traveling upward.
+        bool finalGrounded = !jumpTakeoffActive && postMoveGround.validGround;
 
         auto itLastGrounded = s_lastGroundedTime.find(controllerMemoryKey);
         if (itLastGrounded == s_lastGroundedTime.end())
@@ -605,7 +620,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         {
             lastGroundedTime = s_groundedClock;
         }
-        else if (postMoveGround.hasWalkableHit &&
+        else if (!jumpTakeoffActive &&
+                 postMoveGround.hasWalkableHit &&
                  postMoveGround.walkableDistance <= (kMaxGroundDistance + kSkinWidth) &&
                  (s_groundedClock - lastGroundedTime) < kGroundGraceTime)
         {
@@ -616,11 +632,19 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         if (!finalGrounded)
         {
             controller.velocity.y -= controller.gravity * fixedDt;
-            controller.velocity.y = std::min(controller.velocity.y, kAirborneDownwardBias);
+            // Preserve upward jump velocity; only bias when already descending.
+            if (controller.velocity.y < 0.0f)
+            {
+                controller.velocity.y = std::min(controller.velocity.y, kAirborneDownwardBias);
+            }
         }
-        else if (controller.velocity.y < 0.0f)
+        else
         {
-            controller.velocity.y = 0.0f;
+            if (controller.velocity.y < 0.0f)
+            {
+                controller.velocity.y = 0.0f;
+            }
+            jumpImpulseRemaining = 0.0f;
         }
 
         // STEP 6: Snap to ground after movement.
