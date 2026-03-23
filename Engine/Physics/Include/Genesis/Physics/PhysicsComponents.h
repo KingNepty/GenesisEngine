@@ -23,6 +23,13 @@ enum class ColliderType : u8
     Mesh,
 };
 
+enum class BodyType : u8
+{
+    Static = 0,
+    Dynamic = 1,
+    Kinematic = 2,
+};
+
 struct PhysicsBodyComponent
 {
     f32 mass = 1.0f;
@@ -32,7 +39,7 @@ struct PhysicsBodyComponent
     f32 angularDamping = 0.05f;
     glm::vec3 velocity = glm::vec3(0.0f);
     glm::vec3 angularVelocity = glm::vec3(0.0f);
-    bool isStatic = false;
+    BodyType bodyType = BodyType::Dynamic;
     bool useGravity = true;
     bool isSleeping = false;
     f32 sleepTimer = 0.0f;
@@ -86,11 +93,26 @@ struct ContactPairComponent
     return (a.layerMask & b.layerMask) != 0u;
 }
 
+[[nodiscard]] inline bool IsStaticBody(const PhysicsBodyComponent& body)
+{
+    return body.bodyType == BodyType::Static;
+}
+
+[[nodiscard]] inline bool IsDynamicBody(const PhysicsBodyComponent& body)
+{
+    return body.bodyType == BodyType::Dynamic;
+}
+
+[[nodiscard]] inline bool IsKinematicBody(const PhysicsBodyComponent& body)
+{
+    return body.bodyType == BodyType::Kinematic;
+}
+
 /// @brief Recomputes inverse mass from current body type and mass.
 /// @details Call this after external mass/body-type edits to keep updates fast.
 inline void UpdateInverseMass(PhysicsBodyComponent& body)
 {
-    if (body.isStatic || body.mass <= 0.0f)
+    if (!IsDynamicBody(body) || body.mass <= 0.0f)
     {
         body.inverseMass = 0.0f;
         return;
@@ -103,7 +125,7 @@ inline void UpdateInverseMass(PhysicsBodyComponent& body)
 /// @details ECS systems typically scale forces by `deltaTime` before calling this helper.
 inline void ApplyForce(PhysicsBodyComponent& body, const glm::vec3& force)
 {
-    if (body.isStatic)
+    if (!IsDynamicBody(body))
     {
         return;
     }
@@ -122,7 +144,7 @@ inline void ApplyForce(PhysicsBodyComponent& body, const glm::vec3& force)
 /// @brief Instantly changes linear velocity by impulse.
 inline void ApplyImpulse(PhysicsBodyComponent& body, const glm::vec3& impulse)
 {
-    if (body.isStatic)
+    if (!IsDynamicBody(body))
     {
         return;
     }
@@ -142,7 +164,7 @@ inline void ApplyImpulse(PhysicsBodyComponent& body, const glm::vec3& impulse)
 /// @details Uses inverse mass as a lightweight stand-in until inertia tensors are introduced.
 inline void ApplyTorque(PhysicsBodyComponent& body, const glm::vec3& torque)
 {
-    if (body.isStatic)
+    if (!IsDynamicBody(body))
     {
         return;
     }
@@ -161,7 +183,7 @@ inline void ApplyTorque(PhysicsBodyComponent& body, const glm::vec3& torque)
 /// @brief Instantly changes angular velocity by angular impulse.
 inline void ApplyAngularImpulse(PhysicsBodyComponent& body, const glm::vec3& angularImpulse)
 {
-    if (body.isStatic)
+    if (!IsDynamicBody(body))
     {
         return;
     }

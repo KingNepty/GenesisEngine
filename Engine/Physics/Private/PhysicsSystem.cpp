@@ -4,6 +4,7 @@
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 
@@ -51,7 +52,7 @@ static void ApplyGroundAlignmentTorque(const Scene::TransformComponent& tx,
                                        f32 deltaTime,
                                        PhysicsBodyComponent& body)
 {
-    if (body.isStatic || !body.useGravity)
+    if (!IsDynamicBody(body) || !body.useGravity)
     {
         return;
     }
@@ -94,7 +95,7 @@ static void ApplyContactFrictionTorque(PhysicsBodyComponent& body,
                                        f32 friction,
                                        f32 deltaTime)
 {
-    if (body.isStatic || body.isSleeping)
+    if (!IsDynamicBody(body) || body.isSleeping)
     {
         return;
     }
@@ -105,6 +106,12 @@ static void ApplyContactFrictionTorque(PhysicsBodyComponent& body,
     }
 
     const Vec3 n = supportNormal.NormalizedSafe();
+    const Vec3 linearVel = body.velocity;
+    const Vec3 supportLinear = linearVel - n * linearVel.Dot(n);
+    const f32 linearFrictionRate = std::max(0.0f, friction * 6.0f);
+    const f32 linearFrictionFactor = std::clamp(linearFrictionRate * deltaTime, 0.0f, 1.0f);
+    body.velocity -= supportLinear * linearFrictionFactor;
+
     const Vec3 angularVel = body.angularVelocity;
     const Vec3 spinAroundNormal = n * angularVel.Dot(n);
     const Vec3 rollSpin = angularVel - spinAroundNormal;
@@ -172,10 +179,13 @@ void PhysicsSystem::Update(
     integrationQuery.ForEach([deltaTime](Scene::TransformComponent& tx, PhysicsBodyComponent& body, [[maybe_unused]] const ColliderComponent& collider)
     {
         UpdateInverseMass(body);
-        if (body.isStatic)
+        if (!IsDynamicBody(body))
         {
-            body.velocity = glm::vec3(0.0f);
-            body.angularVelocity = glm::vec3(0.0f);
+            if (IsStaticBody(body))
+            {
+                body.velocity = glm::vec3(0.0f);
+                body.angularVelocity = glm::vec3(0.0f);
+            }
             return;
         }
 
@@ -255,6 +265,14 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
             continue;
         }
 
+        const bool entityAIsCharacter = registry.HasComponent<Gameplay::CharacterControllerComponent>(c.entityA);
+        const bool entityBIsCharacter = registry.HasComponent<Gameplay::CharacterControllerComponent>(c.entityB);
+        if (entityAIsCharacter || entityBIsCharacter)
+        {
+            // Character controller movement owns character collision response.
+            continue;
+        }
+
         if (bodyA != nullptr)
         {
             UpdateInverseMass(*bodyA);
@@ -264,8 +282,8 @@ void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registr
             UpdateInverseMass(*bodyB);
         }
 
-        const f32 invMassA = (bodyA != nullptr && !bodyA->isStatic) ? std::max(bodyA->inverseMass, 0.0f) : 0.0f;
-        const f32 invMassB = (bodyB != nullptr && !bodyB->isStatic) ? std::max(bodyB->inverseMass, 0.0f) : 0.0f;
+        const f32 invMassA = (bodyA != nullptr && IsDynamicBody(*bodyA)) ? std::max(bodyA->inverseMass, 0.0f) : 0.0f;
+        const f32 invMassB = (bodyB != nullptr && IsDynamicBody(*bodyB)) ? std::max(bodyB->inverseMass, 0.0f) : 0.0f;
 
         if (bodyA != nullptr && invMassA > 0.0f)
         {
@@ -398,7 +416,7 @@ void PhysicsSystem::UpdateSleepStates(f32 deltaTime, ECS::Registry& registry)
     sleepQuery.ForEachWithEntity([&](ECS::Entity entity, PhysicsBodyComponent& body)
     {
         UpdateInverseMass(body);
-        if (body.isStatic)
+        if (!IsDynamicBody(body))
         {
             body.isSleeping = false;
             body.sleepTimer = 0.0f;

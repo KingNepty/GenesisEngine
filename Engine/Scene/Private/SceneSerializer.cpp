@@ -562,7 +562,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 31");
+    AppendLine(output, "GENESIS_SCENE 32");
 
     char line[4096] = {};
     std::snprintf(
@@ -1054,7 +1054,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pb.angularVelocity.x,
             pb.angularVelocity.y,
             pb.angularVelocity.z,
-            pb.isStatic ? 1u : 0u,
+            static_cast<u32>(pb.bodyType),
             pb.useGravity ? 1u : 0u);
 
         AppendLine(output, line);
@@ -1147,7 +1147,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 31u)
+    if (sceneVersion < 1u || sceneVersion > 32u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -1239,7 +1239,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int hasSkeletalPose = 0;
         unsigned int hasAnimationPlayer = 0;
         unsigned int hasPhysicsBody = 0;
-        unsigned int physicsBodyIsStatic = 0;
+        unsigned int physicsBodyType = static_cast<unsigned int>(Physics::BodyType::Dynamic);
         unsigned int physicsBodyUseGravity = 1;
         unsigned int animationPlaying = 1;
         f32 animationSpeed = 1.0f;
@@ -3009,12 +3009,33 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     &rec.physicsBody.angularVelocity.x,
                     &rec.physicsBody.angularVelocity.y,
                     &rec.physicsBody.angularVelocity.z,
-                    &physicsBodyIsStatic,
+                    &physicsBodyType,
                     &physicsBodyUseGravity);
                 if (pbParsed == 14)
                 {
                     rec.hasPhysicsBody = (hasPhysicsBody != 0u);
-                    rec.physicsBody.isStatic = (physicsBodyIsStatic != 0u);
+                    if (sceneVersion >= 32u)
+                    {
+                        switch (physicsBodyType)
+                        {
+                            case static_cast<unsigned int>(Physics::BodyType::Static):
+                                rec.physicsBody.bodyType = Physics::BodyType::Static;
+                                break;
+                            case static_cast<unsigned int>(Physics::BodyType::Kinematic):
+                                rec.physicsBody.bodyType = Physics::BodyType::Kinematic;
+                                break;
+                            case static_cast<unsigned int>(Physics::BodyType::Dynamic):
+                            default:
+                                rec.physicsBody.bodyType = Physics::BodyType::Dynamic;
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        rec.physicsBody.bodyType = (physicsBodyType != 0u)
+                            ? Physics::BodyType::Static
+                            : Physics::BodyType::Dynamic;
+                    }
                     rec.physicsBody.useGravity = (physicsBodyUseGravity != 0u);
                 }
             }

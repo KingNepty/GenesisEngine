@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Genesis::Physics
 {
@@ -32,6 +33,10 @@ static constexpr i32 kMaxSweepIterations = 2;
 static constexpr f32 kStartOverlapFractionEpsilon = 0.0001f;
 static constexpr f32 kTangentialContactDotThreshold = 0.2f;
 static constexpr f32 kAirborneDownwardBias = -0.01f;
+static constexpr f32 kCharacterPushImpulseScale = 0.08f;
+static constexpr f32 kCharacterPushMaxDeltaSpeed = 0.6f;
+static constexpr f32 kCharacterPushMinSpeed = 0.15f;
+static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
 {
@@ -95,6 +100,42 @@ static constexpr f32 kAirborneDownwardBias = -0.01f;
     return true;
 }
 
+[[nodiscard]] static bool IsDynamicRigidBodyEntity(ECS::Registry& registry, ECS::Entity entity)
+{
+    const PhysicsBodyComponent* body = registry.TryGetComponent<PhysicsBodyComponent>(entity);
+    return (body != nullptr) && IsDynamicBody(*body);
+}
+
+static void TryPushDynamicBody(ECS::Registry& registry,
+                               ECS::Entity hitEntity,
+                               const Vec3& hitNormal,
+                               const Vec3& characterVelocity)
+{
+    PhysicsBodyComponent* body = registry.TryGetComponent<PhysicsBodyComponent>(hitEntity);
+    if (body == nullptr || !IsDynamicBody(*body))
+    {
+        return;
+    }
+
+    const Vec3 pushDir = Vec3(-hitNormal.x, 0.0f, -hitNormal.z).NormalizedSafe();
+    if (pushDir.LengthSquared() <= kEpsilon)
+    {
+        return;
+    }
+
+    const Vec3 planarVelocity = Vec3(characterVelocity.x, 0.0f, characterVelocity.z);
+    const f32 speedIntoBody = std::max(0.0f, planarVelocity.Dot(pushDir));
+    if (speedIntoBody <= kCharacterPushMinSpeed)
+    {
+        return;
+    }
+
+    const f32 bodyMass = std::max(body->mass, 0.001f);
+    const f32 deltaSpeed = std::min(speedIntoBody * kCharacterPushImpulseScale, kCharacterPushMaxDeltaSpeed);
+    const f32 pushImpulseMagnitude = deltaSpeed * bodyMass;
+    ApplyImpulse(*body, pushDir * pushImpulseMagnitude);
+}
+
 } // namespace
 
 void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt)
@@ -124,6 +165,18 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                                 Gameplay::CharacterControllerComponent& controller,
                                 PhysicsColliderComponent& collider)
     {
+        std::unordered_set<u64> pushedBodiesThisFrame;
+
+        if (PhysicsBodyComponent* body = registry->TryGetComponent<PhysicsBodyComponent>(entity);
+            body != nullptr)
+        {
+            body->bodyType = BodyType::Kinematic;
+            body->useGravity = false;
+            body->isSleeping = false;
+            body->sleepTimer = 0.0f;
+            UpdateInverseMass(*body);
+        }
+
         if (collider.type != ColliderType::Capsule)
         {
             controller.grounded = false;
@@ -171,7 +224,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         auto moveWithSweepSlide = [&](const Vec3& requested, bool updateSweepDistance, bool horizontalPass)
         {
             Vec3 remaining = requested;
-            for (i32 iteration = 0; iteration < kMaxSweepIterations; ++iteration)
+            PhysicsQueryFilter moveFilter = collisionFilter;
+            const i32 maxIterations = kMaxSweepIterations + kGroundProbeMaxDynamicSkips;
+            for (i32 iteration = 0; iteration < maxIterations; ++iteration)
             {
                 SweepHit hit{};
                 f32 hitDistance = -1.0f;
@@ -180,7 +235,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     collider,
                     center,
                     remaining,
-                    collisionFilter,
+                    moveFilter,
                     hit,
                     hitDistance);
 
@@ -189,6 +244,16 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     position = Vec3(position + remaining);
                     center = CenterFromFeet(position, feetToCenter);
                     break;
+                }
+
+                if (IsDynamicRigidBodyEntity(*registry, hit.entity)
+                    && horizontalPass)
+                {
+                    const u64 pushedKey = GroundMemoryKey(hit.entity);
+                    if (pushedBodiesThisFrame.insert(pushedKey).second)
+                    {
+                        TryPushDynamicBody(*registry, hit.entity, hit.normal, controller.velocity);
+                    }
                 }
 
                 // If sweep starts in overlap but requested movement is mostly
@@ -270,50 +335,62 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
             auto sampleAt = [&](const Vec3& sampleCenter) -> bool
             {
-                SweepHit hit{};
-                const bool hasHit = SweepCapsule(
-                    *registry,
-                    sampleCenter,
-                    std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-                    collider.radius,
-                    probeDir,
-                    kGroundProbeDistance,
-                    collisionFilter,
-                    hit);
-
-                if (!hasHit || hit.entity == entity)
+                PhysicsQueryFilter groundFilter = collisionFilter;
+                for (i32 skip = 0; skip < kGroundProbeMaxDynamicSkips; ++skip)
                 {
-                    return false;
-                }
+                    SweepHit hit{};
+                    const bool hasHit = SweepCapsule(
+                        *registry,
+                        sampleCenter,
+                        std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
+                        collider.radius,
+                        probeDir,
+                        kGroundProbeDistance,
+                        groundFilter,
+                        hit);
 
-                const f32 hitDistance = kGroundProbeDistance * std::clamp(hit.fraction, 0.0f, 1.0f);
-                const f32 normalDotUp = hit.normal.Dot(up);
-
-                if (!out.hasHit || hitDistance < out.hitDistance)
-                {
-                    out.hasHit = true;
-                    out.hitDistance = hitDistance;
-                    out.normal = hit.normal;
-                    out.normalDotUp = normalDotUp;
-                }
-
-                if (normalDotUp >= kSlopeThresholdDot)
-                {
-                    out.hasWalkableHit = true;
-                    if (hitDistance < out.walkableDistance)
+                    if (!hasHit || hit.entity == entity)
                     {
-                        out.walkableDistance = hitDistance;
-                        out.walkableNormalDotUp = normalDotUp;
+                        return false;
                     }
 
-                    if (hitDistance <= kMaxGroundDistance)
+                    if (IsDynamicRigidBodyEntity(*registry, hit.entity))
                     {
-                        out.validGround = true;
+                        groundFilter.excludeEntitySecondary = hit.entity;
+                        continue;
+                    }
+
+                    const f32 hitDistance = kGroundProbeDistance * std::clamp(hit.fraction, 0.0f, 1.0f);
+                    const f32 normalDotUp = hit.normal.Dot(up);
+
+                    if (!out.hasHit || hitDistance < out.hitDistance)
+                    {
+                        out.hasHit = true;
                         out.hitDistance = hitDistance;
                         out.normal = hit.normal;
                         out.normalDotUp = normalDotUp;
-                        return true;
                     }
+
+                    if (normalDotUp >= kSlopeThresholdDot)
+                    {
+                        out.hasWalkableHit = true;
+                        if (hitDistance < out.walkableDistance)
+                        {
+                            out.walkableDistance = hitDistance;
+                            out.walkableNormalDotUp = normalDotUp;
+                        }
+
+                        if (hitDistance <= kMaxGroundDistance)
+                        {
+                            out.validGround = true;
+                            out.hitDistance = hitDistance;
+                            out.normal = hit.normal;
+                            out.normalDotUp = normalDotUp;
+                            return true;
+                        }
+                    }
+
+                    return false;
                 }
 
                 return false;

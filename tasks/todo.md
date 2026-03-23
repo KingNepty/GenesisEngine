@@ -258,6 +258,59 @@
 	- `Renderer.cpp`: remapped RT bias from directional-light bias (`shadowBias * 0.35`, `normalBias * 0.10`) before pushing RT config.
 	- `Renderer.cpp`: RT mask sampler switched from linear to nearest.
 	- Removed prior visibility clamp and edge-contrast remap hacks in lighting/denoise shaders to avoid artificial fringe shaping.
+
+# TODO - Character/Rigidbody Merge + Floor Clip Regression (2026-03-23)
+
+## Plan
+- [x] Prevent `PhysicsSystem` rigidbody contact resolution from processing pairs involving `CharacterControllerComponent`.
+- [x] Change controller-vs-dynamic-body interaction to push-only, non-blocking behavior during sweep movement.
+- [x] Stabilize push impulse direction/magnitude to planar-only with clamping (remove vertical jitter injection).
+- [x] Build `GenesisEditor` and validate compile integration.
+
+## Review
+- Root cause: character entities were still participating in rigidbody solver contacts while controller sweep logic also applied push/slide against the same dynamic bodies. This dual-ownership generated unstable impulses/penetration correction loops (cube trembling/merging) and degraded controller grounding into floor clipping/free-fall.
+- Fixes:
+	- `PhysicsSystem` now hard-skips contact resolution pairs when either entity has `CharacterControllerComponent` so character collision response remains controller-owned.
+	- `CharacterControllerSystem` now treats dynamic-rigidbody hits as push-only and non-blocking in sweep movement (apply impulse, then continue movement instead of rigidbody-style slide lock).
+	- Push impulse was constrained to planar direction/speed with clamped magnitude to remove vertical jitter injection and over-impulsing.
+- Verification: full `Build_CMakeTools` succeeded (result code 0) and produced `GenesisEditor.exe`.
+
+## Follow-up - Slippery/Fast Cube Push (2026-03-23)
+- Root cause: push impulses were still injected too aggressively and repeatedly during sweeps (including overlap-style contacts), while ground-contact linear settling was too weak, so pushed cubes kept sliding for too long.
+- Fixes:
+	- Reduced character push energy by lowering scale and converting to capped delta-speed impulse.
+	- Restricted pushes to horizontal-pass, non-overlap impacts and deduplicated to one push per rigidbody per controller tick.
+	- Added grounded tangential linear damping in contact-friction handling so supported dynamic bodies settle and stop.
+- Verification: full build hit `LNK1168` due running `GenesisEditor.exe` lock, then `build-sandbox` task succeeded including `GenesisPhysics`, `GenesisScene`, and `GenesisRuntime` rebuilds.
+
+## Follow-up - Ground Clip Regression Returned (2026-03-23)
+- Root cause: dynamic-body collision handling in controller sweep advanced full remaining displacement and exited the sweep loop (`position += remaining; break;`). During character-vs-cube contact this bypassed static-floor resolution opportunities in the same move step, causing grounded loss and eventual floor clip/free-fall.
+- Fix:
+	- Reworked sweep dynamic-hit path to ignore dynamic blockers by updating local sweep filter and continuing re-sweep in the same pass, instead of consuming displacement blindly.
+	- Increased per-pass sweep iteration budget by dynamic-skip allowance so dynamic skip still leaves room to resolve against floor/static geometry.
+- Verification: `build-sandbox` rebuild compiled the modified `CharacterControllerSystem.cpp` path, and diagnostics report no errors for the edited file.
+
+## Follow-up - Regression Root Cause Analysis (2026-03-23)
+- Root cause refinement: the dynamic-skip change reused `PhysicsQueryFilter.excludeEntity` for dynamic blockers, which overwrote the controller self-exclusion entity. After first cube skip, sweeps/probes could include the character collider itself, destabilizing contact selection and reintroducing grounded drops/floor clip.
+- Fix:
+	- Added `excludeEntitySecondary` to `PhysicsQueryFilter` and updated filter checks to exclude both entities.
+	- Kept controller self-exclusion in `excludeEntity` and used `excludeEntitySecondary` for dynamic-skip in both movement sweep and ground probe paths.
+- Verification: modified query/controller files report no diagnostics; sandbox target rebuild compiles updated `PhysicsQueries.cpp` and `CharacterControllerSystem.cpp`.
+
+## Follow-up - Character/Cube Collision Lost (2026-03-23)
+- Root cause: the previous dynamic-skip movement fix made dynamic rigidbodies non-blocking in locomotion sweeps, so the character could push but no longer physically collide/block against simulated cubes.
+- Fix:
+	- Restored dynamic-body blocking in movement sweeps by removing the dynamic-hit bypass path.
+	- Kept controlled push impulse injection on horizontal non-overlap hits so cubes are still pushed but character remains collision-constrained.
+	- Retained the separate ground-probe dynamic skip behavior to avoid dynamic bodies polluting grounded support detection.
+- Verification: sandbox target rebuild succeeded after recompiling `CharacterControllerSystem.cpp` (no new errors).
+
+## Follow-up - Push Lost While Collision Restored (2026-03-23)
+- Root cause: push impulse trigger still required `hit.fraction > epsilon`, so once blocking collision was restored and contact often remained at fraction-0 touching state, push transfer no longer executed and cubes behaved like immovable walls.
+- Fix:
+	- Removed the non-overlap fraction gate from dynamic push trigger during horizontal movement sweeps.
+	- Kept once-per-body-per-tick dedupe and capped push impulse model to avoid reintroducing indefinite sliding behavior.
+- Verification: sandbox target rebuild succeeded with `CharacterControllerSystem.cpp` recompilation and no new build errors.
 - Verification:
 	- `get_errors` reports clean diagnostics for modified files.
 	- `GenesisRenderer` target builds successfully.

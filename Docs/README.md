@@ -53,5 +53,5 @@
 5. **Document Results**: Add review section to `tasks/todo.md`
 6. **Capture Lessons**: Update `tasks/lessons.md` after corrections
 ## Core Principles
-- **Simplicity First**: Make every change as simple as possible. Impact minimal code. It still need to be efficient and performant changes. Senior developper standards.
+- **Simplicity First**: Make every change as simple as possible. Impact minimal code. It still need to be efficient and performant changes. Senior developer standards.
 - **No Laziness**: Find root causes. No temporary fixes. Senior developer standards.

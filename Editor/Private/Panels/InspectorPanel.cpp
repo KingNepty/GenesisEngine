@@ -970,6 +970,23 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     if (!hasCharacterController && ImGui::MenuItem("Character Controller"))
     {
         registry.AddComponent<Gameplay::CharacterControllerComponent>(entity);
+
+        Physics::PhysicsBodyComponent* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(entity);
+        if (body == nullptr)
+        {
+            Physics::PhysicsBodyComponent newBody{};
+            newBody.bodyType = Physics::BodyType::Kinematic;
+            newBody.useGravity = false;
+            Physics::UpdateInverseMass(newBody);
+            registry.AddComponent<Physics::PhysicsBodyComponent>(entity, newBody);
+        }
+        else
+        {
+            body->bodyType = Physics::BodyType::Kinematic;
+            body->useGravity = false;
+            Physics::UpdateInverseMass(*body);
+        }
+
         if (!registry.HasComponent<Physics::ColliderComponent>(entity))
         {
             Physics::ColliderComponent collider{};
@@ -2201,10 +2218,17 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
     }
 
     bool changed = false;
-    changed |= ImGui::Checkbox("Static", &body->isStatic);
+    const char* bodyTypeNames[] = { "Static", "Dynamic", "Kinematic" };
+    i32 bodyTypeIndex = static_cast<i32>(body->bodyType);
+    bodyTypeIndex = std::clamp(bodyTypeIndex, 0, 2);
+    if (ImGui::Combo("Body Type", &bodyTypeIndex, bodyTypeNames, 3))
+    {
+        body->bodyType = static_cast<Physics::BodyType>(bodyTypeIndex);
+        changed = true;
+    }
     changed |= ImGui::Checkbox("Use Gravity", &body->useGravity);
 
-    if (body->isStatic)
+    if (body->bodyType != Physics::BodyType::Dynamic)
     {
         ImGui::BeginDisabled();
     }
@@ -2216,7 +2240,7 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
     changed |= ImGui::DragFloat3("Velocity", &body->velocity.x, 0.01f, -10000.0f, 10000.0f, "%.3f");
     changed |= ImGui::DragFloat3("Angular Velocity", &body->angularVelocity.x, 0.01f, -10000.0f, 10000.0f, "%.3f");
 
-    if (body->isStatic)
+    if (body->bodyType != Physics::BodyType::Dynamic)
     {
         ImGui::EndDisabled();
     }
@@ -2229,10 +2253,12 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
     Physics::UpdateInverseMass(*body);
     ImGui::Text("Inverse Mass: %.6f", body->inverseMass);
 
-    if (changed && body->isStatic)
+    if (changed && body->bodyType != Physics::BodyType::Dynamic)
     {
         body->velocity = glm::vec3(0.0f);
         body->angularVelocity = glm::vec3(0.0f);
+        body->isSleeping = false;
+        body->sleepTimer = 0.0f;
     }
 
     ImGui::Spacing();

@@ -69,7 +69,8 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
                                        const PhysicsColliderComponent& collider,
                                        const PhysicsQueryFilter& filter)
 {
-    if (filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+    if ((filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+        || (filter.excludeEntitySecondary.IsValid() && entity == filter.excludeEntitySecondary))
     {
         return false;
     }
@@ -561,7 +562,8 @@ bool Raycast(
         ++testedColliders;
         ++typeCounts[ColliderTypeToIndex(collider.type)];
 
-        if (filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+        if ((filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+            || (filter.excludeEntitySecondary.IsValid() && entity == filter.excludeEntitySecondary))
         {
             ++excludedSelf;
         }
@@ -761,7 +763,8 @@ bool SweepCapsule(
         ++testedColliders;
         ++typeCounts[ColliderTypeToIndex(collider.type)];
 
-        if (filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+        if ((filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
+            || (filter.excludeEntitySecondary.IsValid() && entity == filter.excludeEntitySecondary))
         {
             ++excludedSelf;
         }
