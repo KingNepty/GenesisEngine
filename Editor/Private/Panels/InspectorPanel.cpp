@@ -33,6 +33,18 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <array>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <commdlg.h>
+#undef CreateDirectory
+#undef DeleteFile
+#undef CopyFile
+#endif
 
 namespace Genesis::Editor
 {
@@ -285,6 +297,140 @@ struct ImportedMaterialSlot
     }
 
     return false;
+}
+
+[[nodiscard]] bool IsLuaFilePath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    const std::filesystem::path fsPath(path);
+    return EqualsIgnoreCaseAscii(fsPath.extension().string().c_str(), ".lua");
+}
+
+void NormalizePathSlashes(char* path)
+{
+    if (path == nullptr)
+    {
+        return;
+    }
+
+    for (char* c = path; *c != '\0'; ++c)
+    {
+        if (*c == '\\')
+        {
+            *c = '/';
+        }
+    }
+}
+
+[[nodiscard]] std::array<char, 1024> BuildDialogFilterBuffer(const char* filter)
+{
+    std::array<char, 1024> out{};
+    if (filter == nullptr)
+    {
+        return out;
+    }
+
+    usize wi = 0;
+    for (usize i = 0; filter[i] != '\0' && wi + 1 < out.size(); ++i)
+    {
+        out[wi++] = (filter[i] == '|') ? '\0' : filter[i];
+    }
+
+    if (wi < out.size())
+    {
+        out[wi++] = '\0';
+    }
+    if (wi < out.size())
+    {
+        out[wi] = '\0';
+    }
+
+    return out;
+}
+
+[[nodiscard]] bool OpenLuaScriptDialog(const char* initialDirectory,
+                                       char* outPath,
+                                       usize outPathSize)
+{
+    if (outPath == nullptr || outPathSize == 0)
+    {
+        return false;
+    }
+
+    outPath[0] = '\0';
+
+#if defined(_WIN32)
+    std::array<char, 2048> selectedPath{};
+    std::array<char, 1024> filterBuffer = BuildDialogFilterBuffer(
+        "Lua Scripts (*.lua)|*.lua|All Files (*.*)|*.*");
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filterBuffer.data();
+    ofn.lpstrFile = selectedPath.data();
+    ofn.nMaxFile = static_cast<DWORD>(selectedPath.size());
+    ofn.lpstrTitle = "Select Lua Script";
+    ofn.lpstrInitialDir = (initialDirectory != nullptr && initialDirectory[0] != '\0')
+        ? initialDirectory
+        : nullptr;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_EXPLORER;
+
+    if (!::GetOpenFileNameA(&ofn))
+    {
+        return false;
+    }
+
+    std::snprintf(outPath, outPathSize, "%s", selectedPath.data());
+    NormalizePathSlashes(outPath);
+    return true;
+#else
+    (void)initialDirectory;
+    return false;
+#endif
+}
+
+[[nodiscard]] bool TryMakeProjectRelativePath(const char* projectRoot,
+                                              const char* path,
+                                              char* outRelative,
+                                              usize outRelativeSize)
+{
+    if (projectRoot == nullptr || projectRoot[0] == '\0' ||
+        path == nullptr || path[0] == '\0' ||
+        outRelative == nullptr || outRelativeSize == 0)
+    {
+        return false;
+    }
+
+    outRelative[0] = '\0';
+
+    std::filesystem::path rootPath(projectRoot);
+    std::filesystem::path inputPath(path);
+    std::error_code ec;
+
+    if (!inputPath.is_absolute())
+    {
+        inputPath = rootPath / inputPath;
+    }
+
+    const std::filesystem::path relative = std::filesystem::relative(inputPath, rootPath, ec);
+    if (ec)
+    {
+        return false;
+    }
+
+    const std::string relativeGeneric = relative.generic_string();
+    if (relativeGeneric.empty() || relativeGeneric == ".." || relativeGeneric.rfind("../", 0) == 0)
+    {
+        return false;
+    }
+
+    std::snprintf(outRelative, outRelativeSize, "%s", relativeGeneric.c_str());
+    return true;
 }
 
 [[nodiscard]] bool TryLoadDroppedMaterial(const Asset::AssetDatabase* assetDatabase,
@@ -859,6 +1005,7 @@ void InspectorPanel::Draw(EditorState& state,
     DrawCharacterControllerComponent(entity, registry, undoRedo);
     DrawPhysicsBodyComponent(entity, registry, undoRedo);
     DrawGameplayTagSetComponent(entity, registry, undoRedo);
+    DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
     DrawAbilityComponent(entity, registry, undoRedo);
     DrawColliderComponent(entity, registry, undoRedo);
 
@@ -892,6 +1039,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasCharacterController = registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
     const bool hasGameplayTagSet = registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity);
     const bool hasAbility = registry.HasComponent<Gameplay::AbilityComponent>(entity);
+    const bool hasScript = registry.HasComponent<Gameplay::ScriptComponent>(entity);
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
     const bool hasPhysicsBody = registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
 
@@ -1011,6 +1159,12 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasScript && ImGui::MenuItem("Script"))
+    {
+        registry.AddComponent<Gameplay::ScriptComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (!hasCollider && ImGui::MenuItem("Collider"))
     {
         registry.AddComponent<Physics::ColliderComponent>(entity);
@@ -1026,7 +1180,8 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     }
 
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
-        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasCollider && hasPhysicsBody)
+        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasScript
+        && hasCollider && hasPhysicsBody)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -2410,6 +2565,164 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
     if (ImGui::Button("Remove Component##Ability"))
     {
         registry.RemoveComponent<Gameplay::AbilityComponent>(entity);
+        return;
+    }
+}
+
+void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
+                                         ECS::Registry& registry,
+                                         UndoRedoSystem& undoRedo,
+                                         const Asset::AssetDatabase* assetDatabase,
+                                         const char* projectRoot)
+{
+    (void)undoRedo;
+
+    auto* script = registry.TryGetComponent<Gameplay::ScriptComponent>(entity);
+    if (script == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    auto resetRuntimeState = [&]()
+    {
+        script->chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+        script->onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        script->onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        script->onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+        script->stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        script->lastWriteTimeToken = 0;
+        script->loaded = false;
+        script->createdCalled = false;
+    };
+
+    static ECS::Entity s_scriptEditEntity = ECS::Entity::Invalid();
+    static char s_scriptPathBuffer[1024] = {};
+    if (s_scriptEditEntity != entity)
+    {
+        std::snprintf(s_scriptPathBuffer, sizeof(s_scriptPathBuffer), "%s", script->scriptPath.c_str());
+        NormalizePathSlashes(s_scriptPathBuffer);
+        s_scriptEditEntity = entity;
+    }
+
+    auto tryAssignScriptPath = [&](const char* candidatePath) -> bool
+    {
+        if (candidatePath == nullptr || candidatePath[0] == '\0' || !IsLuaFilePath(candidatePath))
+        {
+            return false;
+        }
+
+        if (!script->scriptPath.empty())
+        {
+            return false;
+        }
+
+        char relativePath[1024] = {};
+        if (IsAbsolutePath(candidatePath) && TryMakeProjectRelativePath(projectRoot,
+                                                                        candidatePath,
+                                                                        relativePath,
+                                                                        sizeof(relativePath)))
+        {
+            script->scriptPath = relativePath;
+        }
+        else
+        {
+            script->scriptPath = candidatePath;
+            for (char& c : script->scriptPath)
+            {
+                if (c == '\\')
+                {
+                    c = '/';
+                }
+            }
+        }
+
+        resetRuntimeState();
+        script->numericState.clear();
+        std::snprintf(s_scriptPathBuffer, sizeof(s_scriptPathBuffer), "%s", script->scriptPath.c_str());
+        NormalizePathSlashes(s_scriptPathBuffer);
+        return true;
+    };
+
+    ImGui::InputText("Script Path", s_scriptPathBuffer, sizeof(s_scriptPathBuffer), ImGuiInputTextFlags_ReadOnly);
+
+    const char* dropLabel = script->scriptPath.empty()
+        ? "Drop .lua asset from Asset Browser"
+        : "Script already assigned";
+    ImGui::Button(dropLabel, ImVec2(ImGui::GetContentRegionAvail().x, 28.0f));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+        {
+            if (payload->DataSize == sizeof(AssetDragDropPayload))
+            {
+                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+
+                const char* droppedPath = nullptr;
+                if (assetDatabase != nullptr && dropped->assetId.IsValid())
+                {
+                    if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(dropped->assetId))
+                    {
+                        if (descriptor->sourcePath[0] != '\0')
+                        {
+                            droppedPath = descriptor->sourcePath;
+                        }
+                    }
+                }
+
+                if (droppedPath == nullptr && dropped->runtimePath[0] != '\0')
+                {
+                    droppedPath = dropped->runtimePath;
+                }
+
+                if (droppedPath != nullptr && IsLuaFilePath(droppedPath))
+                {
+                    static_cast<void>(tryAssignScriptPath(droppedPath));
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    if (ImGui::Button("Browse Lua..."))
+    {
+        char pickedPath[1024] = {};
+        if (OpenLuaScriptDialog(projectRoot, pickedPath, sizeof(pickedPath)))
+        {
+            static_cast<void>(tryAssignScriptPath(pickedPath));
+        }
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Script"))
+    {
+        script->scriptPath.clear();
+        resetRuntimeState();
+        script->numericState.clear();
+        s_scriptPathBuffer[0] = '\0';
+    }
+
+    if (!script->scriptPath.empty())
+    {
+        ImGui::TextDisabled("Script already exists. Clear it before adding another.");
+    }
+
+    ImGui::Text("Loaded: %s", script->loaded ? "yes" : "no");
+    ImGui::Text("OnCreate Called: %s", script->createdCalled ? "yes" : "no");
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Script"))
+    {
+        registry.RemoveComponent<Gameplay::ScriptComponent>(entity);
+        if (s_scriptEditEntity == entity)
+        {
+            s_scriptEditEntity = ECS::Entity::Invalid();
+            s_scriptPathBuffer[0] = '\0';
+        }
         return;
     }
 }

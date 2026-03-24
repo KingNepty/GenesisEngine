@@ -19,7 +19,7 @@ They MUST be followed at all times.
 #### Memory / Lifetime
 
 * ❌ No per-frame allocation of persistent resources
-* Resource lifetimes must be explicit and deterministic
+* Resource lifetimes must be explicit and deterministic0
 
 #### Architecture
 

@@ -161,7 +161,8 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
            std::strcmp(ext, ".stl")  == 0 ||
            std::strcmp(ext, ".x")    == 0 ||
            std::strcmp(ext, ".blend") == 0 ||
-           std::strcmp(ext, ".gfab") == 0;
+           std::strcmp(ext, ".gfab") == 0 ||
+           std::strcmp(ext, ".lua")  == 0;
 }
 
 [[nodiscard]] bool IsPrefabExtension(const char* ext)
@@ -1561,20 +1562,32 @@ void AssetBrowserPanel::DrawContentArea(
 
             ImGui::PopStyleColor(3);
 
-            // Drag source for spawnable logical assets only.
+            // Drag source for spawnable logical assets + Lua script source assets.
+            const bool canDragLuaScript =
+                !entry.isDirectory &&
+                entry.isSourceAsset &&
+                EqualsIgnoreCase(entry.extension, ".lua");
+
             const bool canDragLogicalAsset =
                 !entry.isDirectory &&
                 entry.isSourceAsset &&
                 IsSpawnableAssetType(entry.assetType) &&
                 (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
-            if (canDragLogicalAsset)
+            if (canDragLogicalAsset || canDragLuaScript)
             {
                 if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
                 {
                     AssetDragDropPayload payload{};
                     payload.assetId = entry.assetId;
                     payload.assetType = entry.assetType;
-                    if (IsPrefabExtension(entry.extension))
+                    if (canDragLuaScript)
+                    {
+                        std::snprintf(payload.runtimePath,
+                                      sizeof(payload.runtimePath),
+                                      "%s",
+                                      entry.relativePath);
+                    }
+                    else if (IsPrefabExtension(entry.extension))
                     {
                         std::snprintf(payload.runtimePath,
                                       sizeof(payload.runtimePath),
@@ -1707,19 +1720,31 @@ void AssetBrowserPanel::DrawAssetEntry(
     }
 
     // Drag source for spawnable logical assets.
+    const bool canDragLuaScript =
+        !entry.isDirectory &&
+        entry.isSourceAsset &&
+        EqualsIgnoreCase(entry.extension, ".lua");
+
     const bool canDragLogicalAsset =
         !entry.isDirectory &&
         entry.isSourceAsset &&
         IsSpawnableAssetType(entry.assetType) &&
         (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
-    if (canDragLogicalAsset)
+    if (canDragLogicalAsset || canDragLuaScript)
     {
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
         {
             AssetDragDropPayload payload{};
             payload.assetId = entry.assetId;
             payload.assetType = entry.assetType;
-            if (IsPrefabExtension(entry.extension))
+            if (canDragLuaScript)
+            {
+                std::snprintf(payload.runtimePath,
+                              sizeof(payload.runtimePath),
+                              "%s",
+                              entry.relativePath);
+            }
+            else if (IsPrefabExtension(entry.extension))
             {
                 std::snprintf(payload.runtimePath,
                               sizeof(payload.runtimePath),

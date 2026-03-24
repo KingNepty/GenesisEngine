@@ -4,6 +4,71 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Scripting – Runtime Component Ref Hygiene
+
+❌ WRONG:
+Copying runtime script components with live Lua registry references (`chunkRef`, callback refs, state refs) between registries/entities
+
+✅ CORRECT:
+Reset all Lua runtime refs to `kLuaNoRef` when duplicating/cloning entities or registry snapshots; keep only persisted authoring data (script path + authored state)
+
+RULE:
+Lua registry references are VM-local and must never be copied across worlds/sessions
+
+---
+
+### Scripting – Transform Math Compatibility
+
+❌ WRONG:
+Using `Vec3` compound operators in contexts where GLM template resolution can instantiate incompatible scalar conversions
+
+✅ CORRECT:
+Use explicit vector expressions (`a = a + b`) in cross-module Lua bridge code when compiler overload resolution is ambiguous
+
+RULE:
+Prefer explicit Vec math forms in scripting bindings to avoid GLM/MSVC template conversion regressions
+
+---
+
+### Scripting – Inspector Script Assignment Contract
+
+❌ WRONG:
+Allowing Script inspector add flows (drag-drop or browse) to overwrite an already assigned `scriptPath`
+
+✅ CORRECT:
+Treat script assignment as add-only when `scriptPath` is empty; require explicit clear/remove before assigning a different script
+
+RULE:
+Script inspector must not silently replace existing scripts from drag-drop or browse actions
+
+---
+
+### Editor – Asset Browser View Parity
+
+❌ WRONG:
+Applying drag-drop support changes only in one Asset Browser rendering path (list or grid) while the other path has separate drag logic
+
+✅ CORRECT:
+Keep list-view and grid-view drag-source behavior in sync whenever adding a new draggable asset class
+
+RULE:
+Asset Browser features must be implemented in both view branches to avoid mode-specific regressions
+
+---
+
+### Scripting – Runtime Path Resolution
+
+❌ WRONG:
+Loading authored script paths directly with `luaL_loadfile` and assuming editor working directory equals repository root
+
+✅ CORRECT:
+Resolve project-relative script paths at runtime (including parent-directory probing) before load/write-token checks
+
+RULE:
+Lua script loading must be independent of process launch directory
+
+---
+
 ### Vulkan – Image Layout & Lifetime
 
 ❌ WRONG:

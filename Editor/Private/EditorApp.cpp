@@ -14,6 +14,7 @@
 #include <Genesis/Runtime/EngineConfig.h>
 #include <Genesis/Runtime/AssetManager.h>
 #include <Genesis/Runtime/RenderPrepSystem.h>
+#include <Genesis/Runtime/LuaScriptSystem.h>
 #include <Genesis/Runtime/Profiling/CPUTimer.h>
 #include <Genesis/Runtime/Profiling/ProfilerManager.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
@@ -1425,6 +1426,19 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Gameplay::AbilityComponent>(*dstEntity, *ability);
         }
+        if (const auto* script = src.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
+        {
+            Gameplay::ScriptComponent copy = *script;
+            copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.loaded = false;
+            copy.createdCalled = false;
+            copy.lastWriteTimeToken = 0;
+            dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -1614,6 +1628,19 @@ void CopyEntitySubtreeToRegistry(
         {
             dst.AddComponent<Gameplay::AbilityComponent>(*dstEntity, *ability);
         }
+        if (const auto* script = src.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
+        {
+            Gameplay::ScriptComponent copy = *script;
+            copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            copy.loaded = false;
+            copy.createdCalled = false;
+            copy.lastWriteTimeToken = 0;
+            dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -1773,6 +1800,19 @@ void CopyEntitySubtreeToRegistry(
     if (const auto* ability = registry.TryGetComponent<Gameplay::AbilityComponent>(srcEntity))
     {
         registry.AddComponent<Gameplay::AbilityComponent>(dstEntity, *ability);
+    }
+    if (const auto* script = registry.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
+    {
+        Gameplay::ScriptComponent copy = *script;
+        copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+        copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+        copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        copy.loaded = false;
+        copy.createdCalled = false;
+        copy.lastWriteTimeToken = 0;
+        registry.AddComponent<Gameplay::ScriptComponent>(dstEntity, copy);
     }
 
     return dstEntity;
@@ -2002,6 +2042,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
 
     m_characterControllerSystem = new Physics::CharacterControllerSystem();
     m_abilitySystem = new Gameplay::AbilitySystem();
+    m_luaScriptSystem = new Runtime::LuaScriptSystem();
 
     // Offscreen viewport for editor scene rendering.
     u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
@@ -2191,6 +2232,11 @@ void EditorApp::Shutdown()
     {
         delete m_abilitySystem;
         m_abilitySystem = nullptr;
+    }
+    if (m_luaScriptSystem != nullptr)
+    {
+        delete m_luaScriptSystem;
+        m_luaScriptSystem = nullptr;
     }
     m_animationSystem = nullptr;
 
@@ -5735,6 +5781,10 @@ bool EditorApp::BeginRuntimePlaySession()
     if (m_abilitySystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_abilitySystem);
+    }
+    if (m_luaScriptSystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_luaScriptSystem);
     }
     m_gameplayWorld.BeginPlay();
 

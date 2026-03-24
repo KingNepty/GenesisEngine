@@ -34,6 +34,7 @@ struct EngineConfig;
 struct EngineContext;
 class ModuleManager;
 class AssetManager;
+class LuaScriptSystem;
 } // namespace Genesis::Runtime
 
 namespace Genesis::ECS { class Registry; }
@@ -273,6 +274,7 @@ private:
     Platform::FileWatcher*   m_fileWatcher   = nullptr;
     Physics::CharacterControllerSystem* m_characterControllerSystem = nullptr;
     Gameplay::AbilitySystem* m_abilitySystem = nullptr;
+    Runtime::LuaScriptSystem* m_luaScriptSystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;
 
     std::filesystem::path m_ProjectRoot;

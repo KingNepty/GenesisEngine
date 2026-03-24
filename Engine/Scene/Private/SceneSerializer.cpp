@@ -80,6 +80,8 @@ struct SerializedEntity
     Gameplay::GameplayTagSetComponent gameplayTagSet{};
     bool                    hasAbility = false;
     Gameplay::AbilityComponent ability{};
+    bool                          hasScript = false;
+    Gameplay::ScriptComponent     script{};
     bool                         hasCollider = false;
     Physics::ColliderComponent   collider{};
     bool                          hasPhysicsBody = false;
@@ -507,6 +509,28 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<Gameplay::ScriptComponent>> scriptQuery(registry);
+    scriptQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Gameplay::ScriptComponent& script)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasScript = true;
+            records[*existing].script = script;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasScript = true;
+        rec.script = script;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     ECS::Query<ECS::Read<Physics::ColliderComponent>> colliderQuery(registry);
     colliderQuery.ForEachWithEntity([&](ECS::Entity entity, const Physics::ColliderComponent& collider)
     {
@@ -562,7 +586,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 32");
+    AppendLine(output, "GENESIS_SCENE 33");
 
     char line[4096] = {};
     std::snprintf(
@@ -610,6 +634,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Gameplay::AbilityComponent ability = rec.hasAbility
             ? rec.ability
             : Gameplay::AbilityComponent{};
+        const Gameplay::ScriptComponent script = rec.hasScript
+            ? rec.script
+            : Gameplay::ScriptComponent{};
         const Physics::ColliderComponent col = rec.hasCollider
             ? rec.collider
             : Physics::ColliderComponent{};
@@ -999,6 +1026,15 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 static_cast<unsigned long long>(slot.grantTagWhileActive.id.GetHash()));
         }
 
+        const char* scriptPathToken = script.scriptPath.empty() ? "-" : script.scriptPath.c_str();
+        const usize scriptStart = std::strlen(line);
+        std::snprintf(
+            line + scriptStart,
+            sizeof(line) - scriptStart,
+            " SC %u %s",
+            rec.hasScript ? 1u : 0u,
+            scriptPathToken);
+
         const usize uvStart = std::strlen(line);
         std::snprintf(
             line + uvStart,
@@ -1147,7 +1183,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 32u)
+    if (sceneVersion < 1u || sceneVersion > 33u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -3097,6 +3133,25 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             rec.animationPlayer = AnimationPlayerComponent{};
         }
 
+        if (sceneVersion >= 33u)
+        {
+            const char* scriptSuffix = std::strstr(line, " SC ");
+            if (scriptSuffix != nullptr)
+            {
+                unsigned int hasScript = 0u;
+                char scriptPath[512] = {};
+                if (std::sscanf(scriptSuffix, " SC %u %511s", &hasScript, scriptPath) == 2)
+                {
+                    rec.hasScript = (hasScript != 0u);
+                    rec.script = Gameplay::ScriptComponent{};
+                    if (rec.hasScript && scriptPath[0] != '\0' && std::strcmp(scriptPath, "-") != 0)
+                    {
+                        rec.script.scriptPath = scriptPath;
+                    }
+                }
+            }
+        }
+
         records.PushBack(rec);
     }
 
@@ -3210,6 +3265,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasAbility)
         {
             registry.AddComponent<Gameplay::AbilityComponent>(entity, rec.ability);
+        }
+
+        if (rec.hasScript)
+        {
+            registry.AddComponent<Gameplay::ScriptComponent>(entity, rec.script);
         }
 
         if (rec.hasCollider)

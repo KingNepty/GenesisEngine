@@ -151,6 +151,56 @@ FetchContent_MakeAvailable(stb)
 add_library(stb_headers INTERFACE)
 target_include_directories(stb_headers INTERFACE "${stb_SOURCE_DIR}")
 
+# Lua — embeddable scripting runtime
+FetchContent_Declare(
+    lua
+    GIT_REPOSITORY https://github.com/lua/lua.git
+    GIT_TAG        v5.4.8
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(lua)
+
+add_library(genesis_lua STATIC
+    "${lua_SOURCE_DIR}/lapi.c"
+    "${lua_SOURCE_DIR}/lauxlib.c"
+    "${lua_SOURCE_DIR}/lbaselib.c"
+    "${lua_SOURCE_DIR}/lcode.c"
+    "${lua_SOURCE_DIR}/lcorolib.c"
+    "${lua_SOURCE_DIR}/lctype.c"
+    "${lua_SOURCE_DIR}/ldblib.c"
+    "${lua_SOURCE_DIR}/ldebug.c"
+    "${lua_SOURCE_DIR}/ldo.c"
+    "${lua_SOURCE_DIR}/ldump.c"
+    "${lua_SOURCE_DIR}/lfunc.c"
+    "${lua_SOURCE_DIR}/lgc.c"
+    "${lua_SOURCE_DIR}/linit.c"
+    "${lua_SOURCE_DIR}/liolib.c"
+    "${lua_SOURCE_DIR}/llex.c"
+    "${lua_SOURCE_DIR}/lmathlib.c"
+    "${lua_SOURCE_DIR}/lmem.c"
+    "${lua_SOURCE_DIR}/loadlib.c"
+    "${lua_SOURCE_DIR}/lobject.c"
+    "${lua_SOURCE_DIR}/lopcodes.c"
+    "${lua_SOURCE_DIR}/loslib.c"
+    "${lua_SOURCE_DIR}/lparser.c"
+    "${lua_SOURCE_DIR}/lstate.c"
+    "${lua_SOURCE_DIR}/lstring.c"
+    "${lua_SOURCE_DIR}/lstrlib.c"
+    "${lua_SOURCE_DIR}/ltable.c"
+    "${lua_SOURCE_DIR}/ltablib.c"
+    "${lua_SOURCE_DIR}/ltm.c"
+    "${lua_SOURCE_DIR}/lundump.c"
+    "${lua_SOURCE_DIR}/lutf8lib.c"
+    "${lua_SOURCE_DIR}/lvm.c"
+    "${lua_SOURCE_DIR}/lzio.c"
+)
+target_include_directories(genesis_lua PUBLIC "${lua_SOURCE_DIR}")
+if(MSVC)
+    target_compile_definitions(genesis_lua PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(genesis_lua PROPERTIES FOLDER "External/Lua")
+add_library(Genesis::Lua ALIAS genesis_lua)
+
 # Assimp — model import library (tools-only; not linked into runtime engine)
 set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)

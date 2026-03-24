@@ -1,3 +1,53 @@
+# TODO - Lua Scripting System Integration (2026-03-24)
+
+# TODO - Script Inspector Lua Assignment UX (2026-03-24)
+
+## Plan
+- [x] Enable `.lua` files as drag sources in Asset Browser.
+- [x] Add Script inspector drop target for `.lua` asset payloads.
+- [x] Add native file-dialog browse flow for selecting `.lua` scripts.
+- [x] Enforce no-overwrite behavior when a script is already assigned.
+- [x] Build `GenesisEditor` to verify integration.
+
+## Review
+- Updated `AssetBrowserPanel` to classify `.lua` as a source asset extension and emit drag payloads for `.lua` entries.
+- Updated `InspectorPanel::DrawScriptComponent` to accept `.lua` drag-drop from Asset Browser and assign script path only when the component is currently empty.
+- Added native Windows browse flow (`GetOpenFileNameA`) in the Script inspector for selecting `.lua` files without manual path typing.
+- Script assignment now normalizes slashes and prefers project-relative paths when the selected file is under project root.
+- Added explicit UX guard text: when a script already exists, user must clear first before adding another.
+- Verification: `Build_CMakeTools` succeeded (result code 0) with `GenesisEditor.exe` produced.
+
+## Follow-up (Lua not draggable in Asset Browser grid mode)
+- Root cause: `.lua` drag support was added to the list-view drag branch, but grid view used a separate drag-source implementation that still filtered to spawnable asset types only.
+- Fix: patched the grid-view drag-source branch in `AssetBrowserPanel.cpp` to allow `.lua` source assets and emit payload path via `runtimePath`.
+- Verification: `Build_CMakeTools` succeeded (result code 0) after the follow-up patch.
+
+## Follow-up (Lua script path fails at play)
+- Root cause: `LuaScriptSystem` loaded `scriptPath` with `luaL_loadfile` as-is. `ProjectAssets/...` paths fail when the process working directory is `build/bin/Debug`.
+- Fix: added runtime path resolution that probes current directory and parent directories for project-relative script paths, then uses the resolved path for both file write-token checks and Lua load.
+- Diagnostics: load error now reports both authored path and resolved path to speed up troubleshooting.
+- Verification: `GenesisRuntime` target builds successfully (result code 0). A full `GenesisEditor` relink was blocked during one run by a live executable file lock.
+
+## Plan
+- [x] Add Lua dependency and runtime scripting module scaffolding (VM ownership, safe init/shutdown, stdlibs).
+- [x] Introduce `ScriptComponent` with script path, compiled refs, and optional script state container.
+- [x] Implement Lua bindings for transform/component access, input, events, and physics queries.
+- [x] Implement lifecycle dispatch (`OnCreate`, `OnUpdate`, `OnEvent`) with robust error handling.
+- [x] Add hot-reload support for changed script files while preserving script state when possible.
+- [x] Integrate runtime script system into play session boot/teardown and ECS copy/duplication flows.
+- [x] Extend scene serialization for `ScriptComponent` save/load compatibility.
+- [x] Add an example Lua script and verify by building `GenesisEditor`.
+
+## Review
+- Added Lua 5.4.8 integration (`genesis_lua`) at root CMake and linked it to `Genesis::Runtime`.
+- Added `Gameplay::ScriptComponent` with script path, Lua refs, hot-reload token, and script-local numeric state map.
+- Implemented `Runtime::LuaScriptSystem` with per-world VM lifecycle, standard libs (`base`, `math`, `table`, `string`, `os`), optional OS sandboxing, lifecycle callbacks (`OnCreate`, `OnUpdate`, `OnEvent`), and hot-reload.
+- Exposed safe bindings for transform, health, basic component get/set, action-map input, keyboard/mouse access, event publish, and physics raycast/overlap.
+- Integrated scripting subsystem into editor play sessions and covered ECS copy/duplication paths to avoid stale Lua refs.
+- Extended scene serialization to version `33` with `SC` token save/load for script path persistence.
+- Added usage example at `ProjectAssets/Scripts/player.lua`.
+- Verification: `Build_CMakeTools` succeeded (result code 0), producing `GenesisEditor.exe`.
+
 # TODO - Character Controller Idle Slope Slide Fix (2026-03-24)
 
 ## Plan

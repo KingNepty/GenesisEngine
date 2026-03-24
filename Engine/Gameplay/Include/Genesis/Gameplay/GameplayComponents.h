@@ -9,6 +9,8 @@
 #include <Genesis/Gameplay/GameplayTag.h>
 
 #include <algorithm>
+#include <string>
+#include <unordered_map>
 
 namespace Genesis::Gameplay
 {
@@ -172,6 +174,25 @@ struct AbilityComponent
     u32 slotCount = 0;
     AbilitySlot slots[kMaxAbilities]{};
     AbilityRuntimeState runtime[kMaxAbilities]{};
+};
+
+struct ScriptComponent
+{
+    static constexpr i32 kLuaNoRef = -2;
+
+    std::string scriptPath{};
+
+    i32 chunkRef = kLuaNoRef;
+    i32 onCreateRef = kLuaNoRef;
+    i32 onUpdateRef = kLuaNoRef;
+    i32 onEventRef = kLuaNoRef;
+    i32 stateRef = kLuaNoRef;
+
+    u64 lastWriteTimeToken = 0;
+    bool loaded = false;
+    bool createdCalled = false;
+
+    std::unordered_map<std::string, f64> numericState{};
 };
 
 } // namespace Genesis::Gameplay

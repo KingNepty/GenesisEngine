@@ -17,6 +17,7 @@ genesis_add_module(
         Private/MainLoop.cpp
         Private/ModuleManager.cpp
         Private/RenderPrepSystem.cpp
+        Private/LuaScriptSystem.cpp
         Private/FlyCamera.cpp
         Private/DebugOverlay.cpp
         Private/Profiling/ProfilerManager.cpp
@@ -28,6 +29,7 @@ genesis_add_module(
         Include/Genesis/Runtime/MainLoop.h
         Include/Genesis/Runtime/ModuleManager.h
         Include/Genesis/Runtime/RenderPrepSystem.h
+        Include/Genesis/Runtime/LuaScriptSystem.h
         Include/Genesis/Runtime/FlyCamera.h
         Include/Genesis/Runtime/DebugOverlay.h
         Include/Genesis/Runtime/Profiling/CPUTimer.h
@@ -45,4 +47,5 @@ genesis_add_module(
         Genesis::Physics
     PRIVATE_DEPS
         imgui_impl
+        Genesis::Lua
 )

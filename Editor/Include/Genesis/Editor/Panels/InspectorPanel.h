@@ -88,6 +88,12 @@ private:
                               ECS::Registry& registry,
                               UndoRedoSystem& undoRedo);
 
+    void DrawScriptComponent(ECS::Entity entity,
+                             ECS::Registry& registry,
+                             UndoRedoSystem& undoRedo,
+                             const Asset::AssetDatabase* assetDatabase,
+                             const char* projectRoot);
+
     void DrawColliderComponent(ECS::Entity entity,
                                ECS::Registry& registry,
                                UndoRedoSystem& undoRedo);

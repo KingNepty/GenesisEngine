@@ -1,0 +1,130 @@
+#pragma once
+
+/// @file LuaScriptSystem.h
+/// @brief Lua-driven gameplay script system with ECS component integration.
+
+#include <Genesis/Gameplay/GameplaySystem.h>
+#include <Genesis/Core/Types.h>
+
+#include <unordered_map>
+#include <unordered_set>
+#include <string>
+
+struct lua_State;
+
+namespace Genesis::Gameplay
+{
+class GameplayWorld;
+struct ScriptComponent;
+struct GameplayEvent;
+}
+
+namespace Genesis::ECS
+{
+struct Entity;
+class Registry;
+}
+
+namespace Genesis::Runtime
+{
+
+class LuaScriptSystem final : public Gameplay::GameplaySystem
+{
+public:
+    LuaScriptSystem() = default;
+    ~LuaScriptSystem() override;
+
+    LuaScriptSystem(const LuaScriptSystem&) = delete;
+    LuaScriptSystem& operator=(const LuaScriptSystem&) = delete;
+
+    void SetSandboxEnabled(bool enabled) { m_sandboxEnabled = enabled; }
+
+    void OnBeginPlay(Gameplay::GameplayWorld& world) override;
+    void OnEndPlay(Gameplay::GameplayWorld& world) override;
+    void OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt) override;
+    void OnUpdate(Gameplay::GameplayWorld& world, f32 dt) override;
+
+private:
+    static constexpr i32 kLuaNoRef = -2;
+
+    void InitializeLua(Gameplay::GameplayWorld& world);
+    void ShutdownLua(Gameplay::GameplayWorld& world);
+
+    void RegisterBindings();
+    void ApplySandbox();
+
+    void TickScripts(Gameplay::GameplayWorld& world, f32 dt);
+    void DispatchEvents(Gameplay::GameplayWorld& world, const Gameplay::GameplayEvent* events, usize count);
+
+    bool EnsureScriptLoaded(ECS::Registry& registry, ECS::Entity entity, Gameplay::ScriptComponent& script);
+    bool LoadScriptChunk(Gameplay::ScriptComponent& script, const std::string& resolvedPath);
+    void ReleaseScriptRefs(Gameplay::ScriptComponent& script);
+
+    bool CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 dt);
+    bool CallEventFunctionRef(i32 functionRef, ECS::Entity entity, const Gameplay::GameplayEvent& event);
+
+    [[nodiscard]] u64 ReadScriptWriteToken(const std::string& path) const;
+    void CleanupMissingEntities(ECS::Registry& registry);
+
+    void RememberEventName(u64 hash, const char* name);
+    [[nodiscard]] std::string LookupEventName(u64 hash) const;
+
+    static u64 PackEntity(ECS::Entity entity);
+    static ECS::Entity UnpackEntity(u64 encoded);
+
+    static LuaScriptSystem* GetSelf(lua_State* L);
+
+    // Lua C API bindings
+    static int Lua_Vec3(lua_State* L);
+    static int Lua_Vec3Add(lua_State* L);
+    static int Lua_Vec3Sub(lua_State* L);
+    static int Lua_Vec3Mul(lua_State* L);
+
+    static int Lua_TransformSetPosition(lua_State* L);
+    static int Lua_TransformGetPosition(lua_State* L);
+    static int Lua_TransformTranslate(lua_State* L);
+    static int Lua_TransformSetScale(lua_State* L);
+    static int Lua_TransformGetScale(lua_State* L);
+
+    static int Lua_HealthModify(lua_State* L);
+    static int Lua_HealthGet(lua_State* L);
+    static int Lua_HealthSet(lua_State* L);
+
+    static int Lua_ECSHasComponent(lua_State* L);
+    static int Lua_ECSGetComponent(lua_State* L);
+    static int Lua_ECSSetComponent(lua_State* L);
+
+    static int Lua_InputIsPressed(lua_State* L);
+    static int Lua_InputIsHeld(lua_State* L);
+    static int Lua_InputGetValue(lua_State* L);
+    static int Lua_InputIsKeyDown(lua_State* L);
+    static int Lua_InputIsMouseDown(lua_State* L);
+    static int Lua_InputIsGamepadPressed(lua_State* L);
+
+    static int Lua_EventBusPublish(lua_State* L);
+
+    static int Lua_WorldRaycast(lua_State* L);
+    static int Lua_WorldOverlapSphere(lua_State* L);
+
+    static int Lua_ScriptGetNumber(lua_State* L);
+    static int Lua_ScriptSetNumber(lua_State* L);
+
+    static int Lua_Hash(lua_State* L);
+
+    bool ReadEntityArg(lua_State* L, int argIndex, ECS::Entity& outEntity) const;
+
+    void PushVec3(lua_State* L, f32 x, f32 y, f32 z) const;
+    bool ReadVec3(lua_State* L, int index, f32& x, f32& y, f32& z) const;
+
+private:
+    lua_State* m_lua = nullptr;
+    Gameplay::GameplayWorld* m_world = nullptr;
+    f32 m_currentDt = 0.0f;
+    bool m_sandboxEnabled = true;
+    bool m_gamepadLogIssued = false;
+
+    std::unordered_set<u64> m_seenEntities{};
+    std::unordered_map<u64, std::string> m_eventNameByHash{};
+};
+
+} // namespace Genesis::Runtime
