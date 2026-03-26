@@ -1,3 +1,39 @@
+# TODO - FrameGraph Transient Lifetime Isolation (2026-03-26)
+
+## Plan
+- [x] Isolate `FrameGraph` transient image pools per frame-in-flight slot so transient images cannot be reused across in-flight frames.
+- [x] Preserve existing `FrameGraph` public API and pass model; keep the change internal to the Vulkan backend implementation.
+- [x] Build `GenesisEditor` to verify the renderer backend still compiles cleanly.
+- [x] Record the lifetime anti-regression lesson after verification.
+
+## Review
+- Root cause: `FrameGraphBuilder::Reset()` marked one global transient image pool available every frame, so later frames could reuse pooled render targets that earlier in-flight frames still owned on the GPU.
+- Fix in `Engine/Renderer/Private/Vulkan/FrameGraph.cpp`:
+	- replaced the single transient image pool with one pool per frame-in-flight slot,
+	- restricted `Reset()` to release only the current frame slot's pooled images for logical reuse,
+	- kept `FrameGraph` public API and pass compilation/execution flow unchanged while routing image lookup/allocation through the active frame slot.
+- Verification: `build-genesiseditor` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Renderer Per-Frame Retirement Queue (2026-03-26)
+
+## Plan
+- [x] Add a minimal per-frame retirement queue in `Renderer.cpp` for GPU-visible images, buffers, and bindless texture-slot releases.
+- [x] Flush the owning frame slot's retired resources only after `BeginFrame()` successfully waits that frame fence.
+- [x] Route the live RT shadow texture slot replacement paths through retirement instead of immediate `UnregisterTexture()` reuse.
+- [x] Build `GenesisEditor` to verify the renderer lifetime changes compile cleanly.
+
+## Review
+- Root cause: live renderer paths could replace bindless texture bindings and return the old slot to the global free-list immediately, even though older in-flight frames could still reference that slot.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added a small per-frame retirement queue owned by `Renderer::Impl`,
+	- flush retired resources only after `BeginFrame()` successfully waits the owning frame slot fence,
+	- routed the live RT shadow texture replacement paths through per-frame slot retirement instead of immediate `UnregisterTexture()` reuse,
+	- flush all pending retire queues during shutdown after `WaitIdle()` so no retired resources are leaked.
+- Follow-up correction:
+	- removed stale namespace-scope retire-queue declarations and storage that were left behind after moving the helpers into `Renderer::Impl`,
+	- removed the stray unqualified `FlushRetireQueue(...)` call in `BeginFrame()` so retirement flushing is owned only by `Renderer::Impl`.
+- Verification: `build-genesiseditor` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - ECS Deferred Mutation Correctness Fixes (2026-03-26)
 
 ## Plan

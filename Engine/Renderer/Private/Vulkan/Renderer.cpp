@@ -586,6 +586,22 @@ struct Renderer::Impl
         bool        valid = false;
     };
 
+    struct FrameRetireQueue
+    {
+        static constexpr u32 kMaxRetiredBuffers = 64;
+        static constexpr u32 kMaxRetiredImages = 64;
+        static constexpr u32 kMaxRetiredTextureSlots = 64;
+
+        VulkanBuffer retiredBuffers[kMaxRetiredBuffers]{};
+        u32          retiredBufferCount = 0;
+
+        VulkanImage  retiredImages[kMaxRetiredImages]{};
+        u32          retiredImageCount = 0;
+
+        u32          retiredTextureSlots[kMaxRetiredTextureSlots]{};
+        u32          retiredTextureSlotCount = 0;
+    };
+
     VulkanDevice    device;
     VulkanSwapchain swapchain;
     VulkanSync      sync;
@@ -720,6 +736,7 @@ struct Renderer::Impl
     u32                 selectionMaskStridePipelineCount = 0;
     RuntimeTextureEntry runtimeTextures[kMaxRuntimeTextures]{};
     u32                 runtimeTextureCount = 0;
+    FrameRetireQueue    retireQueues[kMaxFramesInFlight]{};
 
     // ── Shadow Mapping (Phase 15) ────────────────────────────────────────
     static constexpr u32 kShadowCascadeCount = 4;
@@ -939,6 +956,87 @@ struct Renderer::Impl
     bool            selectionPickResultAvailable = false;
     u32             selectionPickResultObjectId = 0;
     TracyVkCtx      tracyVkCtx        = nullptr;
+    void RetireBuffer(u32 frameIndex, VulkanBuffer& buffer)
+    {
+        if (buffer.buffer == VK_NULL_HANDLE)
+        {
+            return;
+        }
+
+        GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+        auto& queue = retireQueues[frameIndex];
+        GEN_ASSERT(queue.retiredBufferCount < FrameRetireQueue::kMaxRetiredBuffers,
+            "Per-frame retired buffer queue exceeded");
+
+        queue.retiredBuffers[queue.retiredBufferCount++] = buffer;
+        buffer = {};
+    }
+
+    void RetireImage(u32 frameIndex, VulkanImage& image)
+    {
+        if (image.image == VK_NULL_HANDLE)
+        {
+            return;
+        }
+
+        GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+        auto& queue = retireQueues[frameIndex];
+        GEN_ASSERT(queue.retiredImageCount < FrameRetireQueue::kMaxRetiredImages,
+            "Per-frame retired image queue exceeded");
+
+        queue.retiredImages[queue.retiredImageCount++] = image;
+        image = {};
+    }
+
+    void RetireTextureSlot(u32 frameIndex, u32& textureSlot)
+    {
+        if (textureSlot == kInvalidIndex)
+        {
+            return;
+        }
+
+        GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+        auto& queue = retireQueues[frameIndex];
+        GEN_ASSERT(queue.retiredTextureSlotCount < FrameRetireQueue::kMaxRetiredTextureSlots,
+            "Per-frame retired texture-slot queue exceeded");
+
+        queue.retiredTextureSlots[queue.retiredTextureSlotCount++] = textureSlot;
+        textureSlot = kInvalidIndex;
+    }
+
+    void FlushRetireQueue(u32 frameIndex)
+    {
+        GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+        auto& queue = retireQueues[frameIndex];
+
+        for (u32 i = 0; i < queue.retiredTextureSlotCount; ++i)
+        {
+            const u32 textureSlot = queue.retiredTextureSlots[i];
+            if (textureSlot != kInvalidIndex)
+            {
+                bindless.UnregisterTexture(textureSlot);
+            }
+        }
+        queue.retiredTextureSlotCount = 0;
+
+        for (u32 i = 0; i < queue.retiredImageCount; ++i)
+        {
+            if (queue.retiredImages[i].image != VK_NULL_HANDLE)
+            {
+                memory.DestroyImage(queue.retiredImages[i]);
+            }
+        }
+        queue.retiredImageCount = 0;
+
+        for (u32 i = 0; i < queue.retiredBufferCount; ++i)
+        {
+            if (queue.retiredBuffers[i].buffer != VK_NULL_HANDLE)
+            {
+                memory.DestroyBuffer(queue.retiredBuffers[i]);
+            }
+        }
+        queue.retiredBufferCount = 0;
+    }
 };
 
 // ── Renderer Lifecycle ──────────────────────────────────────────────────────
@@ -1147,6 +1245,10 @@ void Renderer::Shutdown()
     if (m_impl != nullptr)
     {
         m_impl->device.WaitIdle();
+        for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
+        {
+            m_impl->FlushRetireQueue(frameIndex);
+        }
         Runtime::ProfilerManager::Get().ShutdownGPU();
 
         if (m_impl->tracyVkCtx != nullptr)
@@ -1326,6 +1428,8 @@ bool Renderer::BeginFrame()
     }
     auto t1 = Clock::now();
     waitFenceMs = durationMs(t0, t1);
+
+    m_impl->FlushRetireQueue(m_currentFrame);
 
     auto& pickReadback = m_impl->selectionPickReadback[m_currentFrame];
     if (pickReadback.pending && pickReadback.buffer.mappedData != nullptr)
@@ -3717,7 +3821,8 @@ void Renderer::SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles)
             m_impl->rtShadowTexIndex = newRtShadowTexIndex;
             if (prevRtShadowTexIndex != kInvalidIndex)
             {
-                m_impl->bindless.UnregisterTexture(prevRtShadowTexIndex);
+                u32 retiredSlot = prevRtShadowTexIndex;
+                m_impl->RetireTextureSlot(m_currentFrame, retiredSlot);
             }
         }
     }
@@ -9593,7 +9698,8 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
             m_impl->rtShadowTexIndex = newRtShadowTexIndex;
             if (prevRtShadowTexIndex != kInvalidIndex)
             {
-                m_impl->bindless.UnregisterTexture(prevRtShadowTexIndex);
+                u32 retiredSlot = prevRtShadowTexIndex;
+                m_impl->RetireTextureSlot(m_currentFrame, retiredSlot);
             }
         }
     }

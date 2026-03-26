@@ -108,6 +108,32 @@ Descriptor expectations must always match real GPU state
 
 ---
 
+### Vulkan – FrameGraph Transient Lifetime
+
+❌ WRONG:
+Reusing pooled transient frame-graph images across different frames in flight by marking the whole pool available every frame
+
+✅ CORRECT:
+Keep transient frame-graph image pools isolated per frame slot, or retire shared transient images only after the owning frame fence completes
+
+RULE:
+Transient render targets must never be aliased across in-flight frames without explicit GPU-completion retirement
+
+---
+
+### Vulkan – Bindless Slot Retirement
+
+❌ WRONG:
+Returning a live bindless texture slot to the global free-list immediately after rebinding a replacement resource while older in-flight frames may still reference the old slot
+
+✅ CORRECT:
+Retire released bindless slots against the owning frame slot and reuse them only after that frame fence has completed
+
+RULE:
+Bindless descriptor-slot reuse must be deferred until GPU completion of the last frame that could still reference the old binding
+
+---
+
 ### Rendering – Active Pipeline
 
 ❌ WRONG:

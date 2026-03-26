@@ -3,7 +3,7 @@
 ///
 /// Provides declarative render pass management with automatic barrier
 /// insertion, pass culling, resource lifetime tracking, and transient
-/// resource memory aliasing via a pooled VkImage free-list.
+/// resource reuse via per-frame-slot pooled VkImage free-lists.
 ///
 /// Design constraints (from ENGINE_RULES.md):
 ///   - No std::vector, std::string, std::unordered_map — fixed-size arrays only.
@@ -126,9 +126,9 @@ struct FrameGraphBuilder::Impl
     u32 sortedPasses[kMaxFGPasses] = {};  ///< Indices into passes[], execution order.
     u32 sortedPassCount            = 0;
 
-    // ── Transient image pool (persists across frames) ─────────────────────────
-    FGPooledImage imagePool[kMaxTransientPool] = {};
-    u32           poolSize                     = 0;
+    // ── Transient image pools (persist across frames, isolated by frame slot) ─
+    FGPooledImage imagePools[kMaxFramesInFlight][kMaxTransientPool] = {};
+    u32           poolSizes[kMaxFramesInFlight]                      = {};
 
     // ── Runtime layout tracking (used during Execute) ─────────────────────────
     VkImageLayout resourceLayouts[kMaxFGResources] = {};
@@ -428,16 +428,19 @@ void FrameGraphBuilder::Shutdown()
 {
     if (m_impl == nullptr) { return; }
 
-    // Destroy all pooled transient images
-    for (u32 i = 0; i < m_impl->poolSize; ++i)
+    // Destroy all pooled transient images for every frame slot.
+    for (u32 frame = 0; frame < kMaxFramesInFlight; ++frame)
     {
-        VulkanImage& img = m_impl->imagePool[i].image;
-        if (img.image != VK_NULL_HANDLE)
+        for (u32 i = 0; i < m_impl->poolSizes[frame]; ++i)
         {
-            m_impl->memory->DestroyImage(img);
+            VulkanImage& img = m_impl->imagePools[frame][i].image;
+            if (img.image != VK_NULL_HANDLE)
+            {
+                m_impl->memory->DestroyImage(img);
+            }
         }
+        m_impl->poolSizes[frame] = 0;
     }
-    m_impl->poolSize = 0;
 
     delete m_impl;
     m_impl = nullptr;
@@ -466,10 +469,10 @@ void FrameGraphBuilder::Reset(u32 frameIndex, void* primaryCmd, u32 imageIndex)
         m_impl->resourceLayouts[i]   = VK_IMAGE_LAYOUT_UNDEFINED;
     }
 
-    // Mark all pooled images as available for this frame
-    for (u32 i = 0; i < m_impl->poolSize; ++i)
+    // Mark only this frame slot's pooled images as available.
+    for (u32 i = 0; i < m_impl->poolSizes[frameIndex]; ++i)
     {
-        m_impl->imagePool[i].inUse = false;
+        m_impl->imagePools[frameIndex][i].inUse = false;
     }
 }
 
@@ -511,12 +514,13 @@ void* FrameGraphBuilder::GetTextureNativeImage(FGTextureId resource) const
     }
 
     const FGResource& res = m_impl->resources[resource.index];
-    if (res.poolSlot == kInvalidIndex || res.poolSlot >= m_impl->poolSize)
+    const u32 poolSize = m_impl->poolSizes[m_impl->frameIndex];
+    if (res.poolSlot == kInvalidIndex || res.poolSlot >= poolSize)
     {
         return nullptr;
     }
 
-    return static_cast<void*>(m_impl->imagePool[res.poolSlot].image.image);
+    return static_cast<void*>(m_impl->imagePools[m_impl->frameIndex][res.poolSlot].image.image);
 }
 
 void* FrameGraphBuilder::GetTextureNativeImageView(FGTextureId resource) const
@@ -537,12 +541,13 @@ void* FrameGraphBuilder::GetTextureNativeImageView(FGTextureId resource) const
     }
 
     const FGResource& res = m_impl->resources[resource.index];
-    if (res.poolSlot == kInvalidIndex || res.poolSlot >= m_impl->poolSize)
+    const u32 poolSize = m_impl->poolSizes[m_impl->frameIndex];
+    if (res.poolSlot == kInvalidIndex || res.poolSlot >= poolSize)
     {
         return nullptr;
     }
 
-    return static_cast<void*>(m_impl->imagePool[res.poolSlot].image.view);
+    return static_cast<void*>(m_impl->imagePools[m_impl->frameIndex][res.poolSlot].image.view);
 }
 
 void FrameGraphBuilder::AddPass(const char* name, SetupFn setup)
@@ -579,6 +584,8 @@ void FrameGraphBuilder::Compile()
 {
     GEN_ASSERT(m_impl != nullptr, "FrameGraphBuilder not initialized");
     Impl* impl = m_impl;
+    FGPooledImage* imagePool = impl->imagePools[impl->frameIndex];
+    u32&           poolSize  = impl->poolSizes[impl->frameIndex];
 
     const u32 passCount = impl->passCount;
     if (passCount == 0) { return; }
@@ -696,9 +703,9 @@ void FrameGraphBuilder::Compile()
         // Try to find an existing pool entry:  same format/size AND not in use
         // In-use means a previously assigned resource whose lifetime overlaps this one.
         u32 foundSlot = kInvalidIndex;
-        for (u32 p = 0; p < impl->poolSize; ++p)
+        for (u32 p = 0; p < poolSize; ++p)
         {
-            FGPooledImage& entry = impl->imagePool[p];
+            FGPooledImage& entry = imagePool[p];
             if (!entry.inUse                &&
                 entry.vkFormat == vkFmt     &&
                 entry.width    == w         &&
@@ -712,10 +719,10 @@ void FrameGraphBuilder::Compile()
         if (foundSlot == kInvalidIndex)
         {
             // Create a new pooled image
-            GEN_ASSERT(impl->poolSize < kMaxTransientPool, "kMaxTransientPool exceeded");
-            foundSlot = impl->poolSize++;
+            GEN_ASSERT(poolSize < kMaxTransientPool, "kMaxTransientPool exceeded");
+            foundSlot = poolSize++;
 
-            FGPooledImage& entry = impl->imagePool[foundSlot];
+            FGPooledImage& entry = imagePool[foundSlot];
             entry.vkFormat = vkFmt;
             entry.width    = w;
             entry.height   = h;
@@ -764,7 +771,7 @@ void FrameGraphBuilder::Compile()
                 foundSlot, w, h, static_cast<u32>(vkFmt));
         }
 
-        impl->imagePool[foundSlot].inUse = true;
+        imagePool[foundSlot].inUse = true;
         res.poolSlot = foundSlot;
 
        // GEN_LOG_DEBUG(Core::Log::Category::Renderer,
@@ -787,6 +794,7 @@ void FrameGraphBuilder::Execute()
     GEN_ASSERT(m_impl != nullptr, "FrameGraphBuilder not initialized");
     Impl*           impl = m_impl;
     VkCommandBuffer cmd  = impl->primaryCmd;
+    FGPooledImage*  imagePool = impl->imagePools[impl->frameIndex];
 
     for (u32 order = 0; order < impl->sortedPassCount; ++order)
     {
@@ -812,7 +820,7 @@ void FrameGraphBuilder::Execute()
             FGResource& res  = impl->resources[rIdx];
             if (res.poolSlot == kInvalidIndex) { continue; }
 
-            FGPooledImage& pool = impl->imagePool[res.poolSlot];
+            FGPooledImage& pool = imagePool[res.poolSlot];
             TransitionTo(cmd, pool.image.image,
                          impl->resourceLayouts[rIdx],
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -891,7 +899,7 @@ void FrameGraphBuilder::Execute()
                 FGResource&    res  = impl->resources[rIdx];
                 if (res.poolSlot == kInvalidIndex) { continue; }
 
-                FGPooledImage& pool   = impl->imagePool[res.poolSlot];
+                FGPooledImage& pool   = imagePool[res.poolSlot];
                 const bool     depth  = IsDepthFormat(pool.vkFormat);
 
                 VkImageLayout target = depth
