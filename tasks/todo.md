@@ -1,3 +1,25 @@
+# TODO - Deferred Hybrid MSAA Resolve (2026-03-26)
+
+## Plan
+- [x] Add a dedicated deferred MSAA resolve stage for packed normal and material metadata attachments, using multisampled depth to choose the winning sample per pixel.
+- [x] Re-enable deferred G-buffer MSAA requests only when the custom resolve resources are available; otherwise fall back explicitly to 1x.
+- [x] Update renderer feature docs to reflect the hybrid deferred MSAA contract.
+- [x] Build `GenesisEditor`, compile the new resolve shader artifact, and record the anti-regression lesson.
+
+## Review
+- Root cause: the deferred path previously handled MSAA by average-resolving packed G-buffer data, which is structurally invalid for encoded normals and material classification even if many scenes appeared visually acceptable.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- restored deferred G-buffer MSAA requests behind a real safety gate instead of the previous unconditional 1x clamp,
+	- kept fixed-function resolve only on attachments that are numerically safe to average,
+	- added a dedicated fullscreen deferred MSAA resolve stage that samples multisampled depth, picks the representative sample per pixel, and copies packed normal/material metadata from that exact sample,
+	- made the packed MSAA normal/material attachments and multisampled depth sampleable, refreshed their descriptors on viewport recreation, and preserved an explicit runtime fallback to 1x if the resolve stage is unavailable.
+- Fix in `Engine/Renderer/Shaders/DeferredMsaaResolve.frag.glsl`:
+	- added the representative-sample resolve shader used by the deferred resolve pass,
+	- selected the winning sample from multisampled depth and copied the packed normal/material metadata without arithmetic averaging.
+- Build integration: updated `Editor/Games/Sandbox/CMakeLists.txt` so `CompileShaders` now produces `Shaders/DeferredMsaaResolve.frag.spv` from source.
+- Documentation: updated `Docs/IMPLEMENTED_FEATURES.md`, `Docs/FEATURE_LOCATIONS.md`, and `tasks/lessons.md` to capture the hybrid deferred MSAA contract and the new anti-regression rule.
+- Verification: compiled `Shaders/DeferredMsaaResolve.frag.spv` successfully and built `GenesisEditor` successfully after the renderer and CMake changes.
+
 # TODO - Deferred GBuffer Metadata Decoupling (2026-03-26)
 
 ## Plan

@@ -20,13 +20,13 @@ Stabilize fragile renderer paths by creating explicit pass boundaries first; beh
 ### Rendering – Deferred MSAA Contract
 
 ❌ WRONG:
-Keeping multisampled deferred G-buffer attachments enabled and average-resolving packed normals or material metadata just because the scene still looks acceptable
+Average-resolving packed deferred normals or material metadata just because the scene still looks acceptable
 
 ✅ CORRECT:
-Clamp the deferred G-buffer path to single-sample until a per-sample-safe deferred/MSAA design exists, and make the fallback explicit in code/logging
+Use a per-sample-safe deferred/MSAA design for packed attachments, such as selecting a representative sample from multisampled depth and copying packed data from that exact sample; if that resolve stage is unavailable, fall back explicitly to 1x
 
 RULE:
-Deferred MSAA must be disabled rather than faked when G-buffer attachment semantics are not safe to resolve
+Packed deferred attachments must never use arithmetic resolve; use representative-sample/custom resolve, or disable deferred MSAA explicitly
 
 ---
 

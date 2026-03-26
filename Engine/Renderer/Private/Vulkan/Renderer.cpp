@@ -190,15 +190,6 @@ struct MonitorRefreshInfo
 
 [[nodiscard]] VkSampleCountFlagBits RequestedDeferredGBufferSamples(AntiAliasingMode mode)
 {
-    if (IsMsaaMode(mode))
-    {
-        // The production deferred path stores packed normals/material metadata in
-        // the G-buffer. Average-resolving those attachments is structurally
-        // unsafe, so keep the deferred G-buffer single-sample until a true
-        // per-sample-safe path exists.
-        return VK_SAMPLE_COUNT_1_BIT;
-    }
-
     return RequestedMsaaSamples(mode);
 }
 
@@ -650,6 +641,13 @@ struct Renderer::Impl
     CachedPipeline  gbufferSkinnedPipeline{};
     ShaderModule    deferredLightingFrag{};
     CachedPipeline  deferredLightingPipeline{};
+    ShaderModule    deferredMsaaResolveFrag{};
+    CachedPipeline  deferredMsaaResolvePipeline{};
+    VkDescriptorSetLayout deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout deferredMsaaResolvePipelineLayout = VK_NULL_HANDLE;
+    VulkanDescriptorPool deferredMsaaResolveDescriptorPool{};
+    VkDescriptorSet deferredMsaaResolveSet = VK_NULL_HANDLE;
+    bool            deferredMsaaResolveReady = false;
     ShaderModule    selectionIdFrag{};
     CachedPipeline  selectionIdPipeline{};
     CachedPipeline  selectionIdSkinnedPipeline{};
@@ -983,6 +981,143 @@ struct Renderer::Impl
         VkRenderingInfo          renderInfo{};
     };
 
+    bool UpdateDeferredMsaaResolveDescriptors()
+    {
+        if (!deferredMsaaResolveReady ||
+            deferredMsaaResolveSet == VK_NULL_HANDLE ||
+            viewportSampler == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+
+        if (viewportDepthMsaa.view == VK_NULL_HANDLE ||
+            gbufferNormalMsaa.view == VK_NULL_HANDLE ||
+            gbufferMaterialMetaMsaa.view == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+
+        VkDescriptorImageInfo imageInfos[3]{};
+        imageInfos[0].sampler = viewportSampler;
+        imageInfos[0].imageView = viewportDepthMsaa.view;
+        imageInfos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imageInfos[1].sampler = viewportSampler;
+        imageInfos[1].imageView = gbufferNormalMsaa.view;
+        imageInfos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imageInfos[2].sampler = viewportSampler;
+        imageInfos[2].imageView = gbufferMaterialMetaMsaa.view;
+        imageInfos[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkWriteDescriptorSet writes[3]{};
+        for (u32 i = 0; i < 3; ++i)
+        {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = deferredMsaaResolveSet;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &imageInfos[i];
+        }
+
+        vkUpdateDescriptorSets(device.Device(), 3, writes, 0, nullptr);
+        return true;
+    }
+
+    void ResolveDeferredMsaaAttachments(VkCommandBuffer vkCmd, u32 vpW, u32 vpH)
+    {
+        if (!deferredMsaaResolveReady ||
+            deferredMsaaResolvePipeline.pipeline == VK_NULL_HANDLE ||
+            deferredMsaaResolveSet == VK_NULL_HANDLE)
+        {
+            return;
+        }
+
+        VkRenderingAttachmentInfo resolveAttachments[2]{};
+        resolveAttachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        resolveAttachments[0].imageView = gbufferNormal.view;
+        resolveAttachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        resolveAttachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        resolveAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        resolveAttachments[0].clearValue.color = {{ 0.5f, 0.5f, 1.0f, 1.0f }};
+
+        resolveAttachments[1] = resolveAttachments[0];
+        resolveAttachments[1].imageView = gbufferMaterialMeta.view;
+        resolveAttachments[1].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 0.0f }};
+
+        VkRenderingInfo resolveInfo{};
+        resolveInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        resolveInfo.renderArea = { {0, 0}, {vpW, vpH} };
+        resolveInfo.layerCount = 1;
+        resolveInfo.colorAttachmentCount = 2;
+        resolveInfo.pColorAttachments = resolveAttachments;
+
+        vkCmdBeginRendering(vkCmd, &resolveInfo);
+
+        VkViewport viewport{ 0.0f, 0.0f, static_cast<f32>(vpW), static_cast<f32>(vpH), 0.0f, 1.0f };
+        VkRect2D scissor{ {0, 0}, {vpW, vpH} };
+        vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+        vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+        vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, deferredMsaaResolvePipeline.pipeline);
+        vkCmdBindDescriptorSets(
+            vkCmd,
+            VK_PIPELINE_BIND_POINT_GRAPHICS,
+            deferredMsaaResolvePipelineLayout,
+            0,
+            1,
+            &deferredMsaaResolveSet,
+            0,
+            nullptr);
+        vkCmdDraw(vkCmd, 3, 1, 0, 0);
+        vkCmdEndRendering(vkCmd);
+
+        VkImageMemoryBarrier2 barriers[5]{};
+
+        barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barriers[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        barriers[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barriers[0].image = gbufferNormal.image;
+        barriers[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+        barriers[1] = barriers[0];
+        barriers[1].image = gbufferMaterialMeta.image;
+
+        barriers[2].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barriers[2].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barriers[2].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        barriers[2].dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+        barriers[2].dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        barriers[2].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barriers[2].newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        barriers[2].image = viewportDepthMsaa.image;
+        barriers[2].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+        barriers[3].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barriers[3].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barriers[3].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        barriers[3].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        barriers[3].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        barriers[3].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barriers[3].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        barriers[3].image = gbufferNormalMsaa.image;
+        barriers[3].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+        barriers[4] = barriers[3];
+        barriers[4].image = gbufferMaterialMetaMsaa.image;
+
+        VkDependencyInfo barrierDep{};
+        barrierDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        barrierDep.imageMemoryBarrierCount = 5;
+        barrierDep.pImageMemoryBarriers = barriers;
+        vkCmdPipelineBarrier2(vkCmd, &barrierDep);
+
+        gbufferNormalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        gbufferMaterialMetaLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
     void PrepareDeferredGBufferPass(VkCommandBuffer vkCmd, u32 vpW, u32 vpH, DeferredGBufferPassContext& pass)
     {
         pass = {};
@@ -1124,7 +1259,10 @@ struct Renderer::Impl
 
         pass.colorAttachments[1] = pass.colorAttachments[0];
         pass.colorAttachments[1].imageView = pass.msaaEnabled ? gbufferNormalMsaa.view : gbufferNormal.view;
-        pass.colorAttachments[1].resolveImageView = pass.msaaEnabled ? gbufferNormal.view : VK_NULL_HANDLE;
+        pass.colorAttachments[1].storeOp = pass.msaaEnabled ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_STORE;
+        pass.colorAttachments[1].resolveMode = VK_RESOLVE_MODE_NONE;
+        pass.colorAttachments[1].resolveImageView = VK_NULL_HANDLE;
+        pass.colorAttachments[1].resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         pass.colorAttachments[1].clearValue.color = {{ 0.5f, 0.5f, 1.0f, 1.0f }};
 
         pass.colorAttachments[2] = pass.colorAttachments[0];
@@ -1144,14 +1282,17 @@ struct Renderer::Impl
 
         pass.colorAttachments[5] = pass.colorAttachments[0];
         pass.colorAttachments[5].imageView = pass.msaaEnabled ? gbufferMaterialMetaMsaa.view : gbufferMaterialMeta.view;
-        pass.colorAttachments[5].resolveImageView = pass.msaaEnabled ? gbufferMaterialMeta.view : VK_NULL_HANDLE;
+        pass.colorAttachments[5].storeOp = pass.msaaEnabled ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_STORE;
+        pass.colorAttachments[5].resolveMode = VK_RESOLVE_MODE_NONE;
+        pass.colorAttachments[5].resolveImageView = VK_NULL_HANDLE;
+        pass.colorAttachments[5].resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         pass.colorAttachments[5].clearValue.color = {{ 0.0f, 0.0f, 0.0f, 0.0f }};
 
         pass.depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         pass.depthAttachment.imageView = pass.msaaEnabled ? viewportDepthMsaa.view : viewportDepth.view;
         pass.depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         pass.depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        pass.depthAttachment.storeOp = pass.msaaEnabled ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        pass.depthAttachment.storeOp = pass.msaaEnabled ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_STORE;
         pass.depthAttachment.resolveMode = pass.msaaEnabled ? depthResolveMode : VK_RESOLVE_MODE_NONE;
         pass.depthAttachment.resolveImageView = pass.msaaEnabled ? viewportDepth.view : VK_NULL_HANDLE;
         pass.depthAttachment.resolveImageLayout = pass.msaaEnabled ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1179,9 +1320,12 @@ struct Renderer::Impl
             gbufferMsaaAttachmentsInitialized = true;
         }
 
-        VkImageMemoryBarrier2 gbufferToRead[7]{};
-        auto setupToRead = [](VkImageMemoryBarrier2& barrier, VkImage image)
+        VkImageMemoryBarrier2 gbufferToRead[8]{};
+        u32 barrierCount = 0;
+
+        auto setupColorToRead = [&](VkImage image)
         {
+            VkImageMemoryBarrier2& barrier = gbufferToRead[barrierCount++];
             barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -1193,36 +1337,56 @@ struct Renderer::Impl
             barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         };
 
-        setupToRead(gbufferToRead[0], gbufferAlbedoAo.image);
-        setupToRead(gbufferToRead[1], gbufferNormal.image);
-        setupToRead(gbufferToRead[2], gbufferMetallic.image);
-        setupToRead(gbufferToRead[3], gbufferRoughness.image);
-        setupToRead(gbufferToRead[4], gbufferEmissive.image);
-        setupToRead(gbufferToRead[5], gbufferMaterialMeta.image);
+        auto setupDepthToRead = [&](VkImage image)
+        {
+            VkImageMemoryBarrier2& barrier = gbufferToRead[barrierCount++];
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.image = image;
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        };
 
-        gbufferToRead[6].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        gbufferToRead[6].srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        gbufferToRead[6].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        gbufferToRead[6].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        gbufferToRead[6].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        gbufferToRead[6].oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        gbufferToRead[6].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        gbufferToRead[6].image = viewportDepth.image;
-        gbufferToRead[6].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        setupColorToRead(gbufferAlbedoAo.image);
+        setupColorToRead(gbufferMetallic.image);
+        setupColorToRead(gbufferRoughness.image);
+        setupColorToRead(gbufferEmissive.image);
+
+        if (msaaEnabled)
+        {
+            setupColorToRead(gbufferNormalMsaa.image);
+            setupColorToRead(gbufferMaterialMetaMsaa.image);
+            setupDepthToRead(viewportDepthMsaa.image);
+        }
+        else
+        {
+            setupColorToRead(gbufferNormal.image);
+            setupColorToRead(gbufferMaterialMeta.image);
+        }
+
+        setupDepthToRead(viewportDepth.image);
 
         VkDependencyInfo gbufferToReadDep{};
         gbufferToReadDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-        gbufferToReadDep.imageMemoryBarrierCount = 7;
+        gbufferToReadDep.imageMemoryBarrierCount = barrierCount;
         gbufferToReadDep.pImageMemoryBarriers = gbufferToRead;
         vkCmdPipelineBarrier2(vkCmd, &gbufferToReadDep);
 
         gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        gbufferNormalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         gbufferMetallicLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         gbufferRoughnessLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         gbufferEmissiveLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        gbufferMaterialMetaLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         viewportDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        if (!msaaEnabled)
+        {
+            gbufferNormalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            gbufferMaterialMetaLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
     }
 
     void RetireBuffer(u32 frameIndex, VulkanBuffer& buffer)
@@ -2132,18 +2296,20 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
     m_impl->postProcessSettings = settings;
 
     const VkSampleCountFlagBits requestedSamples = RequestedMsaaSamples(settings.antiAliasingMode);
-    const VkSampleCountFlagBits deferredRequestedSamples = RequestedDeferredGBufferSamples(settings.antiAliasingMode);
+    VkSampleCountFlagBits deferredRequestedSamples = RequestedDeferredGBufferSamples(settings.antiAliasingMode);
     const VkPhysicalDeviceLimits& limits = m_impl->device.DeviceProperties().limits;
     const VkSampleCountFlags supportedSamples =
         limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
-    const VkSampleCountFlagBits resolvedSamples = ClampSampleCountToSupported(deferredRequestedSamples, supportedSamples);
 
-    if (IsMsaaMode(settings.antiAliasingMode) && deferredRequestedSamples != requestedSamples)
+    if (IsMsaaMode(settings.antiAliasingMode) && !m_impl->deferredMsaaResolveReady)
     {
+        deferredRequestedSamples = VK_SAMPLE_COUNT_1_BIT;
         GEN_LOG_WARN(Core::Log::Category::Renderer,
-            "Deferred renderer: disabling G-buffer MSAA request (%u samples) because packed G-buffer attachments cannot be safely average-resolved; using 1x instead",
+            "Deferred renderer: custom MSAA resolve stage is unavailable; using 1x G-buffer attachments instead of %u samples",
             static_cast<u32>(requestedSamples));
     }
+
+    const VkSampleCountFlagBits resolvedSamples = ClampSampleCountToSupported(deferredRequestedSamples, supportedSamples);
 
     if (resolvedSamples == m_impl->gbufferSampleCount)
     {
@@ -2548,6 +2714,13 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    m_impl->deferredMsaaResolveFrag = shader.LoadShader("Shaders/DeferredMsaaResolve.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->deferredMsaaResolveFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Deferred MSAA resolve shader unavailable; deferred G-buffer MSAA will fall back to 1x until the shader artifact is present");
+    }
+
     // ── Create bindless pipeline ─────────────────────────────────────────────
 
     GraphicsPipelineDesc pipeDesc{};
@@ -2610,12 +2783,13 @@ bool Renderer::SetupBindlessDemo()
 
     GraphicsPipelineDesc gbufferPipeDesc = pipeDesc;
     gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
-    gbufferPipeDesc.colorAttachmentCount = 5;
+    gbufferPipeDesc.colorAttachmentCount = 6;
     gbufferPipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
     gbufferPipeDesc.colorFormats[1] = VK_FORMAT_R8G8B8A8_UNORM;
     gbufferPipeDesc.colorFormats[2] = VK_FORMAT_R8_UNORM;
     gbufferPipeDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
     gbufferPipeDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
+    gbufferPipeDesc.colorFormats[5] = VK_FORMAT_R8G8_UNORM;
     gbufferPipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
     gbufferPipeDesc.sampleCount = m_impl->gbufferSampleCount;
     m_impl->gbufferPipeline = pipeline.CreateGraphicsPipeline(gbufferPipeDesc);
@@ -2681,6 +2855,111 @@ bool Renderer::SetupBindlessDemo()
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load editor selection shaders");
         return false;
+    }
+
+    if (m_impl->deferredMsaaResolveFrag.module != VK_NULL_HANDLE)
+    {
+        DescriptorLayoutBinding resolveBindings[3]{};
+        resolveBindings[0].binding = 0;
+        resolveBindings[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        resolveBindings[0].count = 1;
+        resolveBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        resolveBindings[1] = resolveBindings[0];
+        resolveBindings[1].binding = 1;
+        resolveBindings[2] = resolveBindings[0];
+        resolveBindings[2].binding = 2;
+
+        m_impl->deferredMsaaResolveSetLayout = CreateDescriptorSetLayout(
+            device.Device(),
+            resolveBindings,
+            3);
+
+        if (m_impl->deferredMsaaResolveSetLayout == VK_NULL_HANDLE)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "Failed to create deferred MSAA resolve descriptor set layout; deferred G-buffer MSAA will fall back to 1x");
+        }
+        else
+        {
+            DescriptorPoolConfig resolvePoolConfig{};
+            resolvePoolConfig.maxSets = 1;
+            resolvePoolConfig.maxSampledImages = 3;
+
+            if (!m_impl->deferredMsaaResolveDescriptorPool.Initialize(&device, resolvePoolConfig))
+            {
+                GEN_LOG_WARN(Core::Log::Category::Renderer,
+                    "Failed to create deferred MSAA resolve descriptor pool; deferred G-buffer MSAA will fall back to 1x");
+                vkDestroyDescriptorSetLayout(device.Device(), m_impl->deferredMsaaResolveSetLayout, nullptr);
+                m_impl->deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+            }
+            else
+            {
+                m_impl->deferredMsaaResolveSet =
+                    m_impl->deferredMsaaResolveDescriptorPool.AllocateSet(m_impl->deferredMsaaResolveSetLayout);
+
+                if (m_impl->deferredMsaaResolveSet == VK_NULL_HANDLE)
+                {
+                    GEN_LOG_WARN(Core::Log::Category::Renderer,
+                        "Failed to allocate deferred MSAA resolve descriptor set; deferred G-buffer MSAA will fall back to 1x");
+                    m_impl->deferredMsaaResolveDescriptorPool.Shutdown();
+                    vkDestroyDescriptorSetLayout(device.Device(), m_impl->deferredMsaaResolveSetLayout, nullptr);
+                    m_impl->deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+                }
+                else
+                {
+                    VkPipelineLayoutCreateInfo resolveLayoutInfo{};
+                    resolveLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+                    resolveLayoutInfo.setLayoutCount = 1;
+                    resolveLayoutInfo.pSetLayouts = &m_impl->deferredMsaaResolveSetLayout;
+
+                    if (vkCreatePipelineLayout(device.Device(), &resolveLayoutInfo, nullptr,
+                        &m_impl->deferredMsaaResolvePipelineLayout) != VK_SUCCESS)
+                    {
+                        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                            "Failed to create deferred MSAA resolve pipeline layout; deferred G-buffer MSAA will fall back to 1x");
+                        m_impl->deferredMsaaResolveSet = VK_NULL_HANDLE;
+                        m_impl->deferredMsaaResolveDescriptorPool.Shutdown();
+                        vkDestroyDescriptorSetLayout(device.Device(), m_impl->deferredMsaaResolveSetLayout, nullptr);
+                        m_impl->deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+                    }
+                    else
+                    {
+                        GraphicsPipelineDesc resolvePipeDesc{};
+                        resolvePipeDesc.vertexShader = &m_impl->fullscreenTriVert;
+                        resolvePipeDesc.fragmentShader = &m_impl->deferredMsaaResolveFrag;
+                        resolvePipeDesc.topology = PrimitiveTopology::TriangleList;
+                        resolvePipeDesc.raster.cullMode = CullMode::None;
+                        resolvePipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+                        resolvePipeDesc.depthStencil.depthTestEnable = false;
+                        resolvePipeDesc.depthStencil.depthWriteEnable = false;
+                        resolvePipeDesc.blend.blendEnable = false;
+                        resolvePipeDesc.colorAttachmentCount = 2;
+                        resolvePipeDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+                        resolvePipeDesc.colorFormats[1] = VK_FORMAT_R8G8_UNORM;
+                        resolvePipeDesc.depthFormat = VK_FORMAT_UNDEFINED;
+                        resolvePipeDesc.vertexBindingStride = 0;
+                        resolvePipeDesc.overridePipelineLayout = m_impl->deferredMsaaResolvePipelineLayout;
+
+                        m_impl->deferredMsaaResolvePipeline = pipeline.CreateGraphicsPipeline(resolvePipeDesc);
+                        if (m_impl->deferredMsaaResolvePipeline.pipeline == VK_NULL_HANDLE)
+                        {
+                            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                                "Failed to create deferred MSAA resolve pipeline; deferred G-buffer MSAA will fall back to 1x");
+                            vkDestroyPipelineLayout(device.Device(), m_impl->deferredMsaaResolvePipelineLayout, nullptr);
+                            m_impl->deferredMsaaResolvePipelineLayout = VK_NULL_HANDLE;
+                            m_impl->deferredMsaaResolveSet = VK_NULL_HANDLE;
+                            m_impl->deferredMsaaResolveDescriptorPool.Shutdown();
+                            vkDestroyDescriptorSetLayout(device.Device(), m_impl->deferredMsaaResolveSetLayout, nullptr);
+                            m_impl->deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+                        }
+                        else
+                        {
+                            m_impl->deferredMsaaResolveReady = true;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     GraphicsPipelineDesc selectionIdPipeDesc = pipeDesc;
@@ -3248,6 +3527,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->deferredLightingPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->deferredMsaaResolvePipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionIdPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionIdSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->selectionMaskPipeline);
@@ -3280,6 +3560,20 @@ void Renderer::TeardownBindlessDemo()
     }
     m_impl->bindlessTransparentStridePipelineCount = 0;
 
+    if (m_impl->deferredMsaaResolvePipelineLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyPipelineLayout(m_impl->device.Device(), m_impl->deferredMsaaResolvePipelineLayout, nullptr);
+        m_impl->deferredMsaaResolvePipelineLayout = VK_NULL_HANDLE;
+    }
+    m_impl->deferredMsaaResolveSet = VK_NULL_HANDLE;
+    m_impl->deferredMsaaResolveDescriptorPool.Shutdown();
+    if (m_impl->deferredMsaaResolveSetLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorSetLayout(m_impl->device.Device(), m_impl->deferredMsaaResolveSetLayout, nullptr);
+        m_impl->deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
+    }
+    m_impl->deferredMsaaResolveReady = false;
+
     m_impl->shader.DestroyShader(m_impl->editorBoundsFrag);
     m_impl->shader.DestroyShader(m_impl->editorBoundsVert);
     m_impl->shader.DestroyShader(m_impl->selectionCompositeFrag);
@@ -3302,6 +3596,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->selectionMaskVert);
     m_impl->shader.DestroyShader(m_impl->selectionIdFrag);
     m_impl->shader.DestroyShader(m_impl->deferredLightingFrag);
+    m_impl->shader.DestroyShader(m_impl->deferredMsaaResolveFrag);
     m_impl->shader.DestroyShader(m_impl->gbufferFrag);
     m_impl->shader.DestroyShader(m_impl->bindlessSkinnedVert);
     m_impl->shader.DestroyShader(m_impl->bindlessFrag);
@@ -6441,6 +6736,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdEndRendering(vkCmd);
         }
         m_impl->TransitionDeferredGBufferToLightingInputs(vkCmd, gbufferPass.msaaEnabled);
+        if (gbufferPass.msaaEnabled)
+        {
+            m_impl->ResolveDeferredMsaaAttachments(vkCmd, vpW, vpH);
+        }
 
         VulkanMemory::TransitionImageLayout(
             vkCmd,
@@ -8955,7 +9254,9 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         const VkImageUsageFlags msaaColorUsage =
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
         const VkImageUsageFlags msaaDepthUsage =
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        const VkImageUsageFlags msaaResolveColorUsage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 
         m_impl->viewportDepthMsaa = mem.CreateImage(
             extent,
@@ -8982,7 +9283,7 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         m_impl->gbufferNormalMsaa = mem.CreateImage(
             extent,
             VK_FORMAT_R8G8B8A8_UNORM,
-            msaaColorUsage,
+            msaaResolveColorUsage,
             1,
             m_impl->gbufferSampleCount);
         m_impl->gbufferNormalMsaa.view = mem.CreateImageView(
@@ -9026,7 +9327,7 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         m_impl->gbufferMaterialMetaMsaa = mem.CreateImage(
             extent,
             VK_FORMAT_R8G8_UNORM,
-            msaaColorUsage,
+            msaaResolveColorUsage,
             1,
             m_impl->gbufferSampleCount);
         m_impl->gbufferMaterialMetaMsaa.view = mem.CreateImageView(
@@ -9757,6 +10058,16 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         m_impl->selectionEdge.view,
         m_impl->viewportSampler,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (m_impl->gbufferSampleCount != VK_SAMPLE_COUNT_1_BIT && m_impl->deferredMsaaResolveReady)
+    {
+        if (!m_impl->UpdateDeferredMsaaResolveDescriptors())
+        {
+            GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                "Failed to update deferred MSAA resolve descriptors after offscreen viewport initialization");
+            return false;
+        }
+    }
 
     // Keep RT shadow resources in sync with the editor/offscreen viewport size.
     if (m_impl->rtShadowReady)

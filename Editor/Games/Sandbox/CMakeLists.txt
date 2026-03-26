@@ -44,6 +44,7 @@ set(SHADER_SOURCES
     GBuffer.frag.glsl
     LightingPass.frag.glsl
     DeferredLighting.frag.glsl
+    DeferredMsaaResolve.frag.glsl
     Skybox.frag.glsl
     DepthDebug.frag.glsl
     SSAO.frag.glsl
