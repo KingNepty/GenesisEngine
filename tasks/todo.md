@@ -1,3 +1,59 @@
+# TODO - Deferred GBuffer Metadata Decoupling (2026-03-26)
+
+## Plan
+- [x] Add an explicit deferred G-buffer metadata attachment so alpha/material classification no longer piggybacks on normal/emissive alpha channels.
+- [x] Rewire the production deferred shader contract to sample metadata from the explicit attachment while preserving the existing scene-data ABI width.
+- [x] Build `GenesisEditor` to verify the renderer still compiles cleanly after the contract change.
+- [x] Record the anti-regression lesson after verification.
+
+## Review
+- Root cause: deferred lighting still depended on hidden metadata ownership by decoding `alphaType` from normal alpha and `materialType` from emissive alpha, which coupled lighting correctness to unrelated shading-target channel packing.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added a dedicated `VK_FORMAT_R8G8_UNORM` G-buffer material metadata attachment plus matching lifetime, barrier, registration, and pipeline-format wiring,
+	- populated `sceneData.deferredGBufferB[2]` with the explicit metadata texture index while preserving the existing scene-data ABI width,
+	- kept the production deferred path single-sample, so this change only clarifies ownership and data flow.
+- Fix in `Engine/Renderer/Shaders/GBuffer.frag.glsl` and `Engine/Renderer/Shaders/DeferredLighting.frag.glsl`:
+	- stopped encoding classification in normal/emissive alpha,
+	- wrote alpha/material classification into the explicit metadata target,
+	- switched deferred lighting to decode classification from that target instead of borrowed channels.
+- Documentation: updated `Docs/IMPLEMENTED_FEATURES.md` and `Docs/FEATURE_LOCATIONS.md` to reflect the explicit metadata target in the deferred contract.
+- Verification: `GenesisEditor` built successfully via the `build-genesiseditor` task after the change.
+
+# TODO - Deferred GBuffer MSAA Safety Clamp (2026-03-26)
+
+## Plan
+- [x] Clamp the production deferred G-buffer path to single-sample attachments when MSAA modes are requested, instead of average-resolving packed material data.
+- [x] Keep post-process AA modes unchanged and preserve the current renderer architecture; only the deferred sample-count selection path should change.
+- [x] Update renderer feature docs to reflect the current safe deferred AA contract.
+- [x] Build `GenesisEditor` to verify the renderer still compiles cleanly after the change.
+- [x] Record the anti-regression lesson after verification.
+
+## Review
+- Root cause: the production deferred path allowed MSAA requests to create multisampled G-buffer attachments and average-resolve packed normals/material metadata, which is structurally unsafe even if scenes still looked acceptable.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added `RequestedDeferredGBufferSamples(...)` so deferred G-buffer sample selection is clamped to `1x` whenever MSAA modes are requested,
+	- left FXAA/TAA/SMAA behavior unchanged and preserved the existing renderer architecture,
+	- emitted an explicit runtime warning when MSAA modes are requested on the deferred path so the fallback is visible instead of silent.
+- Documentation: updated `Docs/IMPLEMENTED_FEATURES.md` and `Docs/FEATURE_LOCATIONS.md` to reflect that the production deferred path currently uses single-sample G-buffer/depth attachments.
+- Verification: `GenesisEditor` built successfully via CMake target build after the change.
+
+# TODO - Deferred GBuffer Pass Boundary Refactor (2026-03-26)
+
+## Plan
+- [x] Extract the live deferred G-buffer setup and lighting-input transition logic in `Engine/Renderer/Private/Vulkan/Renderer.cpp` into explicit private helpers without changing rendering behavior.
+- [x] Keep resource ownership, pass order, Vulkan layouts, and MSAA behavior unchanged so the change is structural only.
+- [x] Build `GenesisEditor` to verify the renderer still compiles cleanly after the refactor.
+- [x] Record the pass-boundary anti-regression lesson after verification.
+
+## Review
+- Root cause: the production deferred path kept the G-buffer pass boundary implicit inside one large frame function, so attachment setup, Vulkan barriers, and lighting-input transitions had no single ownership point and future fixes would have to cut through duplicated inline state handling.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- introduced `DeferredGBufferPassContext` to carry the active G-buffer render attachments and render info,
+	- extracted G-buffer write preparation into `PrepareDeferredGBufferPass(...)`,
+	- extracted the post-pass lighting-input transition into `TransitionDeferredGBufferToLightingInputs(...)`,
+	- kept draw submission, resource formats, pass order, and layout behavior unchanged so this remains a structure-only refactor.
+- Verification: `GenesisEditor` built successfully via CMake target build after the refactor.
+
 # TODO - FrameGraph Transient Lifetime Isolation (2026-03-26)
 
 ## Plan

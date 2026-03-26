@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Rendering – Deferred Pass Boundaries
+
+❌ WRONG:
+Leaving a live deferred stage's attachment setup, layout transitions, and render-target contract embedded inline inside the main frame function
+
+✅ CORRECT:
+Extract each live deferred stage behind explicit private helpers that own its setup and post-pass transitions before changing behavior
+
+RULE:
+Stabilize fragile renderer paths by creating explicit pass boundaries first; behavior changes come after ownership is clear
+
+---
+
+### Rendering – Deferred MSAA Contract
+
+❌ WRONG:
+Keeping multisampled deferred G-buffer attachments enabled and average-resolving packed normals or material metadata just because the scene still looks acceptable
+
+✅ CORRECT:
+Clamp the deferred G-buffer path to single-sample until a per-sample-safe deferred/MSAA design exists, and make the fallback explicit in code/logging
+
+RULE:
+Deferred MSAA must be disabled rather than faked when G-buffer attachment semantics are not safe to resolve
+
+---
+
+### Rendering – Deferred Metadata Ownership
+
+❌ WRONG:
+Encoding deferred alpha/material classification in unrelated shading targets such as normal alpha or emissive alpha
+
+✅ CORRECT:
+Store deferred classification metadata in an explicit attachment or similarly explicit contract so lighting/debug paths do not depend on borrowed color-channel semantics
+
+RULE:
+Deferred material metadata must have explicit ownership instead of piggybacking on unrelated shading channels
+
+---
+
 ### Scripting – Runtime Component Ref Hygiene
 
 ❌ WRONG:

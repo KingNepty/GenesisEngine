@@ -465,6 +465,7 @@ void main()
     uint roughnessIndex = scene.deferredGBufferA.w;
     uint emissiveIndex = scene.deferredGBufferB.x;
     uint depthIndex = scene.deferredGBufferB.y;
+    uint materialMetaIndex = scene.deferredGBufferB.z;
 
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(textures[nonuniformEXT(depthIndex)], 0));
     float depth = texture(textures[nonuniformEXT(depthIndex)], uv).r;
@@ -483,13 +484,14 @@ void main()
     vec4 normalSample = texture(textures[nonuniformEXT(normalIndex)], uv);
     vec3 normal = normalSample.xyz * 2.0 - 1.0;
     normal = normalize(normal);
-    uint alphaType = uint(round(clamp(normalSample.a, 0.0, 1.0) * 255.0));
+    vec2 materialMeta = texture(textures[nonuniformEXT(materialMetaIndex)], uv).rg;
+    uint alphaType = uint(round(clamp(materialMeta.x, 0.0, 1.0) * 255.0));
 
     float metallic = texture(textures[nonuniformEXT(metallicIndex)], uv).r;
     float roughness = texture(textures[nonuniformEXT(roughnessIndex)], uv).r;
     vec4 emissiveSample = texture(textures[nonuniformEXT(emissiveIndex)], uv);
     vec3 emissive = emissiveSample.rgb;
-    uint materialType = uint(round(clamp(emissiveSample.a, 0.0, 1.0) * 255.0));
+    uint materialType = uint(round(clamp(materialMeta.y, 0.0, 1.0) * 255.0));
 
     metallic = clamp(metallic, 0.0, 1.0);
     roughness = clamp(roughness, 0.04, 1.0);

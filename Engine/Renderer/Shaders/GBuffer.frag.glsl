@@ -45,6 +45,7 @@ layout(location = 1) out vec4 outNormal;
 layout(location = 2) out float outMetallic;
 layout(location = 3) out float outRoughness;
 layout(location = 4) out vec4 outEmissive;
+layout(location = 5) out vec2 outMaterialMeta;
 
 vec2 RotateUvAroundCenter(vec2 uv, float radians)
 {
@@ -101,10 +102,12 @@ void main()
     vec3 n = normalize(fragWorldNormal);
     // Pack opacity into albedo alpha for deferred composition.
     outAlbedoAo = vec4(base.rgb, clamp(base.a, 0.0, 1.0));
-    // Pack alpha mode in normal.a (xyz stores encoded normal).
-    outNormal = vec4(n * 0.5 + 0.5, float(mat.alphaType) / 255.0);
+    outNormal = vec4(n * 0.5 + 0.5, 1.0);
     outMetallic = clamp(mat.metallic, 0.0, 1.0);
     outRoughness = clamp(mat.roughness, 0.04, 1.0);
     vec3 emissiveRgb = SampleEmissive(mat, uv);
-    outEmissive = vec4(emissiveRgb, float(mat.materialType) / 255.0);
+    outEmissive = vec4(emissiveRgb, 1.0);
+    outMaterialMeta = vec2(
+        float(mat.alphaType) / 255.0,
+        float(mat.materialType) / 255.0);
 }
