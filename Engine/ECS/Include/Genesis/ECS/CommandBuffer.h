@@ -80,10 +80,10 @@ public:
 
     /// @brief Records a deferred entity creation. Returns a placeholder entity.
     ///
-    /// The returned Entity has a temporary index that will be resolved during
-    /// Playback(). Do not use the returned entity for component operations
-    /// within the same CommandBuffer — instead use the deferred Add overload.
-    /// @return A placeholder entity (index = m_deferredEntityCounter).
+    /// The returned Entity is a placeholder handle that can be referenced by
+    /// this CommandBuffer's deferred Add/Remove/Destroy operations. It must not
+    /// be passed to the Registry directly before Playback().
+    /// @return A placeholder entity with a reserved deferred generation.
     [[nodiscard]] Entity CreateEntity();
 
     /// @brief Records a deferred entity destruction.
@@ -125,6 +125,9 @@ public:
     [[nodiscard]] bool IsEmpty() const { return m_commandCount == 0; }
 
 private:
+    /// @brief Aligns the current write offset for payload storage.
+    void AlignWrite(usize alignment);
+
     /// @brief Ensures the buffer has at least `needed` bytes of free space.
     void EnsureCapacity(usize needed);
 
@@ -146,20 +149,21 @@ private:
 template<typename T>
 void CommandBuffer::AddComponent(Entity entity, const T& value)
 {
-    // Ensure registered.
-    (void)GetComponentInfo<T>();
+    const ComponentInfo& info = GetComponentInfo<T>();
 
     CommandHeader header{};
     header.type             = CommandType::AddComponent;
     header.entityIndex      = entity.index;
     header.entityGeneration = entity.generation;
-    header.componentTypeId  = GetTypeId<T>();
-    header.dataSize         = sizeof(T);
-    header.dataAlignment    = alignof(T);
+    header.componentTypeId  = info.typeId;
+    header.dataSize         = info.size;
+    header.dataAlignment    = info.alignment;
 
-    EnsureCapacity(sizeof(CommandHeader) + sizeof(T));
+    EnsureCapacity(sizeof(CommandHeader) + header.dataSize + header.dataAlignment);
     WriteBytes(&header, sizeof(CommandHeader));
-    WriteBytes(&value, sizeof(T));
+    AlignWrite(header.dataAlignment);
+    info.copyConstruct(m_buffer + m_offset, &value, 1);
+    m_offset += header.dataSize;
     ++m_commandCount;
 }
 

@@ -199,6 +199,45 @@ A feature is incomplete if it is not persisted
 
 ---
 
+### ECS – Deferred Entity Identity
+
+❌ WRONG:
+Recording deferred entity placeholders that are indistinguishable from live registry entities and then replaying later commands against unresolved placeholder handles
+
+✅ CORRECT:
+Reserve a distinct placeholder generation for `CommandBuffer` entities and remap every deferred add/remove/destroy target during playback before touching the `Registry`
+
+RULE:
+Deferred ECS entities must use an unambiguous placeholder identity and must always be resolved before playback operations hit the live world
+
+---
+
+### ECS – Deferred Payload Lifetime
+
+❌ WRONG:
+Storing command-buffer component payloads as raw bytes and relocating them with `memcpy`
+
+✅ CORRECT:
+Store deferred component payloads with proper alignment and type-erased copy/move/destruct semantics during record, grow, playback, and clear paths
+
+RULE:
+Deferred ECS payload storage must preserve real C++ object lifetime semantics; raw byte copies are only valid for trivially copyable payloads
+
+---
+
+### ECS – Raw Component Reconstruction
+
+❌ WRONG:
+Overwriting a default-constructed ECS component slot with `memcpy` from type-erased data
+
+✅ CORRECT:
+Validate payload size, destroy the temporary default instance, and reconstruct the component through `ComponentInfo` copy construction
+
+RULE:
+Type-erased ECS add/copy paths must use component metadata for reconstruction and may not bypass C++ lifetime rules
+
+---
+
 ### Architecture – Layering
 
 ❌ WRONG:

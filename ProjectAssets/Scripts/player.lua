@@ -3,7 +3,6 @@
 local DAMAGE_EVENT_HASH = Hash("DamageEvent")
 
 function OnCreate(entity)
-    Transform:SetPosition(entity, vec3(0, 2, 0))
     Script:SetNumber(entity, "speed", 4.0)
 end
 

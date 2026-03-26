@@ -1,3 +1,22 @@
+# TODO - ECS Deferred Mutation Correctness Fixes (2026-03-26)
+
+## Plan
+- [x] Reserve a distinct deferred-entity placeholder encoding and make playback remap placeholders deterministically.
+- [x] Make `CommandBuffer` payload storage alignment-safe and lifetime-correct for non-trivial component types, including reallocation and clear paths.
+- [x] Replace `Registry::AddComponentRaw` byte overwrite with metadata-driven reconstruction and add archetype key verification on lookup.
+- [x] Build `GenesisEditor` to verify the ECS core changes compile cleanly.
+- [x] Update review notes and anti-regression lessons after verification.
+
+## Review
+- Root cause 1: deferred entity placeholders were indistinguishable from real generation-0 entities, and playback created real entities without remapping later deferred add/remove/destroy commands.
+- Fix 1: reserved `kDeferredEntityGeneration`, skipped that generation in `Registry`, and resolved placeholder entities during `CommandBuffer::Playback` before applying deferred operations.
+- Root cause 2: `CommandBuffer` stored component payloads as raw bytes and relocated them with `memcpy`, which breaks alignment and object lifetime for non-trivial components.
+- Fix 2: command-buffer payloads are now aligned, copy-constructed into storage, move-relocated on buffer growth, and destructed on clear/destruction.
+- Root cause 3: `Registry::AddComponentRaw` overwrote a default-constructed component with `memcpy`, which is invalid for non-trivial component types.
+- Fix 3: `AddComponentRaw` now validates payload size, destructs the temporary default instance in the destination slot, and reconstructs the component via `ComponentInfo::copyConstruct`.
+- Additional hardening: archetype lookup now verifies exact type-id sets before reusing a hash hit, preserving correctness if hashes collide.
+- Verification: `build-genesiseditor` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Lua Scripting System Integration (2026-03-24)
 
 # TODO - Script Inspector Lua Assignment UX (2026-03-24)

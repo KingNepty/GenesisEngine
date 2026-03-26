@@ -4,12 +4,35 @@
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/Registry.h>
 
+#include <Genesis/Core/Containers/Array.h>
+
 #include <Genesis/Core/Math/MathCommon.h>
 
 #include <cstring>
 
 namespace Genesis::ECS
 {
+
+namespace
+{
+
+[[nodiscard]] bool IsDeferredEntity(Entity entity)
+{
+    return entity.index != kInvalidIndex && entity.generation == kDeferredEntityGeneration;
+}
+
+[[nodiscard]] Entity ResolveRecordedEntity(Entity recorded, const Array<Entity>& deferredEntities)
+{
+    if (!IsDeferredEntity(recorded))
+    {
+        return recorded;
+    }
+
+    GEN_ASSERT(recorded.index < deferredEntities.Size(), "CommandBuffer: deferred entity index out of range");
+    return deferredEntities[recorded.index];
+}
+
+} // namespace
 
 // ── Construction / Destruction ──────────────────────────────────────────────
 
@@ -27,6 +50,7 @@ CommandBuffer::CommandBuffer(Core::Memory::Allocator* allocator, usize initialCa
 
 CommandBuffer::~CommandBuffer()
 {
+    Clear();
     if (m_buffer)
     {
         m_allocator->Deallocate(m_buffer);
@@ -51,7 +75,7 @@ Entity CommandBuffer::CreateEntity()
 
     Entity placeholder;
     placeholder.index = m_deferredEntityCounter++;
-    placeholder.generation = 0;
+    placeholder.generation = kDeferredEntityGeneration;
     return placeholder;
 }
 
@@ -74,12 +98,11 @@ void CommandBuffer::DestroyEntity(Entity entity)
 
 void CommandBuffer::Playback(Registry& registry)
 {
-    // Map deferred entity indices to real entities.
-    // Use a simple inline array — deferred creates are typically small.
-    // Max 4096 deferred creates per buffer (should be plenty).
-    constexpr u32 kMaxDeferredEntities = 4096;
-    Entity deferredEntities[kMaxDeferredEntities];
-    u32 deferredCount = 0;
+    Array<Entity> deferredEntities(m_allocator);
+    if (m_deferredEntityCounter > 0)
+    {
+        deferredEntities.Reserve(m_deferredEntityCounter);
+    }
 
     usize readOffset = 0;
     while (readOffset < m_offset)
@@ -93,14 +116,14 @@ void CommandBuffer::Playback(Registry& registry)
         {
             case CommandType::CreateEntity:
             {
-                Entity newEntity = registry.CreateEntity();
-                GEN_ASSERT(deferredCount < kMaxDeferredEntities, "CommandBuffer: too many deferred creates");
-                deferredEntities[deferredCount++] = newEntity;
+                deferredEntities.PushBack(registry.CreateEntity());
                 break;
             }
             case CommandType::DestroyEntity:
             {
-                Entity target{header.entityIndex, header.entityGeneration};
+                Entity target = ResolveRecordedEntity(
+                    Entity{header.entityIndex, header.entityGeneration},
+                    deferredEntities);
                 if (registry.IsAlive(target))
                 {
                     registry.DestroyEntity(target);
@@ -109,8 +132,12 @@ void CommandBuffer::Playback(Registry& registry)
             }
             case CommandType::AddComponent:
             {
-                Entity target{header.entityIndex, header.entityGeneration};
+                readOffset = AlignUp(readOffset, header.dataAlignment);
                 GEN_ASSERT(readOffset + header.dataSize <= m_offset, "CommandBuffer: truncated data");
+
+                Entity target = ResolveRecordedEntity(
+                    Entity{header.entityIndex, header.entityGeneration},
+                    deferredEntities);
 
                 if (registry.IsAlive(target))
                 {
@@ -123,7 +150,9 @@ void CommandBuffer::Playback(Registry& registry)
             }
             case CommandType::RemoveComponent:
             {
-                Entity target{header.entityIndex, header.entityGeneration};
+                Entity target = ResolveRecordedEntity(
+                    Entity{header.entityIndex, header.entityGeneration},
+                    deferredEntities);
                 if (registry.IsAlive(target))
                 {
                     registry.RemoveComponentRaw(target, header.componentTypeId);
@@ -138,12 +167,52 @@ void CommandBuffer::Playback(Registry& registry)
 
 void CommandBuffer::Clear()
 {
+    usize readOffset = 0;
+    while (readOffset < m_offset)
+    {
+        GEN_ASSERT(readOffset + sizeof(CommandHeader) <= m_offset, "CommandBuffer: truncated header during clear");
+
+        CommandHeader header;
+        std::memcpy(&header, m_buffer + readOffset, sizeof(CommandHeader));
+        readOffset += sizeof(CommandHeader);
+
+        if (header.type == CommandType::AddComponent)
+        {
+            readOffset = AlignUp(readOffset, header.dataAlignment);
+            GEN_ASSERT(readOffset + header.dataSize <= m_offset, "CommandBuffer: truncated payload during clear");
+
+            const ComponentInfo* info = FindComponentInfo(header.componentTypeId);
+            GEN_ASSERT(info != nullptr, "CommandBuffer: unknown component payload type during clear");
+            info->destruct(m_buffer + readOffset, 1);
+            readOffset += header.dataSize;
+        }
+    }
+
     m_offset = 0;
     m_commandCount = 0;
     m_deferredEntityCounter = 0;
 }
 
 // ── Internal Helpers ────────────────────────────────────────────────────────
+
+void CommandBuffer::AlignWrite(usize alignment)
+{
+    if (alignment <= 1)
+    {
+        return;
+    }
+
+    const usize alignedOffset = AlignUp(m_offset, alignment);
+    const usize padding = alignedOffset - m_offset;
+    if (padding == 0)
+    {
+        return;
+    }
+
+    EnsureCapacity(padding);
+    std::memset(m_buffer + m_offset, 0, padding);
+    m_offset = alignedOffset;
+}
 
 void CommandBuffer::EnsureCapacity(usize needed)
 {
@@ -161,17 +230,53 @@ void CommandBuffer::EnsureCapacity(usize needed)
     u8* newBuffer = static_cast<u8*>(m_allocator->Allocate(newCapacity, 16));
     GEN_ASSERT(newBuffer != nullptr, "CommandBuffer: reallocation failed");
 
-    if (m_buffer && m_offset > 0)
+    if (m_buffer == nullptr || m_offset == 0)
     {
-        std::memcpy(newBuffer, m_buffer, m_offset);
+        if (m_buffer)
+        {
+            m_allocator->Deallocate(m_buffer);
+        }
+
+        m_buffer = newBuffer;
+        m_capacity = newCapacity;
+        return;
     }
-    if (m_buffer)
-    {
-        m_allocator->Deallocate(m_buffer);
-    }
+
+    u8* oldBuffer = m_buffer;
+    const usize oldOffset = m_offset;
 
     m_buffer = newBuffer;
     m_capacity = newCapacity;
+    m_offset = 0;
+
+    usize readOffset = 0;
+    while (readOffset < oldOffset)
+    {
+        GEN_ASSERT(readOffset + sizeof(CommandHeader) <= oldOffset, "CommandBuffer: truncated header during reallocation");
+
+        CommandHeader header;
+        std::memcpy(&header, oldBuffer + readOffset, sizeof(CommandHeader));
+        readOffset += sizeof(CommandHeader);
+
+        WriteBytes(&header, sizeof(CommandHeader));
+
+        if (header.type == CommandType::AddComponent)
+        {
+            readOffset = AlignUp(readOffset, header.dataAlignment);
+            GEN_ASSERT(readOffset + header.dataSize <= oldOffset, "CommandBuffer: truncated payload during reallocation");
+
+            const ComponentInfo* info = FindComponentInfo(header.componentTypeId);
+            GEN_ASSERT(info != nullptr, "CommandBuffer: unknown component payload type during reallocation");
+
+            AlignWrite(header.dataAlignment);
+            info->moveConstruct(m_buffer + m_offset, oldBuffer + readOffset, 1);
+            info->destruct(oldBuffer + readOffset, 1);
+            m_offset += header.dataSize;
+            readOffset += header.dataSize;
+        }
+    }
+
+    m_allocator->Deallocate(oldBuffer);
 }
 
 void CommandBuffer::WriteBytes(const void* data, usize size)

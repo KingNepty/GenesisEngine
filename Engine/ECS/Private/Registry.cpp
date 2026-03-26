@@ -8,6 +8,30 @@
 namespace Genesis::ECS
 {
 
+namespace
+{
+
+[[nodiscard]] bool TypeIdSetsMatch(const Archetype* archetype, const TypeId* typeIds, u32 count)
+{
+    if (archetype->GetTypeIdCount() != count)
+    {
+        return false;
+    }
+
+    const TypeId* archetypeTypeIds = archetype->GetTypeIds();
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (archetypeTypeIds[i] != typeIds[i])
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+} // namespace
+
 // ── Construction / Destruction ──────────────────────────────────────────────
 
 Registry::Registry(Core::Memory::Allocator* allocator)
@@ -91,6 +115,10 @@ void Registry::DestroyEntity(Entity entity)
     record.archetype = nullptr;
     record.location = {};
     ++record.generation; // Increment generation so old handles become stale.
+    if (record.generation == kDeferredEntityGeneration)
+    {
+        ++record.generation;
+    }
 
     m_freeIndices.PushBack(entity.index);
     --m_aliveCount;
@@ -136,7 +164,20 @@ Archetype* Registry::GetOrCreateArchetype(const TypeId* typeIds, u32 count)
     u32* existing = m_archetypeMap.Find(hash);
     if (existing != nullptr)
     {
-        return m_archetypes[*existing];
+        Archetype* candidate = m_archetypes[*existing];
+        if (TypeIdSetsMatch(candidate, typeIds, count))
+        {
+            return candidate;
+        }
+    }
+
+    for (usize i = 0; i < m_archetypes.Size(); ++i)
+    {
+        Archetype* archetype = m_archetypes[i];
+        if (TypeIdSetsMatch(archetype, typeIds, count))
+        {
+            return archetype;
+        }
     }
 
     // Collect ComponentInfo pointers for each TypeId.
@@ -167,7 +208,10 @@ Archetype* Registry::GetOrCreateArchetype(const TypeId* typeIds, u32 count)
 
     u32 archIndex = static_cast<u32>(m_archetypes.Size());
     m_archetypes.PushBack(archetype);
-    m_archetypeMap.Insert(hash, archIndex);
+    if (existing == nullptr)
+    {
+        m_archetypeMap.Insert(hash, archIndex);
+    }
 
     return archetype;
 }
@@ -217,6 +261,10 @@ void Registry::AddComponentRaw(Entity entity, TypeId typeId, const void* data, u
 {
     ValidateEntity(entity);
     EntityRecord& record = m_entities[entity.index];
+    const ComponentInfo* info = FindComponentInfo(typeId);
+    GEN_ASSERT(info != nullptr, "AddComponentRaw: unknown component TypeId");
+    GEN_ASSERT(data == nullptr || dataSize == info->size,
+        "AddComponentRaw: payload size must match component size");
 
     // Build the new type set.
     TypeId newTypeIds[kMaxComponentsPerArchetype];
@@ -277,8 +325,9 @@ void Registry::AddComponentRaw(Entity entity, TypeId typeId, const void* data, u
         u32 colIdx = newArchetype->GetColumnIndex(typeId);
         GEN_ASSERT(colIdx != kInvalidIndex, "AddComponentRaw: column not found after transition");
         u8* base = static_cast<u8*>(newArchetype->GetComponentArray(record.location.chunkIndex, colIdx));
-        u8* dst = base + dataSize * record.location.row;
-        std::memcpy(dst, data, dataSize);
+        u8* dst = base + info->size * record.location.row;
+        info->destruct(dst, 1);
+        info->copyConstruct(dst, data, 1);
     }
 }
 

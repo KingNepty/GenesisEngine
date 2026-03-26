@@ -12,6 +12,12 @@
 namespace Genesis::ECS
 {
 
+/// @brief Reserved generation value used for deferred CommandBuffer placeholders.
+///
+/// Live registry entities must never use this generation so deferred placeholders
+/// can be distinguished from real entities during CommandBuffer playback.
+constexpr u32 kDeferredEntityGeneration = 0xFFFFFFFFu;
+
 /// @brief Lightweight entity identifier — 32-bit index + 32-bit generation.
 ///
 /// Entities are generational indices into the Registry. The index identifies the
