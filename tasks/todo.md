@@ -1,3 +1,25 @@
+# TODO - Bindless Slot Lifecycle Ownership (2026-04-03)
+
+## Plan
+- [x] Add an in-place bindless slot update path for renderer-owned internal textures so fully-idle rebuilds do not churn slot identities.
+- [x] Centralize renderer-owned bindless slot ownership, release, and live-replacement retirement policy in `Renderer::Impl` instead of scattering raw bindless calls.
+- [x] Convert offscreen viewport, RT shadow, and shadow-atlas internal bindings to the new helper path while preserving current descriptor-set architecture.
+- [x] Remove forced offscreen shutdown/re-register churn from viewport resize and G-buffer sample-count rebuild paths.
+- [x] Build `GenesisEditor` and record the anti-regression lesson.
+
+## Review
+- Root cause: renderer-owned internal textures were still managed with scattered `RegisterTexture` / `UnregisterTexture` calls, so fully-idle offscreen rebuilds unnecessarily changed bindless slot identities while live RT-shadow replacements duplicated retirement logic at each call site.
+- Fix in `Engine/Renderer/Private/Vulkan/VulkanBindless.h` and `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp`:
+	- added `UpdateTexture(...)` and the shared descriptor-write helper needed to rewrite an already-allocated bindless slot in place,
+	- kept the existing bindless set layout and allocation model unchanged.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added renderer-owned bindless slot helpers for idle-safe update, live replacement with retirement, explicit release, and shared offscreen teardown,
+	- converted offscreen viewport bindless registrations to a single renderer-owned binding list refresh,
+	- converted RT shadow setup/teardown/toggle/resize paths and shadow-atlas teardown/lazy bind to the new ownership policy,
+	- changed viewport resize and G-buffer sample-count rebuild paths to reuse offscreen initialization directly so internal slots stay stable across fully-idle rebuilds.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` to record the renderer-owned bindless slot lifecycle rule.
+- Verification: `GenesisEditor` built successfully via the CMake `GenesisEditor` target after the refactor.
+
 # TODO - Bindless Draw-to-Material Indirection Seam (2026-04-03)
 
 ## Plan

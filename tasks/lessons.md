@@ -186,6 +186,19 @@ Draw order must never be the hidden ownership key for material or selection data
 
 ---
 
+### Vulkan – Renderer-Owned Bindless Slot Lifecycle
+
+❌ WRONG:
+Releasing and re-registering renderer-owned internal textures on every fully-idle viewport rebuild, or open-coding live replacement logic without a single retirement policy
+
+✅ CORRECT:
+Update renderer-owned bindless slots in place during fully-idle rebuilds, and only allocate a replacement slot when a live in-flight swap requires the old slot to stay valid until its frame fence retires
+
+RULE:
+Renderer-owned bindless slots need explicit ownership helpers: idle rebuilds keep slot identity stable, live swaps allocate-and-retire, and raw register/unregister calls stay confined to that lifecycle layer
+
+---
+
 ### Rendering – Active Pipeline
 
 ❌ WRONG:

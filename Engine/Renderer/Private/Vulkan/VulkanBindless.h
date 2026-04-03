@@ -250,6 +250,14 @@ public:
         VkSampler      sampler,
         VkImageLayout  layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+    /// @brief Rewrites an existing texture slot in the bindless array.
+    /// @details Intended for renderer-owned bindings when the slot identity must stay stable.
+    void UpdateTexture(
+        u32            index,
+        VkImageView    imageView,
+        VkSampler      sampler,
+        VkImageLayout  layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
     /// @brief Releases a texture slot so it can be reused.
     void UnregisterTexture(u32 index);
 
@@ -300,6 +308,11 @@ private:
     [[nodiscard]] bool AllocateSets();
     [[nodiscard]] bool CreateSsboBuffers();
     [[nodiscard]] bool CreateDefaultSampler();
+    void WriteTextureSlot(
+        u32            index,
+        VkImageView    imageView,
+        VkSampler      sampler,
+        VkImageLayout  layout) const;
 
     VulkanDevice*  m_device = nullptr;
     VulkanMemory*  m_memory = nullptr;

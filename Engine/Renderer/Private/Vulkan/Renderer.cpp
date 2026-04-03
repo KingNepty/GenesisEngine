@@ -1471,7 +1471,405 @@ struct Renderer::Impl
         }
         queue.retiredBufferCount = 0;
     }
+
+    struct OwnedBindlessTextureBinding
+    {
+        const char*   debugName = nullptr;
+        u32*          textureSlot = nullptr;
+        VkImageView   imageView = VK_NULL_HANDLE;
+        VkSampler     sampler = VK_NULL_HANDLE;
+        VkImageLayout imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    };
+
+    [[nodiscard]] bool RegisterOrUpdateBindlessTextureSlot(
+        u32& textureSlot,
+        VkImageView imageView,
+        VkSampler sampler,
+        VkImageLayout imageLayout,
+        const char* debugName);
+
+    [[nodiscard]] bool RegisterOrUpdateBindlessTextureSlots(
+        const OwnedBindlessTextureBinding* bindings,
+        u32 count);
+
+    [[nodiscard]] bool ReplaceBindlessTextureSlotLive(
+        u32 frameIndex,
+        u32& textureSlot,
+        VkImageView imageView,
+        VkSampler sampler,
+        VkImageLayout imageLayout,
+        const char* debugName);
+
+    void ReleaseBindlessTextureSlot(u32& textureSlot);
+    void ReleaseBindlessTextureSlots(u32* const* textureSlots, u32 count);
+    void DestroyOffscreenViewportResources(bool releaseBindlessSlots);
 };
+
+bool Renderer::Impl::RegisterOrUpdateBindlessTextureSlot(
+    u32& textureSlot,
+    VkImageView imageView,
+    VkSampler sampler,
+    VkImageLayout imageLayout,
+    const char* debugName)
+{
+    if (imageView == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "[Bindless] Cannot bind texture slot for %s: image view is null",
+            debugName != nullptr ? debugName : "unnamed texture");
+        return false;
+    }
+
+    if (textureSlot != kInvalidIndex)
+    {
+        bindless.UpdateTexture(textureSlot, imageView, sampler, imageLayout);
+        return true;
+    }
+
+    textureSlot = bindless.RegisterTexture(imageView, sampler, imageLayout);
+    if (textureSlot == kInvalidIndex)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "[Bindless] Failed to allocate texture slot for %s",
+            debugName != nullptr ? debugName : "unnamed texture");
+        return false;
+    }
+
+    return true;
+}
+
+bool Renderer::Impl::RegisterOrUpdateBindlessTextureSlots(
+    const OwnedBindlessTextureBinding* bindings,
+    u32 count)
+{
+    GEN_ASSERT(bindings != nullptr, "Bindings must be valid");
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        GEN_ASSERT(bindings[i].textureSlot != nullptr, "Texture slot pointer must be valid");
+        if (!RegisterOrUpdateBindlessTextureSlot(
+                *bindings[i].textureSlot,
+                bindings[i].imageView,
+                bindings[i].sampler,
+                bindings[i].imageLayout,
+                bindings[i].debugName))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool Renderer::Impl::ReplaceBindlessTextureSlotLive(
+    u32 frameIndex,
+    u32& textureSlot,
+    VkImageView imageView,
+    VkSampler sampler,
+    VkImageLayout imageLayout,
+    const char* debugName)
+{
+    if (imageView == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "[Bindless] Cannot live-replace texture slot for %s: image view is null",
+            debugName != nullptr ? debugName : "unnamed texture");
+        return false;
+    }
+
+    const u32 newTextureSlot = bindless.RegisterTexture(imageView, sampler, imageLayout);
+    if (newTextureSlot == kInvalidIndex)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "[Bindless] Failed to allocate replacement texture slot for %s",
+            debugName != nullptr ? debugName : "unnamed texture");
+        return false;
+    }
+
+    if (textureSlot != kInvalidIndex)
+    {
+        u32 retiredSlot = textureSlot;
+        RetireTextureSlot(frameIndex, retiredSlot);
+    }
+
+    textureSlot = newTextureSlot;
+    return true;
+}
+
+void Renderer::Impl::ReleaseBindlessTextureSlot(u32& textureSlot)
+{
+    if (textureSlot == kInvalidIndex)
+    {
+        return;
+    }
+
+    bindless.UnregisterTexture(textureSlot);
+    textureSlot = kInvalidIndex;
+}
+
+void Renderer::Impl::ReleaseBindlessTextureSlots(u32* const* textureSlots, u32 count)
+{
+    GEN_ASSERT(textureSlots != nullptr, "Texture slot list must be valid");
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        GEN_ASSERT(textureSlots[i] != nullptr, "Texture slot pointer must be valid");
+        ReleaseBindlessTextureSlot(*textureSlots[i]);
+    }
+}
+
+void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots)
+{
+    if (!offscreenEnabled)
+    {
+        return;
+    }
+
+    if (viewportImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(viewportImGuiDesc);
+        viewportImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (selectionPickImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(selectionPickImGuiDesc);
+        selectionPickImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (selectionMaskImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(selectionMaskImGuiDesc);
+        selectionMaskImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (gbufferAlbedoAoImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(gbufferAlbedoAoImGuiDesc);
+        gbufferAlbedoAoImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (gbufferNormalImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(gbufferNormalImGuiDesc);
+        gbufferNormalImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (gbufferMetallicImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(gbufferMetallicImGuiDesc);
+        gbufferMetallicImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (gbufferRoughnessImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(gbufferRoughnessImGuiDesc);
+        gbufferRoughnessImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (gbufferEmissiveImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(gbufferEmissiveImGuiDesc);
+        gbufferEmissiveImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (depthDebugImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(depthDebugImGuiDesc);
+        depthDebugImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (ssaoRawImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(ssaoRawImGuiDesc);
+        ssaoRawImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (ssaoBlurImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(ssaoBlurImGuiDesc);
+        ssaoBlurImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (bloomDebugImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(bloomDebugImGuiDesc);
+        bloomDebugImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (bloomColorImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(bloomColorImGuiDesc);
+        bloomColorImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (tonemapImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(tonemapImGuiDesc);
+        tonemapImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (fxaaImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(fxaaImGuiDesc);
+        fxaaImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (taaImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(taaImGuiDesc);
+        taaImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (smaaImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(smaaImGuiDesc);
+        smaaImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (selectionEdgeImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(selectionEdgeImGuiDesc);
+        selectionEdgeImGuiDesc = VK_NULL_HANDLE;
+    }
+    if (viewportDepthImGuiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(viewportDepthImGuiDesc);
+        viewportDepthImGuiDesc = VK_NULL_HANDLE;
+    }
+
+    if (viewportSampler != VK_NULL_HANDLE)
+    {
+        vkDestroySampler(device.Device(), viewportSampler, nullptr);
+        viewportSampler = VK_NULL_HANDLE;
+    }
+
+    if (releaseBindlessSlots)
+    {
+        u32* textureSlots[] =
+        {
+            &selectionMaskTexIndex,
+            &gbufferAlbedoAoTexIndex,
+            &gbufferNormalTexIndex,
+            &gbufferMetallicTexIndex,
+            &gbufferRoughnessTexIndex,
+            &gbufferEmissiveTexIndex,
+            &gbufferMaterialMetaTexIndex,
+            &viewportDepthTexIndex,
+            &depthDebugTexIndex,
+            &ssaoRawTexIndex,
+            &ssaoBlurTexIndex,
+            &bloomDebugTexIndex,
+            &bloomColorTexIndex,
+            &fxaaTexIndex,
+            &taaTexIndex,
+            &smaaTexIndex,
+            &taaHistoryColorTexIndex,
+            &taaHistoryDepthTexIndex,
+            &smaaEdgesTexIndex,
+            &smaaBlendTexIndex,
+            &viewportColorTexIndex,
+            &selectionEdgeTexIndex,
+        };
+
+        ReleaseBindlessTextureSlots(textureSlots, static_cast<u32>(sizeof(textureSlots) / sizeof(textureSlots[0])));
+    }
+
+    memory.DestroyImage(viewportColor);
+    memory.DestroyImage(viewportDepth);
+    memory.DestroyImage(viewportDepthMsaa);
+    memory.DestroyImage(gbufferAlbedoAo);
+    memory.DestroyImage(gbufferAlbedoAoMsaa);
+    memory.DestroyImage(gbufferNormal);
+    memory.DestroyImage(gbufferNormalMsaa);
+    memory.DestroyImage(gbufferMetallic);
+    memory.DestroyImage(gbufferMetallicMsaa);
+    memory.DestroyImage(gbufferRoughness);
+    memory.DestroyImage(gbufferRoughnessMsaa);
+    memory.DestroyImage(gbufferEmissive);
+    memory.DestroyImage(gbufferEmissiveMsaa);
+    memory.DestroyImage(gbufferMaterialMeta);
+    memory.DestroyImage(gbufferMaterialMetaMsaa);
+    memory.DestroyImage(depthDebug);
+    memory.DestroyImage(ssaoRaw);
+    memory.DestroyImage(ssaoBlur);
+    memory.DestroyImage(bloomDebug);
+    memory.DestroyImage(bloomColor);
+    memory.DestroyImage(tonemapColor);
+    memory.DestroyImage(taaColor);
+    memory.DestroyImage(taaHistoryColor);
+    memory.DestroyImage(taaHistoryDepth);
+    memory.DestroyImage(smaaEdges);
+    memory.DestroyImage(smaaBlend);
+    memory.DestroyImage(fxaaColor);
+    memory.DestroyImage(smaaColor);
+    memory.DestroyImage(selectionPickColor);
+    memory.DestroyImage(selectionPickDepth);
+    memory.DestroyImage(selectionMask);
+    memory.DestroyImage(selectionEdge);
+    viewportColor = {};
+    viewportDepth = {};
+    viewportDepthMsaa = {};
+    gbufferAlbedoAo = {};
+    gbufferAlbedoAoMsaa = {};
+    gbufferNormal = {};
+    gbufferNormalMsaa = {};
+    gbufferMetallic = {};
+    gbufferMetallicMsaa = {};
+    gbufferRoughness = {};
+    gbufferRoughnessMsaa = {};
+    gbufferEmissive = {};
+    gbufferEmissiveMsaa = {};
+    gbufferMaterialMeta = {};
+    gbufferMaterialMetaMsaa = {};
+    depthDebug = {};
+    ssaoRaw = {};
+    ssaoBlur = {};
+    bloomDebug = {};
+    bloomColor = {};
+    taaColor = {};
+    taaHistoryColor = {};
+    taaHistoryDepth = {};
+    smaaEdges = {};
+    smaaBlend = {};
+    fxaaColor = {};
+    smaaColor = {};
+    selectionPickColor = {};
+    selectionPickDepth = {};
+    selectionMask = {};
+    selectionEdge = {};
+    viewportDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferNormalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferMetallicLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferRoughnessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferEmissiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    gbufferMaterialMetaLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    tonemapColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    taaHistoryDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    smaaEdgesLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    smaaBlendLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    fxaaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    smaaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    viewportColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    selectionPickColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    selectionPickDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    selectionMaskLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
+    {
+        if (selectionPickReadback[frameIndex].buffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(selectionPickReadback[frameIndex].buffer);
+        }
+        selectionPickReadback[frameIndex] = {};
+    }
+
+    selectionPickRequestPending = false;
+    selectionPickResultAvailable = false;
+    selectionPickResultObjectId = 0;
+    taaHistoryValid = false;
+    gbufferMsaaAttachmentsInitialized = false;
+
+    offscreenEnabled = false;
+    viewportWidth = 0;
+    viewportHeight = 0;
+    ssaoWidth = 0;
+    ssaoHeight = 0;
+    selectionPickWidth = 0;
+    selectionPickHeight = 0;
+}
 
 // ── Renderer Lifecycle ──────────────────────────────────────────────────────
 
@@ -2395,7 +2793,6 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
     {
         const u32 width = m_impl->viewportWidth;
         const u32 height = m_impl->viewportHeight;
-        ShutdownOffscreenViewport();
         static_cast<void>(InitializeOffscreenViewport(width, height));
     }
 }
@@ -3861,11 +4258,7 @@ void Renderer::TeardownShadowMapping()
         impl.shadowSampler = VK_NULL_HANDLE;
     }
 
-    if (impl.shadowAtlasTexIndex != kInvalidIndex)
-    {
-        impl.bindless.UnregisterTexture(impl.shadowAtlasTexIndex);
-        impl.shadowAtlasTexIndex = kInvalidIndex;
-    }
+    impl.ReleaseBindlessTextureSlot(impl.shadowAtlasTexIndex);
 
     if (impl.shadowAtlas.image != VK_NULL_HANDLE)
     {
@@ -3990,12 +4383,12 @@ void Renderer::SetupRTShadows()
         ? impl.shadowDenoiser.DenoisedView()
         : impl.rtShadows.ShadowMaskView();
 
-    impl.rtShadowTexIndex = impl.bindless.RegisterTexture(
-        rtShadowView,
-        impl.rtShadowSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    if (impl.rtShadowTexIndex == kInvalidIndex)
+    if (!impl.RegisterOrUpdateBindlessTextureSlot(
+            impl.rtShadowTexIndex,
+            rtShadowView,
+            impl.rtShadowSampler,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            "rtShadow"))
     {
         GEN_LOG_WARN(Core::Log::Category::Renderer,
             "[RT Shadow] Failed to register RT shadow texture; disabling RT shadows");
@@ -4021,11 +4414,7 @@ void Renderer::TeardownRTShadows()
 
     auto& impl = *m_impl;
 
-    if (impl.rtShadowTexIndex != kInvalidIndex)
-    {
-        impl.bindless.UnregisterTexture(impl.rtShadowTexIndex);
-        impl.rtShadowTexIndex = kInvalidIndex;
-    }
+    impl.ReleaseBindlessTextureSlot(impl.rtShadowTexIndex);
 
     if (impl.rtShadowSampler != VK_NULL_HANDLE && impl.rtShadowSampler != impl.shadowSampler)
     {
@@ -4375,29 +4764,20 @@ void Renderer::SetRTShadowFeatureToggles(const RTShadowFeatureToggles& toggles)
         config.enabled = enableRTDenoiser;
         m_impl->shadowDenoiser.SetConfig(config);
 
-        const u32 prevRtShadowTexIndex = m_impl->rtShadowTexIndex;
         VkImageView rtShadowView = enableRTDenoiser
             ? m_impl->shadowDenoiser.DenoisedView()
             : m_impl->rtShadows.ShadowMaskView();
 
-        const u32 newRtShadowTexIndex = m_impl->bindless.RegisterTexture(
-            rtShadowView,
-            m_impl->rtShadowSampler,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        if (newRtShadowTexIndex == kInvalidIndex)
+        if (!m_impl->ReplaceBindlessTextureSlotLive(
+                m_currentFrame,
+                m_impl->rtShadowTexIndex,
+                rtShadowView,
+                m_impl->rtShadowSampler,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                "rtShadow"))
         {
             GEN_LOG_WARN(Core::Log::Category::Renderer,
                 "[RT Shadow] Failed to update RT shadow texture source after feature toggle change; keeping previous texture binding");
-        }
-        else
-        {
-            m_impl->rtShadowTexIndex = newRtShadowTexIndex;
-            if (prevRtShadowTexIndex != kInvalidIndex)
-            {
-                u32 retiredSlot = prevRtShadowTexIndex;
-                m_impl->RetireTextureSlot(m_currentFrame, retiredSlot);
-            }
         }
     }
 }
@@ -5639,10 +6019,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
         if (m_impl->shadowAtlasTexIndex == kInvalidIndex)
         {
-            m_impl->shadowAtlasTexIndex = m_impl->bindless.RegisterTexture(
+            static_cast<void>(m_impl->RegisterOrUpdateBindlessTextureSlot(
+                m_impl->shadowAtlasTexIndex,
                 m_impl->shadowAtlas.view,
                 m_impl->shadowSampler,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                "shadowAtlas"));
         }
     }
 
@@ -9121,7 +9503,8 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     GEN_ASSERT(m_isInitialized, "Renderer must be initialized first");
     if (m_impl->offscreenEnabled)
     {
-        ShutdownOffscreenViewport();
+        vkDeviceWaitIdle(m_impl->device.Device());
+        m_impl->DestroyOffscreenViewportResources(false);
     }
 
     m_impl->viewportWidth  = (width  > 0) ? width  : 256;
@@ -9869,204 +10252,40 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     m_impl->selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->offscreenEnabled = true;
 
-    if (m_impl->selectionMaskTexIndex != kInvalidIndex)
+    const Impl::OwnedBindlessTextureBinding bindlessBindings[] =
     {
-        m_impl->bindless.UnregisterTexture(m_impl->selectionMaskTexIndex);
-        m_impl->selectionMaskTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferAlbedoAoTexIndex != kInvalidIndex)
+        { "viewportColor", &m_impl->viewportColorTexIndex, m_impl->viewportColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "viewportDepth", &m_impl->viewportDepthTexIndex, m_impl->viewportDepth.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferAlbedoAo", &m_impl->gbufferAlbedoAoTexIndex, m_impl->gbufferAlbedoAo.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferNormal", &m_impl->gbufferNormalTexIndex, m_impl->gbufferNormal.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferMetallic", &m_impl->gbufferMetallicTexIndex, m_impl->gbufferMetallic.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferRoughness", &m_impl->gbufferRoughnessTexIndex, m_impl->gbufferRoughness.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferEmissive", &m_impl->gbufferEmissiveTexIndex, m_impl->gbufferEmissive.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "gbufferMaterialMeta", &m_impl->gbufferMaterialMetaTexIndex, m_impl->gbufferMaterialMeta.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "depthDebug", &m_impl->depthDebugTexIndex, m_impl->depthDebug.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "ssaoRaw", &m_impl->ssaoRawTexIndex, m_impl->ssaoRaw.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "ssaoBlur", &m_impl->ssaoBlurTexIndex, m_impl->ssaoBlur.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "bloomDebug", &m_impl->bloomDebugTexIndex, m_impl->bloomDebug.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "bloomColor", &m_impl->bloomColorTexIndex, m_impl->bloomColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "fxaaColor", &m_impl->fxaaTexIndex, m_impl->fxaaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "taaColor", &m_impl->taaTexIndex, m_impl->taaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "smaaColor", &m_impl->smaaTexIndex, m_impl->smaaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "taaHistoryColor", &m_impl->taaHistoryColorTexIndex, m_impl->taaHistoryColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "taaHistoryDepth", &m_impl->taaHistoryDepthTexIndex, m_impl->taaHistoryDepth.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "smaaEdges", &m_impl->smaaEdgesTexIndex, m_impl->smaaEdges.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "smaaBlend", &m_impl->smaaBlendTexIndex, m_impl->smaaBlend.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "selectionMask", &m_impl->selectionMaskTexIndex, m_impl->selectionMask.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "selectionEdge", &m_impl->selectionEdgeTexIndex, m_impl->selectionEdge.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+    };
+
+    if (!m_impl->RegisterOrUpdateBindlessTextureSlots(
+            bindlessBindings,
+            static_cast<u32>(sizeof(bindlessBindings) / sizeof(bindlessBindings[0]))))
     {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferAlbedoAoTexIndex);
-        m_impl->gbufferAlbedoAoTexIndex = kInvalidIndex;
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to refresh offscreen bindless texture slots");
+        return false;
     }
-    if (m_impl->gbufferNormalTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferNormalTexIndex);
-        m_impl->gbufferNormalTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferMetallicTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferMetallicTexIndex);
-        m_impl->gbufferMetallicTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferRoughnessTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferRoughnessTexIndex);
-        m_impl->gbufferRoughnessTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferEmissiveTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferEmissiveTexIndex);
-        m_impl->gbufferEmissiveTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferMaterialMetaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferMaterialMetaTexIndex);
-        m_impl->gbufferMaterialMetaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->viewportDepthTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->viewportDepthTexIndex);
-        m_impl->viewportDepthTexIndex = kInvalidIndex;
-    }
-    if (m_impl->depthDebugTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->depthDebugTexIndex);
-        m_impl->depthDebugTexIndex = kInvalidIndex;
-    }
-    if (m_impl->ssaoRawTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->ssaoRawTexIndex);
-        m_impl->ssaoRawTexIndex = kInvalidIndex;
-    }
-    if (m_impl->ssaoBlurTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
-        m_impl->ssaoBlurTexIndex = kInvalidIndex;
-    }
-    if (m_impl->bloomDebugTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->bloomDebugTexIndex);
-        m_impl->bloomDebugTexIndex = kInvalidIndex;
-    }
-    if (m_impl->bloomColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->bloomColorTexIndex);
-        m_impl->bloomColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->fxaaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->fxaaTexIndex);
-        m_impl->fxaaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaTexIndex);
-        m_impl->taaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaTexIndex);
-        m_impl->smaaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaHistoryColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaHistoryColorTexIndex);
-        m_impl->taaHistoryColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaHistoryDepthTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaHistoryDepthTexIndex);
-        m_impl->taaHistoryDepthTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaEdgesTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaEdgesTexIndex);
-        m_impl->smaaEdgesTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaBlendTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaBlendTexIndex);
-        m_impl->smaaBlendTexIndex = kInvalidIndex;
-    }
-    if (m_impl->viewportColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->viewportColorTexIndex);
-        m_impl->viewportColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->selectionEdgeTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->selectionEdgeTexIndex);
-        m_impl->selectionEdgeTexIndex = kInvalidIndex;
-    }
-    m_impl->viewportColorTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->viewportColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->viewportDepthTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->viewportDepth.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferAlbedoAoTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferAlbedoAo.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferNormalTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferNormal.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferMetallicTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferMetallic.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferRoughnessTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferRoughness.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferEmissiveTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferEmissive.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->gbufferMaterialMetaTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->gbufferMaterialMeta.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->depthDebugTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->depthDebug.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->ssaoRawTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->ssaoRaw.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->ssaoBlurTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->ssaoBlur.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->bloomDebugTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->bloomDebug.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->bloomColorTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->bloomColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->fxaaTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->fxaaColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->taaTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->taaColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->smaaTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->smaaColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->taaHistoryColorTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->taaHistoryColor.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->taaHistoryDepthTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->taaHistoryDepth.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->smaaEdgesTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->smaaEdges.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->smaaBlendTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->smaaBlend.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->selectionMaskTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->selectionMask.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    m_impl->selectionEdgeTexIndex = m_impl->bindless.RegisterTexture(
-        m_impl->selectionEdge.view,
-        m_impl->viewportSampler,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     if (m_impl->gbufferSampleCount != VK_SAMPLE_COUNT_1_BIT && m_impl->deferredMsaaResolveReady)
     {
@@ -10099,25 +10318,15 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
             ? m_impl->shadowDenoiser.DenoisedView()
             : m_impl->rtShadows.ShadowMaskView();
 
-        const u32 prevRtShadowTexIndex = m_impl->rtShadowTexIndex;
-        const u32 newRtShadowTexIndex = m_impl->bindless.RegisterTexture(
-            rtShadowView,
-            m_impl->rtShadowSampler,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        if (newRtShadowTexIndex == kInvalidIndex)
+        if (!m_impl->RegisterOrUpdateBindlessTextureSlot(
+                m_impl->rtShadowTexIndex,
+                rtShadowView,
+                m_impl->rtShadowSampler,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                "rtShadow"))
         {
             GEN_LOG_WARN(Core::Log::Category::Renderer,
                 "[RT Shadow] Failed to re-register RT shadow texture after viewport resize; keeping previous texture binding");
-        }
-        else
-        {
-            m_impl->rtShadowTexIndex = newRtShadowTexIndex;
-            if (prevRtShadowTexIndex != kInvalidIndex)
-            {
-                u32 retiredSlot = prevRtShadowTexIndex;
-                m_impl->RetireTextureSlot(m_currentFrame, retiredSlot);
-            }
         }
     }
 
@@ -10133,332 +10342,7 @@ void Renderer::ShutdownOffscreenViewport()
     if (!m_impl || !m_impl->offscreenEnabled) { return; }
 
     vkDeviceWaitIdle(m_impl->device.Device());
-
-    if (m_impl->viewportImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->viewportImGuiDesc);
-        m_impl->viewportImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->selectionPickImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionPickImGuiDesc);
-        m_impl->selectionPickImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->selectionMaskImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionMaskImGuiDesc);
-        m_impl->selectionMaskImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->gbufferAlbedoAoImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferAlbedoAoImGuiDesc);
-        m_impl->gbufferAlbedoAoImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->gbufferNormalImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferNormalImGuiDesc);
-        m_impl->gbufferNormalImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->gbufferMetallicImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferMetallicImGuiDesc);
-        m_impl->gbufferMetallicImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->gbufferRoughnessImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferRoughnessImGuiDesc);
-        m_impl->gbufferRoughnessImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->gbufferEmissiveImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->gbufferEmissiveImGuiDesc);
-        m_impl->gbufferEmissiveImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->depthDebugImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->depthDebugImGuiDesc);
-        m_impl->depthDebugImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->ssaoRawImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->ssaoRawImGuiDesc);
-        m_impl->ssaoRawImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->ssaoBlurImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->ssaoBlurImGuiDesc);
-        m_impl->ssaoBlurImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->bloomDebugImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->bloomDebugImGuiDesc);
-        m_impl->bloomDebugImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->bloomColorImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->bloomColorImGuiDesc);
-        m_impl->bloomColorImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->tonemapImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->tonemapImGuiDesc);
-        m_impl->tonemapImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->fxaaImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->fxaaImGuiDesc);
-        m_impl->fxaaImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->taaImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->taaImGuiDesc);
-        m_impl->taaImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->smaaImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->smaaImGuiDesc);
-        m_impl->smaaImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->selectionEdgeImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->selectionEdgeImGuiDesc);
-        m_impl->selectionEdgeImGuiDesc = VK_NULL_HANDLE;
-    }
-    if (m_impl->viewportDepthImGuiDesc != VK_NULL_HANDLE)
-    {
-        ImGui_ImplVulkan_RemoveTexture(m_impl->viewportDepthImGuiDesc);
-        m_impl->viewportDepthImGuiDesc = VK_NULL_HANDLE;
-    }
-
-    if (m_impl->viewportSampler != VK_NULL_HANDLE)
-    {
-        vkDestroySampler(m_impl->device.Device(),
-                         m_impl->viewportSampler, nullptr);
-        m_impl->viewportSampler = VK_NULL_HANDLE;
-    }
-
-    if (m_impl->selectionMaskTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->selectionMaskTexIndex);
-        m_impl->selectionMaskTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferAlbedoAoTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferAlbedoAoTexIndex);
-        m_impl->gbufferAlbedoAoTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferNormalTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferNormalTexIndex);
-        m_impl->gbufferNormalTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferMetallicTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferMetallicTexIndex);
-        m_impl->gbufferMetallicTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferRoughnessTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferRoughnessTexIndex);
-        m_impl->gbufferRoughnessTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferEmissiveTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferEmissiveTexIndex);
-        m_impl->gbufferEmissiveTexIndex = kInvalidIndex;
-    }
-    if (m_impl->gbufferMaterialMetaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->gbufferMaterialMetaTexIndex);
-        m_impl->gbufferMaterialMetaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->viewportDepthTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->viewportDepthTexIndex);
-        m_impl->viewportDepthTexIndex = kInvalidIndex;
-    }
-    if (m_impl->depthDebugTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->depthDebugTexIndex);
-        m_impl->depthDebugTexIndex = kInvalidIndex;
-    }
-    if (m_impl->ssaoRawTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->ssaoRawTexIndex);
-        m_impl->ssaoRawTexIndex = kInvalidIndex;
-    }
-    if (m_impl->ssaoBlurTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->ssaoBlurTexIndex);
-        m_impl->ssaoBlurTexIndex = kInvalidIndex;
-    }
-    if (m_impl->bloomDebugTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->bloomDebugTexIndex);
-        m_impl->bloomDebugTexIndex = kInvalidIndex;
-    }
-    if (m_impl->bloomColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->bloomColorTexIndex);
-        m_impl->bloomColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->fxaaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->fxaaTexIndex);
-        m_impl->fxaaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaTexIndex);
-        m_impl->taaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaTexIndex);
-        m_impl->smaaTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaHistoryColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaHistoryColorTexIndex);
-        m_impl->taaHistoryColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->taaHistoryDepthTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->taaHistoryDepthTexIndex);
-        m_impl->taaHistoryDepthTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaEdgesTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaEdgesTexIndex);
-        m_impl->smaaEdgesTexIndex = kInvalidIndex;
-    }
-    if (m_impl->smaaBlendTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->smaaBlendTexIndex);
-        m_impl->smaaBlendTexIndex = kInvalidIndex;
-    }
-    if (m_impl->viewportColorTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->viewportColorTexIndex);
-        m_impl->viewportColorTexIndex = kInvalidIndex;
-    }
-    if (m_impl->selectionEdgeTexIndex != kInvalidIndex)
-    {
-        m_impl->bindless.UnregisterTexture(m_impl->selectionEdgeTexIndex);
-        m_impl->selectionEdgeTexIndex = kInvalidIndex;
-    }
-
-    m_impl->memory.DestroyImage(m_impl->viewportColor);
-    m_impl->memory.DestroyImage(m_impl->viewportDepth);
-    m_impl->memory.DestroyImage(m_impl->viewportDepthMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferAlbedoAo);
-    m_impl->memory.DestroyImage(m_impl->gbufferAlbedoAoMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferNormal);
-    m_impl->memory.DestroyImage(m_impl->gbufferNormalMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferMetallic);
-    m_impl->memory.DestroyImage(m_impl->gbufferMetallicMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferRoughness);
-    m_impl->memory.DestroyImage(m_impl->gbufferRoughnessMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferEmissive);
-    m_impl->memory.DestroyImage(m_impl->gbufferEmissiveMsaa);
-    m_impl->memory.DestroyImage(m_impl->gbufferMaterialMeta);
-    m_impl->memory.DestroyImage(m_impl->gbufferMaterialMetaMsaa);
-    m_impl->memory.DestroyImage(m_impl->depthDebug);
-    m_impl->memory.DestroyImage(m_impl->ssaoRaw);
-    m_impl->memory.DestroyImage(m_impl->ssaoBlur);
-    m_impl->memory.DestroyImage(m_impl->bloomDebug);
-    m_impl->memory.DestroyImage(m_impl->bloomColor);
-    m_impl->memory.DestroyImage(m_impl->tonemapColor);
-    m_impl->memory.DestroyImage(m_impl->taaColor);
-    m_impl->memory.DestroyImage(m_impl->taaHistoryColor);
-    m_impl->memory.DestroyImage(m_impl->taaHistoryDepth);
-    m_impl->memory.DestroyImage(m_impl->smaaEdges);
-    m_impl->memory.DestroyImage(m_impl->smaaBlend);
-    m_impl->memory.DestroyImage(m_impl->fxaaColor);
-    m_impl->memory.DestroyImage(m_impl->smaaColor);
-    m_impl->memory.DestroyImage(m_impl->selectionPickColor);
-    m_impl->memory.DestroyImage(m_impl->selectionPickDepth);
-    m_impl->memory.DestroyImage(m_impl->selectionMask);
-    m_impl->memory.DestroyImage(m_impl->selectionEdge);
-    m_impl->viewportColor = {};
-    m_impl->viewportDepth = {};
-    m_impl->viewportDepthMsaa = {};
-    m_impl->gbufferAlbedoAo = {};
-    m_impl->gbufferAlbedoAoMsaa = {};
-    m_impl->gbufferNormal = {};
-    m_impl->gbufferNormalMsaa = {};
-    m_impl->gbufferMetallic = {};
-    m_impl->gbufferMetallicMsaa = {};
-    m_impl->gbufferRoughness = {};
-    m_impl->gbufferRoughnessMsaa = {};
-    m_impl->gbufferEmissive = {};
-    m_impl->gbufferEmissiveMsaa = {};
-    m_impl->gbufferMaterialMeta = {};
-    m_impl->gbufferMaterialMetaMsaa = {};
-    m_impl->depthDebug = {};
-    m_impl->ssaoRaw = {};
-    m_impl->ssaoBlur = {};
-    m_impl->bloomDebug = {};
-    m_impl->bloomColor = {};
-    m_impl->taaColor = {};
-    m_impl->taaHistoryColor = {};
-    m_impl->taaHistoryDepth = {};
-    m_impl->smaaEdges = {};
-    m_impl->smaaBlend = {};
-    m_impl->fxaaColor = {};
-    m_impl->smaaColor = {};
-    m_impl->selectionPickColor = {};
-    m_impl->selectionPickDepth = {};
-    m_impl->selectionMask = {};
-    m_impl->selectionEdge = {};
-    m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferAlbedoAoLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferNormalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferMetallicLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferRoughnessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferEmissiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->gbufferMaterialMetaLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->depthDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->ssaoRawLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->tonemapColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->smaaEdgesLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->smaaBlendLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->fxaaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->smaaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->selectionPickColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->selectionPickDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->selectionMaskLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->selectionEdgeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-    for (u32 frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex)
-    {
-        if (m_impl->selectionPickReadback[frameIndex].buffer.buffer != VK_NULL_HANDLE)
-        {
-            m_impl->memory.DestroyBuffer(m_impl->selectionPickReadback[frameIndex].buffer);
-        }
-        m_impl->selectionPickReadback[frameIndex] = {};
-    }
-
-    m_impl->selectionPickRequestPending = false;
-    m_impl->selectionPickResultAvailable = false;
-    m_impl->selectionPickResultObjectId = 0;
-    m_impl->taaHistoryValid = false;
-    m_impl->gbufferMsaaAttachmentsInitialized = false;
-
-    m_impl->offscreenEnabled = false;
-    m_impl->viewportWidth    = 0;
-    m_impl->viewportHeight   = 0;
-    m_impl->ssaoWidth = 0;
-    m_impl->ssaoHeight = 0;
-    m_impl->selectionPickWidth = 0;
-    m_impl->selectionPickHeight = 0;
+    m_impl->DestroyOffscreenViewportResources(true);
 }
 
 void Renderer::ResizeOffscreenViewport(u32 width, u32 height)
@@ -10467,7 +10351,6 @@ void Renderer::ResizeOffscreenViewport(u32 width, u32 height)
     if (width == 0 || height == 0) { return; }
     if (width == m_impl->viewportWidth && height == m_impl->viewportHeight) { return; }
 
-    ShutdownOffscreenViewport();
     static_cast<void>(InitializeOffscreenViewport(width, height));
 }
 

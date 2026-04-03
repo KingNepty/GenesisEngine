@@ -510,13 +510,39 @@ bool VulkanBindless::CreateDefaultSampler()
 
 // ── Texture Registration ─────────────────────────────────────────────────────
 
+void VulkanBindless::WriteTextureSlot(
+    u32 index,
+    VkImageView imageView,
+    VkSampler sampler,
+    VkImageLayout layout) const
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(index < kMaxBindlessTextures, "Texture index out of range");
+    GEN_ASSERT(imageView != VK_NULL_HANDLE, "ImageView must be valid");
+
+    VkSampler usedSampler = (sampler != VK_NULL_HANDLE) ? sampler : m_defaultSampler;
+
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.sampler     = usedSampler;
+    imageInfo.imageView   = imageView;
+    imageInfo.imageLayout = layout;
+
+    VkWriteDescriptorSet write{};
+    write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet          = m_set0;
+    write.dstBinding      = 0;
+    write.dstArrayElement = index;
+    write.descriptorCount = 1;
+    write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo      = &imageInfo;
+
+    vkUpdateDescriptorSets(m_device->Device(), 1, &write, 0, nullptr);
+}
+
 u32 VulkanBindless::RegisterTexture(VkImageView imageView, VkSampler sampler, VkImageLayout layout)
 {
     GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
     GEN_ASSERT(imageView != VK_NULL_HANDLE, "ImageView must be valid");
-
-    // Use default sampler if none provided
-    VkSampler usedSampler = (sampler != VK_NULL_HANDLE) ? sampler : m_defaultSampler;
 
     // Find a free slot via bitmask
     u32 slotIndex = kInvalidIndex;
@@ -542,26 +568,23 @@ u32 VulkanBindless::RegisterTexture(VkImageView imageView, VkSampler sampler, Vk
 
     ++m_textureCount;
 
-    // Update the descriptor at this slot (UPDATE_AFTER_BIND allows this at any time)
-    VkDescriptorImageInfo imageInfo{};
-    imageInfo.sampler     = usedSampler;
-    imageInfo.imageView   = imageView;
-    imageInfo.imageLayout = layout;
-
-    VkWriteDescriptorSet write{};
-    write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet          = m_set0;
-    write.dstBinding      = 0;
-    write.dstArrayElement = slotIndex;
-    write.descriptorCount = 1;
-    write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo      = &imageInfo;
-
-    vkUpdateDescriptorSets(m_device->Device(), 1, &write, 0, nullptr);
+    WriteTextureSlot(slotIndex, imageView, sampler, layout);
 
     GEN_LOG_INFO(Core::Log::Category::Renderer,
         "Texture registered at bindless slot %u", slotIndex);
     return slotIndex;
+}
+
+void VulkanBindless::UpdateTexture(u32 index, VkImageView imageView, VkSampler sampler, VkImageLayout layout)
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(index < kMaxBindlessTextures, "Texture index out of range");
+
+    const u32 word = index / 32;
+    const u32 bit = index % 32;
+    GEN_ASSERT((m_textureSlotUsed[word] & (1u << bit)) != 0, "Texture slot is not allocated");
+
+    WriteTextureSlot(index, imageView, sampler, layout);
 }
 
 void VulkanBindless::UnregisterTexture(u32 index)
