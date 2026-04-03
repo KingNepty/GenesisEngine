@@ -56,12 +56,13 @@ layout(push_constant) uniform PC
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in flat uint fragMaterialIndex;
+layout(location = 4) in flat uint fragSelectionIndex;
 
 layout(location = 0) out float outMask;
 
 void main()
 {
-    if ((selectionMeta[fragMaterialIndex].flags & 1u) == 0u)
+    if ((selectionMeta[fragSelectionIndex].flags & 1u) == 0u)
     {
         discard;
     }

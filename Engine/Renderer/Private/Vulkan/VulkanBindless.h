@@ -10,6 +10,7 @@
 ///   Set 1 — Per-frame storage buffers (one descriptor set per frame in flight):
 ///     Binding 0: Transform SSBO  (mat4[kMaxTransforms])
 ///     Binding 1: Material SSBO   (GpuMaterial[kMaxMaterials])
+///     Binding 7: DrawParameters SSBO (GpuDrawParameters[kMaxDrawRecords])
 ///
 ///   Push constants (vertex + fragment, offset=0, size=8):
 ///     uint transformIndex;   // Index into Transform SSBO
@@ -102,6 +103,16 @@ struct GpuSelectionMetadata
     u32 pad0 = 0;
     u32 pad1 = 0;
 };
+
+/// @brief Per-draw indirection record that maps draw order to stable data tables.
+struct GpuDrawParameters
+{
+    u32 materialIndex = 0;
+    u32 selectionIndex = 0;
+    u32 pad0 = 0;
+    u32 pad1 = 0;
+};
+static_assert(sizeof(GpuDrawParameters) == 16, "GpuDrawParameters ABI must match GLSL std430 (16 bytes)");
 
 /// @brief Per-frame TAA camera reprojection payload.
 /// @details Used by TAA to generate stable motion/reprojection using
@@ -202,6 +213,7 @@ static_assert(sizeof(BindlessPushConstants) == 32, "BindlessPushConstants must b
 
 static constexpr u32 kMaxBindlessTextures = 1024;   ///< Bindless texture array size.
 static constexpr u32 kMaxTransforms       = 4096;   ///< Max entities per frame.
+static constexpr u32 kMaxDrawRecords      = 4096;   ///< Max draw indirection records per frame.
 static constexpr u32 kMaxMaterials        = 4096;   ///< Max unique materials.
 static constexpr u32 kMaxBoneMatrices     = 16384;  ///< Max skinned bone matrices per frame.
 
@@ -254,6 +266,9 @@ public:
 
     /// @brief Uploads per-draw editor selection metadata to the per-frame SSBO.
     void UpdateSelectionMetadata(u32 frameIndex, const GpuSelectionMetadata* metadata, u32 count);
+
+    /// @brief Uploads per-draw material/selection indirection records to the per-frame SSBO.
+    void UpdateDrawParameters(u32 frameIndex, const GpuDrawParameters* drawParameters, u32 count);
 
     /// @brief Uploads per-frame TAA reprojection data.
     void UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData);
@@ -309,6 +324,7 @@ private:
     VulkanBuffer m_materialBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_sceneDataBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_selectionBuffers[kMaxFramesInFlight]{};
+    VulkanBuffer m_drawParameterBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_taaDataBuffers[kMaxFramesInFlight]{};
     VulkanBuffer m_boneBuffers[kMaxFramesInFlight]{};
 

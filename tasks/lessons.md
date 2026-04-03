@@ -173,6 +173,19 @@ Bindless descriptor-slot reuse must be deferred until GPU completion of the last
 
 ---
 
+### Rendering – Draw Index Ownership
+
+❌ WRONG:
+Letting bindless scene, selection, or shadow shaders infer material-table or selection-table ownership directly from draw order
+
+✅ CORRECT:
+Route per-draw material and selection lookup through an explicit draw-parameter indirection record, even when the current migration still maps draw order 1:1 to those tables
+
+RULE:
+Draw order must never be the hidden ownership key for material or selection data; establish explicit per-draw indirection before changing table residency
+
+---
+
 ### Rendering – Active Pipeline
 
 ❌ WRONG:

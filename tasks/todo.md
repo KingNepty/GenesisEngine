@@ -1,3 +1,28 @@
+# TODO - Bindless Draw-to-Material Indirection Seam (2026-04-03)
+
+## Plan
+- [x] Add an explicit per-draw GPU indirection record in the bindless set so shaders stop assuming `drawIndex == materialIndex` or `drawIndex == selectionIndex`.
+- [x] Keep runtime behavior unchanged for now by populating the new indirection record with the current draw-order indices.
+- [x] Update only the affected bindless/selection/shadow shader entry points and renderer upload path; do not redesign the full material system yet.
+- [x] Build `GenesisEditor` to verify the new descriptor/set ABI still compiles cleanly.
+- [x] Record the anti-regression lesson after verification.
+
+## Review
+- Root cause: the bindless scene path encoded a hidden contract that draw order was also the material-table index and the selection-metadata index, so indirect draws, selection passes, and shadow wind logic all depended on `drawIndex` aliasing unrelated data ownership.
+- Fix in `Engine/Renderer/Private/Vulkan/VulkanBindless.h` and `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp`:
+	- added a new per-frame `GpuDrawParameters` SSBO and bindless set binding 7,
+	- added upload plumbing for the new draw-parameter buffer,
+	- updated the bindless SSBO pool sizing and per-frame buffer creation/destruction to include the new binding,
+	- kept current runtime behavior unchanged by treating the new table as an indirection seam, not a new material system yet.
+- Fix in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added per-draw `sceneGpuDrawParameters` population and upload,
+	- mapped each draw to its current material and selection record so existing behavior remains 1:1 while the implicit coupling is removed from shader lookup logic.
+- Fix in shader entry points:
+	- updated `Bindless.vert.glsl`, `BindlessSkinned.vert.glsl`, `EditorSelectionMask.vert.glsl`, `Shadow.vert.glsl`, and `ShadowSkinned.vert.glsl` to resolve material data through the new per-draw indirection buffer,
+	- updated `EditorSelectionId.frag.glsl` and `EditorSelectionMask.frag.glsl` to use an explicit selection index instead of assuming the material index is also the selection record index.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` to record the new indirection seam and anti-regression rule.
+- Verification: `GenesisEditor` built successfully via CMake target build after the renderer and shader ABI changes.
+
 # TODO - Deferred Hybrid MSAA Resolve (2026-03-26)
 
 ## Plan

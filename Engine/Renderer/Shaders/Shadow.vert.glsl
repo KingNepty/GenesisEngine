@@ -60,6 +60,19 @@ layout(set = 1, binding = 1) readonly buffer MaterialBuffer
     GpuMaterial materials[];
 };
 
+struct GpuDrawParameters
+{
+    uint materialIndex;
+    uint selectionIndex;
+    uint pad0;
+    uint pad1;
+};
+
+layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer
+{
+    GpuDrawParameters drawParams[];
+};
+
 layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
 {
     mat4 viewMatrix;
@@ -100,7 +113,7 @@ float ComputeWindRandomMask(vec3 localPos, uint drawIndex)
 vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model, float vertexWindMask)
 {
     GpuTransform tr = transforms[drawIndex];
-    GpuMaterial mat = materials[drawIndex];
+    GpuMaterial mat = materials[drawParams[drawIndex].materialIndex];
 
     if (tr.windEnabled < 0.5 || mat.windEnabled == 0u)
     {

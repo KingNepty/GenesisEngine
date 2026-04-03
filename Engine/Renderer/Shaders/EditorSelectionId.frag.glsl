@@ -58,6 +58,7 @@ layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in flat uint fragMaterialIndex;
 layout(location = 2) in vec3 fragWorldPos;
 layout(location = 3) in vec3 fragWorldNormal;
+layout(location = 4) in flat uint fragSelectionIndex;
 
 layout(location = 0) out vec4 outColor;
 
@@ -80,5 +81,5 @@ void main()
         discard;
     }
 
-    outColor = EncodeUint(selectionMeta[fragMaterialIndex].objectId);
+    outColor = EncodeUint(selectionMeta[fragSelectionIndex].objectId);
 }

@@ -733,6 +733,7 @@ struct Renderer::Impl
     GpuTransform        sceneGpuTransforms[kMaxSceneDrawsPerFrame]{};
     GpuMaterial         sceneGpuMaterials[kMaxSceneDrawsPerFrame]{};
     GpuSelectionMetadata sceneGpuSelection[kMaxSceneDrawsPerFrame]{};
+    GpuDrawParameters   sceneGpuDrawParameters[kMaxSceneDrawsPerFrame]{};
     Mat4x4              sceneGpuBoneMatrices[kMaxBoneMatricesPerFrame]{};
     u32                 sceneGpuBoneMatrixCount = 0;
     VulkanBuffer        sceneIndirectBuffers[kMaxFramesInFlight]{};
@@ -5596,6 +5597,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
         selection.flags = draw.editorSelectionFlags;
         selection.pad0 = 0;
         selection.pad1 = 0;
+
+        auto& drawParameters = m_impl->sceneGpuDrawParameters[i];
+        drawParameters.materialIndex = i;
+        drawParameters.selectionIndex = i;
+        drawParameters.pad0 = 0;
+        drawParameters.pad1 = 0;
     }
 
     m_impl->bindless.UpdateTransforms(
@@ -5604,6 +5611,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
         m_currentFrame, m_impl->sceneGpuMaterials, m_impl->sceneDrawCount);
     m_impl->bindless.UpdateSelectionMetadata(
         m_currentFrame, m_impl->sceneGpuSelection, m_impl->sceneDrawCount);
+    m_impl->bindless.UpdateDrawParameters(
+        m_currentFrame, m_impl->sceneGpuDrawParameters, m_impl->sceneDrawCount);
     m_impl->bindless.UpdateBoneMatrices(
         m_currentFrame, m_impl->sceneGpuBoneMatrices, m_impl->sceneGpuBoneMatrixCount);
 

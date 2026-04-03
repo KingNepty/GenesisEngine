@@ -54,6 +54,19 @@ layout(set = 1, binding = 1) readonly buffer MaterialBuffer
     GpuMaterial materials[];
 };
 
+struct GpuDrawParameters
+{
+    uint materialIndex;
+    uint selectionIndex;
+    uint pad0;
+    uint pad1;
+};
+
+layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer
+{
+    GpuDrawParameters drawParams[];
+};
+
 layout(push_constant) uniform PC
 {
     uint transformIndex;
@@ -67,6 +80,7 @@ layout(location = 3) in vec4 inTangent;
 
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out flat uint fragMaterialIndex;
+layout(location = 4) out flat uint fragSelectionIndex;
 
 const uint kWindDistributionVertexColor = 0u;
 const uint kWindDistributionUniform = 1u;
@@ -82,7 +96,7 @@ float ComputeWindRandomMask(vec3 localPos, uint drawIndex)
 vec3 ApplyWindToLocalPosition(uint drawIndex, vec3 localPos, mat4 model, float vertexWindMask)
 {
     GpuTransform tr = transforms[drawIndex];
-    GpuMaterial mat = materials[drawIndex];
+    GpuMaterial mat = materials[drawParams[drawIndex].materialIndex];
 
     if (tr.windEnabled < 0.5 || mat.windEnabled == 0u)
     {
@@ -158,8 +172,10 @@ void main()
     mat4 mvp = transforms[drawIndex].mvp;
     mat4 model = transforms[drawIndex].model;
     vec3 localPos = ApplyWindToLocalPosition(drawIndex, inPosition, model, inTangent.w);
+    GpuDrawParameters drawParamsData = drawParams[drawIndex];
 
     gl_Position = mvp * vec4(localPos, 1.0);
     fragTexCoord = inTexCoord;
-    fragMaterialIndex = drawIndex;
+    fragMaterialIndex = drawParamsData.materialIndex;
+    fragSelectionIndex = drawParamsData.selectionIndex;
 }
