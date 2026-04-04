@@ -441,6 +441,8 @@ bool LoadStartupSceneToRegistry(
 
     EngineContext ctx{};
     ctx.config = &config;
+    m_projectRootPath = DetectProjectRootPath().lexically_normal().string();
+    ctx.projectRootPath = m_projectRootPath.empty() ? nullptr : m_projectRootPath.c_str();
 
     // ── 1. System Allocator ─────────────────────────────────────────────
     // SystemAllocator wraps malloc/free with debug tracking.

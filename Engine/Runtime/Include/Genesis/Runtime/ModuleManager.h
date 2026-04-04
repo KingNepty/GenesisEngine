@@ -27,6 +27,8 @@
 #include <Genesis/Runtime/FlyCamera.h>
 #include <Genesis/Scene/CameraSystem.h>
 
+#include <string>
+
 namespace Genesis::Runtime
 {
 
@@ -118,6 +120,8 @@ private:
 
     // Scene
     Scene::CameraSystem m_cameraSystem;
+
+    std::string m_projectRootPath{};
 };
 
 } // namespace Genesis::Runtime

@@ -21,11 +21,11 @@
 #include <Genesis/Editor/Panels/RenderSettingsPanel.h>
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
 #include <Genesis/Editor/Panels/ProfilerPanel.h>
+#include <Genesis/Runtime/MaterialResolver.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
 #include <Genesis/Gameplay/InputActionMap.h>
 #include <filesystem>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace Genesis::Runtime
@@ -290,9 +290,7 @@ private:
 
     std::string m_currentScenePath;
     std::vector<std::string> m_recentScenes;
-    std::unordered_map<u64, u32> m_textureSlotCache;
-    std::unordered_map<u64, Scene::MaterialComponent> m_materialAssetCache;
-    std::unordered_map<u64, Scene::MaterialComponent> m_importedSlotMaterialCache;
+    Runtime::MaterialResolver m_materialResolver{};
 };
 
 } // namespace Genesis::Editor

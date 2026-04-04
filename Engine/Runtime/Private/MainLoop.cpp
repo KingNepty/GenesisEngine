@@ -8,6 +8,7 @@
 #include <Genesis/Runtime/EngineConfig.h>
 #include <Genesis/Runtime/DebugOverlay.h>
 #include <Genesis/Runtime/FlyCamera.h>
+#include <Genesis/Runtime/MaterialResolver.h>
 #include <Genesis/Runtime/RenderPrepSystem.h>
 #include <Genesis/Runtime/Profiling/CPUTimer.h>
 
@@ -71,6 +72,88 @@ static constexpr auto kLogCategory = Core::Log::Category::Core;
 [[nodiscard]] static u64 BuildMeshKey(Asset::AssetHandleBase handle)
 {
     return (static_cast<u64>(handle.generation + 1) << 32ull) | static_cast<u64>(handle.index + 1);
+}
+
+[[nodiscard]] static u64 BuildStableAssetKey(Asset::AssetID assetId)
+{
+    if (!assetId.IsValid())
+    {
+        return 0;
+    }
+
+    return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
+}
+
+[[nodiscard]] static u32 PackFloatBits(f32 value)
+{
+    u32 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+[[nodiscard]] static u64 HashCombine(u64 seed, u64 value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6ull) + (seed >> 2ull));
+}
+
+[[nodiscard]] static u64 BuildSubmissionMaterialKey(const Scene::MaterialComponent& material)
+{
+    u64 key = 0xcbf29ce484222325ull;
+    key = HashCombine(key, static_cast<u64>(material.textureIndex));
+    key = HashCombine(key, BuildStableAssetKey(material.albedoTextureAssetId));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.baseColor.x)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.baseColor.y)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.baseColor.z)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.baseColor.w)));
+    key = HashCombine(key, static_cast<u64>(material.materialType));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.roughness)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.specular)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.metallic)));
+    key = HashCombine(key, static_cast<u64>(material.alphaType));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.alphaCutoff)));
+    key = HashCombine(key, static_cast<u64>(material.uvType));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvTiling.x)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvTiling.y)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvOffset.x)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvOffset.y)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvScrollSpeed.x)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvScrollSpeed.y)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.uvRotationSpeed)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.emissiveColor.x)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.emissiveColor.y)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.emissiveColor.z)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.emissiveIntensity)));
+    key = HashCombine(key, BuildStableAssetKey(material.emissiveTextureAssetId));
+    key = HashCombine(key, material.windEnabled ? 1ull : 0ull);
+    key = HashCombine(key, static_cast<u64>(material.windDistributionType));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.windAmplitude)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.windFrequency)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.windStiffness)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(material.windGustStrength)));
+    return key;
+}
+
+[[nodiscard]] static bool IsTransparentSubmissionMaterial(const Scene::MaterialComponent& material)
+{
+    return material.alphaType == Scene::AlphaType::Transparent
+        || material.materialType == Scene::MaterialType::Translucent;
+}
+
+[[nodiscard]] static u64 BuildSubmissionBatchKey(u64 meshKey,
+                                                 u32 indexOffset,
+                                                 u32 indexCount,
+                                                 bool transparent,
+                                                 bool enableSkinning,
+                                                 u64 materialKey)
+{
+    u64 key = 0xcbf29ce484222325ull;
+    key = HashCombine(key, transparent ? 1ull : 0ull);
+    key = HashCombine(key, enableSkinning ? 1ull : 0ull);
+    key = HashCombine(key, meshKey);
+    key = HashCombine(key, static_cast<u64>(indexOffset));
+    key = HashCombine(key, static_cast<u64>(indexCount));
+    key = HashCombine(key, materialKey);
+    return key;
 }
 
 [[nodiscard]] static bool TryComputeLocalSubMeshBounds(
@@ -206,6 +289,13 @@ void MainLoop::Initialize(EngineContext& ctx)
     m_lastFramebufferWidth  = 0;
     m_lastFramebufferHeight = 0;
     ClearMeshViewCache();
+    m_materialResolver.Configure(
+        ctx.assetDatabase,
+        ctx.assetRegistry,
+        ctx.assetLoader,
+        ctx.projectRootPath);
+    m_visibleMeshSubmissions.clear();
+    m_visibleMeshSubmissions.reserve(1024);
 
     GEN_LOG_INFO(kLogCategory, "[MainLoop] Initialized (fixed dt=%.4fs, max steps=%u)",
                  ctx.config->fixedTimestep, ctx.config->maxFixedStepsPerFrame);
@@ -296,6 +386,400 @@ bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCache
 void MainLoop::ClearMeshViewCache()
 {
     m_meshViewCache.clear();
+}
+
+bool MainLoop::TryResolveSubmissionMaterial(const Scene::MeshComponent& mesh,
+                                            Asset::AssetID slotMaterialAssetId,
+                                            u32 importedSlotIndex,
+                                            const Scene::MaterialComponent* entityMaterial,
+                                            Scene::MaterialComponent& outMaterial)
+{
+    const MaterialResolveRequest request{
+        mesh.meshAssetId,
+        mesh.materialAssetId,
+        slotMaterialAssetId,
+        importedSlotIndex,
+        entityMaterial,
+        nullptr};
+    return m_materialResolver.TryResolveEffectiveMaterial(request, outMaterial);
+}
+
+bool MainLoop::TryGetEntitySkinningMatrices(ECS::Entity entity,
+                                            Span<const Mat4x4>& outBoneMatrices)
+{
+    outBoneMatrices = Span<const Mat4x4>{};
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return false;
+    }
+
+    const Scene::SkeletalMeshComponent* skeletalMeshComp =
+        m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+    const Scene::SkeletalPoseComponent* skeletalPoseComp =
+        m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+    if (skeletalMeshComp == nullptr
+        || !skeletalMeshComp->IsValid()
+        || skeletalPoseComp == nullptr
+        || !skeletalPoseComp->poseValid
+        || skeletalPoseComp->finalBoneMatrices.empty())
+    {
+        return false;
+    }
+
+    outBoneMatrices = Span<const Mat4x4>(
+        skeletalPoseComp->finalBoneMatrices.data(),
+        skeletalPoseComp->finalBoneMatrices.size());
+    return true;
+}
+
+void MainLoop::ApplyPreparedMaterialToDraw(const VisibleMeshSubmission& submission,
+                                           Render::BindlessMeshDrawDesc& ioDraw)
+{
+    MaterialResolver::ApplyMaterialToDraw(
+        submission.material,
+        submission.albedoTextureIndex,
+        submission.emissiveTextureIndex,
+        ioDraw);
+}
+
+void MainLoop::QueueMeshViewSubmissions(ECS::Entity entity,
+                                        const Scene::MeshComponent& mesh,
+                                        const Scene::TransformComponent& transform,
+                                        Asset::AssetHandleBase handle,
+                                        const MeshViewCacheEntry& meshView,
+                                        const Frustum& cameraFrustum,
+                                        bool hasCameraFrustum,
+                                        bool enableFrustumCulling)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || meshView.indexCount == 0)
+    {
+        return;
+    }
+
+    const u64 meshKey = BuildMeshKey(handle);
+    const Mat4x4 model = transform.worldMatrix;
+    Span<const Mat4x4> boneMatrices{};
+    const bool entityEnableSkinning = TryGetEntitySkinningMatrices(entity, boneMatrices);
+
+    const u32 subMeshCount = meshView.subMeshCount > 0
+        ? meshView.subMeshCount
+        : 1u;
+    if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
+    {
+        static u64 s_lastNoSubmeshWarnMeshKey = 0;
+        if (s_lastNoSubmeshWarnMeshKey != meshKey)
+        {
+            s_lastNoSubmeshWarnMeshKey = meshKey;
+            GEN_LOG_WARN(
+                kLogCategory,
+                "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; rendering single material range. Reimport mesh to regenerate .gena with submeshes.",
+                static_cast<unsigned long long>(meshKey),
+                static_cast<unsigned int>(mesh.materialSlots.size()));
+        }
+    }
+
+    const Scene::MaterialComponent* entityMaterial =
+        m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
+
+    if (m_visibleMeshSubmissions.capacity() < (m_visibleMeshSubmissions.size() + subMeshCount))
+    {
+        m_visibleMeshSubmissions.reserve(m_visibleMeshSubmissions.size() + subMeshCount);
+    }
+
+    for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
+    {
+        Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+        u32 importedSlotIndex = MaterialResolver::kInvalidSlotIndex;
+        const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
+        u32 indexOffset = 0;
+        u32 indexCount = 0;
+        if (meshView.subMeshCount > 0)
+        {
+            Asset::GenaMeshSubMesh subMesh{};
+            std::memcpy(
+                &subMesh,
+                meshView.subMeshData.Data() + (static_cast<usize>(subMeshIndex) * meshView.subMeshStride),
+                sizeof(Asset::GenaMeshSubMesh));
+            indexOffset = subMesh.indexOffset;
+            indexCount = subMesh.indexCount;
+            importedSlotIndex = subMesh.materialIndex;
+            if (subMesh.materialIndex < mesh.materialSlots.size())
+            {
+                slotMaterialAssetId = mesh.materialSlots[subMesh.materialIndex];
+            }
+        }
+        else
+        {
+            indexOffset = 0;
+            indexCount = meshView.indexCount;
+            if (subMeshIndex < mesh.materialSlots.size())
+            {
+                slotMaterialAssetId = mesh.materialSlots[subMeshIndex];
+            }
+        }
+
+        AABB localBounds{};
+        if (TryComputeLocalSubMeshBounds(
+                meshView.vertexData,
+                meshView.indexData,
+                meshView.vertexCount,
+                meshView.vertexStride,
+                meshView.indexElementSize,
+                meshView.subMeshData,
+                meshView.subMeshCount,
+                meshView.subMeshStride,
+                subMeshIndex,
+                indexOffset,
+                indexCount,
+                localBounds)
+            && !IsSubMeshVisibleInFrustum(
+                cameraFrustum,
+                hasCameraFrustum,
+                enableFrustumCulling,
+                localBounds,
+                model))
+        {
+            continue;
+        }
+
+        VisibleMeshSubmission submission{};
+        submission.meshKey = meshKey;
+        submission.vertexData = meshView.vertexData;
+        submission.indexData = meshView.indexData;
+        submission.vertexStride = meshView.vertexStride;
+        submission.indexElementSize = meshView.indexElementSize;
+        submission.indexOffset = indexOffset;
+        submission.indexCount = indexCount;
+        submission.model = model;
+        submission.boneMatrices = boneMatrices;
+        submission.enableSkinning = entityEnableSkinning && !boneMatrices.IsEmpty();
+        submission.castShadows = mesh.castShadows && subMeshCastShadows;
+        submission.hasResolvedMaterial = TryResolveSubmissionMaterial(
+            mesh,
+            slotMaterialAssetId,
+            importedSlotIndex,
+            entityMaterial,
+            submission.material);
+        submission.materialKey = BuildSubmissionMaterialKey(submission.material);
+        submission.transparent = IsTransparentSubmissionMaterial(submission.material);
+        submission.batchKey = BuildSubmissionBatchKey(
+            submission.meshKey,
+            submission.indexOffset,
+            submission.indexCount,
+            submission.transparent,
+            submission.enableSkinning,
+            submission.materialKey);
+        m_visibleMeshSubmissions.push_back(submission);
+    }
+}
+
+void MainLoop::BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
+                                                bool hasCameraFrustum,
+                                                bool enableFrustumCulling)
+{
+    m_visibleMeshSubmissions.clear();
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*m_ctx->registry);
+    meshQuery.ForEachWithEntity(
+        [this, &cameraFrustum, hasCameraFrustum, enableFrustumCulling]
+        (ECS::Entity entity, const Scene::MeshComponent& mesh, const Scene::TransformComponent& transform)
+        {
+            if (!mesh.visible)
+            {
+                return;
+            }
+
+            const Asset::AssetHandleBase handle =
+                GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
+            const bool usingBuiltInPrimitiveMesh = true;
+
+            if (!handle.IsValid())
+            {
+                return;
+            }
+
+            if (usingBuiltInPrimitiveMesh)
+            {
+                const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
+                if (primitiveIndex >= 6)
+                {
+                    return;
+                }
+            }
+
+            MeshViewCacheEntry meshView{};
+            if (!TryGetCachedMeshView(handle, meshView) || meshView.indexCount == 0)
+            {
+                return;
+            }
+
+            QueueMeshViewSubmissions(
+                entity,
+                mesh,
+                transform,
+                handle,
+                meshView,
+                cameraFrustum,
+                hasCameraFrustum,
+                enableFrustumCulling);
+        });
+}
+
+void MainLoop::PrepareVisibleSceneMeshSubmissions(Render::Renderer& renderer)
+{
+    if (m_visibleMeshSubmissions.empty())
+    {
+        return;
+    }
+
+    std::stable_sort(
+        m_visibleMeshSubmissions.begin(),
+        m_visibleMeshSubmissions.end(),
+        [](const VisibleMeshSubmission& lhs, const VisibleMeshSubmission& rhs)
+        {
+            if (lhs.transparent != rhs.transparent)
+            {
+                return !lhs.transparent;
+            }
+            if (lhs.enableSkinning != rhs.enableSkinning)
+            {
+                return !lhs.enableSkinning;
+            }
+            if (lhs.meshKey != rhs.meshKey)
+            {
+                return lhs.meshKey < rhs.meshKey;
+            }
+            if (lhs.indexOffset != rhs.indexOffset)
+            {
+                return lhs.indexOffset < rhs.indexOffset;
+            }
+            if (lhs.indexCount != rhs.indexCount)
+            {
+                return lhs.indexCount < rhs.indexCount;
+            }
+            return lhs.materialKey < rhs.materialKey;
+        });
+
+    std::unordered_map<u64, u32> preparedTextureSlots{};
+    preparedTextureSlots.reserve(m_visibleMeshSubmissions.size() * 2u);
+
+    u64 currentMeshKey = 0;
+    bool hasCurrentMesh = false;
+    bool currentMeshResident = false;
+    for (VisibleMeshSubmission& submission : m_visibleMeshSubmissions)
+    {
+        submission.meshResident = false;
+        submission.albedoTextureIndex = submission.material.textureIndex;
+        submission.emissiveTextureIndex = Genesis::kInvalidIndex;
+
+        if (!hasCurrentMesh || currentMeshKey != submission.meshKey)
+        {
+            Render::BindlessMeshResidentDesc meshDesc{};
+            meshDesc.meshKey = submission.meshKey;
+            meshDesc.vertexData = submission.vertexData;
+            meshDesc.indexData = submission.indexData;
+            meshDesc.vertexStride = submission.vertexStride;
+            meshDesc.indexElementSize = submission.indexElementSize;
+
+            currentMeshKey = submission.meshKey;
+            hasCurrentMesh = true;
+            currentMeshResident = renderer.EnsureBindlessMeshResident(meshDesc);
+        }
+
+        submission.meshResident = currentMeshResident;
+        if (!submission.meshResident || !submission.hasResolvedMaterial)
+        {
+            continue;
+        }
+
+        auto prepareTextureSlot = [&](Asset::AssetID textureAssetId,
+                                      u32 fallbackIndex,
+                                      u32& outTextureIndex)
+        {
+            outTextureIndex = fallbackIndex;
+            if (!textureAssetId.IsValid())
+            {
+                return;
+            }
+
+            const u64 textureKey = BuildStableAssetKey(textureAssetId);
+            const auto cachedSlot = preparedTextureSlots.find(textureKey);
+            if (cachedSlot != preparedTextureSlots.end())
+            {
+                if (cachedSlot->second != Genesis::kInvalidIndex)
+                {
+                    outTextureIndex = cachedSlot->second;
+                }
+                return;
+            }
+
+            u32 resolvedTextureIndex = 0;
+            if (m_materialResolver.TryResolveTextureIndex(textureAssetId, renderer, resolvedTextureIndex))
+            {
+                outTextureIndex = resolvedTextureIndex;
+                preparedTextureSlots.emplace(textureKey, resolvedTextureIndex);
+                return;
+            }
+
+            preparedTextureSlots.emplace(textureKey, Genesis::kInvalidIndex);
+        };
+
+        prepareTextureSlot(
+            submission.material.albedoTextureAssetId,
+            submission.material.textureIndex,
+            submission.albedoTextureIndex);
+        prepareTextureSlot(
+            submission.material.emissiveTextureAssetId,
+            Genesis::kInvalidIndex,
+            submission.emissiveTextureIndex);
+    }
+}
+
+void MainLoop::FlushVisibleSceneMeshSubmissions(Render::Renderer& renderer)
+{
+    for (const VisibleMeshSubmission& submission : m_visibleMeshSubmissions)
+    {
+        if (!submission.meshResident)
+        {
+            continue;
+        }
+
+        Render::BindlessMeshDrawDesc draw{};
+        draw.meshKey = submission.meshKey;
+        draw.vertexData = submission.vertexData;
+        draw.indexData = submission.indexData;
+        draw.vertexStride = submission.vertexStride;
+        draw.indexElementSize = submission.indexElementSize;
+        draw.indexOffset = submission.indexOffset;
+        draw.indexCount = submission.indexCount;
+        draw.model = submission.model;
+        draw.castShadows = submission.castShadows;
+        draw.textureIndex = 0;
+        draw.baseColor = Vec4::One();
+
+        if (submission.enableSkinning && !submission.boneMatrices.IsEmpty())
+        {
+            const u32 bonePaletteOffset = renderer.UploadBoneMatrices(submission.boneMatrices);
+            if (bonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
+            {
+                draw.enableSkinning = true;
+                draw.bonePaletteOffset = bonePaletteOffset;
+                draw.boneCount = static_cast<u32>(submission.boneMatrices.Size());
+            }
+        }
+
+        ApplyPreparedMaterialToDraw(submission, draw);
+
+        renderer.SubmitBindlessMeshDraw(draw);
+    }
+
+    m_visibleMeshSubmissions.clear();
 }
 
 void MainLoop::Run()
@@ -949,324 +1433,14 @@ void MainLoop::Run()
                 postSettings.taaSharpness = taaSharpness;
                 renderer.SetPostProcessSettings(postSettings);
 
-                ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*m_ctx->registry);
-                meshQuery.ForEachWithEntity(
-                    [this, &renderer, &cameraFrustum, hasCameraFrustum, enableFrustumCulling]
-                    (ECS::Entity entity, const Scene::MeshComponent& mesh, const Scene::TransformComponent& transform)
-                    {
-                        if (!mesh.visible)
-                        {
-                            return;
-                        }
+                BuildVisibleSceneMeshSubmissions(
+                    cameraFrustum,
+                    hasCameraFrustum,
+                    enableFrustumCulling);
 
-                        const Asset::AssetHandleBase handle =
-                            GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
-                        const bool usingBuiltInPrimitiveMesh = true;
+                PrepareVisibleSceneMeshSubmissions(renderer);
 
-                        if (!handle.IsValid())
-                        {
-                            return;
-                        }
-
-                        if (usingBuiltInPrimitiveMesh)
-                        {
-                            const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
-                            if (primitiveIndex >= 6)
-                            {
-                                return;
-                            }
-
-                            MeshViewCacheEntry cachedMesh{};
-                            if (!TryGetCachedMeshView(handle, cachedMesh) || cachedMesh.indexCount == 0)
-                            {
-                                return;
-                            }
-
-                            Mat4x4 model = transform.worldMatrix;
-
-                            Render::BindlessMeshDrawDesc draw{};
-                            draw.meshKey = BuildMeshKey(handle);
-                            draw.vertexData = cachedMesh.vertexData;
-                            draw.indexData = cachedMesh.indexData;
-                            draw.vertexStride = cachedMesh.vertexStride;
-                            draw.indexElementSize = cachedMesh.indexElementSize;
-                            draw.model = model;
-
-                            const Scene::SkeletalMeshComponent* skeletalMeshComp =
-                                m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
-                            const Scene::SkeletalPoseComponent* skeletalPoseComp =
-                                m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
-                            bool entityEnableSkinning = false;
-                            u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
-                            u32 entityBoneCount = 0;
-                            if (skeletalMeshComp != nullptr
-                                && skeletalMeshComp->IsValid()
-                                && skeletalPoseComp != nullptr
-                                && skeletalPoseComp->poseValid
-                                && !skeletalPoseComp->finalBoneMatrices.empty())
-                            {
-                                entityBonePaletteOffset = renderer.UploadBoneMatrices(
-                                    Span<const Mat4x4>(
-                                        skeletalPoseComp->finalBoneMatrices.data(),
-                                        skeletalPoseComp->finalBoneMatrices.size()));
-                                if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
-                                {
-                                    entityEnableSkinning = true;
-                                    entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
-                                }
-                            }
-
-                            const u32 subMeshCount = cachedMesh.subMeshCount > 0
-                                ? cachedMesh.subMeshCount
-                                : 1u;
-                            if (cachedMesh.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
-                            {
-                                static u64 s_lastNoSubmeshWarnMeshKey = 0;
-                                if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
-                                {
-                                    s_lastNoSubmeshWarnMeshKey = draw.meshKey;
-                                    GEN_LOG_WARN(
-                                        kLogCategory,
-                                        "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; rendering single material range. Reimport mesh to regenerate .gena with submeshes.",
-                                        static_cast<unsigned long long>(draw.meshKey),
-                                        static_cast<unsigned int>(mesh.materialSlots.size()));
-                                }
-                            }
-
-                            const Scene::MaterialComponent* material =
-                                m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
-
-                            for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
-                            {
-                                Render::BindlessMeshDrawDesc subDraw = draw;
-                                const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
-                                subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
-                                subDraw.enableSkinning = entityEnableSkinning;
-                                subDraw.bonePaletteOffset = entityBonePaletteOffset;
-                                subDraw.boneCount = entityBoneCount;
-                                if (cachedMesh.subMeshCount > 0)
-                                {
-                                    Asset::GenaMeshSubMesh subMesh{};
-                                    std::memcpy(
-                                        &subMesh,
-                                        cachedMesh.subMeshData.Data() + (static_cast<usize>(subMeshIndex) * cachedMesh.subMeshStride),
-                                        sizeof(Asset::GenaMeshSubMesh));
-                                    subDraw.indexOffset = subMesh.indexOffset;
-                                    subDraw.indexCount = subMesh.indexCount;
-                                }
-                                else
-                                {
-                                    subDraw.indexOffset = 0;
-                                    subDraw.indexCount = cachedMesh.indexCount;
-                                }
-
-                                AABB localBounds{};
-                                if (TryComputeLocalSubMeshBounds(
-                                        cachedMesh.vertexData,
-                                        cachedMesh.indexData,
-                                        cachedMesh.vertexCount,
-                                        cachedMesh.vertexStride,
-                                        cachedMesh.indexElementSize,
-                                        cachedMesh.subMeshData,
-                                        cachedMesh.subMeshCount,
-                                        cachedMesh.subMeshStride,
-                                        subMeshIndex,
-                                        subDraw.indexOffset,
-                                        subDraw.indexCount,
-                                        localBounds)
-                                    && !IsSubMeshVisibleInFrustum(
-                                        cameraFrustum,
-                                        hasCameraFrustum,
-                                        enableFrustumCulling,
-                                        localBounds,
-                                        model))
-                                {
-                                    continue;
-                                }
-
-                                subDraw.textureIndex = 0;
-                                subDraw.baseColor = Vec4::One();
-                                if (material)
-                                {
-                                    subDraw.textureIndex = material->textureIndex;
-                                    subDraw.baseColor = material->baseColor;
-                                    subDraw.materialType = static_cast<Render::BindlessMeshDrawDesc::MaterialType>(
-                                        static_cast<u32>(material->materialType));
-                                    subDraw.roughness = material->roughness;
-                                    subDraw.specular = material->specular;
-                                    subDraw.metallic = material->metallic;
-                                    subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
-                                        static_cast<u32>(material->alphaType));
-                                    subDraw.alphaCutoff = material->alphaCutoff;
-                                    subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
-                                        static_cast<u32>(material->uvType));
-                                    subDraw.uvTiling = material->uvTiling;
-                                    subDraw.uvOffset = material->uvOffset;
-                                    subDraw.uvScrollSpeed = material->uvScrollSpeed;
-                                    subDraw.uvRotationSpeed = material->uvRotationSpeed;
-                                    subDraw.emissiveColor = material->emissiveColor;
-                                    subDraw.emissiveIntensity = material->emissiveIntensity;
-                                    subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
-                                    subDraw.windEnabled = material->windEnabled;
-                                    subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
-                                        static_cast<u32>(material->windDistributionType));
-                                    subDraw.windAmplitude = material->windAmplitude;
-                                    subDraw.windFrequency = material->windFrequency;
-                                    subDraw.windStiffness = material->windStiffness;
-                                    subDraw.windGustStrength = material->windGustStrength;
-                                }
-                                renderer.SubmitBindlessMeshDraw(subDraw);
-                            }
-                            return;
-                        }
-
-                        MeshViewCacheEntry meshView{};
-                        if (!TryGetCachedMeshView(handle, meshView))
-                        {
-                            return;
-                        }
-
-                        if (meshView.indexCount == 0)
-                        {
-                            return;
-                        }
-
-                        Mat4x4 model = transform.worldMatrix;
-
-                        Render::BindlessMeshDrawDesc draw{};
-                        draw.meshKey = BuildMeshKey(handle);
-                        draw.vertexData = meshView.vertexData;
-                        draw.indexData = meshView.indexData;
-                        draw.vertexStride = meshView.vertexStride;
-                        draw.indexElementSize = meshView.indexElementSize;
-                        draw.model = model;
-
-                        const Scene::SkeletalMeshComponent* skeletalMeshComp =
-                            m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
-                        const Scene::SkeletalPoseComponent* skeletalPoseComp =
-                            m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
-                        bool entityEnableSkinning = false;
-                        u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
-                        u32 entityBoneCount = 0;
-                        if (skeletalMeshComp != nullptr
-                            && skeletalMeshComp->IsValid()
-                            && skeletalPoseComp != nullptr
-                            && skeletalPoseComp->poseValid
-                            && !skeletalPoseComp->finalBoneMatrices.empty())
-                        {
-                            entityBonePaletteOffset = renderer.UploadBoneMatrices(
-                                Span<const Mat4x4>(
-                                    skeletalPoseComp->finalBoneMatrices.data(),
-                                    skeletalPoseComp->finalBoneMatrices.size()));
-                            if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
-                            {
-                                entityEnableSkinning = true;
-                                entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
-                            }
-                        }
-
-                        const u32 subMeshCount = meshView.subMeshCount > 0
-                            ? meshView.subMeshCount
-                            : 1u;
-                        if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
-                        {
-                            static u64 s_lastNoSubmeshWarnMeshKey = 0;
-                            if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
-                            {
-                                s_lastNoSubmeshWarnMeshKey = draw.meshKey;
-                                GEN_LOG_WARN(
-                                    kLogCategory,
-                                    "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; rendering single material range. Reimport mesh to regenerate .gena with submeshes.",
-                                    static_cast<unsigned long long>(draw.meshKey),
-                                    static_cast<unsigned int>(mesh.materialSlots.size()));
-                            }
-                        }
-
-                            const Scene::MaterialComponent* material =
-                                m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
-
-                        for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
-                        {
-                            Render::BindlessMeshDrawDesc subDraw = draw;
-                            const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
-                            subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
-                            subDraw.enableSkinning = entityEnableSkinning;
-                            subDraw.bonePaletteOffset = entityBonePaletteOffset;
-                            subDraw.boneCount = entityBoneCount;
-                            if (meshView.subMeshCount > 0)
-                            {
-                                Asset::GenaMeshSubMesh subMesh{};
-                                std::memcpy(
-                                    &subMesh,
-                                    meshView.subMeshData.Data() + (static_cast<usize>(subMeshIndex) * meshView.subMeshStride),
-                                    sizeof(Asset::GenaMeshSubMesh));
-                                subDraw.indexOffset = subMesh.indexOffset;
-                                subDraw.indexCount = subMesh.indexCount;
-                            }
-                            else
-                            {
-                                subDraw.indexOffset = 0;
-                                subDraw.indexCount = meshView.indexCount;
-                            }
-
-                            AABB localBounds{};
-                                if (TryComputeLocalSubMeshBounds(
-                                    meshView.vertexData,
-                                    meshView.indexData,
-                                    meshView.vertexCount,
-                                    meshView.vertexStride,
-                                    meshView.indexElementSize,
-                                    meshView.subMeshData,
-                                    meshView.subMeshCount,
-                                    meshView.subMeshStride,
-                                    subMeshIndex,
-                                    subDraw.indexOffset,
-                                    subDraw.indexCount,
-                                    localBounds)
-                                && !IsSubMeshVisibleInFrustum(
-                                    cameraFrustum,
-                                    hasCameraFrustum,
-                                    enableFrustumCulling,
-                                    localBounds,
-                                    model))
-                            {
-                                continue;
-                            }
-
-                            subDraw.textureIndex = 0;
-                            subDraw.baseColor = Vec4::One();
-                            if (material)
-                            {
-                                subDraw.textureIndex = material->textureIndex;
-                                subDraw.baseColor = material->baseColor;
-                                subDraw.materialType = static_cast<Render::BindlessMeshDrawDesc::MaterialType>(
-                                    static_cast<u32>(material->materialType));
-                                subDraw.roughness = material->roughness;
-                                subDraw.specular = material->specular;
-                                subDraw.metallic = material->metallic;
-                                subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
-                                    static_cast<u32>(material->alphaType));
-                                subDraw.alphaCutoff = material->alphaCutoff;
-                                subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
-                                    static_cast<u32>(material->uvType));
-                                subDraw.uvTiling = material->uvTiling;
-                                subDraw.uvOffset = material->uvOffset;
-                                subDraw.uvScrollSpeed = material->uvScrollSpeed;
-                                subDraw.uvRotationSpeed = material->uvRotationSpeed;
-                                subDraw.emissiveColor = material->emissiveColor;
-                                subDraw.emissiveIntensity = material->emissiveIntensity;
-                                subDraw.emissiveTextureIndex = Genesis::kInvalidIndex;
-                                subDraw.windEnabled = material->windEnabled;
-                                subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
-                                    static_cast<u32>(material->windDistributionType));
-                                subDraw.windAmplitude = material->windAmplitude;
-                                subDraw.windFrequency = material->windFrequency;
-                                subDraw.windStiffness = material->windStiffness;
-                                subDraw.windGustStrength = material->windGustStrength;
-                            }
-                            renderer.SubmitBindlessMeshDraw(subDraw);
-                        }
-                    });
+                FlushVisibleSceneMeshSubmissions(renderer);
             }
 
             {
@@ -1317,6 +1491,8 @@ void MainLoop::Run()
 void MainLoop::Shutdown()
 {
     ClearMeshViewCache();
+    m_visibleMeshSubmissions.clear();
+    m_materialResolver.Reset();
 
     m_ctx = nullptr;
     m_isRunning = false;

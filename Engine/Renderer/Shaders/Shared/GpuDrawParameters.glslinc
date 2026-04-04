@@ -1,0 +1,12 @@
+struct GpuDrawParameters
+{
+    uint materialIndex;
+    uint selectionIndex;
+    uint pad0;
+    uint pad1;
+};
+
+layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer
+{
+    GpuDrawParameters drawParams[];
+};

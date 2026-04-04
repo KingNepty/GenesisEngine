@@ -1,3 +1,145 @@
+# TODO - Runtime Scene Submission Prep + Stable Keys (2026-04-04)
+
+## Plan
+- [x] Add an explicit renderer mesh-residency API so runtime can prepare unique visible meshes before draw flush.
+- [x] Add a runtime preparation phase that pre-resolves visible mesh residency and deduplicated texture-slot resolution before flush.
+- [x] Add stable material/batch keys to `VisibleMeshSubmission` so packet ordering is no longer implicit ECS traversal order.
+- [x] Build `GenesisEditor` and record the anti-regression lesson after verification.
+
+## Review
+- Root cause: after the gather/flush split, runtime draw flush still resolved texture slots and let `Renderer::SubmitBindlessMeshDraw(...)` trigger first-use mesh uploads, while the runtime packet still had no stable material identity to prepare later batching work around.
+- Fix in `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` and `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- added `BindlessMeshResidentDesc` plus `Renderer::EnsureBindlessMeshResident(...)`,
+	- factored scene mesh cache lookup/upload behind one explicit residency helper that both preparation and draw submission can share.
+- Fix in `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` and `Engine/Runtime/Private/MainLoop.cpp`:
+	- extended `VisibleMeshSubmission` with stable material/batch keys and prepared texture-slot fields,
+	- added a preparation phase that sorts visible packets by stable batch/material identity, prepares unique mesh residency once per mesh, deduplicates texture-slot resolution once per visible texture asset, and marks packets ready before draw flush,
+	- reduced flush to prepared-packet translation plus skinning upload and current renderer submission.
+- Architectural outcome: runtime scene submission now has a distinct gather → prepare → flush shape, so future async streaming or stronger batching work can start from explicit prepared packets instead of per-draw residency side effects.
+- Verification: `GenesisEditor` built successfully through the CMake `GenesisEditor` target after the change.
+
+# TODO - Runtime Scene Submission Gather/Flush Split (2026-04-04)
+
+## Plan
+- [x] Introduce a frame-local runtime-owned visible mesh submission packet list in `MainLoop`.
+- [x] Split ECS scene gathering from renderer submission so the runtime gathers packets first and flushes them to the current renderer API second.
+- [x] Keep current renderer draw descriptor usage, material behavior, culling behavior, and draw order unchanged.
+- [x] Build `GenesisEditor` and record the anti-regression lesson after verification.
+
+## Review
+- Root cause: even after the first extraction seam, runtime scene mesh submission still mixed ECS reads with renderer-facing work inside the same helper path, so the renderer boundary remained too implicit and later batching or residency changes would still have to cut through ECS-owned logic.
+- Fix in `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` and `Engine/Runtime/Private/MainLoop.cpp`:
+	- added a frame-local `VisibleMeshSubmission` packet owned by `MainLoop`,
+	- split the runtime scene path into a gather phase that reads ECS and resolves per-submesh authoring state, then a flush phase that translates those packets into the existing `Renderer::SubmitBindlessMeshDraw(...)` API,
+	- preserved current renderer API compatibility, current culling behavior, current material-resolution order, and current draw submission order.
+- Architectural outcome: the runtime now has an explicit gather/flush seam, which is the first place future batching keys, material handles, or renderer-side packet conversion can be introduced without re-coupling the renderer to ECS traversal.
+- Verification: `GenesisEditor` built successfully through the CMake `GenesisEditor` target after the refactor.
+
+# TODO - Runtime Scene Submission Boundary Extraction (2026-04-04)
+
+## Plan
+- [x] Extract the inline visible-mesh submission block out of `MainLoop::Run` into dedicated `MainLoop` private helpers.
+- [x] Keep current renderer API, draw descriptors, culling logic, mesh selection behavior, and material resolution behavior unchanged.
+- [x] Collapse the duplicated mesh-view submission logic behind one helper so later boundary work has a single ownership point.
+- [x] Build `GenesisEditor` and record the anti-regression lesson after verification.
+
+## Review
+- Root cause: the live runtime scene path kept ECS mesh querying, skinning upload, submesh expansion, frustum culling, material application, and renderer submission embedded directly inside `MainLoop::Run`, so every later submission change would have to keep cutting into one large frame function.
+- Fix in `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` and `Engine/Runtime/Private/MainLoop.cpp`:
+	- extracted the visible-scene mesh submission path behind dedicated `MainLoop` private helpers,
+	- created one shared mesh-view submission helper used by the runtime scene query instead of keeping the duplicated inline submission logic in `Run()`,
+	- kept renderer API usage, current mesh-selection behavior, culling behavior, skinning upload flow, and material resolution behavior unchanged.
+- Architectural outcome: runtime scene mesh submission now has one explicit ownership seam inside `MainLoop`, which is the safe starting point for later resource-residency or render-packet work without pushing more policy back into the frame loop body.
+- Verification: `GenesisEditor` built successfully through the CMake `GenesisEditor` target after the refactor.
+
+# TODO - Shared GPU Transform + Draw ABI (2026-04-04)
+
+## Plan
+- [x] Introduce shared GLSL includes for `GpuTransform` and `GpuDrawParameters` so vertex shaders stop hand-copying those SSBO layouts.
+- [x] Switch bindless, skinned, shadow, and editor-selection vertex shaders to the shared includes.
+- [x] Add explicit C++ offset asserts for `GpuTransform` and `GpuDrawParameters` so ABI drift is caught even when total size still matches.
+- [x] Update docs/lessons and build `GenesisEditor` to verify the shader and renderer SSBO contracts still match.
+
+## Review
+- Root cause: `GpuTransform` and `GpuDrawParameters` still existed as copy-pasted GLSL structs across every vertex shader path, while the C++ side only validated their total size. That left vertex-shader SSBO layouts vulnerable to silent field-order drift even if the buffers still looked superficially ABI-compatible.
+- Fix in `Engine/Renderer/Shaders/Shared/GpuTransform.glslinc` and `Engine/Renderer/Shaders/Shared/GpuDrawParameters.glslinc`:
+	- added shared GLSL includes for the transform SSBO and per-draw indirection SSBO layouts.
+- Fix in vertex shaders:
+	- switched bindless, skinned, editor-selection-mask, shadow, and skinned-shadow vertex shaders to include the shared transform and draw-parameter layouts instead of hand-copying them locally.
+- Fix in `Engine/Renderer/Private/Vulkan/VulkanBindless.h`:
+	- kept the existing size asserts for `GpuTransform` and `GpuDrawParameters`,
+	- added explicit `offsetof(...)` asserts for every field so CPU-side layout drift is caught immediately.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` so the transform/draw SSBO ABI seam is documented alongside the material ABI seam.
+- Verification: `GenesisEditor` built successfully via the CMake `GenesisEditor` target, and the build recompiled the affected vertex shaders through the shared include pipeline.
+
+# TODO - Shared GPU Material ABI (2026-04-04)
+
+## Plan
+- [x] Introduce a shared GLSL include for the `GpuMaterial` layout and make shader compilation depend on shared shader include files.
+- [x] Switch all scene/material-consuming shaders to the shared material ABI include instead of hand-copying the struct.
+- [x] Strengthen the C++ side of `GpuMaterial` with explicit field-offset asserts so ABI drift is caught even if total size stays unchanged.
+- [x] Update docs/lessons and build `GenesisEditor` to verify shader compilation and renderer code still agree on the material buffer contract.
+
+## Review
+- Root cause: the renderer had one authoritative C++ `GpuMaterial` definition, but the GLSL material SSBO layout was still hand-copied across every scene, shadow, G-buffer, and editor-selection shader. A field edit could silently desynchronize the GPU ABI even if the total struct size still happened to remain 128 bytes.
+- Fix in `Engine/Renderer/Shaders/Shared/GpuMaterial.glslinc` and `Editor/Games/Sandbox/CMakeLists.txt`:
+	- added a shared GLSL include for the material SSBO layout and buffer declaration,
+	- updated shader compilation to pass a shader include path and to rebuild when shared `.glslinc` files change.
+- Fix in material-consuming shaders:
+	- switched bindless, G-buffer, lighting, shadow, and editor-selection shaders to `#include "Shared/GpuMaterial.glslinc"` instead of maintaining local copies of the material layout.
+- Fix in `Engine/Renderer/Private/Vulkan/VulkanBindless.h`:
+	- kept the existing size assert,
+	- added explicit `offsetof(...)` asserts for every `GpuMaterial` field so C++ layout drift is caught immediately instead of relying on total-size checks alone.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` to record the new shared shader ABI seam.
+- Verification: `GenesisEditor` built successfully via the CMake `GenesisEditor` target, and the build recompiled all affected shaders through the updated include-aware shader pipeline.
+
+# TODO - Shared Material Resolver Adoption (2026-04-04)
+
+## Plan
+- [x] Move imported-slot `.gmat` fallback and effective material resolution policy behind shared engine/runtime helpers instead of leaving it split across `EditorApp` and `MainLoop`.
+- [x] Add a small runtime-owned material resolver that caches material assets/imported-slot materials, applies resolved authoring data to draw packets, and exposes explicit invalidation points.
+- [x] Switch `MainLoop` to the shared resolver so runtime finally consumes asset-backed materials instead of only raw entity `MaterialComponent` data.
+- [x] Switch `EditorApp` to the same resolver for material selection/caching while keeping editor-only live overrides on top.
+- [x] Update docs/lessons and build `GenesisEditor` to verify the refactor stays behavior-safe.
+
+## Review
+- Root cause: base material resolution had already forked into separate editor and runtime contracts. `EditorApp` owned imported-slot `.gmat` fallback, material-asset caching, and most texture-slot resolution, while `MainLoop` mostly consumed raw `MaterialComponent` data and ignored asset-backed materials.
+- Fix in `Engine/Scene/Include/Genesis/Scene/MaterialSource.h` and `Engine/Scene/Private/MaterialSource.cpp`:
+	- added lower-layer helpers for material-asset texture recovery and importer-extracted slot `.gmat` lookup so imported mesh material policy no longer lives in the editor.
+- Fix in `Engine/Runtime/Include/Genesis/Runtime/MaterialResolver.h` and `Engine/Runtime/Private/MaterialResolver.cpp`:
+	- added a shared runtime-owned resolver that caches material assets, imported-slot fallback materials, and runtime texture-slot bindings,
+	- centralized effective material selection and CPU-side draw-packet material application behind one seam.
+- Fix in `Engine/Runtime/Private/MainLoop.cpp`, `Engine/Runtime/Private/ModuleManager.cpp`, and `Engine/Runtime/Include/Genesis/Runtime/EngineContext.h`:
+	- exposed the runtime project root through `EngineContext`,
+	- switched runtime draw submission to resolve slot materials, imported fallback materials, and runtime texture indices through the shared resolver.
+- Fix in `Editor/Private/EditorApp.cpp` and `Editor/Include/Genesis/Editor/EditorApp.h`:
+	- removed editor-local material/imported-slot/texture caches,
+	- switched the editor viewport draw path to the same shared resolver while keeping editor-only live material overrides and source-image fallback layered on top.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` so future material work starts from the shared resolver seam instead of rebuilding editor-only policy.
+- Verification: `GenesisEditor` built successfully via the CMake `GenesisEditor` target after the refactor.
+
+# TODO - Material Source Ownership Extraction (2026-04-03)
+
+## Plan
+- [x] Move `.gmat` load/save/path-resolution helpers from the Editor layer into `Engine/Scene` so material source IO is engine-owned.
+- [x] Keep `Editor::MaterialFile` as a compatibility wrapper so existing editor call sites do not need a broad rewrite.
+- [x] Update the duplicated editor-side material-asset loading helpers to call the new engine-owned API instead of open-coding `.gmat` resolution.
+- [x] Update feature-location docs and anti-regression notes for the new ownership seam.
+- [x] Build `GenesisEditor` to verify the extraction is behavior-preserving.
+
+## Review
+- Root cause: canonical `.gmat` path resolution, serialization, and texture-asset recovery lived in `Editor::MaterialFile`, so the editor owned an engine-level material contract and duplicated loader logic had already started spreading into multiple editor call sites.
+- Fix in `Engine/Scene/Include/Genesis/Scene/MaterialSource.h` and `Engine/Scene/Private/MaterialSource.cpp`:
+	- added an engine-owned material source API for `.gmat` resolve/load/save flows,
+	- added `LoadMaterialFromAsset(...)` so callers can resolve a material asset through one lower-layer entry point instead of rebuilding the sequence locally.
+- Fix in `Editor/Private/MaterialFile.cpp`:
+	- reduced the editor material-file implementation to thin compatibility wrappers over the new `Scene` API so existing editor-facing includes remain stable.
+- Fix in `Editor/Private/EditorApp.cpp` and `Editor/Private/Panels/InspectorPanel.cpp`:
+	- removed duplicated material-asset loading logic in favor of `Scene::LoadMaterialFromAsset(...)`,
+	- qualified remaining direct `.gmat` calls against the `Scene` API to avoid wrapper/engine ambiguity.
+- Documentation: updated `Docs/FEATURE_LOCATIONS.md` and `tasks/lessons.md` so ownership and the anti-regression rule now reflect engine-owned material source IO.
+- Verification: `GenesisEditor` built successfully via the CMake `GenesisEditor` target after the extraction.
+
 # TODO - Bindless Slot Lifecycle Ownership (2026-04-03)
 
 ## Plan

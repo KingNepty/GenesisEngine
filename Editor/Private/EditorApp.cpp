@@ -8,7 +8,6 @@
 #include <Genesis/Editor/EntityNaming.h>
 #include <Genesis/Editor/EditorAssets.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
-#include <Genesis/Editor/MaterialFile.h>
 #include <Genesis/Runtime/ModuleManager.h>
 #include <Genesis/Runtime/EngineContext.h>
 #include <Genesis/Runtime/EngineConfig.h>
@@ -52,6 +51,7 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/MaterialSource.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
@@ -460,7 +460,6 @@ static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
 }
 
 struct EditorRuntimeMeshAssetTag {};
-struct EditorRuntimeTextureAssetTag {};
 
 [[nodiscard]] bool IsGenesisSourceRoot(const std::filesystem::path& candidate)
 {
@@ -757,12 +756,6 @@ struct EditorRuntimeTextureAssetTag {};
     return cameraFrustum.TestSphere(centerWs, radiusWs) != FrustumResult::Outside;
 }
 
-[[nodiscard]] static u64 BuildMeshSlotKey(Asset::AssetID meshAssetId, u32 slotIndex)
-{
-    const u64 hi = BuildAssetKey(meshAssetId);
-    return hi ^ (static_cast<u64>(slotIndex) + 0x517cc1b727220a95ull + (hi << 7ull) + (hi >> 3ull));
-}
-
 [[nodiscard]] static u64 BuildStressMapSubmissionLogKey(
     u32 entityIndex,
     u64 meshKey,
@@ -861,139 +854,6 @@ static void LogStressMapSubmissionOnce(
 
     stbi_image_free(pixels);
     return uploaded;
-}
-
-[[nodiscard]] bool ParseSlotIndexFromMaterialFileName(const std::string& fileName,
-                                                      const std::string& prefix,
-                                                      u32& outSlotIndex)
-{
-    if (fileName.size() <= prefix.size())
-    {
-        return false;
-    }
-
-    if (fileName.compare(0, prefix.size(), prefix) != 0)
-    {
-        return false;
-    }
-
-    usize pos = prefix.size();
-    if (pos >= fileName.size() || fileName[pos] < '0' || fileName[pos] > '9')
-    {
-        return false;
-    }
-
-    u32 value = 0;
-    while (pos < fileName.size() && fileName[pos] >= '0' && fileName[pos] <= '9')
-    {
-        value = static_cast<u32>(value * 10u + static_cast<u32>(fileName[pos] - '0'));
-        ++pos;
-    }
-
-    outSlotIndex = value;
-    return true;
-}
-
-[[nodiscard]] std::string SanitizeToken(const std::string& value)
-{
-    std::string sanitized;
-    sanitized.reserve(value.size());
-    for (char c : value)
-    {
-        const bool alphaNum = (c >= 'a' && c <= 'z')
-                            || (c >= 'A' && c <= 'Z')
-                            || (c >= '0' && c <= '9');
-        if (alphaNum || c == '_' || c == '-')
-        {
-            sanitized.push_back(c);
-        }
-        else
-        {
-            sanitized.push_back('_');
-        }
-    }
-
-    if (sanitized.empty())
-    {
-        return std::string("asset");
-    }
-
-    return sanitized;
-}
-
-[[nodiscard]] bool TryResolveImportedSlotMaterialFromMeshSource(
-    const Asset::AssetDatabase* assetDatabase,
-    const char* projectRoot,
-    Asset::AssetID meshAssetId,
-    u32 slotIndex,
-    Scene::MaterialComponent& outMaterial)
-{
-    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !meshAssetId.IsValid())
-    {
-        return false;
-    }
-
-    const Asset::AssetDescriptor* meshDesc = assetDatabase->FindByID(meshAssetId);
-    if (meshDesc == nullptr || meshDesc->sourcePath[0] == '\0')
-    {
-        return false;
-    }
-
-    std::filesystem::path sourcePath(meshDesc->sourcePath);
-    if (!sourcePath.is_absolute())
-    {
-        sourcePath = std::filesystem::path(projectRoot) / sourcePath;
-    }
-
-    const std::string meshStem = SanitizeToken(sourcePath.stem().string());
-    if (meshStem.empty())
-    {
-        return false;
-    }
-
-    const std::filesystem::path extractedDir = sourcePath.parent_path() / (meshStem + "_extracted");
-    std::error_code ec;
-    if (!std::filesystem::exists(extractedDir, ec) || ec)
-    {
-        return false;
-    }
-
-    const std::string prefix = meshStem + "_mat";
-    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(extractedDir, ec))
-    {
-        if (ec || !entry.is_regular_file())
-        {
-            continue;
-        }
-
-        const std::filesystem::path filePath = entry.path();
-        if (filePath.extension() != ".gmat")
-        {
-            continue;
-        }
-
-        u32 parsedSlotIndex = 0;
-        if (!ParseSlotIndexFromMaterialFileName(filePath.filename().string(), prefix, parsedSlotIndex)
-            || parsedSlotIndex != slotIndex)
-        {
-            continue;
-        }
-
-        const std::string materialPath = filePath.string();
-        if (!LoadMaterialFromGmat(materialPath.c_str(), outMaterial))
-        {
-            return false;
-        }
-
-        static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
-            materialPath.c_str(),
-            assetDatabase,
-            projectRoot,
-            outMaterial));
-        return true;
-    }
-
-    return false;
 }
 
 [[nodiscard]] static u32 CountEntities(ECS::Registry& registry)
@@ -1818,40 +1678,6 @@ void CopyEntitySubtreeToRegistry(
     return dstEntity;
 }
 
-[[nodiscard]] bool TryResolveMaterialFromAsset(
-    const Asset::AssetDatabase* assetDatabase,
-    const char* projectRoot,
-    Asset::AssetID materialAssetId,
-    Scene::MaterialComponent& outMaterial)
-{
-    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0' || !materialAssetId.IsValid())
-    {
-        return false;
-    }
-
-    char materialPath[1024] = {};
-    if (!ResolveMaterialSourcePath(
-            assetDatabase,
-            projectRoot,
-            materialAssetId,
-            materialPath,
-            sizeof(materialPath)))
-    {
-        return false;
-    }
-
-    if (!LoadMaterialFromGmat(materialPath, outMaterial))
-    {
-        return false;
-    }
-
-    static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
-        materialPath,
-        assetDatabase,
-        projectRoot,
-        outMaterial));
-    return true;
-}
 } // anonymous namespace
 u32 EditorApp::ResolveMaterialTextureIndex(const Scene::MaterialComponent& material,
                                            Render::Renderer& renderer)
@@ -1861,11 +1687,10 @@ u32 EditorApp::ResolveMaterialTextureIndex(const Scene::MaterialComponent& mater
         return material.textureIndex;
     }
 
-    const u64 textureKey = BuildAssetKey(material.albedoTextureAssetId);
-    const auto cached = m_textureSlotCache.find(textureKey);
-    if (cached != m_textureSlotCache.end())
+    u32 textureIndex = 0;
+    if (m_materialResolver.TryResolveTextureIndex(material.albedoTextureAssetId, renderer, textureIndex))
     {
-        return cached->second;
+        return textureIndex;
     }
 
     auto trySourceFallback = [&]() -> u32
@@ -1880,51 +1705,12 @@ u32 EditorApp::ResolveMaterialTextureIndex(const Scene::MaterialComponent& mater
                 renderer,
                 fallbackTextureIndex))
         {
-            m_textureSlotCache.emplace(textureKey, fallbackTextureIndex);
+            m_materialResolver.PrimeTextureSlot(material.albedoTextureAssetId, fallbackTextureIndex);
             return fallbackTextureIndex;
         }
         return material.textureIndex;
     };
-
-    if (m_assetManager == nullptr || m_ctx == nullptr || m_ctx->assetRegistry == nullptr)
-    {
-        return trySourceFallback();
-    }
-
-    const Asset::AssetHandle<EditorRuntimeTextureAssetTag> textureHandle =
-        m_assetManager->GetAsset<EditorRuntimeTextureAssetTag>(material.albedoTextureAssetId);
-    if (!textureHandle.IsValid())
-    {
-        return trySourceFallback();
-    }
-
-    const auto stateResult = m_ctx->assetRegistry->GetState(textureHandle.ToBase());
-    if (!stateResult.IsOk() || stateResult.Value() != Asset::AssetLoadState::Loaded)
-    {
-        return trySourceFallback();
-    }
-
-    const auto docResult = Asset::ParseGenaFromRegistry(*m_ctx->assetRegistry, textureHandle.ToBase());
-    if (docResult.IsError())
-    {
-        return trySourceFallback();
-    }
-
-    const auto texResult = Asset::ParseGenaTexture(docResult.Value());
-    if (texResult.IsError())
-    {
-        return trySourceFallback();
-    }
-
-    const Asset::GenaTextureView tex = texResult.Value();
-    u32 textureIndex = 0;
-    if (!renderer.RegisterRuntimeTextureRgba8(tex.pixelData, tex.width, tex.height, textureIndex))
-    {
-        return trySourceFallback();
-    }
-
-    m_textureSlotCache.emplace(textureKey, textureIndex);
-    return textureIndex;
+    return trySourceFallback();
 }
 
 u32 EditorApp::ResolveEmissiveTextureIndex(const Scene::MaterialComponent& material,
@@ -1935,11 +1721,10 @@ u32 EditorApp::ResolveEmissiveTextureIndex(const Scene::MaterialComponent& mater
         return Genesis::kInvalidIndex;
     }
 
-    const u64 textureKey = BuildAssetKey(material.emissiveTextureAssetId);
-    const auto cached = m_textureSlotCache.find(textureKey);
-    if (cached != m_textureSlotCache.end())
+    u32 textureIndex = 0;
+    if (m_materialResolver.TryResolveTextureIndex(material.emissiveTextureAssetId, renderer, textureIndex))
     {
-        return cached->second;
+        return textureIndex;
     }
 
     auto trySourceFallback = [&]() -> u32
@@ -1954,51 +1739,12 @@ u32 EditorApp::ResolveEmissiveTextureIndex(const Scene::MaterialComponent& mater
                 renderer,
                 fallbackTextureIndex))
         {
-            m_textureSlotCache.emplace(textureKey, fallbackTextureIndex);
+            m_materialResolver.PrimeTextureSlot(material.emissiveTextureAssetId, fallbackTextureIndex);
             return fallbackTextureIndex;
         }
         return Genesis::kInvalidIndex;
     };
-
-    if (m_assetManager == nullptr || m_ctx == nullptr || m_ctx->assetRegistry == nullptr)
-    {
-        return trySourceFallback();
-    }
-
-    const Asset::AssetHandle<EditorRuntimeTextureAssetTag> textureHandle =
-        m_assetManager->GetAsset<EditorRuntimeTextureAssetTag>(material.emissiveTextureAssetId);
-    if (!textureHandle.IsValid())
-    {
-        return trySourceFallback();
-    }
-
-    const auto stateResult = m_ctx->assetRegistry->GetState(textureHandle.ToBase());
-    if (!stateResult.IsOk() || stateResult.Value() != Asset::AssetLoadState::Loaded)
-    {
-        return trySourceFallback();
-    }
-
-    const auto docResult = Asset::ParseGenaFromRegistry(*m_ctx->assetRegistry, textureHandle.ToBase());
-    if (docResult.IsError())
-    {
-        return trySourceFallback();
-    }
-
-    const auto texResult = Asset::ParseGenaTexture(docResult.Value());
-    if (texResult.IsError())
-    {
-        return trySourceFallback();
-    }
-
-    const Asset::GenaTextureView tex = texResult.Value();
-    u32 textureIndex = 0;
-    if (!renderer.RegisterRuntimeTextureRgba8(tex.pixelData, tex.width, tex.height, textureIndex))
-    {
-        return trySourceFallback();
-    }
-
-    m_textureSlotCache.emplace(textureKey, textureIndex);
-    return textureIndex;
+    return trySourceFallback();
 }
 
 // ── Initialize / Shutdown ───────────────────────────────────────────────────
@@ -2170,6 +1916,11 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
         m_ctx->assetLoader,
         m_assetImporter,
         m_fileWatcher);
+    m_materialResolver.Configure(
+        m_assetDatabase,
+        m_ctx->assetRegistry,
+        m_ctx->assetLoader,
+        m_cachedProjectRootStr.c_str());
 
     // ── Asset browser panel ──────────────────────────────────────────────
     m_assetBrowserPanel.Initialize(StringView(projectAssetsRootPath.c_str()), m_assetDatabase);
@@ -2297,9 +2048,7 @@ void EditorApp::Shutdown()
     delete m_ctx;
     m_ctx = nullptr;
 
-    m_textureSlotCache.clear();
-    m_materialAssetCache.clear();
-    m_importedSlotMaterialCache.clear();
+    m_materialResolver.Reset();
     s_meshViewCache.clear();
     ViewportPanel::ClearMeshViewCache();
 
@@ -3079,9 +2828,7 @@ void EditorApp::RunFrame()
         const u32 completedReimports = m_assetImporter->PumpCompleted();
         if (completedReimports > 0)
         {
-            m_textureSlotCache.clear();
-            m_materialAssetCache.clear();
-            m_importedSlotMaterialCache.clear();
+            m_materialResolver.InvalidateMaterialCaches();
             s_meshViewCache.clear();
             ViewportPanel::ClearMeshViewCache();
         }
@@ -3950,127 +3697,34 @@ void EditorApp::RunFrame()
                     subDraw.textureIndex = 0;
                     subDraw.baseColor = Vec4::One();
 
-                    Scene::MaterialComponent resolvedMaterial{};
-                    bool hasResolvedMaterial = false;
-
+                    Scene::MaterialComponent liveMaterialOverride{};
+                    const Scene::MaterialComponent* explicitOverride = nullptr;
                     if (slotMaterialAssetId.IsValid()
-                        && m_assetDatabase != nullptr
-                        && hasProjectRoot)
+                        && m_materialEditorPanel.TryGetLiveOverrideForAsset(slotMaterialAssetId, liveMaterialOverride))
                     {
-                        const u64 cacheKey = BuildAssetKey(slotMaterialAssetId);
-                        const auto cachedMat = m_materialAssetCache.find(cacheKey);
-                        if (cachedMat != m_materialAssetCache.end())
-                        {
-                            resolvedMaterial = cachedMat->second;
-                            hasResolvedMaterial = true;
-                        }
-                        else
-                        {
-                            hasResolvedMaterial = TryResolveMaterialFromAsset(
-                                m_assetDatabase,
-                                projectRootCStr,
-                                slotMaterialAssetId,
-                                resolvedMaterial);
-                            if (hasResolvedMaterial)
-                            {
-                                m_materialAssetCache.emplace(cacheKey, resolvedMaterial);
-                            }
-                        }
+                        explicitOverride = &liveMaterialOverride;
                     }
 
-                    if (!hasResolvedMaterial && meshView.subMeshCount > 0
-                        && m_assetDatabase != nullptr && hasProjectRoot)
-                    {
-                        const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
-                        const u64 slotKey = BuildMeshSlotKey(mesh.meshAssetId, subMesh.materialIndex);
-                        const auto cachedSlotMat = m_importedSlotMaterialCache.find(slotKey);
-                        if (cachedSlotMat != m_importedSlotMaterialCache.end())
-                        {
-                            resolvedMaterial = cachedSlotMat->second;
-                            hasResolvedMaterial = true;
-                        }
-                        else
-                        {
-                            hasResolvedMaterial = TryResolveImportedSlotMaterialFromMeshSource(
-                                m_assetDatabase,
-                                projectRootCStr,
-                                mesh.meshAssetId,
-                                subMesh.materialIndex,
-                                resolvedMaterial);
-                            if (hasResolvedMaterial)
-                            {
-                                m_importedSlotMaterialCache.emplace(slotKey, resolvedMaterial);
-                            }
-                        }
-                    }
-
-                    if (!hasResolvedMaterial && entityMaterial != nullptr)
-                    {
-                        resolvedMaterial = *entityMaterial;
-
-                        const Asset::AssetID linkedMaterialAssetId =
-                            slotMaterialAssetId.IsValid() ? slotMaterialAssetId : mesh.materialAssetId;
-                        if (!resolvedMaterial.albedoTextureAssetId.IsValid()
-                            && m_assetDatabase != nullptr
-                            && hasProjectRoot
-                            && linkedMaterialAssetId.IsValid())
-                        {
-                            char linkedMaterialPath[1024] = {};
-                            if (ResolveMaterialSourcePath(
-                                    m_assetDatabase,
-                                    projectRootCStr,
-                                    linkedMaterialAssetId,
-                                    linkedMaterialPath,
-                                    sizeof(linkedMaterialPath)))
-                            {
-                                static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
-                                    linkedMaterialPath,
-                                    m_assetDatabase,
-                                    projectRootCStr,
-                                    resolvedMaterial));
-                            }
-                        }
-                        hasResolvedMaterial = true;
-                    }
-
-                    if (slotMaterialAssetId.IsValid())
-                    {
-                        Scene::MaterialComponent liveMaterialOverride{};
-                        if (m_materialEditorPanel.TryGetLiveOverrideForAsset(slotMaterialAssetId, liveMaterialOverride))
-                        {
-                            resolvedMaterial = liveMaterialOverride;
-                            hasResolvedMaterial = true;
-                        }
-                    }
+                    Scene::MaterialComponent resolvedMaterial{};
+                    const Runtime::MaterialResolveRequest materialRequest{
+                        mesh.meshAssetId,
+                        mesh.materialAssetId,
+                        slotMaterialAssetId,
+                        (meshView.subMeshCount > 0) ? debugMaterialIndex : Runtime::MaterialResolver::kInvalidSlotIndex,
+                        entityMaterial,
+                        explicitOverride};
+                    const bool hasResolvedMaterial =
+                        m_materialResolver.TryResolveEffectiveMaterial(materialRequest, resolvedMaterial);
 
                     if (hasResolvedMaterial)
                     {
-                        subDraw.textureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
-                        subDraw.baseColor = resolvedMaterial.baseColor;
-                        subDraw.materialType = static_cast<Render::BindlessMeshDrawDesc::MaterialType>(
-                            static_cast<u32>(resolvedMaterial.materialType));
-                        subDraw.roughness = resolvedMaterial.roughness;
-                        subDraw.specular = resolvedMaterial.specular;
-                        subDraw.metallic = resolvedMaterial.metallic;
-                        subDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
-                            static_cast<u32>(resolvedMaterial.alphaType));
-                        subDraw.alphaCutoff = resolvedMaterial.alphaCutoff;
-                        subDraw.uvType = static_cast<Render::BindlessMeshDrawDesc::UVType>(
-                            static_cast<u32>(resolvedMaterial.uvType));
-                        subDraw.uvTiling = resolvedMaterial.uvTiling;
-                        subDraw.uvOffset = resolvedMaterial.uvOffset;
-                        subDraw.uvScrollSpeed = resolvedMaterial.uvScrollSpeed;
-                        subDraw.uvRotationSpeed = resolvedMaterial.uvRotationSpeed;
-                        subDraw.emissiveColor = resolvedMaterial.emissiveColor;
-                        subDraw.emissiveIntensity = resolvedMaterial.emissiveIntensity;
-                        subDraw.emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
-                        subDraw.windEnabled = resolvedMaterial.windEnabled;
-                        subDraw.windDistributionType = static_cast<Render::BindlessMeshDrawDesc::WindDistributionType>(
-                            static_cast<u32>(resolvedMaterial.windDistributionType));
-                        subDraw.windAmplitude = resolvedMaterial.windAmplitude;
-                        subDraw.windFrequency = resolvedMaterial.windFrequency;
-                        subDraw.windStiffness = resolvedMaterial.windStiffness;
-                        subDraw.windGustStrength = resolvedMaterial.windGustStrength;
+                        const u32 albedoTextureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
+                        const u32 emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
+                        Runtime::MaterialResolver::ApplyMaterialToDraw(
+                            resolvedMaterial,
+                            albedoTextureIndex,
+                            emissiveTextureIndex,
+                            subDraw);
                     }
 
                     if (hasLocalBounds)
@@ -4209,8 +3863,7 @@ void EditorApp::RunFrame()
                     {
                         if (savedMaterialAssetId.IsValid())
                         {
-                            const u64 cacheKey = BuildAssetKey(savedMaterialAssetId);
-                            m_materialAssetCache[cacheKey] = savedMaterial;
+                            m_materialResolver.PrimeMaterialAsset(savedMaterialAssetId, savedMaterial);
                         }
                     }
                 }

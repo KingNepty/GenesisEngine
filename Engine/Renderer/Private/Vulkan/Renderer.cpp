@@ -813,6 +813,9 @@ struct Renderer::Impl
     u32 frameSceneDrawCommandCount = 0;
     u32 frameSceneLogicalDrawCount = 0;
 
+    [[nodiscard]] bool EnsureSceneMeshResident(const BindlessMeshResidentDesc& mesh,
+                                               u32& outCacheIndex);
+
     void RecordSceneDrawCommand(u32 logicalDrawCount = 1u)
     {
         ++frameSceneDrawCommandCount;
@@ -5230,6 +5233,167 @@ bool Renderer::EnsureSelectionMaskStridePipeline(u32 vertexStride)
     return true;
 }
 
+bool Renderer::Impl::EnsureSceneMeshResident(const BindlessMeshResidentDesc& mesh,
+                                             u32& outCacheIndex)
+{
+    outCacheIndex = kInvalidIndex;
+
+    if (mesh.meshKey == 0 ||
+        mesh.vertexData.IsEmpty() ||
+        mesh.indexData.IsEmpty() ||
+        mesh.vertexStride == 0 ||
+        mesh.indexElementSize != sizeof(u32) ||
+        (mesh.vertexData.SizeBytes() % mesh.vertexStride) != 0 ||
+        (mesh.indexData.SizeBytes() % mesh.indexElementSize) != 0)
+    {
+        return false;
+    }
+
+    if (lastSubmittedMeshCacheIndex < sceneMeshCacheCount &&
+        lastSubmittedMeshKey == mesh.meshKey &&
+        sceneMeshCache[lastSubmittedMeshCacheIndex].valid)
+    {
+        outCacheIndex = lastSubmittedMeshCacheIndex;
+        return true;
+    }
+
+    const auto it = sceneMeshCacheMap.find(mesh.meshKey);
+    if (it != sceneMeshCacheMap.end() &&
+        it->second < sceneMeshCacheCount &&
+        sceneMeshCache[it->second].valid)
+    {
+        outCacheIndex = it->second;
+        return true;
+    }
+
+    if (sceneMeshCacheCount >= kMaxCachedSceneMeshes)
+    {
+        if (!sceneMeshCacheOverflowWarned)
+        {
+            sceneMeshCacheOverflowWarned = true;
+            GEN_LOG_WARN(Core::Log::Category::Renderer,
+                "Scene mesh cache full (%u entries)", kMaxCachedSceneMeshes);
+        }
+        return false;
+    }
+
+    const u32 cacheIndex = sceneMeshCacheCount++;
+    auto& entry = sceneMeshCache[cacheIndex];
+    entry = {};
+
+    vkResetCommandPool(device.Device(), uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to allocate scene mesh upload command buffer");
+        entry = {};
+        --sceneMeshCacheCount;
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), uploadCommandPool, 1, &uploadCmd);
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to begin scene mesh upload command buffer");
+        entry = {};
+        --sceneMeshCacheCount;
+        return false;
+    }
+
+    entry.vertexBuffer = memory.CreateBufferWithData(
+        mesh.vertexData.Data(),
+        mesh.vertexData.SizeBytes(),
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+        uploadCmd);
+
+    entry.indexBuffer = memory.CreateBufferWithData(
+        mesh.indexData.Data(),
+        mesh.indexData.SizeBytes(),
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), uploadCommandPool, 1, &uploadCmd);
+        if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.vertexBuffer);
+        }
+        if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.indexBuffer);
+        }
+        entry = {};
+        --sceneMeshCacheCount;
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to end scene mesh upload command buffer");
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(device.Device(), uploadCommandPool, 1, &uploadCmd);
+        if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.vertexBuffer);
+        }
+        if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.indexBuffer);
+        }
+        entry = {};
+        --sceneMeshCacheCount;
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to submit scene mesh upload command buffer");
+        return false;
+    }
+    vkQueueWaitIdle(device.GraphicsQueue());
+    memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(device.Device(), uploadCommandPool, 1, &uploadCmd);
+
+    if (entry.vertexBuffer.buffer == VK_NULL_HANDLE || entry.indexBuffer.buffer == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to upload scene mesh");
+        if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.vertexBuffer);
+        }
+        if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.indexBuffer);
+        }
+        entry = {};
+        --sceneMeshCacheCount;
+        return false;
+    }
+
+    entry.meshKey = mesh.meshKey;
+    entry.vertexStride = mesh.vertexStride;
+    entry.vertexCount = static_cast<u32>(mesh.vertexData.SizeBytes() / mesh.vertexStride);
+    entry.indexCount = static_cast<u32>(mesh.indexData.SizeBytes() / mesh.indexElementSize);
+    entry.valid = true;
+
+    sceneMeshCacheMap[mesh.meshKey] = cacheIndex;
+    outCacheIndex = cacheIndex;
+    return true;
+}
+
 u32 Renderer::UploadBoneMatrices(Span<const Mat4x4> boneMatrices)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
@@ -5259,6 +5423,19 @@ u32 Renderer::UploadBoneMatrices(Span<const Mat4x4> boneMatrices)
     return offset;
 }
 
+bool Renderer::EnsureBindlessMeshResident(const BindlessMeshResidentDesc& mesh)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    u32 cacheIndex = kInvalidIndex;
+    return m_impl->EnsureSceneMeshResident(mesh, cacheIndex);
+}
+
 void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
@@ -5268,13 +5445,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
         return;
     }
 
-    if (draw.meshKey == 0 ||
-        draw.vertexData.IsEmpty() ||
-        draw.indexData.IsEmpty() ||
-        draw.vertexStride == 0 ||
-        (draw.vertexData.SizeBytes() % draw.vertexStride) != 0 ||
-        draw.indexCount == 0 ||
-        draw.indexElementSize != sizeof(u32))
+    if (draw.indexCount == 0)
     {
         return;
     }
@@ -5286,152 +5457,17 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
         && draw.bonePaletteOffset != kInvalidBonePaletteOffset
         && draw.bonePaletteOffset <= (kMaxBoneMatricesPerFrame - draw.boneCount);
 
+    BindlessMeshResidentDesc residentMesh{};
+    residentMesh.meshKey = draw.meshKey;
+    residentMesh.vertexData = draw.vertexData;
+    residentMesh.indexData = draw.indexData;
+    residentMesh.vertexStride = draw.vertexStride;
+    residentMesh.indexElementSize = draw.indexElementSize;
+
     u32 cacheIndex = kInvalidIndex;
-
-    // Fast path: check if this is the same mesh as the last submission (very common
-    // for submeshes of the same model that are submitted consecutively).
-    if (m_impl->lastSubmittedMeshCacheIndex < m_impl->sceneMeshCacheCount &&
-        m_impl->lastSubmittedMeshKey == draw.meshKey)
+    if (!m_impl->EnsureSceneMeshResident(residentMesh, cacheIndex))
     {
-        cacheIndex = m_impl->lastSubmittedMeshCacheIndex;
-    }
-
-    // O(1) hash map lookup replaces the O(n) linear scan.
-    if (cacheIndex == kInvalidIndex)
-    {
-        const auto it = m_impl->sceneMeshCacheMap.find(draw.meshKey);
-        if (it != m_impl->sceneMeshCacheMap.end())
-        {
-            cacheIndex = it->second;
-        }
-    }
-
-    if (cacheIndex == kInvalidIndex)
-    {
-        if (m_impl->sceneMeshCacheCount >= kMaxCachedSceneMeshes)
-        {
-            if (!m_impl->sceneMeshCacheOverflowWarned)
-            {
-                m_impl->sceneMeshCacheOverflowWarned = true;
-                GEN_LOG_WARN(Core::Log::Category::Renderer,
-                    "Scene mesh cache full (%u entries)", kMaxCachedSceneMeshes);
-            }
-            return;
-        }
-
-        cacheIndex = m_impl->sceneMeshCacheCount++;
-        auto& entry = m_impl->sceneMeshCache[cacheIndex];
-
-        vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
-
-        VkCommandBufferAllocateInfo allocInfo{};
-        allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        allocInfo.commandPool        = m_impl->uploadCommandPool;
-        allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocInfo.commandBufferCount = 1;
-
-        VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
-        if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
-        {
-            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to allocate scene mesh upload command buffer");
-            entry = {};
-            --m_impl->sceneMeshCacheCount;
-            return;
-        }
-
-        VkCommandBufferBeginInfo beginInfo{};
-        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
-        {
-            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to begin scene mesh upload command buffer");
-            entry = {};
-            --m_impl->sceneMeshCacheCount;
-            return;
-        }
-
-        entry.vertexBuffer = m_impl->memory.CreateBufferWithData(
-            draw.vertexData.Data(),
-            draw.vertexData.SizeBytes(),
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-            uploadCmd);
-
-        entry.indexBuffer = m_impl->memory.CreateBufferWithData(
-            draw.indexData.Data(),
-            draw.indexData.SizeBytes(),
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-            uploadCmd);
-
-        if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
-        {
-            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
-            }
-            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.indexBuffer);
-            }
-            entry = {};
-            --m_impl->sceneMeshCacheCount;
-            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to end scene mesh upload command buffer");
-            return;
-        }
-
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers    = &uploadCmd;
-        if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
-        {
-            vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
-            }
-            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.indexBuffer);
-            }
-            entry = {};
-            --m_impl->sceneMeshCacheCount;
-            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to submit scene mesh upload command buffer");
-            return;
-        }
-        vkQueueWaitIdle(m_impl->device.GraphicsQueue());
-        m_impl->memory.FlushDeferredBufferDestroys();
-        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
-
-        if (entry.vertexBuffer.buffer == VK_NULL_HANDLE || entry.indexBuffer.buffer == VK_NULL_HANDLE)
-        {
-            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to upload scene mesh");
-            if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.vertexBuffer);
-            }
-            if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
-            {
-                m_impl->memory.DestroyBuffer(entry.indexBuffer);
-            }
-            entry = {};
-            --m_impl->sceneMeshCacheCount;
-            return;
-        }
-
-        entry.meshKey = draw.meshKey;
-        entry.vertexStride = draw.vertexStride;
-        entry.vertexCount = static_cast<u32>(draw.vertexData.SizeBytes() / draw.vertexStride);
-        entry.indexCount = static_cast<u32>(draw.indexData.SizeBytes() / draw.indexElementSize);
-        entry.valid = true;
-
-        // Register in hash map for O(1) future lookups.
-        m_impl->sceneMeshCacheMap[draw.meshKey] = cacheIndex;
+        return;
     }
 
     m_impl->lastSubmittedMeshKey = draw.meshKey;

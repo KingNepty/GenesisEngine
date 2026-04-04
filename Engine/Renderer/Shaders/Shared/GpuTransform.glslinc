@@ -1,0 +1,21 @@
+struct GpuTransform
+{
+    mat4 mvp;
+    mat4 model;
+    uvec4 skinning;
+    float windPhase;
+    float windStrength;
+    float windDirOffset;
+    float windPad0;
+    float windTime;
+    float windSpeed;
+    float windGlobalStrength;
+    float windEnabled;
+    vec2 windDirection;
+    vec2 windPad1;
+};
+
+layout(set = 1, binding = 0) readonly buffer TransformBuffer
+{
+    GpuTransform transforms[];
+};

@@ -35,6 +35,10 @@ find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin")
 set(SHADER_SRC_DIR "${CMAKE_SOURCE_DIR}/Engine/Renderer/Shaders")
 set(SHADER_DST_DIR "${CMAKE_SOURCE_DIR}/Shaders")
 
+file(GLOB_RECURSE SHADER_INCLUDE_SOURCES CONFIGURE_DEPENDS
+    "${SHADER_SRC_DIR}/*.glslinc"
+)
+
 set(SHADER_SOURCES
     Triangle.vert.glsl
     Triangle.frag.glsl
@@ -84,8 +88,8 @@ foreach(SHADER IN LISTS SHADER_SOURCES)
     add_custom_command(
         OUTPUT  "${SPV_OUTPUT}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_DST_DIR}"
-        COMMAND ${GLSLC} -fshader-stage=${SHADER_STAGE} "${SPV_INPUT}" -o "${SPV_OUTPUT}"
-        DEPENDS "${SPV_INPUT}"
+        COMMAND ${GLSLC} -I "${SHADER_SRC_DIR}" -fshader-stage=${SHADER_STAGE} "${SPV_INPUT}" -o "${SPV_OUTPUT}"
+        DEPENDS "${SPV_INPUT}" ${SHADER_INCLUDE_SOURCES}
         COMMENT "Compiling ${SHADER} -> ${SPV_NAME}"
         VERBATIM
     )

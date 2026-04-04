@@ -3,77 +3,16 @@
 /// @brief Skinned bindless vertex shader.
 /// @details Applies GPU skinning from per-vertex 4-bone influences and a per-frame bone palette SSBO.
 
-struct GpuTransform
-{
-    mat4 mvp;
-    mat4 model;
-    uvec4 skinning; // x=palette offset, y=bone count, z=enabled
-    float windPhase;
-    float windStrength;
-    float windDirOffset;
-    float windPad0;
-    float windTime;
-    float windSpeed;
-    float windGlobalStrength;
-    float windEnabled;
-    vec2 windDirection;
-    vec2 windPad1;
-};
-
-layout(set = 1, binding = 0) readonly buffer TransformBuffer
-{
-    GpuTransform transforms[];
-};
+#include "Shared/GpuTransform.glslinc"
 
 layout(set = 1, binding = 6) readonly buffer BonePaletteBuffer
 {
     mat4 boneMatrices[];
 };
 
-struct GpuMaterial
-{
-    uint textureIndex;
-    uint materialType;
-    uint alphaType;
-    uint pad0;
-    vec4 baseColor;
-    float roughness;
-    float specular;
-    float metallic;
-    float alphaCutoff;
-    uint uvType;
-    uint pad1;
-    vec2 uvTiling;
-    vec2 uvOffset;
-    vec2 uvScrollSpeed;
-    float uvRotationSpeed;
-    float windAmplitude;
-    float windFrequency;
-    float windStiffness;
-    vec4 emissiveColor;
-    uint emissiveTextureIndex;
-    uint windEnabled;
-    uint windDistributionType;
-    float windGustStrength;
-};
+#include "Shared/GpuMaterial.glslinc"
 
-layout(set = 1, binding = 1) readonly buffer MaterialBuffer
-{
-    GpuMaterial materials[];
-};
-
-struct GpuDrawParameters
-{
-    uint materialIndex;
-    uint selectionIndex;
-    uint pad0;
-    uint pad1;
-};
-
-layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer
-{
-    GpuDrawParameters drawParams[];
-};
+#include "Shared/GpuDrawParameters.glslinc"
 
 layout(push_constant) uniform PC
 {

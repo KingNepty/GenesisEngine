@@ -43,37 +43,7 @@ layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 
 // ── Material SSBO (set 1, binding 1) ─────────────────────────────────────────
 
-struct GpuMaterial
-{
-    uint textureIndex;
-    uint materialType;
-    uint alphaType;
-    uint pad0;
-    vec4 baseColor;
-    float roughness;
-    float specular;
-    float metallic;
-    float alphaCutoff;
-    uint uvType;
-    uint pad1;
-    vec2 uvTiling;
-    vec2 uvOffset;
-    vec2 uvScrollSpeed;
-    float uvRotationSpeed;
-    float windAmplitude;
-    float windFrequency;
-    float windStiffness;
-    vec4 emissiveColor;
-    uint emissiveTextureIndex;
-    uint windEnabled;
-    uint windDistributionType;
-    float windGustStrength;
-};
-
-layout(set = 1, binding = 1) readonly buffer MaterialBuffer
-{
-    GpuMaterial materials[];
-};
+#include "Shared/GpuMaterial.glslinc"
 
 // ── Scene Data SSBO (set 1, binding 2) ───────────────────────────────────────
 

@@ -31,6 +31,7 @@
 
 #include "VulkanDescriptors.h"
 #include "VulkanMemory.h"
+#include <cstddef>
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Mat4x4.h>
 #include <vulkan/vulkan.h>
@@ -65,6 +66,19 @@ struct GpuTransform
     f32 windPad1[2];
 };
 static_assert(sizeof(GpuTransform) == 192, "GpuTransform ABI must match GLSL std430 (192 bytes)");
+static_assert(offsetof(GpuTransform, mvp) == 0, "GpuTransform.mvp ABI drift");
+static_assert(offsetof(GpuTransform, model) == 64, "GpuTransform.model ABI drift");
+static_assert(offsetof(GpuTransform, skinning) == 128, "GpuTransform.skinning ABI drift");
+static_assert(offsetof(GpuTransform, windPhase) == 144, "GpuTransform.windPhase ABI drift");
+static_assert(offsetof(GpuTransform, windStrength) == 148, "GpuTransform.windStrength ABI drift");
+static_assert(offsetof(GpuTransform, windDirOffset) == 152, "GpuTransform.windDirOffset ABI drift");
+static_assert(offsetof(GpuTransform, windPad0) == 156, "GpuTransform.windPad0 ABI drift");
+static_assert(offsetof(GpuTransform, windTime) == 160, "GpuTransform.windTime ABI drift");
+static_assert(offsetof(GpuTransform, windSpeed) == 164, "GpuTransform.windSpeed ABI drift");
+static_assert(offsetof(GpuTransform, windGlobalStrength) == 168, "GpuTransform.windGlobalStrength ABI drift");
+static_assert(offsetof(GpuTransform, windEnabled) == 172, "GpuTransform.windEnabled ABI drift");
+static_assert(offsetof(GpuTransform, windDirection) == 176, "GpuTransform.windDirection ABI drift");
+static_assert(offsetof(GpuTransform, windPad1) == 184, "GpuTransform.windPad1 ABI drift");
 
 /// @brief Per-material data stored in the material SSBO.
 struct GpuMaterial
@@ -94,6 +108,29 @@ struct GpuMaterial
     f32 windGustStrength;
 };
 static_assert(sizeof(GpuMaterial) == 128, "GpuMaterial ABI must match GLSL std430 (128 bytes)");
+static_assert(offsetof(GpuMaterial, textureIndex) == 0, "GpuMaterial.textureIndex ABI drift");
+static_assert(offsetof(GpuMaterial, materialType) == 4, "GpuMaterial.materialType ABI drift");
+static_assert(offsetof(GpuMaterial, alphaType) == 8, "GpuMaterial.alphaType ABI drift");
+static_assert(offsetof(GpuMaterial, pad0) == 12, "GpuMaterial.pad0 ABI drift");
+static_assert(offsetof(GpuMaterial, baseColor) == 16, "GpuMaterial.baseColor ABI drift");
+static_assert(offsetof(GpuMaterial, roughness) == 32, "GpuMaterial.roughness ABI drift");
+static_assert(offsetof(GpuMaterial, specular) == 36, "GpuMaterial.specular ABI drift");
+static_assert(offsetof(GpuMaterial, metallic) == 40, "GpuMaterial.metallic ABI drift");
+static_assert(offsetof(GpuMaterial, alphaCutoff) == 44, "GpuMaterial.alphaCutoff ABI drift");
+static_assert(offsetof(GpuMaterial, uvType) == 48, "GpuMaterial.uvType ABI drift");
+static_assert(offsetof(GpuMaterial, pad1) == 52, "GpuMaterial.pad1 ABI drift");
+static_assert(offsetof(GpuMaterial, uvTiling) == 56, "GpuMaterial.uvTiling ABI drift");
+static_assert(offsetof(GpuMaterial, uvOffset) == 64, "GpuMaterial.uvOffset ABI drift");
+static_assert(offsetof(GpuMaterial, uvScrollSpeed) == 72, "GpuMaterial.uvScrollSpeed ABI drift");
+static_assert(offsetof(GpuMaterial, uvRotationSpeed) == 80, "GpuMaterial.uvRotationSpeed ABI drift");
+static_assert(offsetof(GpuMaterial, windAmplitude) == 84, "GpuMaterial.windAmplitude ABI drift");
+static_assert(offsetof(GpuMaterial, windFrequency) == 88, "GpuMaterial.windFrequency ABI drift");
+static_assert(offsetof(GpuMaterial, windStiffness) == 92, "GpuMaterial.windStiffness ABI drift");
+static_assert(offsetof(GpuMaterial, emissiveColor) == 96, "GpuMaterial.emissiveColor ABI drift");
+static_assert(offsetof(GpuMaterial, emissiveTextureIndex) == 112, "GpuMaterial.emissiveTextureIndex ABI drift");
+static_assert(offsetof(GpuMaterial, windEnabled) == 116, "GpuMaterial.windEnabled ABI drift");
+static_assert(offsetof(GpuMaterial, windDistributionType) == 120, "GpuMaterial.windDistributionType ABI drift");
+static_assert(offsetof(GpuMaterial, windGustStrength) == 124, "GpuMaterial.windGustStrength ABI drift");
 
 /// @brief Per-draw editor selection metadata stored in the selection SSBO.
 struct GpuSelectionMetadata
@@ -113,6 +150,10 @@ struct GpuDrawParameters
     u32 pad1 = 0;
 };
 static_assert(sizeof(GpuDrawParameters) == 16, "GpuDrawParameters ABI must match GLSL std430 (16 bytes)");
+static_assert(offsetof(GpuDrawParameters, materialIndex) == 0, "GpuDrawParameters.materialIndex ABI drift");
+static_assert(offsetof(GpuDrawParameters, selectionIndex) == 4, "GpuDrawParameters.selectionIndex ABI drift");
+static_assert(offsetof(GpuDrawParameters, pad0) == 8, "GpuDrawParameters.pad0 ABI drift");
+static_assert(offsetof(GpuDrawParameters, pad1) == 12, "GpuDrawParameters.pad1 ABI drift");
 
 /// @brief Per-frame TAA camera reprojection payload.
 /// @details Used by TAA to generate stable motion/reprojection using

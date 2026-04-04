@@ -14,6 +14,7 @@ genesis_add_module(
         Private/AssetManager.cpp
         Private/EngineConfig.cpp
         Private/EngineContext.cpp
+        Private/MaterialResolver.cpp
         Private/MainLoop.cpp
         Private/ModuleManager.cpp
         Private/RenderPrepSystem.cpp
@@ -26,6 +27,7 @@ genesis_add_module(
         Include/Genesis/Runtime/AssetManager.h
         Include/Genesis/Runtime/EngineConfig.h
         Include/Genesis/Runtime/EngineContext.h
+        Include/Genesis/Runtime/MaterialResolver.h
         Include/Genesis/Runtime/MainLoop.h
         Include/Genesis/Runtime/ModuleManager.h
         Include/Genesis/Runtime/RenderPrepSystem.h

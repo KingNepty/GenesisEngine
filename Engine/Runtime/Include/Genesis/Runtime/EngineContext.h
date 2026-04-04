@@ -107,6 +107,7 @@ struct EngineContext
     Asset::AssetRegistry*                 assetRegistry = nullptr;
     Asset::AssetLoader*                   assetLoader = nullptr;
     Asset::AssetImporter*                 assetImporter = nullptr;
+    const char*                           projectRootPath = nullptr;
     Asset::AssetHandleBase                demoTextureHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                demoMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                cubeMeshHandle = Asset::AssetHandleBase::Invalid();

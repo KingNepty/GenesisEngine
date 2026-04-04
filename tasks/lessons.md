@@ -95,6 +95,97 @@ Asset Browser features must be implemented in both view branches to avoid mode-s
 
 ---
 
+### Architecture – Material Source Ownership
+
+❌ WRONG:
+Keeping `.gmat` path resolution, load/save, and texture-asset resolution logic in editor-only helpers while engine/runtime material flows also depend on that contract
+
+✅ CORRECT:
+Own canonical `.gmat` resolution and serialization below the Editor layer (`Engine/Scene` here), and let editor code call that API or expose thin compatibility wrappers only
+
+RULE:
+Material source IO and asset-resolution policy must live below Editor so runtime and editor paths cannot drift into separate material contracts
+
+---
+
+### Architecture – Shared Material Resolution
+
+❌ WRONG:
+Letting `EditorApp` and `MainLoop` maintain separate base material resolution paths for material assets, importer-extracted slot `.gmat` fallback, and runtime texture-slot binding
+
+✅ CORRECT:
+Centralize base effective-material resolution and runtime texture binding in one shared engine/runtime helper, then layer editor-only live overrides or source-image fallback on top without forking the contract
+
+RULE:
+Material asset resolution, imported-slot fallback, and draw-packet material application must share one lower-layer resolver so editor and runtime cannot drift into different behavior
+
+---
+
+### Architecture – Runtime Scene Submission Boundary
+
+❌ WRONG:
+Letting ECS mesh query, skinning upload, submesh expansion, culling, material application, and renderer submission keep growing inline inside `MainLoop::Run`
+
+✅ CORRECT:
+Extract the live runtime scene mesh submission path behind dedicated helpers first, then change renderer data contracts or residency policy from that seam
+
+RULE:
+Stabilize the ECS-to-renderer submission boundary by giving visible scene mesh submission one ownership point before broader renderer refactors
+
+---
+
+### Architecture – Runtime Scene Submission Gather/Flush
+
+❌ WRONG:
+Letting runtime scene submission helpers read ECS and issue renderer submissions in the same pass so later batching or packet work still depends on ECS-owned traversal state
+
+✅ CORRECT:
+Gather visible scene mesh submissions into a runtime-owned frame packet list first, then flush that list into the current renderer API in a separate pass
+
+RULE:
+Before changing batching or renderer packet formats, establish a runtime-owned gather/flush seam so ECS extraction and renderer submission can evolve independently
+
+---
+
+### Architecture – Runtime Scene Submission Preparation
+
+❌ WRONG:
+Letting runtime draw flush keep resolving texture slots or triggering first-use mesh cache uploads per draw after a gather/flush seam already exists
+
+✅ CORRECT:
+Sort runtime-owned visible packets by stable batch/material identity, prepare unique mesh and texture residency once in an explicit preparation pass, then let flush only translate prepared packets into renderer draw descriptors
+
+RULE:
+Once runtime owns visible mesh packets, per-draw residency work must move into a dedicated preparation phase and the packet must carry stable material identity for future batching work
+
+---
+
+### Rendering – Shared GPU Material ABI
+
+❌ WRONG:
+Hand-copying the `GpuMaterial` SSBO layout across multiple shaders and validating the C++ side with only a total-size assert
+
+✅ CORRECT:
+Use one shared GLSL include for the material buffer layout, make shader builds depend on shared include files, and back the C++ struct with explicit field-offset asserts
+
+RULE:
+The GPU material buffer ABI must have a single GLSL source of truth plus explicit C++ offset validation so shader and renderer material layouts cannot drift independently
+
+---
+
+### Rendering – Shared GPU Transform/Draw ABI
+
+❌ WRONG:
+Hand-copying `GpuTransform` or `GpuDrawParameters` across vertex shaders and validating the C++ side with only total-size asserts
+
+✅ CORRECT:
+Use shared GLSL includes for transform and per-draw indirection buffers, and back the C++ structs with explicit field-offset asserts
+
+RULE:
+The GPU transform and draw-parameter SSBO ABIs must have single GLSL sources of truth plus explicit C++ offset validation so vertex-shader and renderer layouts cannot drift independently
+
+---
+
 ### Scripting – Runtime Path Resolution
 
 ❌ WRONG:

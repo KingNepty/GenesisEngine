@@ -4,7 +4,6 @@
 #include <Genesis/Editor/Panels/InspectorPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
 #include <Genesis/Editor/AssetDragDropPayload.h>
-#include <Genesis/Editor/MaterialFile.h>
 #include <Genesis/Editor/EntityNaming.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
@@ -17,6 +16,7 @@
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/MaterialSource.h>
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -438,57 +438,11 @@ void NormalizePathSlashes(char* path)
                                           Asset::AssetID materialAssetId,
                                           Scene::MaterialComponent& outMaterial)
 {
-    if (assetDatabase == nullptr || !materialAssetId.IsValid())
-    {
-        return false;
-    }
-
-    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(materialAssetId);
-    if (descriptor == nullptr || descriptor->sourcePath[0] == '\0')
-    {
-        return false;
-    }
-
-    if (IsAbsolutePath(descriptor->sourcePath) &&
-        Platform::FileExists(StringView(descriptor->sourcePath)))
-    {
-        const bool loaded = LoadMaterialFromGmat(descriptor->sourcePath, outMaterial);
-        if (!loaded)
-        {
-            return false;
-        }
-        static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
-            descriptor->sourcePath,
-            assetDatabase,
-            projectRoot,
-            outMaterial));
-        return true;
-    }
-
-    if (projectRoot == nullptr || projectRoot[0] == '\0')
-    {
-        return false;
-    }
-
-    char materialPath[1024] = {};
-    std::snprintf(materialPath, sizeof(materialPath), "%s/%s", projectRoot, descriptor->sourcePath);
-    if (!Platform::FileExists(StringView(materialPath)))
-    {
-        return false;
-    }
-
-    const bool loaded = LoadMaterialFromGmat(materialPath, outMaterial);
-    if (!loaded)
-    {
-        return false;
-    }
-
-    static_cast<void>(ResolveMaterialTextureAssetsFromGmat(
-        materialPath,
+    return Scene::LoadMaterialFromAsset(
         assetDatabase,
         projectRoot,
-        outMaterial));
-    return true;
+        materialAssetId,
+        outMaterial);
 }
 
 [[nodiscard]] bool TryResolveAbsoluteRuntimePath(const Asset::AssetDatabase* assetDatabase,
@@ -1904,7 +1858,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                             if (assignedId.IsValid() && assetDatabase != nullptr)
                             {
                                 char materialPath[1024] = {};
-                                if (ResolveMaterialSourcePath(
+                                if (Scene::ResolveMaterialSourcePath(
                                         assetDatabase,
                                         projectRoot,
                                         assignedId,

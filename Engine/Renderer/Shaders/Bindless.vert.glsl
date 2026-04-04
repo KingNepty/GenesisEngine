@@ -11,72 +11,11 @@
 // GpuTransform { mat4 mvp; mat4 model; } -> stored contiguously as mat4 array.
 // Entry N: transforms[N*2] = mvp, transforms[N*2+1] = model.
 
-struct GpuTransform
-{
-    mat4 mvp;
-    mat4 model;
-    uvec4 skinning;
-    float windPhase;
-    float windStrength;
-    float windDirOffset;
-    float windPad0;
-    float windTime;
-    float windSpeed;
-    float windGlobalStrength;
-    float windEnabled;
-    vec2 windDirection;
-    vec2 windPad1;
-};
+#include "Shared/GpuTransform.glslinc"
 
-layout(set = 1, binding = 0) readonly buffer TransformBuffer
-{
-    GpuTransform transforms[];
-};
+#include "Shared/GpuMaterial.glslinc"
 
-struct GpuMaterial
-{
-    uint textureIndex;
-    uint materialType;
-    uint alphaType;
-    uint pad0;
-    vec4 baseColor;
-    float roughness;
-    float specular;
-    float metallic;
-    float alphaCutoff;
-    uint uvType;
-    uint pad1;
-    vec2 uvTiling;
-    vec2 uvOffset;
-    vec2 uvScrollSpeed;
-    float uvRotationSpeed;
-    float windAmplitude;
-    float windFrequency;
-    float windStiffness;
-    vec4 emissiveColor;
-    uint emissiveTextureIndex;
-    uint windEnabled;
-    uint windDistributionType;
-    float windGustStrength;
-};
-
-layout(set = 1, binding = 1) readonly buffer MaterialBuffer
-{
-    GpuMaterial materials[];
-};
-
-struct GpuDrawParameters
-{
-    uint materialIndex;
-    uint selectionIndex;
-    uint pad0;
-    uint pad1;
-};
-
-layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer
-{
-    GpuDrawParameters drawParams[];
-};
+#include "Shared/GpuDrawParameters.glslinc"
 
 // ── Push constants ───────────────────────────────────────────────────────────
 

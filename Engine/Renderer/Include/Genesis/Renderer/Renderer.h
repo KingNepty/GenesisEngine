@@ -122,6 +122,16 @@ struct RendererDesc
     u32         height = 720;       ///< Initial framebuffer height.
 };
 
+/// @brief CPU-side mesh payload used to ensure scene-mesh residency before draw submission.
+struct BindlessMeshResidentDesc
+{
+    u64            meshKey = 0;
+    Span<const u8> vertexData{};
+    Span<const u8> indexData{};
+    u32            vertexStride = 0;
+    u32            indexElementSize = 0;
+};
+
 /// @brief CPU-side draw packet for bindless scene mesh submission.
 struct BindlessMeshDrawDesc
 {
@@ -446,8 +456,13 @@ public:
     /// pre-populated SSBO data. Call between BeginFrame/EndFrame.
     void DrawBindlessQuad();
 
+    /// @brief Ensures a bindless scene mesh is resident in the scene mesh cache.
+    /// @details Use this before draw submission to separate first-use upload work from draw flush.
+    ///          Call between BeginFrame/EndFrame.
+    [[nodiscard]] bool EnsureBindlessMeshResident(const BindlessMeshResidentDesc& mesh);
+
     /// @brief Queues a bindless scene mesh draw for the current frame.
-    /// @details Uploads mesh buffers on first use and appends one draw item.
+    /// @details Ensures mesh residency and appends one draw item.
     ///          Call between BeginFrame/EndFrame.
     void SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw);
 

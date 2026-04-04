@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file MaterialFile.h
-/// @brief Helpers for resolving and reading/writing .gmat material source files.
+/// @brief Compatibility wrappers around engine-owned `.gmat` material source helpers.
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Asset/AssetID.h>
