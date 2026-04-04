@@ -157,6 +157,23 @@ static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
     return entity;
 }
 
+void EnsureSceneSettingsEntities(ECS::Registry& registry)
+{
+    if (!FindFirstRenderSettingsEntity(registry).IsValid())
+    {
+        ECS::Entity settingsEntity = registry.CreateEntity();
+        registry.AddComponent<Scene::RenderSettingsComponent>(settingsEntity, Scene::RenderSettingsComponent{});
+    }
+
+    if (!FindFirstPostProcessSettingsEntity(registry).IsValid())
+    {
+        ECS::Entity settingsEntity = registry.CreateEntity();
+        registry.AddComponent<Scene::PostProcessSettingsComponent>(
+            settingsEntity,
+            Scene::PostProcessSettingsComponent{});
+    }
+}
+
 [[nodiscard]] static Physics::ColliderComponent BuildDefaultPrimitiveCollider(Scene::MeshGeometryType type)
 {
     Physics::ColliderComponent collider{};
@@ -1928,6 +1945,10 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     // Preferences (apply default theme).
     m_preferences.ApplyTheme();
     LoadEditorSettings();
+    if (m_ctx != nullptr && m_ctx->registry != nullptr)
+    {
+        EnsureSceneSettingsEntities(*m_ctx->registry);
+    }
 
     if (config.startupScenePath != nullptr && config.startupScenePath[0] != '\0')
     {
@@ -2126,11 +2147,6 @@ void EditorApp::LoadEditorSettings()
         return;
     }
 
-    Scene::RenderSettingsComponent loadedRenderSettings{};
-    Scene::PostProcessSettingsComponent loadedPostProcess{};
-    bool hasRenderSettings = false;
-    bool hasPostProcessSettings = false;
-
     char line[256]{};
     while (std::fgets(line, static_cast<int>(sizeof(line)), file) != nullptr)
     {
@@ -2166,89 +2182,6 @@ void EditorApp::LoadEditorSettings()
             }
             else if (std::strcmp(key, "ShowColliderOutlines") == 0) { m_preferences.showColliderOutlines = enabled; }
             else if (std::strcmp(key, "ColliderOutlinesOnlySelected") == 0) { m_preferences.colliderOutlinesOnlySelected = enabled; }
-            else if (std::strcmp(key, "Render.EnableFrustumCulling") == 0)
-            {
-                loadedRenderSettings.enableFrustumCulling = enabled;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.EnableOcclusionCulling") == 0)
-            {
-                loadedRenderSettings.enableOcclusionCulling = enabled;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.EnableWind") == 0)
-            {
-                loadedRenderSettings.enableWind = enabled;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.FreezeWindTime") == 0)
-            {
-                loadedRenderSettings.freezeWindTime = enabled;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableSSAO") == 0)
-            {
-                loadedPostProcess.enableSSAO = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableFXAA") == 0)
-            {
-                loadedPostProcess.antiAliasingMode = enabled
-                    ? Scene::AntiAliasingMode::FXAA
-                    : Scene::AntiAliasingMode::None;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.AntiAliasingMode") == 0)
-            {
-                if (intValue >= static_cast<int>(Scene::AntiAliasingMode::None)
-                    && intValue <= static_cast<int>(Scene::AntiAliasingMode::MSAA8x))
-                {
-                    if (intValue == 5 || intValue == 6)
-                    {
-                        loadedPostProcess.antiAliasingMode = Scene::AntiAliasingMode::SMAA;
-                    }
-                    else
-                    {
-                        loadedPostProcess.antiAliasingMode = static_cast<Scene::AntiAliasingMode>(intValue);
-                    }
-                }
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableFog") == 0)
-            {
-                loadedPostProcess.enableFog = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableExposure") == 0)
-            {
-                loadedPostProcess.enableExposure = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.AutoExposure") == 0)
-            {
-                loadedPostProcess.autoExposure = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableToneMapping") == 0)
-            {
-                loadedPostProcess.enableToneMapping = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableBloom") == 0)
-            {
-                loadedPostProcess.enableBloom = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableGammaCorrection") == 0)
-            {
-                loadedPostProcess.enableGammaCorrection = enabled;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.EnableColorGrading") == 0)
-            {
-                loadedPostProcess.enableColorGrading = enabled;
-                hasPostProcessSettings = true;
-            }
 
             continue;
         }
@@ -2315,131 +2248,6 @@ void EditorApp::LoadEditorSettings()
             {
                 m_preferences.colliderOutlineColor.z = floatValue;
             }
-            else if (std::strcmp(key, "Render.WindSpeed") == 0)
-            {
-                loadedRenderSettings.windSpeed = floatValue;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.WindStrength") == 0)
-            {
-                loadedRenderSettings.windStrength = floatValue;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.WindDirectionX") == 0)
-            {
-                loadedRenderSettings.windDirection.x = floatValue;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Render.WindDirectionY") == 0)
-            {
-                loadedRenderSettings.windDirection.y = floatValue;
-                hasRenderSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SSAORadius") == 0)
-            {
-                loadedPostProcess.ssaoRadius = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SSAOBias") == 0)
-            {
-                loadedPostProcess.ssaoBias = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SSAOIntensity") == 0)
-            {
-                loadedPostProcess.ssaoIntensity = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FogColorR") == 0)
-            {
-                loadedPostProcess.fogColor.x = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FogColorG") == 0)
-            {
-                loadedPostProcess.fogColor.y = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FogColorB") == 0)
-            {
-                loadedPostProcess.fogColor.z = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FogDensity") == 0)
-            {
-                loadedPostProcess.fogDensity = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.Exposure") == 0)
-            {
-                loadedPostProcess.exposure = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.Gamma") == 0)
-            {
-                loadedPostProcess.gamma = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.BloomThreshold") == 0)
-            {
-                loadedPostProcess.bloomThreshold = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.BloomIntensity") == 0)
-            {
-                loadedPostProcess.bloomIntensity = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.Saturation") == 0)
-            {
-                loadedPostProcess.saturation = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FXAAEdgeThreshold") == 0)
-            {
-                loadedPostProcess.fxaaEdgeThreshold = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.FXAASubpixelBlend") == 0)
-            {
-                loadedPostProcess.fxaaSubpixelBlend = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SMAAEdgeThreshold") == 0)
-            {
-                loadedPostProcess.smaaEdgeThreshold = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SMAAMaxSearchSteps") == 0)
-            {
-                loadedPostProcess.smaaMaxSearchSteps = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.SMAACornerRounding") == 0)
-            {
-                loadedPostProcess.smaaCornerRounding = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.TAABaseBlend") == 0)
-            {
-                loadedPostProcess.taaBaseBlend = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.TAAMotionBlend") == 0)
-            {
-                loadedPostProcess.taaMotionBlend = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.TAADepthRejection") == 0)
-            {
-                loadedPostProcess.taaDepthRejection = floatValue;
-                hasPostProcessSettings = true;
-            }
-            else if (std::strcmp(key, "Post.TAASharpness") == 0)
-            {
-                loadedPostProcess.taaSharpness = floatValue;
-                hasPostProcessSettings = true;
-            }
         }
     }
 
@@ -2458,36 +2266,6 @@ void EditorApp::LoadEditorSettings()
     if (m_ctx == nullptr || m_ctx->registry == nullptr)
     {
         return;
-    }
-
-    ECS::Registry& registry = *m_ctx->registry;
-
-    if (hasRenderSettings)
-    {
-        ECS::Entity settingsEntity = FindFirstRenderSettingsEntity(registry);
-        if (!settingsEntity.IsValid())
-        {
-            settingsEntity = registry.CreateEntity();
-            registry.AddComponent<Scene::RenderSettingsComponent>(settingsEntity, loadedRenderSettings);
-        }
-        else
-        {
-            registry.GetComponent<Scene::RenderSettingsComponent>(settingsEntity) = loadedRenderSettings;
-        }
-    }
-
-    if (hasPostProcessSettings)
-    {
-        ECS::Entity settingsEntity = FindFirstPostProcessSettingsEntity(registry);
-        if (!settingsEntity.IsValid())
-        {
-            settingsEntity = registry.CreateEntity();
-            registry.AddComponent<Scene::PostProcessSettingsComponent>(settingsEntity, loadedPostProcess);
-        }
-        else
-        {
-            registry.GetComponent<Scene::PostProcessSettingsComponent>(settingsEntity) = loadedPostProcess;
-        }
     }
 }
 
@@ -2713,62 +2491,6 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "ColliderOutlineColorR=%.6f\n", m_preferences.colliderOutlineColor.x);
     std::fprintf(file, "ColliderOutlineColorG=%.6f\n", m_preferences.colliderOutlineColor.y);
     std::fprintf(file, "ColliderOutlineColorB=%.6f\n", m_preferences.colliderOutlineColor.z);
-    if (m_ctx != nullptr && m_ctx->registry != nullptr)
-    {
-        ECS::Registry& registry = *m_ctx->registry;
-
-        ECS::Entity renderEntity = FindFirstRenderSettingsEntity(registry);
-        if (renderEntity.IsValid())
-        {
-            const Scene::RenderSettingsComponent& settings =
-                registry.GetComponent<Scene::RenderSettingsComponent>(renderEntity);
-            std::fprintf(file, "Render.EnableFrustumCulling=%d\n", settings.enableFrustumCulling ? 1 : 0);
-            std::fprintf(file, "Render.EnableOcclusionCulling=%d\n", settings.enableOcclusionCulling ? 1 : 0);
-            std::fprintf(file, "Render.EnableWind=%d\n", settings.enableWind ? 1 : 0);
-            std::fprintf(file, "Render.FreezeWindTime=%d\n", settings.freezeWindTime ? 1 : 0);
-            std::fprintf(file, "Render.WindSpeed=%.6f\n", settings.windSpeed);
-            std::fprintf(file, "Render.WindStrength=%.6f\n", settings.windStrength);
-            std::fprintf(file, "Render.WindDirectionX=%.6f\n", settings.windDirection.x);
-            std::fprintf(file, "Render.WindDirectionY=%.6f\n", settings.windDirection.y);
-        }
-
-        ECS::Entity postEntity = FindFirstPostProcessSettingsEntity(registry);
-        if (postEntity.IsValid())
-        {
-            const Scene::PostProcessSettingsComponent& settings =
-                registry.GetComponent<Scene::PostProcessSettingsComponent>(postEntity);
-            std::fprintf(file, "Post.AntiAliasingMode=%d\n", static_cast<int>(settings.antiAliasingMode));
-            std::fprintf(file, "Post.EnableSSAO=%d\n", settings.enableSSAO ? 1 : 0);
-            std::fprintf(file, "Post.SSAORadius=%.6f\n", settings.ssaoRadius);
-            std::fprintf(file, "Post.SSAOBias=%.6f\n", settings.ssaoBias);
-            std::fprintf(file, "Post.SSAOIntensity=%.6f\n", settings.ssaoIntensity);
-            std::fprintf(file, "Post.EnableFog=%d\n", settings.enableFog ? 1 : 0);
-            std::fprintf(file, "Post.FogColorR=%.6f\n", settings.fogColor.x);
-            std::fprintf(file, "Post.FogColorG=%.6f\n", settings.fogColor.y);
-            std::fprintf(file, "Post.FogColorB=%.6f\n", settings.fogColor.z);
-            std::fprintf(file, "Post.FogDensity=%.6f\n", settings.fogDensity);
-            std::fprintf(file, "Post.EnableExposure=%d\n", settings.enableExposure ? 1 : 0);
-            std::fprintf(file, "Post.AutoExposure=%d\n", settings.autoExposure ? 1 : 0);
-            std::fprintf(file, "Post.Exposure=%.6f\n", settings.exposure);
-            std::fprintf(file, "Post.EnableToneMapping=%d\n", settings.enableToneMapping ? 1 : 0);
-            std::fprintf(file, "Post.EnableBloom=%d\n", settings.enableBloom ? 1 : 0);
-            std::fprintf(file, "Post.BloomThreshold=%.6f\n", settings.bloomThreshold);
-            std::fprintf(file, "Post.BloomIntensity=%.6f\n", settings.bloomIntensity);
-            std::fprintf(file, "Post.EnableGammaCorrection=%d\n", settings.enableGammaCorrection ? 1 : 0);
-            std::fprintf(file, "Post.Gamma=%.6f\n", settings.gamma);
-            std::fprintf(file, "Post.EnableColorGrading=%d\n", settings.enableColorGrading ? 1 : 0);
-            std::fprintf(file, "Post.Saturation=%.6f\n", settings.saturation);
-            std::fprintf(file, "Post.FXAAEdgeThreshold=%.6f\n", settings.fxaaEdgeThreshold);
-            std::fprintf(file, "Post.FXAASubpixelBlend=%.6f\n", settings.fxaaSubpixelBlend);
-            std::fprintf(file, "Post.SMAAEdgeThreshold=%.6f\n", settings.smaaEdgeThreshold);
-            std::fprintf(file, "Post.SMAAMaxSearchSteps=%.6f\n", settings.smaaMaxSearchSteps);
-            std::fprintf(file, "Post.SMAACornerRounding=%.6f\n", settings.smaaCornerRounding);
-            std::fprintf(file, "Post.TAABaseBlend=%.6f\n", settings.taaBaseBlend);
-            std::fprintf(file, "Post.TAAMotionBlend=%.6f\n", settings.taaMotionBlend);
-            std::fprintf(file, "Post.TAADepthRejection=%.6f\n", settings.taaDepthRejection);
-            std::fprintf(file, "Post.TAASharpness=%.6f\n", settings.taaSharpness);
-        }
-    }
 
     std::fclose(file);
 }
@@ -4858,6 +4580,8 @@ void EditorApp::CreateNewEmptyScene()
     m_currentScenePath.clear();
     m_hasSnapshot = false;
 
+    EnsureSceneSettingsEntities(*m_ctx->registry);
+
     if (m_hasDefaultSceneCameraState)
     {
         ApplyEditorCameraState(m_defaultSceneCameraState);
@@ -4897,6 +4621,7 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
 
     ClearRegistryEntities(dst, m_ctx->systemAllocator);
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+    EnsureSceneSettingsEntities(dst);
 
     m_state.ClearSelection();
     m_selectionSystem.Clear();

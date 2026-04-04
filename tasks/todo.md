@@ -1,3 +1,23 @@
+# TODO - Per-Scene Render/Post Settings Startup Fix (2026-04-04)
+
+## Plan
+- [x] Remove render and post-process settings from project-global `.editor_settings.cfg` load/save paths so editor preferences stop overriding scene-owned values.
+- [x] Ensure startup/default scene loading preserves serialized render/post settings and creates default scene-owned settings when a scene has none.
+- [x] Update feature/docs notes to reflect scene-local persistence for render/post settings.
+- [x] Build `GenesisEditor` and verify the regression path is closed.
+
+## Review
+- Root cause 1: `EditorApp::LoadEditorSettings()` and `SaveEditorSettings()` persisted scene-authored render/post-process values in `.editor_settings.cfg`, so editor startup could reapply the last opened scene's settings over whatever scene was actually loaded.
+- Root cause 2: `LoadStartupSceneToRegistry(...)` did not copy `RenderSettingsComponent` or `PostProcessSettingsComponent` from the serialized startup world into the live registry, so even correctly saved startup scenes lost those settings at boot.
+- Fix in `Editor/Private/EditorApp.cpp`:
+	- removed render/post settings from project-global editor settings load/save paths,
+	- added `EnsureSceneSettingsEntities(...)` so editor startup, `New Scene`, and `Open Scene` always have scene-owned render/post settings entities, with defaults backfilled for legacy scenes that do not serialize them yet.
+- Fix in `Engine/Runtime/Private/ModuleManager.cpp`:
+	- startup scene load now maps and copies `RenderSettingsComponent` and `PostProcessSettingsComponent`,
+	- default/startup scene initialization also backfills default render/post settings entities when a scene has none.
+- Docs: updated `Docs/FEATURE_LOCATIONS.md` so render/post persistence is documented as scene-local rather than editor-global.
+- Verification: `Build_CMakeTools` succeeded for target `GenesisEditor` after the change set.
+
 # TODO - Runtime Scene Submission Prep + Stable Keys (2026-04-04)
 
 ## Plan

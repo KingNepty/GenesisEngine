@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Scene Persistence – Scene Settings Ownership
+
+❌ WRONG:
+Persisting scene-authored render or post-process settings in `.editor_settings.cfg`, or dropping those components during startup-scene registry transfer
+
+✅ CORRECT:
+Keep render and post-process settings scene-local only, copy them through every scene-load path, and backfill default scene-owned settings entities only when a legacy scene has none
+
+RULE:
+Render/post settings belong to the scene contract, never to global editor preferences
+
+---
+
 ### Rendering – Deferred Pass Boundaries
 
 ❌ WRONG:

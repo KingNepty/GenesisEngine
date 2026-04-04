@@ -36,6 +36,8 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/RenderSettingsComponent.h>
+#include <Genesis/Scene/PostProcessSettingsComponent.h>
 
 #include <cstdlib>
 #include <thread>
@@ -234,6 +236,25 @@ void AddDefaultSkylight(ECS::Registry& registry)
     registry.AddComponent<SkylightComponent>(light, skylight);
 }
 
+void EnsureSceneSettingsEntities(ECS::Registry& registry)
+{
+    using namespace Genesis::Scene;
+
+    ECS::Query<ECS::Read<RenderSettingsComponent>> renderSettingsQuery(registry);
+    if (renderSettingsQuery.Count() == 0)
+    {
+        ECS::Entity settingsEntity = registry.CreateEntity();
+        registry.AddComponent<RenderSettingsComponent>(settingsEntity, RenderSettingsComponent{});
+    }
+
+    ECS::Query<ECS::Read<PostProcessSettingsComponent>> postProcessQuery(registry);
+    if (postProcessQuery.Count() == 0)
+    {
+        ECS::Entity settingsEntity = registry.CreateEntity();
+        registry.AddComponent<PostProcessSettingsComponent>(settingsEntity, PostProcessSettingsComponent{});
+    }
+}
+
 void PopulateDefaultScene(ECS::Registry& registry)
 {
     using namespace Genesis::Scene;
@@ -283,6 +304,8 @@ void PopulateDefaultScene(ECS::Registry& registry)
         mesh.visible = true;
         registry.AddComponent<MeshComponent>(cube, mesh);
     }
+
+    EnsureSceneSettingsEntities(registry);
 
 }
 
@@ -368,6 +391,16 @@ bool LoadStartupSceneToRegistry(
     {
         (void)ensureMapped(e);
     });
+    ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> srcRenderSettings(src);
+    srcRenderSettings.ForEachWithEntity([&](ECS::Entity e, const Scene::RenderSettingsComponent&)
+    {
+        (void)ensureMapped(e);
+    });
+    ECS::Query<ECS::Read<Scene::PostProcessSettingsComponent>> srcPostProcess(src);
+    srcPostProcess.ForEachWithEntity([&](ECS::Entity e, const Scene::PostProcessSettingsComponent&)
+    {
+        (void)ensureMapped(e);
+    });
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
     {
@@ -404,6 +437,16 @@ bool LoadStartupSceneToRegistry(
         {
             registry.AddComponent<Scene::SkyboxComponent>(dstEntity, *skybox);
         }
+        if (const Scene::RenderSettingsComponent* renderSettings =
+                src.TryGetComponent<Scene::RenderSettingsComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::RenderSettingsComponent>(dstEntity, *renderSettings);
+        }
+        if (const Scene::PostProcessSettingsComponent* postProcess =
+                src.TryGetComponent<Scene::PostProcessSettingsComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::PostProcessSettingsComponent>(dstEntity, *postProcess);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -426,6 +469,8 @@ bool LoadStartupSceneToRegistry(
         dstTx.parent = *dstParent;
         dstTx.dirty = true;
     }
+
+    EnsureSceneSettingsEntities(registry);
 
     return true;
 }
