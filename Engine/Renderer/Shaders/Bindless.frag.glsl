@@ -16,6 +16,9 @@
 #define MATERIAL_TYPE_LIT 0u
 #define MATERIAL_TYPE_UNLIT 1u
 #define MATERIAL_TYPE_TRANSLUCENT 2u
+#define ALPHA_TYPE_OPAQUE 0u
+#define ALPHA_TYPE_MASKED 1u
+#define ALPHA_TYPE_TRANSPARENT 2u
 
 // ── Bindless texture array (set 0, binding 0) ────────────────────────────────
 
@@ -393,6 +396,18 @@ vec3 ToneMapACES(vec3 color)
     return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
 }
 
+float ResolveMaterialOpacity(GpuMaterial mat, float sampledAlpha)
+{
+    float baseAlpha = clamp(mat.baseColor.a, 0.0, 1.0);
+    if (mat.alphaType == ALPHA_TYPE_TRANSPARENT || mat.alphaType == ALPHA_TYPE_MASKED)
+    {
+        return clamp(sampledAlpha, 0.0, 1.0) * baseAlpha;
+    }
+
+    // Opaque alpha mode keeps authored opacity and ignores texture alpha garbage.
+    return baseAlpha;
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 void main()
@@ -401,8 +416,9 @@ void main()
     vec2 uv         = ComputeMaterialUv(mat, fragTexCoord);
     vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
     vec4 albedo     = texColor * mat.baseColor;
+    float opacity   = ResolveMaterialOpacity(mat, texColor.a);
 
-    if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
+    if (mat.alphaType == ALPHA_TYPE_MASKED && opacity < mat.alphaCutoff)
     {
         discard;
     }
@@ -410,7 +426,7 @@ void main()
     if (mat.materialType == MATERIAL_TYPE_UNLIT)
     {
         vec3 emissiveUnlit = SampleEmissive(mat, uv);
-        outColor = vec4(albedo.rgb + emissiveUnlit, albedo.a);
+        outColor = vec4(albedo.rgb + emissiveUnlit, opacity);
         return;
     }
 
@@ -626,5 +642,5 @@ void main()
         finalColor = pow(max(finalColor, vec3(0.0)), vec3(1.0 / gammaValue));
     }
 
-    outColor = vec4(finalColor, albedo.a);
+    outColor = vec4(finalColor, opacity);
 }

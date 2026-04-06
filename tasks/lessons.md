@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Rendering – Translucent Opacity Source Contract
+
+❌ WRONG:
+Always deriving translucent output opacity from albedo texture alpha, even when material alpha mode is `Opaque`
+
+✅ CORRECT:
+For translucent shading, use authored material opacity (`baseColor.a`) in opaque alpha mode, and only fold in texture alpha when alpha mode explicitly requires it (`Transparent`/`Masked`)
+
+RULE:
+Texture alpha must be opt-in via alpha mode; opaque alpha mode cannot be made invisible by texture alpha payloads
+
+---
+
 ### Rendering – Screen-Space Refraction Scene Source
 
 ❌ WRONG:

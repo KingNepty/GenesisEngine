@@ -1,3 +1,20 @@
+# TODO - Translucent Albedo Opacity Regression Fix (2026-04-06)
+
+## Plan
+- [x] Reproduce and trace why translucent materials disappear after assigning an albedo texture.
+- [x] Fix translucent shader opacity handling so opaque alpha mode does not consume potentially invalid texture alpha.
+- [x] Preserve alpha-cutout behavior for masked materials and alpha-driven blending for transparent materials.
+- [x] Build `GenesisEditor` and verify shader compilation/diagnostics.
+
+## Review
+- Root cause: translucent shader paths always derived blend opacity from sampled albedo alpha (`texture alpha * baseColor alpha`) even when `alphaType == Opaque`. Many authored albedo textures carry zero/garbage alpha, which forced output alpha to 0 and made translucent surfaces disappear.
+- Fix in `Engine/Renderer/Shaders/Bindless.frag.glsl` and `Engine/Renderer/Shaders/TransparentRefraction.frag.glsl`:
+	- added a shared per-shader opacity rule: when alpha mode is `Opaque`, opacity comes from `baseColor.a` only (ignores texture alpha);
+	- kept texture-alpha participation for `Transparent` and `Masked` modes;
+	- updated masked discard checks to evaluate the resolved opacity contract;
+	- kept translucent color tinting and refraction behavior unchanged.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded and both shaders recompiled (`Bindless.frag.spv`, `TransparentRefraction.frag.spv`).
+
 # TODO - Refraction Proper Tuning Parameters (2026-04-06)
 
 ## Plan

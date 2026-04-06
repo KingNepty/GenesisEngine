@@ -5,6 +5,10 @@ layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 
 #include "Shared/GpuMaterial.glslinc"
 
+#define ALPHA_TYPE_OPAQUE 0u
+#define ALPHA_TYPE_MASKED 1u
+#define ALPHA_TYPE_TRANSPARENT 2u
+
 layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
 {
     mat4 viewMatrix;
@@ -74,6 +78,18 @@ vec2 ProjectViewPosToUv(vec3 viewPos)
     return ndc * 0.5 + 0.5;
 }
 
+float ResolveMaterialOpacity(GpuMaterial mat, float sampledAlpha)
+{
+    float baseAlpha = clamp(mat.baseColor.a, 0.0, 1.0);
+    if (mat.alphaType == ALPHA_TYPE_TRANSPARENT || mat.alphaType == ALPHA_TYPE_MASKED)
+    {
+        return clamp(sampledAlpha, 0.0, 1.0) * baseAlpha;
+    }
+
+    // Opaque alpha mode keeps authored opacity and ignores texture alpha garbage.
+    return baseAlpha;
+}
+
 void main()
 {
     uint sceneTexIdx = pc.auxIndex0;
@@ -91,8 +107,9 @@ void main()
     vec2 materialUv = ComputeMaterialUv(mat, fragTexCoord);
     vec4 sampled = texture(textures[nonuniformEXT(mat.textureIndex)], materialUv);
     vec4 albedo = sampled * mat.baseColor;
+    float opacity = ResolveMaterialOpacity(mat, sampled.a);
 
-    if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
+    if (mat.alphaType == ALPHA_TYPE_MASKED && opacity < mat.alphaCutoff)
     {
         discard;
     }
@@ -110,7 +127,6 @@ void main()
     vec3 normalVs = normalize((scene.viewMatrix * vec4(fragWorldNormal, 0.0)).xyz);
     vec3 viewDirVs = normalize(-surfacePosVs);
 
-    float opacity = clamp(albedo.a, 0.0, 1.0);
     // Translucent authoring encodes IOR in specular [0..1] -> [1.0..2.5], thickness in roughness via inverse mapping.
     float ior = mix(kIorMin, kIorMax, clamp(mat.specular, 0.0, 1.0));
     float thickness = mix(kThicknessMin, kThicknessMax, clamp(1.0 - mat.roughness, 0.0, 1.0));
