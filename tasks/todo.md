@@ -1,3 +1,59 @@
+# TODO - Character Static/Kinematic Overlap Persistence Deep Fix (2026-04-04)
+
+## Plan
+- [x] Reproduce/analyze why overlap still persists after the support-touch bypass gating fix.
+- [x] Patch idle/start-overlap recovery so static/kinematic side overlaps are actively depenetrated.
+- [x] Keep dynamic rigidbody push-only semantics and walkable-floor vertical recovery unchanged.
+- [x] Build `GenesisEditor` and verify diagnostics for modified files.
+
+## Review
+- Root cause refinement: the controller's dedicated near-zero-motion overlap recovery path only depenetrated walkable support contacts. Non-support side overlaps were skipped in that path, so when movement displacement became tiny (idle or near-idle), static/kinematic wall penetrations could persist frame-to-frame.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- extended start-overlap recovery to treat dynamic rigidbody contacts as skip-only,
+	- preserved vertical-only depenetration for walkable support contacts,
+	- added depenetration along inverse contact normal for non-support non-dynamic contacts so static/kinematic/world side overlaps are actively cleared.
+- Behavioral intent preserved:
+	- dynamic rigidbodies remain push-only and do not anchor idle overlap recovery,
+	- floor/ramp support recovery remains vertical to avoid introducing lateral slope drift.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded after recompiling `CharacterControllerSystem.cpp`, and diagnostics reported no errors in the edited files.
+
+# TODO - Character Static/Kinematic Collision Blocking Fix (2026-04-04)
+
+## Plan
+- [x] Re-audit the character-controller sweep path for body-type-specific collision differences.
+- [x] Fix the controller so static and kinematic rigidbodies remain blocking collision surfaces while grounded floor contacts still allow tangential motion.
+- [x] Build the affected CMake target and validate diagnostics for the edited physics path.
+- [x] Record the anti-regression lesson.
+
+## Review
+- Root cause: `CharacterControllerSystem` had a fraction-0 tangential-bypass escape hatch meant to keep grounded floor contact from freezing horizontal motion. That bypass ran for any non-dynamic hit, so static and kinematic rigidbody side contacts could be treated like harmless support contacts and the controller would advance the full remaining displacement through them.
+- Fix in `Engine/Physics/Private/CharacterControllerSystem.cpp`:
+	- restricted the fraction-0 tangential bypass to walkable support contacts only (`walkable && slope >= kMinWalkableSlopeDot`),
+	- preserved the intended grounded floor/ramp behavior while restoring blocking/slide response against static and kinematic rigidbody walls.
+- Expected behavior: dynamic rigidbodies still use the existing push-and-stop path, while static/kinematic rigidbodies now block the controller instead of being ignored by the start-touch bypass.
+- Verification: `Build_CMakeTools` succeeded for the edited target after the change, and diagnostics for the touched file remained clean.
+
+# TODO - Lua Sample Movement Axis Fix + Physics Feasibility Review (2026-04-04)
+
+## Plan
+- [x] Inspect the Lua sample movement path and confirm how gameplay action axes are bound.
+- [x] Fix the sample script so it consumes signed movement axes for forward/backward/left/right instead of only positive button states.
+- [x] Review the current Lua/runtime/physics update order to determine whether scripted movement can participate in physics with the existing API surface.
+- [x] Validate the edited files for new diagnostics and record the anti-regression rule.
+
+## Review
+- Root cause: `ProjectAssets/Scripts/player.lua` only checked positive `Move.Forward` and `Move.Right` button states. The runtime action map already exposes signed axis values (`+forward/-backward`, `+right/-left`) with physical-key and logical-key fallback, but the sample ignored the negative directions entirely.
+- Fix in `ProjectAssets/Scripts/player.lua`:
+	- switched movement sampling to `Input:Value("Move.Forward")` and `Input:Value("Move.Right")`,
+	- normalized diagonal input in script,
+	- preserved the existing transform-translation sample behavior while now supporting forward/backward/left/right from the shared action map.
+- Physics feasibility review:
+	- `LuaScriptSystem` runs scripted `OnUpdate` during `GameplayWorld::TickUpdate(...)`, after the play-mode fixed ticks have already executed for the frame.
+	- The current Lua bindings expose transform mutation plus physics queries, but they do not expose `PhysicsBodyComponent`, `CharacterControllerComponent`, or any fixed-step movement intent API.
+	- Because the sample moves by `Transform:Translate(...)`, it bypasses `PhysicsSystem` integration and the controller-owned collision path. On entities with `CharacterControllerComponent`, physics ownership remains in `CharacterControllerSystem`; on dynamic rigidbodies, direct transform writes would still be teleport-style movement rather than physics-driven motion.
+	- Conclusion: the current project can let Lua read gameplay input and query physics, but it does not yet provide a safe API for physics-driven scripted movement. The correct next seam is an engine-side fixed-step movement API (for example scripted controller intent or rigidbody force/velocity bindings), not additional transform writes.
+- Verification: checked diagnostics for the edited Lua/Markdown files after the change; no new problems were reported.
+
 # TODO - Per-Scene Render/Post Settings Startup Fix (2026-04-04)
 
 ## Plan

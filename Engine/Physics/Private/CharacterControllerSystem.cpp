@@ -261,7 +261,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         // STEP 2: Build desired displacement using current velocity state.
         Vec3 displacement = controller.velocity * fixedDt;
 
-        auto recoverWalkableStartOverlaps = [&]()
+        auto recoverStartOverlaps = [&]()
         {
             for (i32 iteration = 0; iteration < kOverlapRecoveryIterations; ++iteration)
             {
@@ -293,18 +293,38 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     }
 
                     const bool walkable = IsWalkableSurfaceEntity(*registry, overlapHit.entity);
+                    const bool dynamicRigid = IsDynamicRigidBodyEntity(*registry, overlapHit.entity);
                     const f32 slopeDotAbs = ComputeSlopeDotAbs(overlapHit.normal);
-                    if (!walkable || slopeDotAbs < kMinWalkableSlopeDot)
+
+                    // Dynamic rigidbodies are push-only in character movement and
+                    // should not anchor idle overlap recovery.
+                    if (dynamicRigid)
                     {
                         recoverFilter.excludeEntitySecondary = overlapHit.entity;
                         continue;
                     }
 
-                    // Keep support recovery axis-vertical on walkable contacts so
-                    // overlap correction cannot inject lateral downslope drift.
                     const f32 depenetrationDepth =
                         (overlapHit.penetration + kSkinWidth) * kStartOverlapDepenetrationScale;
-                    const Vec3 depenetrationDelta = Vec3::Up() * depenetrationDepth;
+
+                    Vec3 depenetrationDelta = Vec3::Zero();
+                    if (walkable && slopeDotAbs >= kMinWalkableSlopeDot)
+                    {
+                        // Keep support recovery axis-vertical on walkable contacts so
+                        // overlap correction cannot inject lateral downslope drift.
+                        depenetrationDelta = Vec3::Up() * depenetrationDepth;
+                    }
+                    else
+                    {
+                        depenetrationDelta = overlapHit.normal * (-depenetrationDepth);
+                    }
+
+                    if (depenetrationDelta.LengthSquared() <= kEpsilon)
+                    {
+                        recoverFilter.excludeEntitySecondary = overlapHit.entity;
+                        continue;
+                    }
+
                     position = Vec3(position + depenetrationDelta);
                     center = CenterFromFeet(position, feetToCenter);
                     resolvedAny = true;
@@ -319,7 +339,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         };
 
         // Resolve overlap drift even on near-zero movement frames.
-        recoverWalkableStartOverlaps();
+        recoverStartOverlaps();
 
         // STEP 3: Sweep + slide movement.
         // Resolve horizontal and vertical movement separately so tiny downward
@@ -407,10 +427,12 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     break;
                 }
 
-                // If sweep starts in overlap but requested movement is mostly
-                // tangential to the reported contact normal, don't let the
-                // fraction-0 hit freeze movement intent.
-                if (hit.fraction <= kStartOverlapFractionEpsilon)
+                // Only allow fraction-0 tangential bypass on walkable support
+                // contacts. Side-wall contacts from static/kinematic rigidbodies
+                // must still block/slide instead of being treated like floor support.
+                if (hit.fraction <= kStartOverlapFractionEpsilon
+                    && hitWalkableSurface
+                    && normalDotUpAbs >= kMinWalkableSlopeDot)
                 {
                     const Vec3 moveDir = remaining.NormalizedSafe();
                     const f32 contactDot = std::fabs(hit.normal.Dot(moveDir));
@@ -464,7 +486,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         moveWithSweepSlide(Vec3(0.0f, displacement.y, 0.0f), true, false);
 
         // Resolve residual overlap generated during movement before grounding.
-        recoverWalkableStartOverlaps();
+        recoverStartOverlaps();
 
         // STEP 4: Recompute grounded AFTER movement.
         center = CenterFromFeet(position, feetToCenter);

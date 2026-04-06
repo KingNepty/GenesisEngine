@@ -550,6 +550,32 @@ Embedded walkable overlaps must be resolved every frame before final grounded ev
 
 ---
 
+### Physics – Support Touch Bypass Scope
+
+❌ WRONG:
+Letting fraction-0 tangential bypass treat every non-dynamic contact like floor support, so static or kinematic wall contacts can be ignored by the controller
+
+✅ CORRECT:
+Apply the tangential start-touch bypass only to walkable support contacts that satisfy the controller's slope contract; wall contacts must still block or slide
+
+RULE:
+Start-touch movement bypass is only for support surfaces, never for side-wall collision blocking
+
+---
+
+### Physics – Non-Support Overlap Recovery
+
+❌ WRONG:
+Restricting near-idle/start-overlap recovery to walkable support contacts only, leaving static/kinematic side penetrations unresolved when movement displacement is tiny
+
+✅ CORRECT:
+Keep vertical recovery for walkable support contacts, but also depenetrate non-support non-dynamic contacts along inverse contact normal so side-wall overlaps cannot persist
+
+RULE:
+Near-idle overlap recovery must clear both support and non-support static/kinematic penetrations without reintroducing dynamic-body anchoring
+
+---
+
 ### Gameplay Input – Default Movement Bindings
 
 ❌ WRONG:
@@ -557,6 +583,22 @@ Binding duplicate keyboard movement inputs (for example both WASD and arrow keys
 
 ✅ CORRECT:
 Keep the default gameplay movement action map aligned to the intended scheme and remove redundant directional bindings at the shared action-map definition
+
+RULE:
+Gameplay movement bindings must stay centralized in the shared action map
+
+---
+
+### Scripting – Signed Movement Axes
+
+❌ WRONG:
+Driving scripted locomotion from positive-only action button checks or direct per-key branches that ignore the shared signed axis values
+
+✅ CORRECT:
+Consume `Input:Value(...)` for movement axes so forward/backward and left/right all flow through the existing shared action-map contract, including layout-safe key fallback
+
+RULE:
+Lua movement samples must read signed action axes instead of rebuilding one-direction button logic
 
 RULE:
 Character-controller keyboard movement bindings must be defined once in the runtime action map and should not include extra default keys beyond the approved scheme

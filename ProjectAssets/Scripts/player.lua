@@ -8,15 +8,17 @@ end
 
 function OnUpdate(entity, dt)
     local speed = Script:GetNumber(entity, "speed")
-    local velocity = vec3(0, 0, 0)
+    local inputForward = Input:Value("Move.Forward")
+    local inputRight = Input:Value("Move.Right")
+    local inputLengthSq = inputForward * inputForward + inputRight * inputRight
 
-    if Input:IsPressed("Move.Forward") or Input:IsHeld("Move.Forward") then
-        velocity.z = velocity.z - speed
+    if inputLengthSq > 1.0 then
+        local invLength = 1.0 / math.sqrt(inputLengthSq)
+        inputForward = inputForward * invLength
+        inputRight = inputRight * invLength
     end
 
-    if Input:IsPressed("Move.Right") or Input:IsHeld("Move.Right") then
-        velocity.x = velocity.x + speed
-    end
+    local velocity = vec3(inputRight * speed, 0, -inputForward * speed)
 
     Transform:Translate(entity, velocity * dt)
 end
