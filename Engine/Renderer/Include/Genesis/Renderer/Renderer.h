@@ -655,6 +655,7 @@ public:
 
 private:
     [[nodiscard]] bool EnsureBindlessStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureBindlessRefractionStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureBindlessTransparentStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureGBufferStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureShadowStridePipeline(u32 vertexStride);

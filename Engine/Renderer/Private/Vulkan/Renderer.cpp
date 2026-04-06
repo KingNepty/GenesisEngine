@@ -634,6 +634,8 @@ struct Renderer::Impl
     ShaderModule    bindlessFrag{};
     CachedPipeline  bindlessPipeline{};
     CachedPipeline  bindlessSkinnedPipeline{};
+    CachedPipeline  bindlessRefractionPipeline{};
+    CachedPipeline  bindlessRefractionSkinnedPipeline{};
     CachedPipeline  bindlessTransparentPipeline{};
     CachedPipeline  bindlessTransparentSkinnedPipeline{};
     ShaderModule    gbufferFrag{};
@@ -643,6 +645,7 @@ struct Renderer::Impl
     CachedPipeline  deferredLightingPipeline{};
     ShaderModule    deferredMsaaResolveFrag{};
     CachedPipeline  deferredMsaaResolvePipeline{};
+    ShaderModule    transparentRefractionFrag{};
     VkDescriptorSetLayout deferredMsaaResolveSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout deferredMsaaResolvePipelineLayout = VK_NULL_HANDLE;
     VulkanDescriptorPool deferredMsaaResolveDescriptorPool{};
@@ -739,6 +742,8 @@ struct Renderer::Impl
     VulkanBuffer        sceneIndirectBuffers[kMaxFramesInFlight]{};
     StridePipelineEntry bindlessStridePipelines[kMaxStridePipelineVariants]{};
     u32                 bindlessStridePipelineCount = 0;
+    StridePipelineEntry bindlessRefractionStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 bindlessRefractionStridePipelineCount = 0;
     StridePipelineEntry bindlessTransparentStridePipelines[kMaxStridePipelineVariants]{};
     u32                 bindlessTransparentStridePipelineCount = 0;
     StridePipelineEntry gbufferStridePipelines[kMaxStridePipelineVariants]{};
@@ -879,6 +884,7 @@ struct Renderer::Impl
     VulkanImage     ssaoBlur{};
     VulkanImage     bloomDebug{};
     VulkanImage     bloomColor{};
+    VulkanImage     refractionSceneColor{};
     VulkanImage     tonemapColor{};
     VulkanImage     taaColor{};
     VulkanImage     taaHistoryColor{};
@@ -924,6 +930,7 @@ struct Renderer::Impl
     VkImageLayout   ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout   refractionSceneColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   tonemapColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout   taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -955,6 +962,7 @@ struct Renderer::Impl
     u32             ssaoBlurTexIndex = kInvalidIndex;
     u32             bloomDebugTexIndex = kInvalidIndex;
     u32             bloomColorTexIndex = kInvalidIndex;
+    u32             refractionSceneColorTexIndex = kInvalidIndex;
     u32             fxaaTexIndex = kInvalidIndex;
     u32             taaTexIndex = kInvalidIndex;
     u32             smaaTexIndex = kInvalidIndex;
@@ -1747,6 +1755,7 @@ void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots
             &ssaoBlurTexIndex,
             &bloomDebugTexIndex,
             &bloomColorTexIndex,
+            &refractionSceneColorTexIndex,
             &fxaaTexIndex,
             &taaTexIndex,
             &smaaTexIndex,
@@ -1762,6 +1771,7 @@ void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots
     }
 
     memory.DestroyImage(viewportColor);
+    memory.DestroyImage(refractionSceneColor);
     memory.DestroyImage(viewportDepth);
     memory.DestroyImage(viewportDepthMsaa);
     memory.DestroyImage(gbufferAlbedoAo);
@@ -1813,6 +1823,7 @@ void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots
     ssaoBlur = {};
     bloomDebug = {};
     bloomColor = {};
+    refractionSceneColor = {};
     taaColor = {};
     taaHistoryColor = {};
     taaHistoryDepth = {};
@@ -1836,6 +1847,7 @@ void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots
     ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    refractionSceneColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     tonemapColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     taaColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     taaHistoryColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -3122,6 +3134,13 @@ bool Renderer::SetupBindlessDemo()
             "Deferred MSAA resolve shader unavailable; deferred G-buffer MSAA will fall back to 1x until the shader artifact is present");
     }
 
+    m_impl->transparentRefractionFrag = shader.LoadShader("Shaders/TransparentRefraction.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (m_impl->transparentRefractionFrag.module == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to load transparent refraction fragment shader");
+        return false;
+    }
+
     // ── Create bindless pipeline ─────────────────────────────────────────────
 
     GraphicsPipelineDesc pipeDesc{};
@@ -3182,6 +3201,26 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    GraphicsPipelineDesc refractionPipeDesc = transparentPipeDesc;
+    refractionPipeDesc.fragmentShader = &m_impl->transparentRefractionFrag;
+    refractionPipeDesc.blend.blendEnable = true;
+    m_impl->bindlessRefractionPipeline = pipeline.CreateGraphicsPipeline(refractionPipeDesc);
+    if (m_impl->bindlessRefractionPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create refraction bindless pipeline");
+        return false;
+    }
+
+    GraphicsPipelineDesc refractionSkinnedPipeDesc = refractionPipeDesc;
+    refractionSkinnedPipeDesc.vertexShader = &m_impl->bindlessSkinnedVert;
+    refractionSkinnedPipeDesc.vertexBindingStride = kSkinnedVertexStride;
+    m_impl->bindlessRefractionSkinnedPipeline = pipeline.CreateGraphicsPipeline(refractionSkinnedPipeDesc);
+    if (m_impl->bindlessRefractionSkinnedPipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned refraction bindless pipeline");
+        return false;
+    }
+
     GraphicsPipelineDesc gbufferPipeDesc = pipeDesc;
     gbufferPipeDesc.fragmentShader = &m_impl->gbufferFrag;
     gbufferPipeDesc.colorAttachmentCount = 6;
@@ -3236,6 +3275,7 @@ bool Renderer::SetupBindlessDemo()
         m_impl->selectionMaskVert.module == VK_NULL_HANDLE ||
         m_impl->selectionMaskFrag.module == VK_NULL_HANDLE ||
         m_impl->fullscreenTriVert.module == VK_NULL_HANDLE ||
+        m_impl->transparentRefractionFrag.module == VK_NULL_HANDLE ||
         m_impl->selectionEdgeFrag.module == VK_NULL_HANDLE ||
         m_impl->selectionCompositeFrag.module == VK_NULL_HANDLE ||
         m_impl->skyboxFrag.module == VK_NULL_HANDLE ||
@@ -3923,6 +3963,8 @@ void Renderer::TeardownBindlessDemo()
     // it destroys the VkPipeline, removes it from the cached list, and skips the layout.
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessSkinnedPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessRefractionPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessRefractionSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessTransparentPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessTransparentSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->gbufferPipeline);
@@ -3949,6 +3991,17 @@ void Renderer::TeardownBindlessDemo()
     m_impl->pipeline.DestroyPipeline(m_impl->smaaBlendPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->smaaNeighborhoodPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->editorBoundsPipeline);
+
+    for (u32 i = 0; i < m_impl->bindlessRefractionStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->bindlessRefractionStridePipelines[i];
+        if (entry.valid)
+        {
+            m_impl->pipeline.DestroyPipeline(entry.pipeline);
+            entry = {};
+        }
+    }
+    m_impl->bindlessRefractionStridePipelineCount = 0;
 
     for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
     {
@@ -3996,6 +4049,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->selectionMaskFrag);
     m_impl->shader.DestroyShader(m_impl->selectionMaskVert);
     m_impl->shader.DestroyShader(m_impl->selectionIdFrag);
+    m_impl->shader.DestroyShader(m_impl->transparentRefractionFrag);
     m_impl->shader.DestroyShader(m_impl->deferredLightingFrag);
     m_impl->shader.DestroyShader(m_impl->deferredMsaaResolveFrag);
     m_impl->shader.DestroyShader(m_impl->gbufferFrag);
@@ -4988,6 +5042,72 @@ bool Renderer::EnsureBindlessTransparentStridePipeline(u32 vertexStride)
     return true;
 }
 
+bool Renderer::EnsureBindlessRefractionStridePipeline(u32 vertexStride)
+{
+    if (!m_impl->bindlessReady)
+    {
+        return false;
+    }
+
+    if (vertexStride == 0 || vertexStride == kBindlessVertexStride)
+    {
+        return true;
+    }
+
+    for (u32 i = 0; i < m_impl->bindlessRefractionStridePipelineCount; ++i)
+    {
+        const auto& entry = m_impl->bindlessRefractionStridePipelines[i];
+        if (entry.valid && entry.vertexStride == vertexStride)
+        {
+            return true;
+        }
+    }
+
+    if (m_impl->bindlessRefractionStridePipelineCount >= kMaxStridePipelineVariants)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Refraction bindless stride pipeline cache full (%u variants)",
+            kMaxStridePipelineVariants);
+        return false;
+    }
+
+    GraphicsPipelineDesc pipeDesc{};
+    pipeDesc.vertexShader = &m_impl->bindlessVert;
+    pipeDesc.fragmentShader = &m_impl->transparentRefractionFrag;
+    pipeDesc.topology = PrimitiveTopology::TriangleList;
+    pipeDesc.raster.cullMode = CullMode::None;
+    pipeDesc.raster.frontFace = FrontFace::CounterClockwise;
+    pipeDesc.depthStencil.depthTestEnable = true;
+    pipeDesc.depthStencil.depthWriteEnable = false;
+    pipeDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
+    pipeDesc.blend.blendEnable = true;
+    pipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    pipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    pipeDesc.blend.colorBlendOp = BlendOp::Add;
+    pipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    pipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    pipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    pipeDesc.colorFormat = kSceneHdrFormat;
+    pipeDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+    pipeDesc.vertexBindingStride = vertexStride;
+    pipeDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+    CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(pipeDesc);
+    if (pipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "Failed to create refraction bindless pipeline variant for stride %u",
+            vertexStride);
+        return false;
+    }
+
+    auto& slot = m_impl->bindlessRefractionStridePipelines[m_impl->bindlessRefractionStridePipelineCount++];
+    slot.vertexStride = vertexStride;
+    slot.pipeline = pipeline;
+    slot.valid = true;
+    return true;
+}
+
 bool Renderer::EnsureGBufferStridePipeline(u32 vertexStride)
 {
     if (!m_impl->bindlessReady)
@@ -5484,6 +5604,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
         if (entry.valid && entry.vertexStride != kBindlessVertexStride)
         {
             static_cast<void>(EnsureBindlessStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureBindlessRefractionStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureBindlessTransparentStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureGBufferStridePipeline(entry.vertexStride));
             static_cast<void>(EnsureShadowStridePipeline(entry.vertexStride));
@@ -7306,6 +7427,120 @@ void Renderer::DrawSubmittedBindlessMeshes()
             m_impl->viewportDepthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         }
 
+        constexpr u32 kTranslucentMaterialType = static_cast<u32>(BindlessMeshDrawDesc::MaterialType::Translucent);
+        bool hasRefractiveTranslucentDraws = false;
+        for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+        {
+            if (m_impl->sceneDrawQueue[drawIndex].materialType == kTranslucentMaterialType)
+            {
+                hasRefractiveTranslucentDraws = true;
+                break;
+            }
+        }
+
+        const bool canRunRefractionPass =
+            hasRefractiveTranslucentDraws &&
+            m_impl->refractionSceneColor.image != VK_NULL_HANDLE &&
+            m_impl->refractionSceneColorTexIndex != kInvalidIndex &&
+            m_impl->bindlessRefractionPipeline.pipeline != VK_NULL_HANDLE &&
+            m_impl->bindlessRefractionSkinnedPipeline.pipeline != VK_NULL_HANDLE;
+
+        if (canRunRefractionPass)
+        {
+            if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            {
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd,
+                    m_impl->viewportColor.image,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+            else if (m_impl->viewportColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd,
+                    m_impl->viewportColor.image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+
+            if (m_impl->refractionSceneColorLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+            {
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd,
+                    m_impl->refractionSceneColor.image,
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE,
+                    0,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+            else if (m_impl->refractionSceneColorLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            {
+                VulkanMemory::TransitionImageLayout(
+                    vkCmd,
+                    m_impl->refractionSceneColor.image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+
+            VkImageCopy sceneSnapshotCopy{};
+            sceneSnapshotCopy.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            sceneSnapshotCopy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            sceneSnapshotCopy.extent = { vpW, vpH, 1 };
+
+            vkCmdCopyImage(
+                vkCmd,
+                m_impl->viewportColor.image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                m_impl->refractionSceneColor.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                1,
+                &sceneSnapshotCopy);
+
+            VulkanMemory::TransitionImageLayout(
+                vkCmd,
+                m_impl->refractionSceneColor.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT);
+
+            VulkanMemory::TransitionImageLayout(
+                vkCmd,
+                m_impl->viewportColor.image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT);
+
+            m_impl->refractionSceneColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            m_impl->viewportColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+
         {
             TracyVkZoneTransient(m_impl->tracyVkCtx, tracyTransparentZone, vkCmd, "Transparent forward pass", true);
             GPU_SCOPED_TIMER(vkCmd, "Transparent forward pass");
@@ -7337,86 +7572,132 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
-            VkPipeline currentTransparentPipeline = VK_NULL_HANDLE;
-            u32 currentTransparentMesh = kInvalidIndex;
-
-            for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
+            auto recordTransparentBucket = [&](bool useRefractionBucket)
             {
-                const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
-                const auto& draw = m_impl->sceneDrawQueue[drawIndex];
-                const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
-                if (!isTransparentOrTranslucent)
-                {
-                    ++commandIndex;
-                    continue;
-                }
+                VkPipeline currentTransparentPipeline = VK_NULL_HANDLE;
+                u32 currentTransparentMesh = kInvalidIndex;
 
-                GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
-                    "Invalid mesh cache index");
-                const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
-                if (!mesh.valid) { ++commandIndex; continue; }
-
-                const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
-                const CachedPipeline* selectedPipeline =
-                    useSkinnedPipeline ? &m_impl->bindlessTransparentSkinnedPipeline : &m_impl->bindlessTransparentPipeline;
-                if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
+                for (u32 commandIndex = 0; commandIndex < m_impl->sceneIndirectCommandCount;)
                 {
-                    for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
+                    const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
+                    const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                    const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
+                    const bool useRefraction = canRunRefractionPass && draw.materialType == kTranslucentMaterialType;
+                    if (!isTransparentOrTranslucent || useRefraction != useRefractionBucket)
                     {
-                        const auto& variant = m_impl->bindlessTransparentStridePipelines[i];
-                        if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                        ++commandIndex;
+                        continue;
+                    }
+
+                    GEN_ASSERT(draw.meshCacheIndex < m_impl->sceneMeshCacheCount,
+                        "Invalid mesh cache index");
+                    const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                    if (!mesh.valid) { ++commandIndex; continue; }
+
+                    const bool useSkinnedPipeline = draw.enableSkinning && mesh.vertexStride >= kSkinnedVertexStride;
+                    const CachedPipeline* selectedPipeline = nullptr;
+                    if (useRefraction)
+                    {
+                        selectedPipeline = useSkinnedPipeline
+                            ? &m_impl->bindlessRefractionSkinnedPipeline
+                            : &m_impl->bindlessRefractionPipeline;
+                        if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
                         {
-                            selectedPipeline = &variant.pipeline;
-                            break;
+                            for (u32 i = 0; i < m_impl->bindlessRefractionStridePipelineCount; ++i)
+                            {
+                                const auto& variant = m_impl->bindlessRefractionStridePipelines[i];
+                                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                                {
+                                    selectedPipeline = &variant.pipeline;
+                                    break;
+                                }
+                            }
                         }
                     }
-                }
-
-                if (selectedPipeline->pipeline != currentTransparentPipeline)
-                {
-                    vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
-                    currentTransparentPipeline = selectedPipeline->pipeline;
-                }
-
-                const u32 runStart = commandIndex;
-                u32 runEnd = commandIndex + 1;
-                while (runEnd < m_impl->sceneIndirectCommandCount)
-                {
-                    const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
-                    if (!canShareIndirectGroup(draw, nextDraw))
+                    else
                     {
-                        break;
+                        selectedPipeline = useSkinnedPipeline
+                            ? &m_impl->bindlessTransparentSkinnedPipeline
+                            : &m_impl->bindlessTransparentPipeline;
+                        if (!useSkinnedPipeline && mesh.vertexStride != kBindlessVertexStride)
+                        {
+                            for (u32 i = 0; i < m_impl->bindlessTransparentStridePipelineCount; ++i)
+                            {
+                                const auto& variant = m_impl->bindlessTransparentStridePipelines[i];
+                                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                                {
+                                    selectedPipeline = &variant.pipeline;
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    ++runEnd;
+
+                    if (selectedPipeline == nullptr)
+                    {
+                        ++commandIndex;
+                        continue;
+                    }
+
+                    if (selectedPipeline->pipeline != currentTransparentPipeline)
+                    {
+                        vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, selectedPipeline->pipeline);
+                        currentTransparentPipeline = selectedPipeline->pipeline;
+                    }
+
+                    const u32 runStart = commandIndex;
+                    u32 runEnd = commandIndex + 1;
+                    while (runEnd < m_impl->sceneIndirectCommandCount)
+                    {
+                        const auto& nextDraw = m_impl->sceneDrawQueue[m_impl->sceneIndirectCommandFirstDraw[runEnd]];
+                        const bool nextTransparentOrTranslucent =
+                            (nextDraw.alphaType == 2u) || (nextDraw.materialType == 2u);
+                        const bool nextUseRefraction =
+                            canRunRefractionPass && nextDraw.materialType == kTranslucentMaterialType;
+                        if (!nextTransparentOrTranslucent ||
+                            nextUseRefraction != useRefractionBucket ||
+                            !canShareIndirectGroup(draw, nextDraw))
+                        {
+                            break;
+                        }
+                        ++runEnd;
+                    }
+
+                    BindlessPushConstants pc{ 0u, 0u };
+                    pc.auxIndex0 = useRefraction ? m_impl->refractionSceneColorTexIndex : 0u;
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->bindless.PipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(BindlessPushConstants),
+                        &pc);
+
+                    if (draw.meshCacheIndex != currentTransparentMesh)
+                    {
+                        VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                        VkDeviceSize vertOffset = 0;
+                        vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                        vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                        currentTransparentMesh = draw.meshCacheIndex;
+                    }
+
+                    m_impl->RecordSceneDrawCommand(runEnd - runStart);
+                    vkCmdDrawIndexedIndirect(
+                        vkCmd,
+                        frameIndirect.buffer,
+                        static_cast<VkDeviceSize>(runStart) * sizeof(VkDrawIndexedIndirectCommand),
+                        runEnd - runStart,
+                        sizeof(VkDrawIndexedIndirectCommand));
+                    commandIndex = runEnd;
                 }
+            };
 
-                BindlessPushConstants pc{ 0u, 0u };
-                vkCmdPushConstants(
-                    vkCmd,
-                    m_impl->bindless.PipelineLayout(),
-                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                    0,
-                    sizeof(BindlessPushConstants),
-                    &pc);
-
-                if (draw.meshCacheIndex != currentTransparentMesh)
-                {
-                    VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
-                    VkDeviceSize vertOffset = 0;
-                    vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
-                    vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-                    currentTransparentMesh = draw.meshCacheIndex;
-                }
-
-                m_impl->RecordSceneDrawCommand(runEnd - runStart);
-                vkCmdDrawIndexedIndirect(
-                    vkCmd,
-                    frameIndirect.buffer,
-                    static_cast<VkDeviceSize>(runStart) * sizeof(VkDrawIndexedIndirectCommand),
-                    runEnd - runStart,
-                    sizeof(VkDrawIndexedIndirectCommand));
-                commandIndex = runEnd;
+            if (canRunRefractionPass)
+            {
+                recordTransparentBucket(true);
             }
+            recordTransparentBucket(false);
 
             vkCmdEndRendering(vkCmd);
         }
@@ -9575,7 +9856,7 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     m_impl->viewportColor = mem.CreateImage(
         extent,
         kSceneHdrFormat,
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
     if (m_impl->viewportColor.image == VK_NULL_HANDLE)
     {
@@ -9586,6 +9867,22 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
 
     m_impl->viewportColor.view = mem.CreateImageView(
         m_impl->viewportColor.image,
+        kSceneHdrFormat,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+    m_impl->refractionSceneColor = mem.CreateImage(
+        extent,
+        kSceneHdrFormat,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (m_impl->refractionSceneColor.image == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+            "Failed to create refraction scene snapshot image");
+        return false;
+    }
+
+    m_impl->refractionSceneColor.view = mem.CreateImageView(
+        m_impl->refractionSceneColor.image,
         kSceneHdrFormat,
         VK_IMAGE_ASPECT_COLOR_BIT);
 
@@ -10294,6 +10591,7 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
     m_impl->ssaoBlurLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->bloomDebugLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->bloomColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->refractionSceneColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_impl->taaColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     m_impl->taaHistoryColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     m_impl->taaHistoryDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -10322,6 +10620,7 @@ bool Renderer::InitializeOffscreenViewport(u32 width, u32 height)
         { "ssaoBlur", &m_impl->ssaoBlurTexIndex, m_impl->ssaoBlur.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { "bloomDebug", &m_impl->bloomDebugTexIndex, m_impl->bloomDebug.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { "bloomColor", &m_impl->bloomColorTexIndex, m_impl->bloomColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { "refractionSceneColor", &m_impl->refractionSceneColorTexIndex, m_impl->refractionSceneColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { "fxaaColor", &m_impl->fxaaTexIndex, m_impl->fxaaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { "taaColor", &m_impl->taaTexIndex, m_impl->taaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { "smaaColor", &m_impl->smaaTexIndex, m_impl->smaaColor.view, m_impl->viewportSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },

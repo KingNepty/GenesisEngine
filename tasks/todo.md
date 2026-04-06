@@ -1,3 +1,65 @@
+# TODO - Refraction Proper Tuning Parameters (2026-04-06)
+
+## Plan
+- [x] Expose explicit translucent refraction controls in the material editor (`Refraction IOR`, `Refraction Thickness`) with stable artist-facing ranges.
+- [x] Persist tuning values with zero ABI churn by encoding them into existing scalar channels used by translucent refraction (`specular`, `roughness`).
+- [x] Update `TransparentRefraction.frag.glsl` to decode those controls into physically meaningful IOR/thickness behavior.
+- [x] Build `GenesisEditor`, validate diagnostics, and keep alpha/refraction decoupling behavior intact.
+
+## Review
+- Chosen implementation path intentionally avoided adding new `MaterialComponent` fields and GPU material ABI changes to reduce serializer/runtime risk.
+- Authoring UX now exposes explicit values:
+	- `Refraction IOR` in `[1.0, 2.5]` (stored in `specular` as normalized value),
+	- `Refraction Thickness` in `[0.0, 0.5]` (stored via inverse-normalized `roughness` mapping).
+- Refraction shader now decodes those values and derives distortion from IOR range instead of opacity, while preserving existing alpha-blend compositing.
+- Verification:
+	- diagnostics clean on edited files,
+	- `Build_CMakeTools` target `GenesisEditor` succeeded,
+	- shader recompiled (`TransparentRefraction.frag.spv`) successfully.
+
+# TODO - Minimal Screen-Space Refraction First Step (2026-04-06)
+
+## Plan
+- [x] Add a minimal refractive scene-color snapshot path to the renderer offscreen targets and bindless registrations.
+- [x] Add one fixed-parameter refraction fragment shader plus matching scene pipelines for translucent draws.
+- [x] Route translucent transparent draws through the refraction path before the existing blended transparent path without changing the rest of the frame flow.
+- [x] Build `GenesisEditor`, verify the edited renderer path compiles, and update docs/lessons.
+
+## Review
+- Scope kept intentionally small:
+	- reused existing `MaterialType::Translucent` as the first-step refraction trigger,
+	- added one opaque HDR scene snapshot image,
+	- added one fixed-parameter refraction fragment shader and matching refraction scene pipelines,
+	- preserved the rest of the deferred, transparent, and post-process frame flow.
+- Renderer changes in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- offscreen viewport color now supports transfer-source usage so the opaque-lit HDR scene can be copied safely,
+	- added a renderer-owned `refractionSceneColor` image and bindless slot,
+	- copied the lit opaque scene into that snapshot before transparent rendering when any translucent draw is queued,
+	- rendered translucent draws through a new non-blended refraction pipeline before the existing alpha-blended transparent path,
+	- kept a fallback to the old transparent path when the refraction pipeline/snapshot is unavailable.
+- Shader/build changes:
+	- added `Engine/Renderer/Shaders/TransparentRefraction.frag.glsl`,
+	- added shader compilation wiring in `Editor/Games/Sandbox/CMakeLists.txt`.
+- Verification:
+	- `Build_CMakeTools` target `GenesisEditor` succeeded,
+	- the new `TransparentRefraction.frag.glsl` shader compiled to `TransparentRefraction.frag.spv` during the build.
+
+## Follow-up (alpha + control fix)
+- Symptom: translucent refraction made alpha-texture-driven transparency appear to disappear, and refraction look was effectively tied to opacity.
+- Root cause:
+	- refraction pipeline used non-blended output,
+	- shader used `albedo.a` as refraction strength and forced `out alpha = 1.0`.
+- Correction:
+	- enabled alpha blending for refraction pipelines,
+	- changed refraction shader to preserve alpha as opacity output,
+	- decoupled refraction look from opacity by using existing material editor sliders:
+		- `specular` drives distortion strength / IOR bias,
+		- `roughness` drives virtual refraction thickness.
+- Verification:
+	- diagnostics clean on edited files,
+	- `Build_CMakeTools` target `GenesisEditor` succeeded after the fix,
+	- shader recompiled (`TransparentRefraction.frag.spv`) successfully.
+
 # TODO - Wind-Driven RT Shadow Update Fix (2026-04-06)
 
 ## Plan

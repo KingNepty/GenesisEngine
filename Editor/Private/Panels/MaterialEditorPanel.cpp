@@ -16,6 +16,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <string>
@@ -30,6 +31,37 @@ const char* kAlphaTypeNames[] = { "Opaque", "Masked", "Transparent" };
 const char* kUVTypeNames[] = { "Repeat", "Wrap" };
 const char* kWindDistributionTypeNames[] = { "Vertex Color (R)", "Uniform", "Gradient", "Random" };
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
+static constexpr f32 kRefractionIorMin = 1.0f;
+static constexpr f32 kRefractionIorMax = 2.5f;
+static constexpr f32 kRefractionThicknessMin = 0.0f;
+static constexpr f32 kRefractionThicknessMax = 0.5f;
+
+[[nodiscard]] f32 DecodeRefractionIor(f32 encodedSpecular)
+{
+    const f32 t = std::clamp(encodedSpecular, 0.0f, 1.0f);
+    return kRefractionIorMin + (kRefractionIorMax - kRefractionIorMin) * t;
+}
+
+[[nodiscard]] f32 EncodeRefractionIor(f32 ior)
+{
+    const f32 clamped = std::clamp(ior, kRefractionIorMin, kRefractionIorMax);
+    const f32 range = kRefractionIorMax - kRefractionIorMin;
+    return range > 1e-6f ? (clamped - kRefractionIorMin) / range : 0.0f;
+}
+
+[[nodiscard]] f32 DecodeRefractionThickness(f32 encodedRoughness)
+{
+    const f32 t = std::clamp(1.0f - encodedRoughness, 0.0f, 1.0f);
+    return kRefractionThicknessMin + (kRefractionThicknessMax - kRefractionThicknessMin) * t;
+}
+
+[[nodiscard]] f32 EncodeRefractionThickness(f32 thickness)
+{
+    const f32 clamped = std::clamp(thickness, kRefractionThicknessMin, kRefractionThicknessMax);
+    const f32 range = kRefractionThicknessMax - kRefractionThicknessMin;
+    const f32 t = range > 1e-6f ? (clamped - kRefractionThicknessMin) / range : 0.0f;
+    return 1.0f - t;
+}
 
 [[nodiscard]] const char* GetFileNameFromPath(const char* path)
 {
@@ -242,9 +274,29 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
             material.materialType = static_cast<Scene::MaterialType>(materialType);
         }
 
-        ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
-        ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
-        ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
+        const bool isTranslucent = material.materialType == Scene::MaterialType::Translucent;
+        if (isTranslucent)
+        {
+            f32 refractionIor = DecodeRefractionIor(material.specular);
+            if (ImGui::DragFloat("Refraction IOR", &refractionIor, 0.01f, kRefractionIorMin, kRefractionIorMax, "%.3f"))
+            {
+                material.specular = EncodeRefractionIor(refractionIor);
+            }
+
+            f32 refractionThickness = DecodeRefractionThickness(material.roughness);
+            if (ImGui::DragFloat("Refraction Thickness", &refractionThickness, 0.005f, kRefractionThicknessMin, kRefractionThicknessMax, "%.3f"))
+            {
+                material.roughness = EncodeRefractionThickness(refractionThickness);
+            }
+
+            ImGui::TextDisabled("Translucent refraction uses IOR/Thickness controls above.");
+        }
+        else
+        {
+            ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
+            ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
+            ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
+        }
 
         i32 alphaType = static_cast<i32>(material.alphaType);
         if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))

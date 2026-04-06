@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Rendering – Screen-Space Refraction Scene Source
+
+❌ WRONG:
+Sampling the live scene color attachment from the same transparent pass that is still writing that attachment
+
+✅ CORRECT:
+Snapshot opaque-lit scene color into a separate image before refractive transparent draws, and sample that snapshot instead of the active color attachment
+
+RULE:
+Screen-space refraction must sample a stable scene-color snapshot, never the color attachment currently being written
+
+---
+
+### Rendering – Refraction Opacity Contract
+
+❌ WRONG:
+Using material alpha as refraction intensity while forcing opaque output (`out alpha = 1`) in the refraction pass
+
+✅ CORRECT:
+Keep material alpha as transparency/coverage for blending, and drive refraction look with separate controls (here: `Refraction IOR`/`Refraction Thickness`, encoded via `specular`/`roughness`)
+
+RULE:
+Refraction distortion strength and surface opacity must be decoupled; alpha maps should remain compositing controls, not refraction-strength controls
+
+---
+
 ### Editor/Scene Persistence – Scene Settings Ownership
 
 ❌ WRONG:
