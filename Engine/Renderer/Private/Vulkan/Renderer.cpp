@@ -6655,6 +6655,25 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 drawMeta.albedoTextureIndex = draw.textureIndex;
                 drawMeta.uvOffsetBytes = 24u;
                 drawMeta.baseColorAlpha = draw.baseColor.w;
+                drawMeta.tangentOffsetBytes =
+                    (mesh.vertexStride >= kBindlessVertexStride) ? 44u : 0u;
+                drawMeta.windEnabled =
+                    (m_impl->sceneGpuTransforms[i].windEnabled >= 0.5f) ? 1u : 0u;
+                drawMeta.materialWindEnabled = draw.windEnabled ? 1u : 0u;
+                drawMeta.windDistributionType = draw.windDistributionType;
+                drawMeta.windAmplitude = draw.windAmplitude;
+                drawMeta.windFrequency = draw.windFrequency;
+                drawMeta.windStiffness = draw.windStiffness;
+                drawMeta.windGustStrength = draw.windGustStrength;
+                drawMeta.windPhase = m_impl->sceneGpuTransforms[i].windPhase;
+                drawMeta.windStrength = m_impl->sceneGpuTransforms[i].windStrength;
+                drawMeta.windDirOffset = m_impl->sceneGpuTransforms[i].windDirOffset;
+                drawMeta.windTime = m_impl->sceneGpuTransforms[i].windTime;
+                drawMeta.windSpeed = m_impl->sceneGpuTransforms[i].windSpeed;
+                drawMeta.windGlobalStrength = m_impl->sceneGpuTransforms[i].windGlobalStrength;
+                drawMeta.windDirection[0] = m_impl->sceneGpuTransforms[i].windDirection[0];
+                drawMeta.windDirection[1] = m_impl->sceneGpuTransforms[i].windDirection[1];
+                drawMeta.reserved0 = 0.0f;
 
                 VkBufferDeviceAddressInfo vbAddrInfo{};
                 vbAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;

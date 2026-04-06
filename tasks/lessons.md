@@ -56,6 +56,32 @@ Deferred material metadata must have explicit ownership instead of piggybacking 
 
 ---
 
+### Rendering – RT Wind Candidate Confirmation
+
+❌ WRONG:
+Confirming RT shadow candidate hits against undeformed BLAS triangles when wind deformation is active in vertex shaders
+
+✅ CORRECT:
+Feed wind parameters into RT per-draw metadata and confirm candidate intersections against wind-deformed triangle positions in the RT shadow compute path before accepting occlusion
+
+RULE:
+When wind deforms raster geometry, RT shadow candidate acceptance must evaluate the same deformation model so occlusion follows animated geometry without requiring CSM fallback
+
+---
+
+### Rendering – RT Metadata ABI Packing
+
+❌ WRONG:
+Uploading C++ RT draw metadata with one struct stride while consuming it in GLSL with a different SSBO layout/alignment stride (`std430` padding drift)
+
+✅ CORRECT:
+Use a matching GLSL layout (`scalar` here) for the RT draw metadata buffer and enforce C++ `offsetof`/size static asserts for the full ABI contract
+
+RULE:
+RT metadata buffer layout must be explicitly ABI-locked across C++ and GLSL; packing drift is a device-loss class bug
+
+---
+
 ### Scripting – Runtime Component Ref Hygiene
 
 ❌ WRONG:

@@ -50,10 +50,25 @@ struct RTShadowDrawMetadata
     uint     albedoTextureIndex;
     uint     uvOffsetBytes;
     float    baseColorAlpha;
-    uint     reserved0;
+    uint     tangentOffsetBytes;
+    uint     windEnabled;
+    uint     materialWindEnabled;
+    uint     windDistributionType;
+    float    windAmplitude;
+    float    windFrequency;
+    float    windStiffness;
+    float    windGustStrength;
+    float    windPhase;
+    float    windStrength;
+    float    windDirOffset;
+    float    windTime;
+    float    windSpeed;
+    float    windGlobalStrength;
+    vec2     windDirection;
+    float    reserved0;
 };
 
-layout(set = 1, binding = 3, std430) readonly buffer DrawMetadataBuffer
+layout(set = 1, binding = 3, scalar) readonly buffer DrawMetadataBuffer
 {
     RTShadowDrawMetadata drawMeta[];
 };
@@ -190,7 +205,149 @@ float saturate(float x)
     return clamp(x, 0.0, 1.0);
 }
 
-bool ConfirmCandidateIntersection(rayQueryEXT rayQuery)
+const uint kWindDistributionVertexColor = 0u;
+const uint kWindDistributionUniform = 1u;
+const uint kWindDistributionGradient = 2u;
+const uint kWindDistributionRandom = 3u;
+
+float ComputeWindRandomMask(vec3 localPos, uint drawIndex)
+{
+    vec3 seed = localPos + vec3(float(drawIndex) * 0.173, float(drawIndex) * 0.317, float(drawIndex) * 0.071);
+    return fract(sin(dot(seed, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+vec3 ApplyWindToLocalPosition(uint drawIndex, RTShadowDrawMetadata meta, vec3 localPos, mat3 model3, float vertexWindMask)
+{
+    if (meta.windEnabled == 0u || meta.materialWindEnabled == 0u)
+    {
+        return localPos;
+    }
+
+    if (abs(meta.windGlobalStrength) <= 1e-6 || meta.windAmplitude <= 1e-6)
+    {
+        return localPos;
+    }
+
+    vec2 dir = meta.windDirection;
+    float dirLenSq = dot(dir, dir);
+    if (dirLenSq < 1e-6)
+    {
+        dir = vec2(1.0, 0.0);
+    }
+    else
+    {
+        dir *= inversesqrt(dirLenSq);
+    }
+
+    float angle = meta.windDirOffset;
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 dirRot = vec2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
+
+    mat3 invModel3 = transpose(model3);
+    vec3 localDir3 = normalize(invModel3 * vec3(dirRot.x, 0.0, dirRot.y));
+    vec2 localDir = localDir3.xz;
+    float localDirLenSq = dot(localDir, localDir);
+    if (localDirLenSq < 1e-6)
+    {
+        localDir = vec2(1.0, 0.0);
+    }
+    else
+    {
+        localDir *= inversesqrt(localDirLenSq);
+    }
+
+    float phase = meta.windTime * meta.windSpeed * max(meta.windFrequency, 0.0) + meta.windPhase;
+    float wave1 = sin(phase + localPos.x * 0.30);
+    float wave2 = sin(phase * 1.70 + localPos.z * 0.50);
+    float windWave = wave1 * 0.7 + wave2 * 0.3;
+
+    float gust = sin(meta.windTime * 0.27 + float(drawIndex) * 0.13);
+    float gustScale = 1.0 + (gust * 0.5 + 0.5) * max(meta.windGustStrength, 0.0);
+
+    float heightFactor = smoothstep(0.0, 1.0, max(localPos.y, 0.0));
+    float vertexMask = clamp(vertexWindMask, 0.0, 1.0);
+    float randomMask = ComputeWindRandomMask(localPos, drawIndex);
+
+    float maskSource = vertexMask;
+    if (meta.windDistributionType == kWindDistributionUniform)
+    {
+        maskSource = 1.0;
+    }
+    else if (meta.windDistributionType == kWindDistributionGradient)
+    {
+        maskSource = heightFactor;
+    }
+    else if (meta.windDistributionType == kWindDistributionRandom)
+    {
+        maskSource = randomMask;
+    }
+    else if (meta.windDistributionType != kWindDistributionVertexColor)
+    {
+        maskSource = vertexMask;
+    }
+
+    float stiffness = clamp(meta.windStiffness, 0.0, 1.0);
+    float bendMask = pow(maskSource, mix(1.0, 4.0, stiffness));
+
+    float displacement = windWave
+        * meta.windGlobalStrength
+        * meta.windStrength
+        * max(meta.windAmplitude, 0.0)
+        * gustScale
+        * bendMask;
+
+    localPos.xz += localDir * displacement;
+    return localPos;
+}
+
+bool IntersectRayTriangle(
+    vec3 rayOrigin,
+    vec3 rayDirection,
+    vec3 v0,
+    vec3 v1,
+    vec3 v2,
+    out float hitT,
+    out vec2 hitBary)
+{
+    const float eps = 1e-6;
+    vec3 edge1 = v1 - v0;
+    vec3 edge2 = v2 - v0;
+    vec3 pvec = cross(rayDirection, edge2);
+    float det = dot(edge1, pvec);
+
+    if (abs(det) <= eps)
+    {
+        return false;
+    }
+
+    float invDet = 1.0 / det;
+    vec3 tvec = rayOrigin - v0;
+    float u = dot(tvec, pvec) * invDet;
+    if (u < 0.0 || u > 1.0)
+    {
+        return false;
+    }
+
+    vec3 qvec = cross(tvec, edge1);
+    float v = dot(rayDirection, qvec) * invDet;
+    if (v < 0.0 || (u + v) > 1.0)
+    {
+        return false;
+    }
+
+    float t = dot(edge2, qvec) * invDet;
+    if (t <= eps)
+    {
+        return false;
+    }
+
+    hitT = t;
+    hitBary = vec2(u, v);
+    return true;
+}
+
+bool ConfirmCandidateIntersection(rayQueryEXT rayQuery, vec3 rayOrigin, vec3 rayDirection, float tMin, float tMax)
 {
     uint drawIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, false);
     if (drawIndex >= pc.drawMetadataCount)
@@ -200,13 +357,120 @@ bool ConfirmCandidateIntersection(rayQueryEXT rayQuery)
 
     RTShadowDrawMetadata meta = drawMeta[drawIndex];
 
-    // Opaque material -> always occludes.
+    const bool windActive =
+        (meta.windEnabled != 0u) &&
+        (meta.materialWindEnabled != 0u) &&
+        (abs(meta.windGlobalStrength) > 1e-6) &&
+        (meta.windAmplitude > 1e-6);
+
+    // Fast path when no wind deformation check is required.
+    if (!windActive)
+    {
+        if (meta.alphaType == 0u)
+        {
+            return true;
+        }
+        if (meta.alphaType == 2u)
+        {
+            return false;
+        }
+    }
+
+    if (all(equal(meta.vertexAddress, uvec2(0u))) ||
+        all(equal(meta.indexAddress, uvec2(0u))) ||
+        meta.vertexStride < 12u)
+    {
+        if (meta.alphaType == 2u)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false);
+    uint triBase = meta.indexOffset + primitiveIndex * 3u;
+
+    IndexBufferRef ib = IndexBufferRef(meta.indexAddress);
+    uint i0 = ib.indices[triBase + 0u];
+    uint i1 = ib.indices[triBase + 1u];
+    uint i2 = ib.indices[triBase + 2u];
+
+    uint strideFloats = meta.vertexStride / 4u;
+    if (strideFloats < 3u)
+    {
+        if (meta.alphaType == 2u)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    VertexBufferRef vb = VertexBufferRef(meta.vertexAddress);
+
+    uint p0 = i0 * strideFloats;
+    uint p1 = i1 * strideFloats;
+    uint p2 = i2 * strideFloats;
+
+    vec3 localPos0 = vec3(vb.vertices[p0 + 0u], vb.vertices[p0 + 1u], vb.vertices[p0 + 2u]);
+    vec3 localPos1 = vec3(vb.vertices[p1 + 0u], vb.vertices[p1 + 1u], vb.vertices[p1 + 2u]);
+    vec3 localPos2 = vec3(vb.vertices[p2 + 0u], vb.vertices[p2 + 1u], vb.vertices[p2 + 2u]);
+
+    vec2 hitBary = rayQueryGetIntersectionBarycentricsEXT(rayQuery, false);
+
+    if (windActive)
+    {
+        float vertexMask0 = 1.0;
+        float vertexMask1 = 1.0;
+        float vertexMask2 = 1.0;
+        if (meta.tangentOffsetBytes > 0u)
+        {
+            uint tangentOffsetFloats = meta.tangentOffsetBytes / 4u;
+            if (strideFloats > tangentOffsetFloats + 3u)
+            {
+                vertexMask0 = vb.vertices[p0 + tangentOffsetFloats + 3u];
+                vertexMask1 = vb.vertices[p1 + tangentOffsetFloats + 3u];
+                vertexMask2 = vb.vertices[p2 + tangentOffsetFloats + 3u];
+            }
+        }
+
+        mat4x3 objToWorld = rayQueryGetIntersectionObjectToWorldEXT(rayQuery, false);
+        mat3 model3 = mat3(objToWorld[0], objToWorld[1], objToWorld[2]);
+
+        localPos0 = ApplyWindToLocalPosition(drawIndex, meta, localPos0, model3, vertexMask0);
+        localPos1 = ApplyWindToLocalPosition(drawIndex, meta, localPos1, model3, vertexMask1);
+        localPos2 = ApplyWindToLocalPosition(drawIndex, meta, localPos2, model3, vertexMask2);
+
+        vec3 worldPos0 = objToWorld * vec4(localPos0, 1.0);
+        vec3 worldPos1 = objToWorld * vec4(localPos1, 1.0);
+        vec3 worldPos2 = objToWorld * vec4(localPos2, 1.0);
+
+        float windHitT = 0.0;
+        vec2 windHitBary = vec2(0.0);
+        if (!IntersectRayTriangle(
+            rayOrigin,
+            rayDirection,
+            worldPos0,
+            worldPos1,
+            worldPos2,
+            windHitT,
+            windHitBary))
+        {
+            return false;
+        }
+
+        if (windHitT < tMin || windHitT > tMax)
+        {
+            return false;
+        }
+
+        hitBary = windHitBary;
+    }
+
     if (meta.alphaType == 0u)
     {
         return true;
     }
 
-    // Transparent material -> never occludes shadow rays.
     if (meta.alphaType == 2u)
     {
         return false;
@@ -215,29 +479,17 @@ bool ConfirmCandidateIntersection(rayQueryEXT rayQuery)
     // Masked material: evaluate albedo alpha at hit UV.
     if (meta.alphaType == 1u)
     {
-        if (all(equal(meta.vertexAddress, uvec2(0u))) ||
-            all(equal(meta.indexAddress, uvec2(0u))) ||
-            meta.vertexStride == 0u || meta.albedoTextureIndex >= 1024u)
+        if (meta.albedoTextureIndex >= 1024u)
         {
             return true;
         }
 
-        uint primitiveIndex = rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false);
-        uint triBase = meta.indexOffset + primitiveIndex * 3u;
-
-        IndexBufferRef ib = IndexBufferRef(meta.indexAddress);
-        uint i0 = ib.indices[triBase + 0u];
-        uint i1 = ib.indices[triBase + 1u];
-        uint i2 = ib.indices[triBase + 2u];
-
         uint uvOffsetFloats = meta.uvOffsetBytes / 4u;
-        uint strideFloats = meta.vertexStride / 4u;
         if (strideFloats <= uvOffsetFloats + 1u)
         {
             return true;
         }
 
-        VertexBufferRef vb = VertexBufferRef(meta.vertexAddress);
         uint v0 = i0 * strideFloats + uvOffsetFloats;
         uint v1 = i1 * strideFloats + uvOffsetFloats;
         uint v2 = i2 * strideFloats + uvOffsetFloats;
@@ -246,9 +498,8 @@ bool ConfirmCandidateIntersection(rayQueryEXT rayQuery)
         vec2 uv1 = vec2(vb.vertices[v1 + 0u], vb.vertices[v1 + 1u]);
         vec2 uv2 = vec2(vb.vertices[v2 + 0u], vb.vertices[v2 + 1u]);
 
-        vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rayQuery, false);
-        float w0 = 1.0 - bary.x - bary.y;
-        vec2 uv = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
+        float w0 = 1.0 - hitBary.x - hitBary.y;
+        vec2 uv = uv0 * w0 + uv1 * hitBary.x + uv2 * hitBary.y;
 
         float alpha = textureLod(textures[nonuniformEXT(meta.albedoTextureIndex)], uv, 0.0).a;
         alpha *= meta.baseColorAlpha;
@@ -387,7 +638,7 @@ void main()
         if (rayQueryGetIntersectionTypeEXT(rayQuery, false) ==
             gl_RayQueryCandidateIntersectionTriangleEXT)
         {
-            if (ConfirmCandidateIntersection(rayQuery))
+            if (ConfirmCandidateIntersection(rayQuery, rayOrigin, rayDirection, tMin, tMax))
             {
                 rayQueryConfirmIntersectionEXT(rayQuery);
             }

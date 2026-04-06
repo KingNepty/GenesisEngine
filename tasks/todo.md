@@ -1,3 +1,31 @@
+# TODO - Wind-Driven RT Shadow Update Fix (2026-04-06)
+
+## Plan
+- [x] Inspect the renderer's RT shadow path and identify why wind-deformed casters still use static TLAS triangle hits.
+- [x] Extend RT per-draw metadata with wind parameters needed to reproduce vertex-shader deformation in the RT pass.
+- [x] Add wind-aware candidate hit confirmation in `RTShadow.comp.glsl` so RT shadow occlusion follows deformed geometry without switching to CSM.
+- [x] Build `GenesisEditor` and verify the modified renderer path compiles cleanly.
+
+## Review
+- Root cause: wind deformation runs in vertex shaders, but RT shadow intersection previously confirmed hits against undeformed BLAS triangles. That made RT occlusion lag/ignore wind motion.
+- Fix in `Engine/Renderer/Private/Vulkan/VulkanRTShadows.h`, `Engine/Renderer/Private/Vulkan/Renderer.cpp`, and `Engine/Renderer/Shaders/RTShadow.comp.glsl`:
+	- expanded `RTShadowDrawMetadata` with wind parameters (global/per-material toggles, distribution mode, amplitudes/frequencies/stiffness/gust, per-draw randomized transform wind state, and tangent-mask offset),
+	- populated those wind fields per submitted draw in renderer RT metadata upload,
+	- added wind-aware candidate confirmation in RT compute shader: reconstruct candidate triangle vertices, apply the same wind deformation model used by raster vertex shaders, ray/triangle test the deformed triangle, and only confirm RT candidate intersections when the deformed surface is actually hit,
+	- preserved existing alpha-mask handling using the accepted hit barycentrics.
+- Behavioral intent preserved:
+	- editor stays on RT shadows as the primary path,
+	- no CSM fallback policy was introduced for production/editor RT mode.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded after recompiling `RTShadow.comp.glsl`, `Renderer.cpp`, and `VulkanRTShadows.cpp`.
+
+## Follow-up (device-lost fix)
+- Symptom: opening wind-enabled scenes triggered `vkGetFenceStatus failed (VkResult=-4)`.
+- Root cause: `RTShadowDrawMetadata` was consumed as `std430` in `RTShadow.comp.glsl`, which applies vec2-alignment padding (120-byte stride), while C++ uploaded tightly-packed 112-byte entries. That ABI stride mismatch corrupted per-draw metadata reads and destabilized RT dispatch.
+- Correction:
+	- switched draw metadata SSBO to `layout(..., scalar)` in `RTShadow.comp.glsl` so GLSL stride matches the C++ 112-byte layout,
+	- added explicit `offsetof` static asserts for every `RTShadowDrawMetadata` field in `VulkanRTShadows.h`.
+- Verification: rebuilt `GenesisEditor` successfully after shader+header changes (including `RTShadow.comp.spv` recompilation).
+
 # TODO - Character Static/Kinematic Overlap Persistence Deep Fix (2026-04-04)
 
 ## Plan

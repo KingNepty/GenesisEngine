@@ -643,18 +643,18 @@ layout(set = 0, binding = 0) uniform GlobalUBO { ... };
 layout(set = 1, binding = 0) uniform accelerationStructureEXT tlas;
 layout(set = 1, binding = 1, r8) uniform image2D shadowMaskOut;
 layout(set = 1, binding = 2) uniform sampler2D depthTexture;
-layout(set = 1, binding = 3) uniform sampler2D normalTexture;
+layout(set = 1, binding = 3, std430) readonly buffer DrawMetadataBuffer { ... };
 
 // Push constants for per-dispatch parameters
 layout(push_constant) uniform RTShadowPushConstants {
-    vec4 lightDirection;
-    vec2 texelSize;
-    float shadowBias;
-    float normalBias;
-    float maxRayDistance;
-    float shadowDistance;
-    uint  frameIndex;
-    uint  checkerboardPhase;
+  vec3 lightDirection;
+  float shadowBias;
+  float normalBias;
+  float maxRayDistance;
+  uint  frameIndex;
+  uint  cullingFlags;
+  uint  drawMetadataCount;
+  mat4  invViewProj;
 };
 ```
 
@@ -741,7 +741,7 @@ layout(push_constant) uniform RTShadowPushConstants {
 
 ### 6. Translucent Geometry
 - **Problem**: Ray queries skip alpha-tested geometry by default
-- **Solution**: Phase 1: all opaque. Phase 2: any-hit shader for alpha test (requires ray pipeline)
+- **Solution**: Candidate confirmation in `RTShadow.comp.glsl` evaluates per-draw metadata for masked/transparent alpha and now validates wind-deformed triangle hits before committing ray-query intersections
 
 ### 7. Memory Pressure on Low-End GPUs
 - **Problem**: BLAS + TLAS + denoise buffers exceed available VRAM

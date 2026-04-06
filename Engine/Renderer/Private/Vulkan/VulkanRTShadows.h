@@ -16,6 +16,7 @@
 #include "VulkanShader.h"
 #include "VulkanMemory.h"
 #include <vulkan/vulkan.h>
+#include <cstddef>
 
 // VMA forward declarations
 struct VmaAllocation_T;
@@ -82,11 +83,76 @@ struct RTShadowDrawMetadata
     u32 albedoTextureIndex = 0;     ///< Bindless texture index for albedo alpha channel.
     u32 uvOffsetBytes = 24;         ///< Byte offset of UV in vertex layout.
     f32 baseColorAlpha = 1.0f;      ///< Material base color alpha multiplier.
-    u32 reserved0 = 0;
+    u32 tangentOffsetBytes = 44;    ///< Byte offset of tangent in vertex layout (w used as wind mask).
+    u32 windEnabled = 0;            ///< Global/per-draw wind toggle from GpuTransform.
+    u32 materialWindEnabled = 0;    ///< Material wind toggle.
+    u32 windDistributionType = 0;   ///< BindlessMeshDrawDesc::WindDistributionType.
+    f32 windAmplitude = 0.0f;
+    f32 windFrequency = 0.0f;
+    f32 windStiffness = 0.0f;
+    f32 windGustStrength = 0.0f;
+    f32 windPhase = 0.0f;
+    f32 windStrength = 1.0f;
+    f32 windDirOffset = 0.0f;
+    f32 windTime = 0.0f;
+    f32 windSpeed = 0.0f;
+    f32 windGlobalStrength = 0.0f;
+    f32 windDirection[2] = { 1.0f, 0.0f };
+    f32 reserved0 = 0.0f;
 };
 
-static_assert(sizeof(RTShadowDrawMetadata) == 48,
+static_assert(sizeof(RTShadowDrawMetadata) == 112,
     "RTShadowDrawMetadata must match RTShadow.comp.glsl layout");
+static_assert(offsetof(RTShadowDrawMetadata, vertexAddress) == 0,
+    "RTShadowDrawMetadata::vertexAddress offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, indexAddress) == 8,
+    "RTShadowDrawMetadata::indexAddress offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, vertexStride) == 16,
+    "RTShadowDrawMetadata::vertexStride offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, indexOffset) == 20,
+    "RTShadowDrawMetadata::indexOffset offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, alphaType) == 24,
+    "RTShadowDrawMetadata::alphaType offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, alphaCutoff) == 28,
+    "RTShadowDrawMetadata::alphaCutoff offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, albedoTextureIndex) == 32,
+    "RTShadowDrawMetadata::albedoTextureIndex offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, uvOffsetBytes) == 36,
+    "RTShadowDrawMetadata::uvOffsetBytes offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, baseColorAlpha) == 40,
+    "RTShadowDrawMetadata::baseColorAlpha offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, tangentOffsetBytes) == 44,
+    "RTShadowDrawMetadata::tangentOffsetBytes offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windEnabled) == 48,
+    "RTShadowDrawMetadata::windEnabled offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, materialWindEnabled) == 52,
+    "RTShadowDrawMetadata::materialWindEnabled offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windDistributionType) == 56,
+    "RTShadowDrawMetadata::windDistributionType offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windAmplitude) == 60,
+    "RTShadowDrawMetadata::windAmplitude offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windFrequency) == 64,
+    "RTShadowDrawMetadata::windFrequency offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windStiffness) == 68,
+    "RTShadowDrawMetadata::windStiffness offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windGustStrength) == 72,
+    "RTShadowDrawMetadata::windGustStrength offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windPhase) == 76,
+    "RTShadowDrawMetadata::windPhase offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windStrength) == 80,
+    "RTShadowDrawMetadata::windStrength offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windDirOffset) == 84,
+    "RTShadowDrawMetadata::windDirOffset offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windTime) == 88,
+    "RTShadowDrawMetadata::windTime offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windSpeed) == 92,
+    "RTShadowDrawMetadata::windSpeed offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windGlobalStrength) == 96,
+    "RTShadowDrawMetadata::windGlobalStrength offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, windDirection) == 100,
+    "RTShadowDrawMetadata::windDirection offset mismatch");
+static_assert(offsetof(RTShadowDrawMetadata, reserved0) == 108,
+    "RTShadowDrawMetadata::reserved0 offset mismatch");
 
 // ── RT Shadow Configuration ──────────────────────────────────────────────────
 
