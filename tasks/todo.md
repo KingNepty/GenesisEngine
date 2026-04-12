@@ -1,3 +1,19 @@
+# TODO - Particle World Rendering Basics (2026-04-12)
+
+## Plan
+- [x] Add minimal runtime particle simulation state (spawn/update/lifetime) for `ParticleSystemComponent`.
+- [x] Submit visible particle draws to the bindless renderer so particles appear in-world.
+- [x] Keep behavior consistent in both editor viewport and runtime main loop.
+- [x] Build `GenesisEditor`, validate diagnostics for touched files, and update docs/lessons.
+
+## Review
+- Added basic CPU particle simulation state (spawn accumulator, per-particle lifetime/velocity/gravity integration, deterministic seeded variation) in both editor and runtime render loops.
+- Editor viewport rendering now submits particle draws from `ParticleSystemComponent` entities using bindless sphere primitive draws with unlit transparent color/alpha fade.
+- Runtime main loop now mirrors the same particle submission behavior so particle systems render outside editor-only flow as well.
+- Both paths include frustum-aware particle draw filtering and cleanup of stale emitter runtime state.
+- Updated docs to reflect world rendering support and recorded a new anti-regression lesson for visual-component submission parity.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded after changes; diagnostics reported no errors in touched source files.
+
 # TODO - Editor Particle System Basics (2026-04-06)
 
 ## Plan

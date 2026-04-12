@@ -71,6 +71,7 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
@@ -129,6 +130,179 @@ struct CachedMeshView
 };
 
 static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
+
+struct RuntimeParticleInstance
+{
+    Vec3 position = Vec3::Zero();
+    Vec3 velocity = Vec3::Zero();
+    Vec3 gravity = Vec3::Zero();
+    Vec4 startColor = Vec4::One();
+    Vec4 endColor = Vec4::One();
+    f32 startSize = 0.1f;
+    f32 endSize = 0.1f;
+    f32 age = 0.0f;
+    f32 lifetime = 1.0f;
+    bool localSpace = false;
+};
+
+struct ParticleEmitterRuntimeState
+{
+    f32 simTime = 0.0f;
+    f32 spawnAccumulator = 0.0f;
+    u32 spawnCounter = 0;
+    std::vector<RuntimeParticleInstance> aliveParticles{};
+};
+
+static std::unordered_map<u64, ParticleEmitterRuntimeState> s_particleEmitterRuntimeStates;
+
+[[nodiscard]] static u64 BuildParticleEmitterRuntimeKey(ECS::Entity entity)
+{
+    return (static_cast<u64>(entity.generation) << 32ull) | static_cast<u64>(entity.index);
+}
+
+[[nodiscard]] static u32 HashParticleSeed(u32 value)
+{
+    value ^= value >> 16u;
+    value *= 0x7feb352du;
+    value ^= value >> 15u;
+    value *= 0x846ca68bu;
+    value ^= value >> 16u;
+    return value;
+}
+
+[[nodiscard]] static f32 ParticleRandomUnit(u32 seed)
+{
+    const u32 hashed = HashParticleSeed(seed);
+    return static_cast<f32>(hashed & 0x00ffffffu) / 16777215.0f;
+}
+
+[[nodiscard]] static f32 ParticleRandomRange(u32 seed, f32 minValue, f32 maxValue)
+{
+    return minValue + ((maxValue - minValue) * ParticleRandomUnit(seed));
+}
+
+[[nodiscard]] static Vec3 GenerateParticleLocalDirection(u32 seed)
+{
+    const f32 theta = ParticleRandomUnit(seed ^ 0x9e3779b9u) * Genesis::kTwoPi;
+    const f32 y = 0.35f + (ParticleRandomUnit(seed ^ 0x68bc21ebu) * 0.65f);
+    const f32 radial = std::sqrt(std::max(0.0f, 1.0f - (y * y)));
+    const Vec3 direction(radial * std::cos(theta), y, radial * std::sin(theta));
+    const Vec3 normalized = direction.NormalizedSafe();
+    return normalized.LengthSquared() > kEpsilon ? normalized : Vec3::Up();
+}
+
+static void UpdateParticleEmitterRuntimeState(const Scene::ParticleSystemComponent& particleSystem,
+                                              const Scene::TransformComponent& transform,
+                                              f32 deltaTime,
+                                              ParticleEmitterRuntimeState& ioState)
+{
+    const f32 dt = std::max(deltaTime, 0.0f);
+
+    for (usize i = 0; i < ioState.aliveParticles.size();)
+    {
+        RuntimeParticleInstance& particle = ioState.aliveParticles[i];
+        if (particleSystem.playing)
+        {
+            particle.age += dt;
+            particle.velocity = particle.velocity + (particle.gravity * dt);
+            particle.position = particle.position + (particle.velocity * dt);
+        }
+
+        if (particle.age >= particle.lifetime)
+        {
+            ioState.aliveParticles[i] = ioState.aliveParticles.back();
+            ioState.aliveParticles.pop_back();
+            continue;
+        }
+
+        ++i;
+    }
+
+    if (!particleSystem.playing || particleSystem.maxParticles == 0u || dt <= 0.0f)
+    {
+        return;
+    }
+
+    ioState.simTime += dt;
+
+    const f32 emissionRate = std::max(particleSystem.emissionRate, 0.0f);
+    if (emissionRate <= kEpsilon)
+    {
+        return;
+    }
+
+    const f32 clampedDuration = std::max(particleSystem.duration, 0.0f);
+    if (!particleSystem.looping)
+    {
+        if (clampedDuration <= kEpsilon || ioState.simTime > clampedDuration)
+        {
+            return;
+        }
+    }
+
+    ioState.spawnAccumulator += emissionRate * dt;
+    u32 spawnCount = static_cast<u32>(ioState.spawnAccumulator);
+    if (spawnCount == 0u)
+    {
+        return;
+    }
+    ioState.spawnAccumulator -= static_cast<f32>(spawnCount);
+
+    const u32 maxParticles = particleSystem.maxParticles;
+    const u32 aliveCount = static_cast<u32>(ioState.aliveParticles.size());
+    const u32 availableSlots = maxParticles > aliveCount ? (maxParticles - aliveCount) : 0u;
+    spawnCount = std::min(spawnCount, availableSlots);
+    if (spawnCount == 0u)
+    {
+        return;
+    }
+
+    ioState.aliveParticles.reserve(maxParticles);
+
+    const f32 minLifetime = std::max(0.01f, std::min(particleSystem.lifetimeMin, particleSystem.lifetimeMax));
+    const f32 maxLifetime = std::max(minLifetime, std::max(particleSystem.lifetimeMin, particleSystem.lifetimeMax));
+    const f32 speedRandomness = std::max(particleSystem.speedRandomness, 0.0f);
+
+    for (u32 i = 0; i < spawnCount; ++i)
+    {
+        const u32 spawnId = ioState.spawnCounter++;
+        const u32 seedBase = particleSystem.randomSeed ^ (spawnId * 747796405u + 2891336453u);
+
+        const f32 lifetime = std::max(0.01f, ParticleRandomRange(seedBase ^ 0xa511e9b3u, minLifetime, maxLifetime));
+        const f32 speedScale = 1.0f + ParticleRandomRange(seedBase ^ 0x63d83595u, -speedRandomness, speedRandomness);
+        const f32 speed = std::max(0.0f, particleSystem.startSpeed * speedScale);
+
+        const Vec3 localDirection = GenerateParticleLocalDirection(seedBase ^ 0x36ac13fdu);
+
+        RuntimeParticleInstance particle{};
+        particle.lifetime = lifetime;
+        particle.startSize = std::max(0.001f, particleSystem.startSize);
+        particle.endSize = std::max(0.001f, particleSystem.endSize);
+        particle.startColor = particleSystem.startColor;
+        particle.endColor = particleSystem.endColor;
+        particle.localSpace = !particleSystem.worldSpace;
+
+        if (particle.localSpace)
+        {
+            particle.position = Vec3::Zero();
+            particle.velocity = localDirection * speed;
+            particle.gravity = particleSystem.gravity;
+        }
+        else
+        {
+            Vec3 worldDirection = transform.worldMatrix.TransformDirection(localDirection).NormalizedSafe();
+            if (worldDirection.LengthSquared() <= kEpsilon)
+            {
+                worldDirection = Vec3::Up();
+            }
+            particle.position = transform.worldMatrix.GetTranslation();
+            particle.velocity = worldDirection * speed;
+            particle.gravity = particleSystem.gravity;
+        }
+
+        ioState.aliveParticles.push_back(particle);
+    }
+}
 
 [[nodiscard]] ECS::Entity FindFirstRenderSettingsEntity(ECS::Registry& registry)
 {
@@ -3500,6 +3674,107 @@ void EditorApp::RunFrame()
                     renderer.SubmitBindlessMeshDraw(subDraw);
                 }
             });
+
+        const Asset::AssetHandleBase particlePrimitiveHandle =
+            GetPrimitiveMeshHandle(*m_ctx, Scene::MeshGeometryType::Sphere);
+        if (particlePrimitiveHandle.IsValid())
+        {
+            const u32 primitiveIndex = static_cast<u32>(Scene::MeshGeometryType::Sphere);
+            auto& cached = primitiveMeshCache[primitiveIndex];
+            if (!cached.resolved)
+            {
+                cached.resolved = true;
+                const auto stateResult = m_ctx->assetRegistry->GetState(particlePrimitiveHandle);
+                if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+                {
+                    const auto dataResult = m_ctx->assetRegistry->GetBinaryData(particlePrimitiveHandle);
+                    if (dataResult.IsOk())
+                    {
+                        const Span<const u8> data = dataResult.Value();
+                        if (data.Data() != nullptr && data.Size() > 0)
+                        {
+                            cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                            (void)TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid);
+                        }
+                    }
+                }
+            }
+
+            if (cached.valid && cached.mesh.indexCount > 0)
+            {
+                const u64 particleMeshKey = BuildMeshKey(particlePrimitiveHandle);
+                std::unordered_set<u64> activeParticleEmitterKeys{};
+
+                ECS::Query<ECS::Read<Scene::ParticleSystemComponent>, ECS::Read<Scene::TransformComponent>> particleQuery(*ctx.registry);
+                particleQuery.ForEachWithEntity(
+                    [&, this](ECS::Entity entity,
+                              const Scene::ParticleSystemComponent& particleSystem,
+                              const Scene::TransformComponent& transform)
+                    {
+                        const u64 emitterKey = BuildParticleEmitterRuntimeKey(entity);
+                        activeParticleEmitterKeys.insert(emitterKey);
+
+                        ParticleEmitterRuntimeState& state = s_particleEmitterRuntimeStates[emitterKey];
+                        UpdateParticleEmitterRuntimeState(particleSystem, transform, dtF, state);
+
+                        for (const RuntimeParticleInstance& particle : state.aliveParticles)
+                        {
+                            const f32 safeLifetime = std::max(particle.lifetime, 0.01f);
+                            const f32 lifeT = std::clamp(particle.age / safeLifetime, 0.0f, 1.0f);
+                            const f32 particleSize = std::max(
+                                0.001f,
+                                particle.startSize + ((particle.endSize - particle.startSize) * lifeT));
+
+                            const Vec3 worldPosition = particle.localSpace
+                                ? transform.worldMatrix.TransformPoint(particle.position)
+                                : particle.position;
+
+                            if (enableFrustumCulling && hasCameraFrustum)
+                            {
+                                const f32 particleRadius = std::max(0.01f, particleSize * 0.5f);
+                                if (cameraFrustum.TestSphere(worldPosition, particleRadius) == FrustumResult::Outside)
+                                {
+                                    continue;
+                                }
+                            }
+
+                            Render::BindlessMeshDrawDesc particleDraw{};
+                            particleDraw.meshKey = particleMeshKey;
+                            particleDraw.vertexData = cached.mesh.vertexData;
+                            particleDraw.indexData = cached.mesh.indexData;
+                            particleDraw.vertexStride = cached.mesh.vertexStride;
+                            particleDraw.indexElementSize = cached.mesh.indexElementSize;
+                            particleDraw.indexOffset = 0;
+                            particleDraw.indexCount = cached.mesh.indexCount;
+                            particleDraw.model = Mat4x4::TRS(worldPosition, Quat::Identity(), Vec3(particleSize));
+                            particleDraw.baseColor = Vec4::Lerp(particle.startColor, particle.endColor, lifeT);
+                            particleDraw.baseColor.w = Clamp(particleDraw.baseColor.w, 0.0f, 1.0f);
+                            particleDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                            particleDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Transparent;
+                            particleDraw.castShadows = false;
+                            renderer.SubmitBindlessMeshDraw(particleDraw);
+                        }
+                    });
+
+                for (auto it = s_particleEmitterRuntimeStates.begin(); it != s_particleEmitterRuntimeStates.end();)
+                {
+                    if (activeParticleEmitterKeys.find(it->first) == activeParticleEmitterKeys.end())
+                    {
+                        it = s_particleEmitterRuntimeStates.erase(it);
+                        continue;
+                    }
+                    ++it;
+                }
+            }
+            else
+            {
+                s_particleEmitterRuntimeStates.clear();
+            }
+        }
+        else
+        {
+            s_particleEmitterRuntimeStates.clear();
+        }
     }
 
     Render::EditorSelectionRenderConfig selectionRenderConfig{};

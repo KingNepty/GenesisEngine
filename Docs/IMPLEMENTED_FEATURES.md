@@ -39,7 +39,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 - **World**: World, scene manager, transforms, cameras, lights (with RT shadow / skylight settings persistence).
 - **Content**: Mesh, material, name, render settings, post-process settings; prefabs; **scene serialization** (versioned format including physics colliders and gameplay data).
-- **Effects authoring**: First-pass **particle system component** authoring data, scene persistence, and editor inspector controls/entity creation entry.
+- **Effects authoring**: First-pass **particle system component** authoring data, scene persistence, editor inspector controls/entity creation entry, and basic in-world particle rendering in editor/runtime scene views.
 - **Animation**: Skeletons, clips, animation player, skeletal pose; CPU animation system feeding GPU skinning.
 
 ## Physics

@@ -17,6 +17,19 @@ Every new component must be integration-checked across all entity copy/persisten
 
 ---
 
+### Rendering/Architecture – Visual Component Submission Parity
+
+❌ WRONG:
+Shipping a visual ECS component with editor authoring + serialization but no renderer submission path, so entities exist and persist but nothing appears in-world
+
+✅ CORRECT:
+When a component is meant to be visible, wire at least one concrete render submission path in both editor scene rendering and runtime scene rendering (or a shared lower-layer submission seam used by both)
+
+RULE:
+Visual component work is incomplete until world-visible submission parity is validated across editor and runtime loops
+
+---
+
 ### Rendering – Translucent Opacity Source Contract
 
 ❌ WRONG:
