@@ -2785,7 +2785,29 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
 
         ImGui::PushID(static_cast<int>(scriptIndex));
         ImGui::Separator();
-        ImGui::Text("Script %u", static_cast<unsigned int>(scriptIndex + 1u));
+
+        std::string scriptHeader = "Script " + std::to_string(static_cast<unsigned int>(scriptIndex + 1u));
+        if (!scriptSlot.scriptPath.empty())
+        {
+            const std::string scriptFileName = std::filesystem::path(scriptSlot.scriptPath).filename().string();
+            if (!scriptFileName.empty())
+            {
+                scriptHeader += " - ";
+                scriptHeader += scriptFileName;
+            }
+        }
+        else
+        {
+            scriptHeader += " - <unassigned>";
+        }
+
+        const ImGuiTreeNodeFlags scriptHeaderFlags =
+            (scriptIndex == 0) ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+        if (!ImGui::CollapsingHeader(scriptHeader.c_str(), scriptHeaderFlags))
+        {
+            ImGui::PopID();
+            continue;
+        }
 
         char scriptPathBuffer[1024] = {};
         std::snprintf(scriptPathBuffer, sizeof(scriptPathBuffer), "%s", scriptSlot.scriptPath.c_str());
