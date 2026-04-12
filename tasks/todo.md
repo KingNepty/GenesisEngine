@@ -1,3 +1,21 @@
+# TODO - Particle Shape Visualizers (2026-04-12)
+
+## Plan
+- [x] Add debug wire primitives needed to visualize particle emitter shapes in the editor viewport.
+- [x] Submit shape-specific particle visualizers for selected particle-system entities.
+- [x] Verify diagnostics and build `GenesisEditor`.
+
+## Review
+- Added editor wire primitives for `Cone` and `Hemisphere`, including generated wire mesh assets and renderer primitive-index support.
+- Added selected-entity particle shape visualization in `EditorApp` so particle emitters now display shape-aligned debug wire geometry in the viewport:
+	- `Cone` -> wire cone (apex at emitter origin, +Y length)
+	- `Sphere` -> wire sphere
+	- `Box` -> wire cube
+	- `Cylinder` -> wire cylinder
+	- `Hemisphere` -> wire hemisphere (+Y half-space)
+- Visualization is editor-only and does not alter runtime particle simulation/rendering behavior.
+- Verification: diagnostics clean for touched files; `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Particle Transparent Depth Buildup Fix (2026-04-12)
 
 ## Plan

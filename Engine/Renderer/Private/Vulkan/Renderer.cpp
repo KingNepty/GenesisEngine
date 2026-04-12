@@ -55,7 +55,7 @@ namespace
 static constexpr u32 kMaxCachedSceneMeshes = 256;
 static constexpr u32 kMaxSceneDrawsPerFrame = 4096;
 static constexpr u32 kMaxEditorBoundsDraws = 2048;
-static constexpr u32 kEditorWirePrimitiveCount = 4;
+static constexpr u32 kEditorWirePrimitiveCount = 6;
 static constexpr u32 kBindlessVertexStride = 48;
 static constexpr u32 kSkinnedVertexStride = 80;
 static constexpr u32 kMaxStridePipelineVariants = 16;
@@ -87,6 +87,8 @@ struct MonitorRefreshInfo
         case EditorWirePrimitive::Sphere: return 1;
         case EditorWirePrimitive::Capsule: return 2;
         case EditorWirePrimitive::Cylinder: return 3;
+        case EditorWirePrimitive::Cone: return 4;
+        case EditorWirePrimitive::Hemisphere: return 5;
         default: return 0;
     }
 }

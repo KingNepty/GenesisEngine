@@ -178,6 +178,7 @@ private:
     [[nodiscard]] u32 ResolveEmissiveTextureIndex(const Scene::MaterialComponent& material,
                                                   Render::Renderer& renderer);
     void SubmitBoundsSelectionVisualization(Render::Renderer& renderer);
+    void SubmitParticleShapeVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.

@@ -138,6 +138,7 @@ This document maps every major engine feature to its source files. All paths are
 | Renderer | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Editor Selection Renderer Passes (ID buffer, selected mask, edge detect, composite, async pick readback) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp` |
 | Editor Bounds Overlay Pass (reusable wire cube mesh draw over viewport depth/color) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
+| Editor Wire Primitive Overlay Pass (cube/sphere/capsule/cylinder/cone/hemisphere debug wire draws) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Editor/Private/EditorAssets.cpp` / `Editor/Private/EditorApp.cpp` |
 | Renderer Frame Pacing Stats (presented FPS + avg/P95/P99/jitter + skip ratio) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Renderer Present-Interval Pacing Metrics (avg/p95/p99/jitter) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Runtime Bindless Texture Registration (RGBA8 uploads + GPU mip generation fallback) | `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Engine/Renderer/Private/Vulkan/Renderer.cpp` / `Engine/Renderer/Private/Vulkan/VulkanMemory.cpp` / `Engine/Renderer/Private/Vulkan/VulkanBindless.cpp` |
@@ -241,7 +242,7 @@ This document maps every major engine feature to its source files. All paths are
 | Mesh Material Slots (per-slot AssetIDs) | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render Settings Component | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` | — |
 | Post Process Settings Component | `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | — |
-| Particle System Component (authoring params + shape emitters + billboard/mesh renderer settings + scene persistence + basic world rendering) | `Engine/Scene/Include/Genesis/Scene/ParticleSystemComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` / `Engine/Runtime/Private/ModuleManager.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` |
+| Particle System Component (authoring params + shape emitters + billboard/mesh renderer settings + scene persistence + basic world rendering + selected-shape viewport visualizers) | `Engine/Scene/Include/Genesis/Scene/ParticleSystemComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` / `Engine/Runtime/Private/ModuleManager.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/EditorAssets.cpp` |
 | Prefab | `Engine/Scene/Include/Genesis/Scene/Prefab.h` | `Engine/Scene/Private/Prefab.cpp` |
 | Scene Manager | `Engine/Scene/Include/Genesis/Scene/SceneManager.h` | `Engine/Scene/Private/SceneManager.cpp` |
 | Scene Serializer | `Engine/Scene/Include/Genesis/Scene/SceneSerializer.h` | `Engine/Scene/Private/SceneSerializer.cpp` |

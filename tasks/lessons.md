@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Rendering – Particle Shape Visualizer Space Contract
+
+❌ WRONG:
+Drawing particle shape debug gizmos with centered/rotated defaults that do not match the emitter sampling space (for example cone not anchored at emitter origin, hemisphere not restricted to +Y)
+
+✅ CORRECT:
+Match each gizmo primitive transform to the particle emitter's actual local-space sampling contract before applying entity world transform/scale
+
+RULE:
+Particle debug visualizers must represent the true spawn volume orientation/offset, not just a roughly similar primitive
+
+---
+
 ### Rendering – Transparent Draw Order For Depth Buildup
 
 ❌ WRONG:

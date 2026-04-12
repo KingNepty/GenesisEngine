@@ -93,6 +93,8 @@ enum class EditorWirePrimitive : u8
     Sphere,
     Capsule,
     Cylinder,
+    Cone,
+    Hemisphere,
 };
 
 struct EditorWireMeshDesc

@@ -178,6 +178,92 @@ static void AddLine(WireMeshStorage& storage, const Vec3& a, const Vec3& b)
 
     return storage;
 }
+
+[[nodiscard]] static WireMeshStorage BuildConeWireMesh()
+{
+    WireMeshStorage storage{};
+    static constexpr i32 kSegments = 24;
+    static constexpr f32 kBaseRadius = 1.0f;
+    static constexpr f32 kHeight = 1.0f;
+    static constexpr f32 kTau = 6.28318530718f;
+
+    const Vec3 apex(0.0f, 0.0f, 0.0f);
+    for (i32 i = 0; i < kSegments; ++i)
+    {
+        const f32 a0 = (static_cast<f32>(i) / static_cast<f32>(kSegments)) * kTau;
+        const f32 a1 = (static_cast<f32>(i + 1) / static_cast<f32>(kSegments)) * kTau;
+
+        const Vec3 b0 = CirclePointXZ(a0, kBaseRadius, kHeight);
+        const Vec3 b1 = CirclePointXZ(a1, kBaseRadius, kHeight);
+        AddLine(storage, b0, b1);
+
+        // Keep spokes sparse for readability.
+        if ((i % 3) == 0)
+        {
+            AddLine(storage, apex, b0);
+        }
+    }
+
+    AddLine(storage, apex, Vec3(0.0f, kHeight, 0.0f));
+    return storage;
+}
+
+[[nodiscard]] static WireMeshStorage BuildHemisphereWireMesh()
+{
+    WireMeshStorage storage{};
+    static constexpr i32 kSegments = 24;
+    static constexpr i32 kLatitudeRings = 3;
+    static constexpr i32 kMeridians = 8;
+    static constexpr i32 kArcSegments = 12;
+    static constexpr f32 kRadius = 1.0f;
+    static constexpr f32 kTau = 6.28318530718f;
+    static constexpr f32 kHalfPiLocal = 1.57079632679f;
+
+    // Equator ring at y=0.
+    for (i32 i = 0; i < kSegments; ++i)
+    {
+        const f32 a0 = (static_cast<f32>(i) / static_cast<f32>(kSegments)) * kTau;
+        const f32 a1 = (static_cast<f32>(i + 1) / static_cast<f32>(kSegments)) * kTau;
+        AddLine(storage, CirclePointXZ(a0, kRadius, 0.0f), CirclePointXZ(a1, kRadius, 0.0f));
+    }
+
+    // Latitude rings between equator and pole.
+    for (i32 ring = 1; ring <= kLatitudeRings; ++ring)
+    {
+        const f32 t = static_cast<f32>(ring) / static_cast<f32>(kLatitudeRings + 1);
+        const f32 phi = t * kHalfPiLocal;
+        const f32 y = std::sin(phi) * kRadius;
+        const f32 ringRadius = std::cos(phi) * kRadius;
+
+        for (i32 i = 0; i < kSegments; ++i)
+        {
+            const f32 a0 = (static_cast<f32>(i) / static_cast<f32>(kSegments)) * kTau;
+            const f32 a1 = (static_cast<f32>(i + 1) / static_cast<f32>(kSegments)) * kTau;
+            AddLine(storage, CirclePointXZ(a0, ringRadius, y), CirclePointXZ(a1, ringRadius, y));
+        }
+    }
+
+    // Meridians from equator to pole.
+    for (i32 m = 0; m < kMeridians; ++m)
+    {
+        const f32 lon = (static_cast<f32>(m) / static_cast<f32>(kMeridians)) * kTau;
+        for (i32 seg = 0; seg < kArcSegments; ++seg)
+        {
+            const f32 t0 = static_cast<f32>(seg) / static_cast<f32>(kArcSegments);
+            const f32 t1 = static_cast<f32>(seg + 1) / static_cast<f32>(kArcSegments);
+            const f32 phi0 = t0 * kHalfPiLocal;
+            const f32 phi1 = t1 * kHalfPiLocal;
+
+            const f32 r0 = std::cos(phi0) * kRadius;
+            const f32 r1 = std::cos(phi1) * kRadius;
+            const Vec3 p0(std::cos(lon) * r0, std::sin(phi0) * kRadius, std::sin(lon) * r0);
+            const Vec3 p1(std::cos(lon) * r1, std::sin(phi1) * kRadius, std::sin(lon) * r1);
+            AddLine(storage, p0, p1);
+        }
+    }
+
+    return storage;
+}
 } // namespace
 
 WireMeshData WireCubeMesh()
@@ -212,6 +298,24 @@ WireMeshData WireCylinderMesh()
     return WireMeshData{
         .vertices = Span<const Vec3>(cylinderStorage.vertices.data(), cylinderStorage.vertices.size()),
         .indices = Span<const u16>(cylinderStorage.indices.data(), cylinderStorage.indices.size()),
+    };
+}
+
+WireMeshData WireConeMesh()
+{
+    static const WireMeshStorage coneStorage = BuildConeWireMesh();
+    return WireMeshData{
+        .vertices = Span<const Vec3>(coneStorage.vertices.data(), coneStorage.vertices.size()),
+        .indices = Span<const u16>(coneStorage.indices.data(), coneStorage.indices.size()),
+    };
+}
+
+WireMeshData WireHemisphereMesh()
+{
+    static const WireMeshStorage hemisphereStorage = BuildHemisphereWireMesh();
+    return WireMeshData{
+        .vertices = Span<const Vec3>(hemisphereStorage.vertices.data(), hemisphereStorage.vertices.size()),
+        .indices = Span<const u16>(hemisphereStorage.indices.data(), hemisphereStorage.indices.size()),
     };
 }
 

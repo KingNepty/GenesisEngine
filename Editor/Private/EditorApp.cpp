@@ -2247,6 +2247,28 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
         GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire cylinder mesh");
     }
 
+    const EditorAssets::WireMeshData wireConeMesh = EditorAssets::WireConeMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::Cone,
+            Render::EditorWireMeshDesc{
+                .vertices = wireConeMesh.vertices,
+                .indices = wireConeMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire cone mesh");
+    }
+
+    const EditorAssets::WireMeshData wireHemisphereMesh = EditorAssets::WireHemisphereMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::Hemisphere,
+            Render::EditorWireMeshDesc{
+                .vertices = wireHemisphereMesh.vertices,
+                .indices = wireHemisphereMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire hemisphere mesh");
+    }
+
     // Editor camera.
     m_camera.Initialize(*m_ctx);
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Editor camera initialized");
@@ -4080,6 +4102,7 @@ void EditorApp::RunFrame()
     {
         SubmitBoundsSelectionVisualization(renderer);
     }
+    SubmitParticleShapeVisualization(renderer);
     SubmitColliderVisualization(renderer);
 
     {
@@ -4277,6 +4300,100 @@ void EditorApp::SubmitBoundsSelectionVisualization(Render::Renderer& renderer)
             .color = m_preferences.selectionColor,
         });
     }
+}
+
+void EditorApp::SubmitParticleShapeVisualization(Render::Renderer& renderer)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.HasSelection())
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity selectedEntity = m_state.selectedEntity;
+    if (!registry.IsAlive(selectedEntity))
+    {
+        return;
+    }
+
+    const auto* particle = registry.TryGetComponent<Scene::ParticleSystemComponent>(selectedEntity);
+    const auto* tx = registry.TryGetComponent<Scene::TransformComponent>(selectedEntity);
+    if (particle == nullptr || tx == nullptr)
+    {
+        return;
+    }
+
+    const Mat4x4 world = tx->parent.IsValid()
+        ? tx->worldMatrix
+        : Mat4x4::TRS(tx->localPosition, tx->localRotation, tx->localScale);
+
+    const Vec3 visualizerColor(0.20f, 0.95f, 1.0f);
+    Render::EditorWireDrawDesc draw{};
+    draw.color = visualizerColor;
+
+    switch (particle->shapeType)
+    {
+        case Scene::ParticleShapeType::Cone:
+        {
+            const f32 coneRadius = std::max(particle->coneRadius, 0.001f);
+            const f32 coneLength = std::max(particle->coneLength, 0.001f);
+            draw.primitive = Render::EditorWirePrimitive::Cone;
+            draw.transform = Mat4x4(world * Mat4x4::TRS(
+                Vec3::Zero(),
+                Quat::Identity(),
+                Vec3(coneRadius, coneLength, coneRadius)));
+            break;
+        }
+        case Scene::ParticleShapeType::Sphere:
+        {
+            const f32 radius = std::max(particle->sphereRadius, 0.001f);
+            const f32 diameter = radius * 2.0f;
+            draw.primitive = Render::EditorWirePrimitive::Sphere;
+            draw.transform = Mat4x4(world * Mat4x4::TRS(
+                Vec3::Zero(),
+                Quat::Identity(),
+                Vec3(diameter)));
+            break;
+        }
+        case Scene::ParticleShapeType::Box:
+        {
+            const Vec3 extents(
+                std::max(particle->boxExtents.x, 0.001f),
+                std::max(particle->boxExtents.y, 0.001f),
+                std::max(particle->boxExtents.z, 0.001f));
+            draw.primitive = Render::EditorWirePrimitive::Cube;
+            draw.transform = Mat4x4(world * Mat4x4::TRS(
+                Vec3::Zero(),
+                Quat::Identity(),
+                extents * 2.0f));
+            break;
+        }
+        case Scene::ParticleShapeType::Cylinder:
+        {
+            const f32 radius = std::max(particle->cylinderRadius, 0.001f);
+            const f32 height = std::max(particle->cylinderHeight, 0.001f);
+            draw.primitive = Render::EditorWirePrimitive::Cylinder;
+            draw.transform = Mat4x4(world * Mat4x4::TRS(
+                Vec3::Zero(),
+                Quat::Identity(),
+                Vec3(radius * 2.0f, height, radius * 2.0f)));
+            break;
+        }
+        case Scene::ParticleShapeType::Hemisphere:
+        {
+            const f32 radius = std::max(particle->hemisphereRadius, 0.001f);
+            draw.primitive = Render::EditorWirePrimitive::Hemisphere;
+            draw.transform = Mat4x4(world * Mat4x4::TRS(
+                Vec3::Zero(),
+                Quat::Identity(),
+                Vec3(radius)));
+            break;
+        }
+        default:
+            return;
+    }
+
+    renderer.SubmitEditorWireDraw(draw);
 }
 
 void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)

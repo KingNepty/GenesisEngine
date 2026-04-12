@@ -33,13 +33,13 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **Materials & animation**: Deferred G-buffer targets feeding a fullscreen **deferred lighting** pass (albedo/opacity, normals, metallic, roughness, emissive, explicit material-metadata target for alpha/material classification); **Lit / Unlit / Translucent** material types; **opaque / masked / transparent** alpha; **UV** repeat vs clamp, tiling, offset, and **scroll / rotation** animation; scalar roughness/metallic/specular and base color; first-step screen-space refraction for **Translucent** materials via an opaque HDR scene snapshot and a dedicated forward refraction shader with editor-exposed **Refraction IOR**/**Refraction Thickness** tuning; skeletal GPU skinning; multi-slot mesh materials.
 - **Shadows & RT**: Ray-traced acceleration structures; **RT shadows** (default) with **software vs hardware RT** quality tiers, culling, alpha-tested hits, temporal/spatial denoise stack; optional **CSM + PCF raster path** for debug/compare (not the production default).
 - **Post-processing**: SSAO, FXAA, TAA (jitter, reprojection, motion vectors), SMAA variants, distance fog, exposure (manual/auto), **bloom** (threshold/intensity), tone mapping, gamma, color grading; skybox (gradient/cubemap).
-- **Editor integration**: Selection passes (ID buffer, outlines), bounds overlay, debug buffer views, frame pacing / profiler hooks.
+- **Editor integration**: Selection passes (ID buffer, outlines), bounds overlay, debug buffer views, particle shape visualizers (cone/sphere/box/cylinder/hemisphere), frame pacing / profiler hooks.
 
 ## Scene
 
 - **World**: World, scene manager, transforms, cameras, lights (with RT shadow / skylight settings persistence).
 - **Content**: Mesh, material, name, render settings, post-process settings; prefabs; **scene serialization** (versioned format including physics colliders and gameplay data).
-- **Effects authoring**: First-pass **particle system component** authoring data with shape emitters (cone/sphere/box/cylinder/hemisphere), renderer modes (billboard/mesh), sprite material slot support, scene persistence, editor inspector controls/entity creation entry, and basic in-world particle rendering in editor/runtime scene views.
+- **Effects authoring**: First-pass **particle system component** authoring data with shape emitters (cone/sphere/box/cylinder/hemisphere), renderer modes (billboard/mesh), sprite material slot support, scene persistence, editor inspector controls/entity creation entry, selected-shape viewport visualizers, and basic in-world particle rendering in editor/runtime scene views.
 - **Animation**: Skeletons, clips, animation player, skeletal pose; CPU animation system feeding GPU skinning.
 
 ## Physics
