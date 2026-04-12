@@ -10842,6 +10842,59 @@ void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
     }
 }
 
+bool Renderer::IsViewportDebugViewAvailable(EditorViewportDebugView debugView) const
+{
+    if (!m_impl || !m_impl->offscreenEnabled)
+    {
+        return false;
+    }
+
+    switch (debugView)
+    {
+        case EditorViewportDebugView::SceneColor:
+            return (m_impl->tonemapImGuiDesc != VK_NULL_HANDLE)
+                || (m_impl->viewportImGuiDesc != VK_NULL_HANDLE);
+        case EditorViewportDebugView::HdrScene:
+            if (m_impl->postProcessSettings.antiAliasingMode == AntiAliasingMode::FXAA)
+            {
+                return m_impl->fxaaImGuiDesc != VK_NULL_HANDLE;
+            }
+            if (IsTaaMode(m_impl->postProcessSettings.antiAliasingMode))
+            {
+                return m_impl->taaImGuiDesc != VK_NULL_HANDLE;
+            }
+            if (IsSmaaMode(m_impl->postProcessSettings.antiAliasingMode))
+            {
+                return m_impl->smaaImGuiDesc != VK_NULL_HANDLE;
+            }
+            return m_impl->viewportImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::Depth:
+            return m_impl->depthDebugImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::GBufferAlbedoAo:
+            return m_impl->gbufferAlbedoAoImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::GBufferNormal:
+            return m_impl->gbufferNormalImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::GBufferMetallic:
+            return m_impl->gbufferMetallicImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::GBufferRoughness:
+            return m_impl->gbufferRoughnessImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::GBufferEmissive:
+            return m_impl->gbufferEmissiveImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::SSAORaw:
+            return m_impl->ssaoRawImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::SSAOBlur:
+            return m_impl->ssaoBlurImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::Bloom:
+            return m_impl->bloomDebugImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::BloomTexture:
+            return m_impl->bloomColorImGuiDesc != VK_NULL_HANDLE;
+        case EditorViewportDebugView::SelectionEdge:
+            return m_impl->selectionEdgeImGuiDesc != VK_NULL_HANDLE;
+        default:
+            return false;
+    }
+}
+
 u32 Renderer::GetViewportWidth() const
 {
     return m_impl ? m_impl->viewportWidth : 0;

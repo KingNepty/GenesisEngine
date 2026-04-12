@@ -3612,3 +3612,22 @@
 	- Added wake-on-force/impulse/torque and wake-on-significant-velocity behavior.
 	- Added integration early-out for sleeping bodies and stable sleep thresholds/delay.
 - Verification: `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+# TODO - Re-enable Debug Views Properly (2026-04-12)
+
+## Plan
+- [x] Add a renderer-side availability check for viewport debug modes.
+- [x] Replace temporary hard-disabled GBuffer menu items with proper selectable entries gated by real availability.
+- [x] Build `GenesisEditor` and verify no new diagnostics.
+- [x] Document anti-regression rule in `tasks/lessons.md`.
+
+## Review
+- Root cause: `View > Debug Views` still contained a temporary hard-disabled block for all GBuffer preview entries even though renderer debug descriptors were available again.
+- Added `Renderer::IsViewportDebugViewAvailable(EditorViewportDebugView)` to query runtime availability per buffer view.
+- Updated editor menu routing to use a single availability-gated menu path for all viewport debug items:
+	- GBuffer entries are now selectable when available.
+	- Any unavailable buffer is shown as disabled with an explicit `(Unavailable)` suffix.
+- Verification:
+	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+	- `get_errors` reports no diagnostics in changed files.
+	- Remaining CMake diagnostics are pre-existing external `glm` deprecation warnings.

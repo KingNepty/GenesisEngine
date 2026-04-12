@@ -826,6 +826,19 @@ All debug resources must have valid layouts before use
 
 ---
 
+### Rendering – Debug View Availability
+
+❌ WRONG:
+Hard-disabling debug view UI entries after a temporary fallback, without checking actual renderer resource availability
+
+✅ CORRECT:
+Gate each debug view menu entry by live renderer availability and only show `(Unavailable)` when the corresponding debug descriptor/resource is truly missing
+
+RULE:
+Debug UI availability must be derived from renderer capability/state, never from stale temporary hardcoded disables
+
+---
+
 ### Anti-Regression
 
 ❌ WRONG:

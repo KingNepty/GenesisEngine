@@ -625,6 +625,9 @@ public:
     /// @brief Returns the ImGui texture ID for a specific offscreen viewport debug buffer.
     [[nodiscard]] void* GetViewportTextureId(EditorViewportDebugView debugView) const;
 
+    /// @brief Returns true when a specific offscreen viewport debug buffer is currently available.
+    [[nodiscard]] bool IsViewportDebugViewAvailable(EditorViewportDebugView debugView) const;
+
     /// @brief Returns the current offscreen viewport width.
     [[nodiscard]] u32 GetViewportWidth() const;
 

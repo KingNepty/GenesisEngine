@@ -5041,50 +5041,48 @@ void EditorApp::DrawMenuBar()
         {
             ImGui::TextDisabled("Viewport Buffer Preview");
 
+            Render::Renderer* const renderer = (m_ctx != nullptr) ? m_ctx->renderer : nullptr;
+
             const auto selectBuffer = [this](Render::EditorViewportDebugView view)
             {
                 m_viewportDebugView = view;
             };
 
-            if (ImGui::MenuItem("Scene Color", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SceneColor))
+            const auto drawDebugBufferItem = [this, renderer, &selectBuffer](const char* label,
+                                                       Render::EditorViewportDebugView view)
             {
-                selectBuffer(Render::EditorViewportDebugView::SceneColor);
-            }
-            if (ImGui::MenuItem("HDR Scene", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::HdrScene))
-            {
-                selectBuffer(Render::EditorViewportDebugView::HdrScene);
-            }
-            if (ImGui::MenuItem("Depth", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Depth))
-            {
-                selectBuffer(Render::EditorViewportDebugView::Depth);
-            }
-            ImGui::BeginDisabled(true);
-            ImGui::MenuItem("GBuffer: Albedo + AO (Unavailable)", nullptr, false, false);
-            ImGui::MenuItem("GBuffer: Normal (Unavailable)", nullptr, false, false);
-            ImGui::MenuItem("GBuffer: Metallic (Unavailable)", nullptr, false, false);
-            ImGui::MenuItem("GBuffer: Roughness (Unavailable)", nullptr, false, false);
-            ImGui::MenuItem("GBuffer: Emissive (Unavailable)", nullptr, false, false);
-            ImGui::EndDisabled();
-            if (ImGui::MenuItem("SSAO Raw", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SSAORaw))
-            {
-                selectBuffer(Render::EditorViewportDebugView::SSAORaw);
-            }
-            if (ImGui::MenuItem("SSAO Blur", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SSAOBlur))
-            {
-                selectBuffer(Render::EditorViewportDebugView::SSAOBlur);
-            }
-            if (ImGui::MenuItem("Bloom", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::Bloom))
-            {
-                selectBuffer(Render::EditorViewportDebugView::Bloom);
-            }
-            if (ImGui::MenuItem("Bloom Texture", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::BloomTexture))
-            {
-                selectBuffer(Render::EditorViewportDebugView::BloomTexture);
-            }
-            if (ImGui::MenuItem("Selection Edge", nullptr, m_viewportDebugView == Render::EditorViewportDebugView::SelectionEdge))
-            {
-                selectBuffer(Render::EditorViewportDebugView::SelectionEdge);
-            }
+                const bool selected = (m_viewportDebugView == view);
+                const bool available = (renderer != nullptr)
+                    && renderer->IsViewportDebugViewAvailable(view);
+                if (!available)
+                {
+                    char unavailableLabel[96]{};
+                    std::snprintf(unavailableLabel, sizeof(unavailableLabel), "%s (Unavailable)", label);
+                    ImGui::BeginDisabled(true);
+                    ImGui::MenuItem(unavailableLabel, nullptr, false, false);
+                    ImGui::EndDisabled();
+                    return;
+                }
+
+                if (ImGui::MenuItem(label, nullptr, selected))
+                {
+                    selectBuffer(view);
+                }
+            };
+
+            drawDebugBufferItem("Scene Color", Render::EditorViewportDebugView::SceneColor);
+            drawDebugBufferItem("HDR Scene", Render::EditorViewportDebugView::HdrScene);
+            drawDebugBufferItem("Depth", Render::EditorViewportDebugView::Depth);
+            drawDebugBufferItem("GBuffer: Albedo + AO", Render::EditorViewportDebugView::GBufferAlbedoAo);
+            drawDebugBufferItem("GBuffer: Normal", Render::EditorViewportDebugView::GBufferNormal);
+            drawDebugBufferItem("GBuffer: Metallic", Render::EditorViewportDebugView::GBufferMetallic);
+            drawDebugBufferItem("GBuffer: Roughness", Render::EditorViewportDebugView::GBufferRoughness);
+            drawDebugBufferItem("GBuffer: Emissive", Render::EditorViewportDebugView::GBufferEmissive);
+            drawDebugBufferItem("SSAO Raw", Render::EditorViewportDebugView::SSAORaw);
+            drawDebugBufferItem("SSAO Blur", Render::EditorViewportDebugView::SSAOBlur);
+            drawDebugBufferItem("Bloom", Render::EditorViewportDebugView::Bloom);
+            drawDebugBufferItem("Bloom Texture", Render::EditorViewportDebugView::BloomTexture);
+            drawDebugBufferItem("Selection Edge", Render::EditorViewportDebugView::SelectionEdge);
 
             ImGui::Separator();
             ImGui::TextDisabled("Selection Debug");
