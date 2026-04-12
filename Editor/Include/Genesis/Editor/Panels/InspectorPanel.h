@@ -90,7 +90,8 @@ private:
 
     void DrawParticleSystemComponent(ECS::Entity entity,
                                      ECS::Registry& registry,
-                                     UndoRedoSystem& undoRedo);
+                                     UndoRedoSystem& undoRedo,
+                                     const Asset::AssetDatabase* assetDatabase);
 
     void DrawScriptComponent(ECS::Entity entity,
                              ECS::Registry& registry,

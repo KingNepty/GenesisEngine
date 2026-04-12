@@ -153,6 +153,12 @@ struct ParticleEmitterRuntimeState
     std::vector<RuntimeParticleInstance> aliveParticles{};
 };
 
+struct ParticleSpawnSample
+{
+    Vec3 localPosition = Vec3::Zero();
+    Vec3 localDirection = Vec3::Up();
+};
+
 static std::unordered_map<u64, ParticleEmitterRuntimeState> s_particleEmitterRuntimeStates;
 
 [[nodiscard]] static u64 BuildParticleEmitterRuntimeKey(ECS::Entity entity)
@@ -189,6 +195,198 @@ static std::unordered_map<u64, ParticleEmitterRuntimeState> s_particleEmitterRun
     const Vec3 direction(radial * std::cos(theta), y, radial * std::sin(theta));
     const Vec3 normalized = direction.NormalizedSafe();
     return normalized.LengthSquared() > kEpsilon ? normalized : Vec3::Up();
+}
+
+[[nodiscard]] static ParticleSpawnSample GenerateParticleSpawnSample(const Scene::ParticleSystemComponent& particleSystem,
+                                                                    u32 seedBase)
+{
+    ParticleSpawnSample sample{};
+
+    switch (particleSystem.shapeType)
+    {
+        case Scene::ParticleShapeType::Cone:
+        {
+            const f32 coneLength = std::max(particleSystem.coneLength, 0.001f);
+            const f32 coneRadius = std::max(particleSystem.coneRadius, 0.001f);
+            const f32 angleRad = DegToRad(std::max(0.0f, std::min(particleSystem.coneAngleDegrees, 89.0f)));
+
+            const f32 h = particleSystem.coneEmitFromVolume
+                ? ParticleRandomRange(seedBase ^ 0x4d2c6dfbu, 0.0f, coneLength)
+                : coneLength;
+            const f32 ringRadiusAtHeight = coneRadius * (h / coneLength);
+            const f32 radial = std::sqrt(ParticleRandomUnit(seedBase ^ 0x7f4a7c15u)) * ringRadiusAtHeight;
+            const f32 theta = ParticleRandomUnit(seedBase ^ 0x85ebca6bu) * Genesis::kTwoPi;
+
+            sample.localPosition = Vec3(std::cos(theta) * radial,
+                                        h,
+                                        std::sin(theta) * radial);
+
+            const f32 dirTheta = ParticleRandomUnit(seedBase ^ 0xc2b2ae35u) * Genesis::kTwoPi;
+            const f32 sinA = std::sin(angleRad);
+            const f32 cosA = std::cos(angleRad);
+            sample.localDirection = Vec3(std::cos(dirTheta) * sinA,
+                                         cosA,
+                                         std::sin(dirTheta) * sinA).NormalizedSafe();
+            break;
+        }
+        case Scene::ParticleShapeType::Sphere:
+        {
+            const f32 radius = std::max(particleSystem.sphereRadius, 0.001f);
+            const f32 y = ParticleRandomRange(seedBase ^ 0x27d4eb2fu, -1.0f, 1.0f);
+            const f32 theta = ParticleRandomUnit(seedBase ^ 0x165667b1u) * Genesis::kTwoPi;
+            const f32 ring = std::sqrt(std::max(0.0f, 1.0f - (y * y)));
+            const Vec3 dir(std::cos(theta) * ring, y, std::sin(theta) * ring);
+            const f32 distance = particleSystem.sphereEmitFromVolume
+                ? (radius * std::cbrt(ParticleRandomUnit(seedBase ^ 0x9e3779b9u)))
+                : radius;
+            sample.localDirection = dir.NormalizedSafe();
+            sample.localPosition = sample.localDirection * distance;
+            break;
+        }
+        case Scene::ParticleShapeType::Box:
+        {
+            const Vec3 extents(
+                std::max(particleSystem.boxExtents.x, 0.0f),
+                std::max(particleSystem.boxExtents.y, 0.0f),
+                std::max(particleSystem.boxExtents.z, 0.0f));
+
+            sample.localPosition = Vec3(
+                ParticleRandomRange(seedBase ^ 0x243f6a88u, -extents.x, extents.x),
+                ParticleRandomRange(seedBase ^ 0x85a308d3u, -extents.y, extents.y),
+                ParticleRandomRange(seedBase ^ 0x13198a2eu, -extents.z, extents.z));
+            sample.localDirection = sample.localPosition.NormalizedSafe();
+            break;
+        }
+        case Scene::ParticleShapeType::Cylinder:
+        {
+            const f32 radius = std::max(particleSystem.cylinderRadius, 0.001f);
+            const f32 height = std::max(particleSystem.cylinderHeight, 0.001f);
+            const f32 theta = ParticleRandomUnit(seedBase ^ 0xa4093822u) * Genesis::kTwoPi;
+            const f32 radial = particleSystem.cylinderEmitFromVolume
+                ? (std::sqrt(ParticleRandomUnit(seedBase ^ 0x299f31d0u)) * radius)
+                : radius;
+            const f32 y = ParticleRandomRange(seedBase ^ 0x082efa98u, -height * 0.5f, height * 0.5f);
+            sample.localPosition = Vec3(std::cos(theta) * radial,
+                                        y,
+                                        std::sin(theta) * radial);
+            sample.localDirection = Vec3(std::cos(theta), 0.15f, std::sin(theta)).NormalizedSafe();
+            break;
+        }
+        case Scene::ParticleShapeType::Hemisphere:
+        {
+            const f32 radius = std::max(particleSystem.hemisphereRadius, 0.001f);
+            const f32 y = ParticleRandomUnit(seedBase ^ 0x452821e6u);
+            const f32 theta = ParticleRandomUnit(seedBase ^ 0x38d01377u) * Genesis::kTwoPi;
+            const f32 ring = std::sqrt(std::max(0.0f, 1.0f - (y * y)));
+            const Vec3 dir(std::cos(theta) * ring, y, std::sin(theta) * ring);
+            const f32 distance = particleSystem.hemisphereEmitFromVolume
+                ? (radius * std::cbrt(ParticleRandomUnit(seedBase ^ 0xbe5466cfu)))
+                : radius;
+            sample.localDirection = dir.NormalizedSafe();
+            sample.localPosition = sample.localDirection * distance;
+            break;
+        }
+        default:
+            sample.localDirection = GenerateParticleLocalDirection(seedBase ^ 0x36ac13fdu);
+            sample.localPosition = Vec3::Zero();
+            break;
+    }
+
+    if (sample.localDirection.LengthSquared() <= kEpsilon)
+    {
+        sample.localDirection = Vec3::Up();
+    }
+
+    return sample;
+}
+
+[[nodiscard]] static Mat4x4 BuildBillboardPlaneModel(const Vec3& worldPosition,
+                                                      f32 size,
+                                                      const Vec3& cameraPosition)
+{
+    const Vec3 toCamera = Vec3(cameraPosition - worldPosition);
+    Vec3 forward = toCamera.NormalizedSafe();
+    if (forward.LengthSquared() <= kEpsilon)
+    {
+        forward = Vec3::Forward();
+    }
+
+    Vec3 upReference = Vec3::Up();
+    if (std::fabs(Dot(forward, upReference)) > 0.98f)
+    {
+        upReference = Vec3::Forward();
+    }
+
+    Vec3 right = Cross(upReference, forward).NormalizedSafe();
+    if (right.LengthSquared() <= kEpsilon)
+    {
+        right = Vec3::Right();
+    }
+
+    Vec3 up = Cross(forward, right).NormalizedSafe();
+    if (up.LengthSquared() <= kEpsilon)
+    {
+        up = Vec3::Up();
+    }
+
+    const Vec3 c0 = right * size;
+    const Vec3 c1 = forward * size;
+    const Vec3 c2 = up * size;
+
+    return Mat4x4(
+        c0.x, c1.x, c2.x, worldPosition.x,
+        c0.y, c1.y, c2.y, worldPosition.y,
+        c0.z, c1.z, c2.z, worldPosition.z,
+        0.0f, 0.0f, 0.0f, 1.0f);
+}
+
+[[nodiscard]] static bool EnsureDefaultSoftParticleTexture(Render::Renderer& renderer,
+                                                           u32& outTextureIndex)
+{
+    static bool s_registered = false;
+    static u32 s_textureIndex = 0;
+
+    if (s_registered)
+    {
+        outTextureIndex = s_textureIndex;
+        return true;
+    }
+
+    constexpr u32 kSize = 64u;
+    std::vector<u8> pixels(static_cast<usize>(kSize) * static_cast<usize>(kSize) * 4u, 0u);
+    for (u32 y = 0; y < kSize; ++y)
+    {
+        for (u32 x = 0; x < kSize; ++x)
+        {
+            const f32 nx = ((static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSize)) * 2.0f - 1.0f;
+            const f32 ny = ((static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSize)) * 2.0f - 1.0f;
+            const f32 distance = std::sqrt(nx * nx + ny * ny);
+
+            const f32 edge0 = 1.0f;
+            const f32 edge1 = 0.2f;
+            const f32 t = Clamp((edge0 - distance) / (edge0 - edge1), 0.0f, 1.0f);
+            const f32 alpha = t * t * (3.0f - 2.0f * t);
+
+            const usize base = (static_cast<usize>(y) * static_cast<usize>(kSize) + static_cast<usize>(x)) * 4u;
+            pixels[base + 0] = 255u;
+            pixels[base + 1] = 255u;
+            pixels[base + 2] = 255u;
+            pixels[base + 3] = static_cast<u8>(Clamp(alpha, 0.0f, 1.0f) * 255.0f);
+        }
+    }
+
+    if (!renderer.RegisterRuntimeTextureRgba8(
+            Span<const u8>(pixels.data(), pixels.size()),
+            kSize,
+            kSize,
+            s_textureIndex))
+    {
+        return false;
+    }
+
+    s_registered = true;
+    outTextureIndex = s_textureIndex;
+    return true;
 }
 
 static void UpdateParticleEmitterRuntimeState(const Scene::ParticleSystemComponent& particleSystem,
@@ -272,7 +470,7 @@ static void UpdateParticleEmitterRuntimeState(const Scene::ParticleSystemCompone
         const f32 speedScale = 1.0f + ParticleRandomRange(seedBase ^ 0x63d83595u, -speedRandomness, speedRandomness);
         const f32 speed = std::max(0.0f, particleSystem.startSpeed * speedScale);
 
-        const Vec3 localDirection = GenerateParticleLocalDirection(seedBase ^ 0x36ac13fdu);
+        const ParticleSpawnSample spawnSample = GenerateParticleSpawnSample(particleSystem, seedBase);
 
         RuntimeParticleInstance particle{};
         particle.lifetime = lifetime;
@@ -284,18 +482,19 @@ static void UpdateParticleEmitterRuntimeState(const Scene::ParticleSystemCompone
 
         if (particle.localSpace)
         {
-            particle.position = Vec3::Zero();
-            particle.velocity = localDirection * speed;
+            particle.position = spawnSample.localPosition;
+            particle.velocity = spawnSample.localDirection * speed;
             particle.gravity = particleSystem.gravity;
         }
         else
         {
-            Vec3 worldDirection = transform.worldMatrix.TransformDirection(localDirection).NormalizedSafe();
+            Vec3 worldDirection = transform.worldMatrix.TransformDirection(spawnSample.localDirection).NormalizedSafe();
             if (worldDirection.LengthSquared() <= kEpsilon)
             {
                 worldDirection = Vec3::Up();
             }
-            particle.position = transform.worldMatrix.GetTranslation();
+
+            particle.position = transform.worldMatrix.TransformPoint(spawnSample.localPosition);
             particle.velocity = worldDirection * speed;
             particle.gravity = particleSystem.gravity;
         }
@@ -2852,6 +3051,8 @@ void EditorApp::RunFrame()
                     m_state.viewportFocused,
                     allowCameraKeyboardInput);
 
+    Vec3 activeRenderCameraPosition = m_camera.GetCamera().position;
+
     // ── Camera -> Renderer ──────────────────────────────────────────────
     {
         const Scene::Camera* renderCamera = &m_camera.GetCamera();
@@ -2891,6 +3092,8 @@ void EditorApp::RunFrame()
             renderCamera->nearPlane,
             renderCamera->farPlane,
             renderCamera->position);
+
+        activeRenderCameraPosition = renderCamera->position;
     }
 
     // ── Directional light -> Renderer ───────────────────────────────────
@@ -3675,19 +3878,33 @@ void EditorApp::RunFrame()
                 }
             });
 
-        const Asset::AssetHandleBase particlePrimitiveHandle =
-            GetPrimitiveMeshHandle(*m_ctx, Scene::MeshGeometryType::Sphere);
-        if (particlePrimitiveHandle.IsValid())
+        auto tryResolvePrimitiveMesh = [&](Scene::MeshGeometryType primitiveType,
+                                           Asset::GenaMeshView& outMeshView,
+                                           u64& outMeshKey) -> bool
         {
-            const u32 primitiveIndex = static_cast<u32>(Scene::MeshGeometryType::Sphere);
+            outMeshView = Asset::GenaMeshView{};
+            outMeshKey = 0;
+
+            const Asset::AssetHandleBase handle = GetPrimitiveMeshHandle(*m_ctx, primitiveType);
+            if (!handle.IsValid())
+            {
+                return false;
+            }
+
+            const u32 primitiveIndex = static_cast<u32>(primitiveType);
+            if (primitiveIndex >= kBuiltInPrimitiveCount)
+            {
+                return false;
+            }
+
             auto& cached = primitiveMeshCache[primitiveIndex];
             if (!cached.resolved)
             {
                 cached.resolved = true;
-                const auto stateResult = m_ctx->assetRegistry->GetState(particlePrimitiveHandle);
+                const auto stateResult = m_ctx->assetRegistry->GetState(handle);
                 if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
                 {
-                    const auto dataResult = m_ctx->assetRegistry->GetBinaryData(particlePrimitiveHandle);
+                    const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
                     if (dataResult.IsOk())
                     {
                         const Span<const u8> data = dataResult.Value();
@@ -3700,80 +3917,126 @@ void EditorApp::RunFrame()
                 }
             }
 
-            if (cached.valid && cached.mesh.indexCount > 0)
+            if (!cached.valid || cached.mesh.indexCount == 0)
             {
-                const u64 particleMeshKey = BuildMeshKey(particlePrimitiveHandle);
-                std::unordered_set<u64> activeParticleEmitterKeys{};
+                return false;
+            }
 
-                ECS::Query<ECS::Read<Scene::ParticleSystemComponent>, ECS::Read<Scene::TransformComponent>> particleQuery(*ctx.registry);
-                particleQuery.ForEachWithEntity(
-                    [&, this](ECS::Entity entity,
-                              const Scene::ParticleSystemComponent& particleSystem,
-                              const Scene::TransformComponent& transform)
-                    {
-                        const u64 emitterKey = BuildParticleEmitterRuntimeKey(entity);
-                        activeParticleEmitterKeys.insert(emitterKey);
+            outMeshView = cached.mesh;
+            outMeshKey = BuildMeshKey(handle);
+            return true;
+        };
 
-                        ParticleEmitterRuntimeState& state = s_particleEmitterRuntimeStates[emitterKey];
-                        UpdateParticleEmitterRuntimeState(particleSystem, transform, dtF, state);
+        u32 defaultSoftParticleTextureIndex = 0;
+        const bool hasDefaultSoftParticleTexture =
+            EnsureDefaultSoftParticleTexture(renderer, defaultSoftParticleTextureIndex);
 
-                        for (const RuntimeParticleInstance& particle : state.aliveParticles)
-                        {
-                            const f32 safeLifetime = std::max(particle.lifetime, 0.01f);
-                            const f32 lifeT = std::clamp(particle.age / safeLifetime, 0.0f, 1.0f);
-                            const f32 particleSize = std::max(
-                                0.001f,
-                                particle.startSize + ((particle.endSize - particle.startSize) * lifeT));
+        std::unordered_set<u64> activeParticleEmitterKeys{};
+        ECS::Query<ECS::Read<Scene::ParticleSystemComponent>, ECS::Read<Scene::TransformComponent>> particleQuery(*ctx.registry);
+        particleQuery.ForEachWithEntity(
+            [&, this](ECS::Entity entity,
+                      const Scene::ParticleSystemComponent& particleSystem,
+                      const Scene::TransformComponent& transform)
+        {
+            const u64 emitterKey = BuildParticleEmitterRuntimeKey(entity);
+            activeParticleEmitterKeys.insert(emitterKey);
 
-                            const Vec3 worldPosition = particle.localSpace
-                                ? transform.worldMatrix.TransformPoint(particle.position)
-                                : particle.position;
+            ParticleEmitterRuntimeState& state = s_particleEmitterRuntimeStates[emitterKey];
+            UpdateParticleEmitterRuntimeState(particleSystem, transform, dtF, state);
 
-                            if (enableFrustumCulling && hasCameraFrustum)
-                            {
-                                const f32 particleRadius = std::max(0.01f, particleSize * 0.5f);
-                                if (cameraFrustum.TestSphere(worldPosition, particleRadius) == FrustumResult::Outside)
-                                {
-                                    continue;
-                                }
-                            }
+            const bool renderAsBillboard = particleSystem.renderType == Scene::ParticleRenderType::Billboard;
+            const Scene::MeshGeometryType primitiveType = renderAsBillboard
+                ? Scene::MeshGeometryType::Plane
+                : particleSystem.meshGeometryType;
 
-                            Render::BindlessMeshDrawDesc particleDraw{};
-                            particleDraw.meshKey = particleMeshKey;
-                            particleDraw.vertexData = cached.mesh.vertexData;
-                            particleDraw.indexData = cached.mesh.indexData;
-                            particleDraw.vertexStride = cached.mesh.vertexStride;
-                            particleDraw.indexElementSize = cached.mesh.indexElementSize;
-                            particleDraw.indexOffset = 0;
-                            particleDraw.indexCount = cached.mesh.indexCount;
-                            particleDraw.model = Mat4x4::TRS(worldPosition, Quat::Identity(), Vec3(particleSize));
-                            particleDraw.baseColor = Vec4::Lerp(particle.startColor, particle.endColor, lifeT);
-                            particleDraw.baseColor.w = Clamp(particleDraw.baseColor.w, 0.0f, 1.0f);
-                            particleDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
-                            particleDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Transparent;
-                            particleDraw.castShadows = false;
-                            renderer.SubmitBindlessMeshDraw(particleDraw);
-                        }
-                    });
+            Asset::GenaMeshView particleMeshView{};
+            u64 particleMeshKey = 0;
+            if (!tryResolvePrimitiveMesh(primitiveType, particleMeshView, particleMeshKey))
+            {
+                return;
+            }
 
-                for (auto it = s_particleEmitterRuntimeStates.begin(); it != s_particleEmitterRuntimeStates.end();)
+            Scene::MaterialComponent resolvedMaterial{};
+            bool hasResolvedMaterial = false;
+            if (particleSystem.spriteMaterialAssetId.IsValid())
+            {
+                hasResolvedMaterial = m_materialResolver.TryResolveMaterialAsset(
+                    particleSystem.spriteMaterialAssetId,
+                    resolvedMaterial);
+            }
+
+            for (const RuntimeParticleInstance& particle : state.aliveParticles)
+            {
+                const f32 safeLifetime = std::max(particle.lifetime, 0.01f);
+                const f32 lifeT = std::clamp(particle.age / safeLifetime, 0.0f, 1.0f);
+                const f32 particleSize = std::max(
+                    0.001f,
+                    particle.startSize + ((particle.endSize - particle.startSize) * lifeT));
+
+                const Vec3 worldPosition = particle.localSpace
+                    ? transform.worldMatrix.TransformPoint(particle.position)
+                    : particle.position;
+
+                if (enableFrustumCulling && hasCameraFrustum)
                 {
-                    if (activeParticleEmitterKeys.find(it->first) == activeParticleEmitterKeys.end())
+                    const f32 particleRadius = std::max(0.01f, particleSize * 0.5f);
+                    if (cameraFrustum.TestSphere(worldPosition, particleRadius) == FrustumResult::Outside)
                     {
-                        it = s_particleEmitterRuntimeStates.erase(it);
                         continue;
                     }
-                    ++it;
                 }
+
+                const Vec4 lifeColor = Vec4::Lerp(particle.startColor, particle.endColor, lifeT);
+
+                Render::BindlessMeshDrawDesc particleDraw{};
+                particleDraw.meshKey = particleMeshKey;
+                particleDraw.vertexData = particleMeshView.vertexData;
+                particleDraw.indexData = particleMeshView.indexData;
+                particleDraw.vertexStride = particleMeshView.vertexStride;
+                particleDraw.indexElementSize = particleMeshView.indexElementSize;
+                particleDraw.indexOffset = 0;
+                particleDraw.indexCount = particleMeshView.indexCount;
+                particleDraw.model = renderAsBillboard
+                    ? BuildBillboardPlaneModel(worldPosition, particleSize, activeRenderCameraPosition)
+                    : Mat4x4::TRS(worldPosition, Quat::Identity(), Vec3(particleSize));
+                particleDraw.baseColor = lifeColor;
+                particleDraw.baseColor.w = Clamp(particleDraw.baseColor.w, 0.0f, 1.0f);
+                particleDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                particleDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Transparent;
+                particleDraw.castShadows = false;
+
+                if (hasResolvedMaterial)
+                {
+                    const u32 albedoTextureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
+                    const u32 emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
+                    Runtime::MaterialResolver::ApplyMaterialToDraw(
+                        resolvedMaterial,
+                        albedoTextureIndex,
+                        emissiveTextureIndex,
+                        particleDraw);
+                    particleDraw.baseColor = Vec4(
+                        particleDraw.baseColor.x * lifeColor.x,
+                        particleDraw.baseColor.y * lifeColor.y,
+                        particleDraw.baseColor.z * lifeColor.z,
+                        particleDraw.baseColor.w * lifeColor.w);
+                }
+                else if (renderAsBillboard && hasDefaultSoftParticleTexture)
+                {
+                    particleDraw.textureIndex = defaultSoftParticleTextureIndex;
+                }
+
+                renderer.SubmitBindlessMeshDraw(particleDraw);
             }
-            else
-            {
-                s_particleEmitterRuntimeStates.clear();
-            }
-        }
-        else
+        });
+
+        for (auto it = s_particleEmitterRuntimeStates.begin(); it != s_particleEmitterRuntimeStates.end();)
         {
-            s_particleEmitterRuntimeStates.clear();
+            if (activeParticleEmitterKeys.find(it->first) == activeParticleEmitterKeys.end())
+            {
+                it = s_particleEmitterRuntimeStates.erase(it);
+                continue;
+            }
+            ++it;
         }
     }
 

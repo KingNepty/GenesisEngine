@@ -6,9 +6,26 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Vec3.h>
 #include <Genesis/Core/Math/Vec4.h>
+#include <Genesis/Asset/AssetID.h>
+#include <Genesis/Scene/MeshComponent.h>
 
 namespace Genesis::Scene
 {
+
+enum class ParticleShapeType : u32
+{
+    Cone = 0,
+    Sphere = 1,
+    Box = 2,
+    Cylinder = 3,
+    Hemisphere = 4,
+};
+
+enum class ParticleRenderType : u32
+{
+    Billboard = 0,
+    Mesh = 1,
+};
 
 /// @brief Minimal particle system authoring data for first-pass editor support.
 struct ParticleSystemComponent
@@ -33,6 +50,34 @@ struct ParticleSystemComponent
 
     f32 startSize = 0.15f;
     f32 endSize = 0.05f;
+
+    ParticleShapeType shapeType = ParticleShapeType::Cone;
+
+    // Cone shape parameters.
+    f32  coneRadius = 0.35f;
+    f32  coneLength = 0.9f;
+    f32  coneAngleDegrees = 28.0f;
+    bool coneEmitFromVolume = true;
+
+    // Sphere shape parameters.
+    f32  sphereRadius = 0.5f;
+    bool sphereEmitFromVolume = true;
+
+    // Box shape parameters.
+    Vec3 boxExtents = Vec3(0.5f, 0.5f, 0.5f);
+
+    // Cylinder shape parameters.
+    f32  cylinderRadius = 0.4f;
+    f32  cylinderHeight = 1.0f;
+    bool cylinderEmitFromVolume = true;
+
+    // Hemisphere shape parameters.
+    f32  hemisphereRadius = 0.5f;
+    bool hemisphereEmitFromVolume = true;
+
+    ParticleRenderType renderType = ParticleRenderType::Billboard;
+    MeshGeometryType   meshGeometryType = MeshGeometryType::Sphere;
+    Asset::AssetID     spriteMaterialAssetId{};
 
     u32 randomSeed = 1337u;
 };

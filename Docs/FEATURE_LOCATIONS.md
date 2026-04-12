@@ -241,7 +241,7 @@ This document maps every major engine feature to its source files. All paths are
 | Mesh Material Slots (per-slot AssetIDs) | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render Settings Component | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` | — |
 | Post Process Settings Component | `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | — |
-| Particle System Component (authoring params + scene persistence + basic world rendering) | `Engine/Scene/Include/Genesis/Scene/ParticleSystemComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` / `Engine/Runtime/Private/ModuleManager.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` |
+| Particle System Component (authoring params + shape emitters + billboard/mesh renderer settings + scene persistence + basic world rendering) | `Engine/Scene/Include/Genesis/Scene/ParticleSystemComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` / `Engine/Runtime/Private/ModuleManager.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/Panels/InspectorPanel.cpp` |
 | Prefab | `Engine/Scene/Include/Genesis/Scene/Prefab.h` | `Engine/Scene/Private/Prefab.cpp` |
 | Scene Manager | `Engine/Scene/Include/Genesis/Scene/SceneManager.h` | `Engine/Scene/Private/SceneManager.cpp` |
 | Scene Serializer | `Engine/Scene/Include/Genesis/Scene/SceneSerializer.h` | `Engine/Scene/Private/SceneSerializer.cpp` |

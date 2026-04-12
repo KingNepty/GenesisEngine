@@ -1,3 +1,21 @@
+# TODO - Particle Shapes + Renderer Modes (2026-04-12)
+
+## Plan
+- [x] Extend `ParticleSystemComponent` with shape authoring settings (Cone, Sphere, Box, Cylinder, Hemisphere) and shape-specific parameters.
+- [x] Extend particle renderer settings with render type (`Billboard` default, `Mesh`) and sprite material slot authoring support.
+- [x] Update inspector UI so shape/renderer selections expose the correct parameter sets and material assignment flow.
+- [x] Update scene serialization/load with backward compatibility for the new particle fields.
+- [x] Update editor/runtime particle simulation + draw submission so shape sampling and renderer mode are respected in-world.
+- [x] Build `GenesisEditor`, run diagnostics, and update docs.
+
+## Review
+- `ParticleSystemComponent` now supports shape enums + parameters for cone/sphere/box/cylinder/hemisphere and renderer enums/settings for billboard/mesh + sprite material slot.
+- Inspector particle UI now conditionally displays shape-specific controls and renderer-specific controls, including drag-drop/browse/clear material slot assignment for billboard sprites.
+- Scene serialization moved to scene version 35 and now writes/reads an additional `PSX` suffix for new particle fields while preserving old `PS` payload compatibility.
+- Particle simulation in editor/runtime now samples emission from selected shape parameters, then renders either camera-facing billboards or primitive mesh particles depending on render type.
+- Billboard particles now support a sprite material slot and fallback to a generated soft-sphere default sprite texture when no material is assigned.
+- Verification: diagnostics clean on edited files; `Build_CMakeTools` target `GenesisEditor` succeeds.
+
 # TODO - Particle World Rendering Basics (2026-04-12)
 
 ## Plan

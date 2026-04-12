@@ -26,6 +26,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <tuple>
 #include <utility>
 
@@ -610,7 +611,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 34");
+    AppendLine(output, "GENESIS_SCENE 35");
 
     char line[8192] = {};
     std::snprintf(
@@ -1157,6 +1158,31 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             ps.endSize,
             ps.randomSeed);
 
+        const usize psxStart = std::strlen(line);
+        std::snprintf(
+            line + psxStart,
+            sizeof(line) - psxStart,
+            " PSX %u %.9g %.9g %.9g %u %.9g %u %.9g %.9g %.9g %.9g %.9g %u %.9g %u %u %u %llu %llu",
+            static_cast<u32>(ps.shapeType),
+            ps.coneRadius,
+            ps.coneLength,
+            ps.coneAngleDegrees,
+            ps.coneEmitFromVolume ? 1u : 0u,
+            ps.sphereRadius,
+            ps.sphereEmitFromVolume ? 1u : 0u,
+            ps.boxExtents.x,
+            ps.boxExtents.y,
+            ps.boxExtents.z,
+            ps.cylinderRadius,
+            ps.cylinderHeight,
+            ps.cylinderEmitFromVolume ? 1u : 0u,
+            ps.hemisphereRadius,
+            ps.hemisphereEmitFromVolume ? 1u : 0u,
+            static_cast<u32>(ps.renderType),
+            static_cast<u32>(ps.meshGeometryType),
+            static_cast<unsigned long long>(ps.spriteMaterialAssetId.high),
+            static_cast<unsigned long long>(ps.spriteMaterialAssetId.low));
+
         AppendLine(output, line);
     }
 
@@ -1247,7 +1273,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 34u)
+    if (sceneVersion < 1u || sceneVersion > 35u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -3267,6 +3293,58 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             }
         }
 
+        if (sceneVersion >= 35u)
+        {
+            const char* particleSuffixEx = std::strstr(line, " PSX ");
+            if (particleSuffixEx != nullptr)
+            {
+                unsigned int shapeType = static_cast<unsigned int>(ParticleShapeType::Cone);
+                unsigned int coneEmitFromVolume = 1u;
+                unsigned int sphereEmitFromVolume = 1u;
+                unsigned int cylinderEmitFromVolume = 1u;
+                unsigned int hemisphereEmitFromVolume = 1u;
+                unsigned int renderType = static_cast<unsigned int>(ParticleRenderType::Billboard);
+                unsigned int meshGeometryType = static_cast<unsigned int>(MeshGeometryType::Sphere);
+                unsigned long long spriteMaterialHigh = 0ull;
+                unsigned long long spriteMaterialLow = 0ull;
+
+                const int psxParsed = std::sscanf(
+                    particleSuffixEx,
+                    " PSX %u %f %f %f %u %f %u %f %f %f %f %f %u %f %u %u %u %llu %llu",
+                    &shapeType,
+                    &rec.particleSystem.coneRadius,
+                    &rec.particleSystem.coneLength,
+                    &rec.particleSystem.coneAngleDegrees,
+                    &coneEmitFromVolume,
+                    &rec.particleSystem.sphereRadius,
+                    &sphereEmitFromVolume,
+                    &rec.particleSystem.boxExtents.x,
+                    &rec.particleSystem.boxExtents.y,
+                    &rec.particleSystem.boxExtents.z,
+                    &rec.particleSystem.cylinderRadius,
+                    &rec.particleSystem.cylinderHeight,
+                    &cylinderEmitFromVolume,
+                    &rec.particleSystem.hemisphereRadius,
+                    &hemisphereEmitFromVolume,
+                    &renderType,
+                    &meshGeometryType,
+                    &spriteMaterialHigh,
+                    &spriteMaterialLow);
+                if (psxParsed == 19)
+                {
+                    rec.particleSystem.shapeType = static_cast<ParticleShapeType>(shapeType);
+                    rec.particleSystem.coneEmitFromVolume = (coneEmitFromVolume != 0u);
+                    rec.particleSystem.sphereEmitFromVolume = (sphereEmitFromVolume != 0u);
+                    rec.particleSystem.cylinderEmitFromVolume = (cylinderEmitFromVolume != 0u);
+                    rec.particleSystem.hemisphereEmitFromVolume = (hemisphereEmitFromVolume != 0u);
+                    rec.particleSystem.renderType = static_cast<ParticleRenderType>(renderType);
+                    rec.particleSystem.meshGeometryType = static_cast<MeshGeometryType>(meshGeometryType);
+                    rec.particleSystem.spriteMaterialAssetId.high = spriteMaterialHigh;
+                    rec.particleSystem.spriteMaterialAssetId.low = spriteMaterialLow;
+                }
+            }
+        }
+
         if (rec.hasParticleSystem)
         {
             rec.particleSystem.maxParticles = std::max(rec.particleSystem.maxParticles, 1u);
@@ -3278,6 +3356,30 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             rec.particleSystem.speedRandomness = std::max(rec.particleSystem.speedRandomness, 0.0f);
             rec.particleSystem.startSize = std::max(rec.particleSystem.startSize, 0.0f);
             rec.particleSystem.endSize = std::max(rec.particleSystem.endSize, 0.0f);
+
+            if (static_cast<u32>(rec.particleSystem.shapeType) > static_cast<u32>(ParticleShapeType::Hemisphere))
+            {
+                rec.particleSystem.shapeType = ParticleShapeType::Cone;
+            }
+            rec.particleSystem.coneRadius = std::max(rec.particleSystem.coneRadius, 0.001f);
+            rec.particleSystem.coneLength = std::max(rec.particleSystem.coneLength, 0.001f);
+            rec.particleSystem.coneAngleDegrees = std::max(0.0f, std::min(rec.particleSystem.coneAngleDegrees, 89.0f));
+            rec.particleSystem.sphereRadius = std::max(rec.particleSystem.sphereRadius, 0.001f);
+            rec.particleSystem.boxExtents.x = std::max(rec.particleSystem.boxExtents.x, 0.0f);
+            rec.particleSystem.boxExtents.y = std::max(rec.particleSystem.boxExtents.y, 0.0f);
+            rec.particleSystem.boxExtents.z = std::max(rec.particleSystem.boxExtents.z, 0.0f);
+            rec.particleSystem.cylinderRadius = std::max(rec.particleSystem.cylinderRadius, 0.001f);
+            rec.particleSystem.cylinderHeight = std::max(rec.particleSystem.cylinderHeight, 0.001f);
+            rec.particleSystem.hemisphereRadius = std::max(rec.particleSystem.hemisphereRadius, 0.001f);
+
+            if (static_cast<u32>(rec.particleSystem.renderType) > static_cast<u32>(ParticleRenderType::Mesh))
+            {
+                rec.particleSystem.renderType = ParticleRenderType::Billboard;
+            }
+            if (static_cast<u32>(rec.particleSystem.meshGeometryType) > static_cast<u32>(MeshGeometryType::Capsule))
+            {
+                rec.particleSystem.meshGeometryType = MeshGeometryType::Sphere;
+            }
         }
 
         records.PushBack(rec);

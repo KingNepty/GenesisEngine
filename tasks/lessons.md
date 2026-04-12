@@ -30,6 +30,19 @@ Visual component work is incomplete until world-visible submission parity is val
 
 ---
 
+### Core Math – Vec Wrapper/GLM Temporary Type Safety
+
+❌ WRONG:
+Calling wrapper-only helpers (for example `NormalizedSafe`) directly on expressions that come from GLM operator results, where the temporary type is `glm::vec3` instead of `Vec3`
+
+✅ CORRECT:
+When chaining wrapper helpers after mixed expressions, explicitly materialize a `Vec3` temporary first, then call wrapper methods on that typed value
+
+RULE:
+Before calling Genesis wrapper-only vector helpers, ensure the value is explicitly a Genesis `Vec*` type, not an implicit GLM temporary
+
+---
+
 ### Rendering – Translucent Opacity Source Contract
 
 ❌ WRONG:
