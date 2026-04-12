@@ -2550,135 +2550,149 @@ void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
         return;
     }
 
-    ImGui::Checkbox("Playing", &particle->playing);
-    ImGui::Checkbox("Looping", &particle->looping);
-    ImGui::Checkbox("World Space", &particle->worldSpace);
-
-    i32 maxParticles = static_cast<i32>(particle->maxParticles);
-    if (ImGui::InputInt("Max Particles", &maxParticles))
+    if (ImGui::CollapsingHeader("Simulation", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        maxParticles = std::clamp(maxParticles, 1, 1000000);
-        particle->maxParticles = static_cast<u32>(maxParticles);
-    }
+        ImGui::Checkbox("Playing", &particle->playing);
+        ImGui::Checkbox("Looping", &particle->looping);
+        ImGui::Checkbox("World Space", &particle->worldSpace);
 
-    ImGui::DragFloat("Emission Rate", &particle->emissionRate, 0.1f, 0.0f, 100000.0f, "%.2f");
-    ImGui::DragFloat("Duration", &particle->duration, 0.05f, 0.0f, 600.0f, "%.2f");
-    ImGui::DragFloat("Lifetime Min", &particle->lifetimeMin, 0.01f, 0.001f, 60.0f, "%.3f");
-    ImGui::DragFloat("Lifetime Max", &particle->lifetimeMax, 0.01f, 0.001f, 60.0f, "%.3f");
-    ImGui::DragFloat("Start Speed", &particle->startSpeed, 0.05f, 0.0f, 500.0f, "%.2f");
-    ImGui::DragFloat("Speed Randomness", &particle->speedRandomness, 0.01f, 0.0f, 100.0f, "%.3f");
-    ImGui::DragFloat3("Gravity", &particle->gravity.x, 0.05f, -100.0f, 100.0f, "%.2f");
-    ImGui::ColorEdit4("Start Color", &particle->startColor.x);
-    ImGui::ColorEdit4("End Color", &particle->endColor.x);
-    ImGui::DragFloat("Start Size", &particle->startSize, 0.005f, 0.0f, 100.0f, "%.3f");
-    ImGui::DragFloat("End Size", &particle->endSize, 0.005f, 0.0f, 100.0f, "%.3f");
-
-    ImGui::SeparatorText("Shape");
-    static const char* kParticleShapeNames[] = { "Cone", "Sphere", "Box", "Cylinder", "Hemisphere" };
-    i32 shapeType = static_cast<i32>(particle->shapeType);
-    shapeType = std::clamp(shapeType, 0, 4);
-    if (ImGui::Combo("Shape Type", &shapeType, kParticleShapeNames, 5))
-    {
-        particle->shapeType = static_cast<Scene::ParticleShapeType>(shapeType);
-    }
-
-    switch (particle->shapeType)
-    {
-        case Scene::ParticleShapeType::Cone:
-            ImGui::DragFloat("Cone Radius", &particle->coneRadius, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::DragFloat("Cone Length", &particle->coneLength, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::DragFloat("Cone Angle", &particle->coneAngleDegrees, 0.25f, 0.0f, 89.0f, "%.2f deg");
-            ImGui::Checkbox("Cone Emit From Volume", &particle->coneEmitFromVolume);
-            break;
-        case Scene::ParticleShapeType::Sphere:
-            ImGui::DragFloat("Sphere Radius", &particle->sphereRadius, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::Checkbox("Sphere Emit From Volume", &particle->sphereEmitFromVolume);
-            break;
-        case Scene::ParticleShapeType::Box:
-            ImGui::DragFloat3("Box Extents", &particle->boxExtents.x, 0.01f, 0.0f, 100.0f, "%.3f");
-            break;
-        case Scene::ParticleShapeType::Cylinder:
-            ImGui::DragFloat("Cylinder Radius", &particle->cylinderRadius, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::DragFloat("Cylinder Height", &particle->cylinderHeight, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::Checkbox("Cylinder Emit From Volume", &particle->cylinderEmitFromVolume);
-            break;
-        case Scene::ParticleShapeType::Hemisphere:
-            ImGui::DragFloat("Hemisphere Radius", &particle->hemisphereRadius, 0.01f, 0.001f, 100.0f, "%.3f");
-            ImGui::Checkbox("Hemisphere Emit From Volume", &particle->hemisphereEmitFromVolume);
-            break;
-        default:
-            break;
-    }
-
-    ImGui::SeparatorText("Renderer");
-    static const char* kParticleRenderNames[] = { "Billboard", "Mesh" };
-    i32 renderType = static_cast<i32>(particle->renderType);
-    renderType = std::clamp(renderType, 0, 1);
-    if (ImGui::Combo("Render Type", &renderType, kParticleRenderNames, 2))
-    {
-        particle->renderType = static_cast<Scene::ParticleRenderType>(renderType);
-    }
-
-    if (particle->renderType == Scene::ParticleRenderType::Mesh)
-    {
-        i32 geometryType = static_cast<i32>(particle->meshGeometryType);
-        geometryType = std::clamp(geometryType, 0, static_cast<i32>(kGeometryCount) - 1);
-        if (ImGui::Combo("Mesh Primitive", &geometryType, kGeometryNames, static_cast<i32>(kGeometryCount)))
+        i32 maxParticles = static_cast<i32>(particle->maxParticles);
+        if (ImGui::InputInt("Max Particles", &maxParticles))
         {
-            particle->meshGeometryType = static_cast<Scene::MeshGeometryType>(geometryType);
-        }
-    }
-    else
-    {
-        char assignedLabel[256] = {};
-        if (!ResolveAssetDisplayName(
-                assetDatabase,
-                particle->spriteMaterialAssetId,
-                assignedLabel,
-                sizeof(assignedLabel)))
-        {
-            std::snprintf(assignedLabel, sizeof(assignedLabel), "Drop Sprite Material Here");
+            maxParticles = std::clamp(maxParticles, 1, 1000000);
+            particle->maxParticles = static_cast<u32>(maxParticles);
         }
 
-        ImGui::Button("Sprite Material", ImVec2(120.0f, 0.0f));
-        ImGui::SameLine();
-        ImGui::Button(assignedLabel, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
-        if (ImGui::BeginDragDropTarget())
+        ImGui::DragFloat("Emission Rate", &particle->emissionRate, 0.1f, 0.0f, 100000.0f, "%.2f");
+        ImGui::DragFloat("Duration", &particle->duration, 0.05f, 0.0f, 600.0f, "%.2f");
+        ImGui::DragFloat("Lifetime Min", &particle->lifetimeMin, 0.01f, 0.001f, 60.0f, "%.3f");
+        ImGui::DragFloat("Lifetime Max", &particle->lifetimeMax, 0.01f, 0.001f, 60.0f, "%.3f");
+        ImGui::DragFloat("Start Speed", &particle->startSpeed, 0.05f, 0.0f, 500.0f, "%.2f");
+        ImGui::DragFloat("Speed Randomness", &particle->speedRandomness, 0.01f, 0.0f, 100.0f, "%.3f");
+        ImGui::DragFloat3("Gravity", &particle->gravity.x, 0.05f, -100.0f, 100.0f, "%.2f");
+    }
+
+    if (ImGui::CollapsingHeader("Appearance", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::ColorEdit4("Start Color", &particle->startColor.x);
+        ImGui::ColorEdit4("End Color", &particle->endColor.x);
+        ImGui::DragFloat("Start Size", &particle->startSize, 0.005f, 0.0f, 100.0f, "%.3f");
+        ImGui::DragFloat("End Size", &particle->endSize, 0.005f, 0.0f, 100.0f, "%.3f");
+    }
+
+    if (ImGui::CollapsingHeader("Shape", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static const char* kParticleShapeNames[] = { "Cone", "Sphere", "Box", "Cylinder", "Hemisphere" };
+        i32 shapeType = static_cast<i32>(particle->shapeType);
+        shapeType = std::clamp(shapeType, 0, 4);
+        if (ImGui::Combo("Shape Type", &shapeType, kParticleShapeNames, 5))
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+            particle->shapeType = static_cast<Scene::ParticleShapeType>(shapeType);
+        }
+
+        switch (particle->shapeType)
+        {
+            case Scene::ParticleShapeType::Cone:
+                ImGui::DragFloat("Cone Radius", &particle->coneRadius, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::DragFloat("Cone Length", &particle->coneLength, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::DragFloat("Cone Angle", &particle->coneAngleDegrees, 0.25f, 0.0f, 89.0f, "%.2f deg");
+                ImGui::Checkbox("Cone Emit From Volume", &particle->coneEmitFromVolume);
+                break;
+            case Scene::ParticleShapeType::Sphere:
+                ImGui::DragFloat("Sphere Radius", &particle->sphereRadius, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::Checkbox("Sphere Emit From Volume", &particle->sphereEmitFromVolume);
+                break;
+            case Scene::ParticleShapeType::Box:
+                ImGui::DragFloat3("Box Extents", &particle->boxExtents.x, 0.01f, 0.0f, 100.0f, "%.3f");
+                break;
+            case Scene::ParticleShapeType::Cylinder:
+                ImGui::DragFloat("Cylinder Radius", &particle->cylinderRadius, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::DragFloat("Cylinder Height", &particle->cylinderHeight, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::Checkbox("Cylinder Emit From Volume", &particle->cylinderEmitFromVolume);
+                break;
+            case Scene::ParticleShapeType::Hemisphere:
+                ImGui::DragFloat("Hemisphere Radius", &particle->hemisphereRadius, 0.01f, 0.001f, 100.0f, "%.3f");
+                ImGui::Checkbox("Hemisphere Emit From Volume", &particle->hemisphereEmitFromVolume);
+                break;
+            default:
+                break;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Renderer", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static const char* kParticleRenderNames[] = { "Billboard", "Mesh" };
+        i32 renderType = static_cast<i32>(particle->renderType);
+        renderType = std::clamp(renderType, 0, 1);
+        if (ImGui::Combo("Render Type", &renderType, kParticleRenderNames, 2))
+        {
+            particle->renderType = static_cast<Scene::ParticleRenderType>(renderType);
+        }
+
+        if (particle->renderType == Scene::ParticleRenderType::Mesh)
+        {
+            i32 geometryType = static_cast<i32>(particle->meshGeometryType);
+            geometryType = std::clamp(geometryType, 0, static_cast<i32>(kGeometryCount) - 1);
+            if (ImGui::Combo("Mesh Primitive", &geometryType, kGeometryNames, static_cast<i32>(kGeometryCount)))
             {
-                if (payload->DataSize == sizeof(AssetDragDropPayload))
+                particle->meshGeometryType = static_cast<Scene::MeshGeometryType>(geometryType);
+            }
+        }
+        else
+        {
+            char assignedLabel[256] = {};
+            if (!ResolveAssetDisplayName(
+                    assetDatabase,
+                    particle->spriteMaterialAssetId,
+                    assignedLabel,
+                    sizeof(assignedLabel)))
+            {
+                std::snprintf(assignedLabel, sizeof(assignedLabel), "Drop Sprite Material Here");
+            }
+
+            ImGui::Button("Sprite Material", ImVec2(120.0f, 0.0f));
+            ImGui::SameLine();
+            ImGui::Button(assignedLabel, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
                 {
-                    const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
-                    if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Material))
+                    if (payload->DataSize == sizeof(AssetDragDropPayload))
                     {
-                        particle->spriteMaterialAssetId = dropped->assetId;
+                        const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                        if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Material))
+                        {
+                            particle->spriteMaterialAssetId = dropped->assetId;
+                        }
                     }
                 }
+                ImGui::EndDragDropTarget();
             }
-            ImGui::EndDragDropTarget();
-        }
 
-        if (DrawAssetPickerDialogButton(
-                "Browse Sprite Material",
-                "PickParticleSpriteMaterialPopup",
-                assetDatabase,
-                Asset::GenaAssetType::Material,
-                particle->spriteMaterialAssetId))
-        {
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear Sprite Material"))
-        {
-            particle->spriteMaterialAssetId = Asset::AssetID::Invalid();
+            if (DrawAssetPickerDialogButton(
+                    "Browse Sprite Material",
+                    "PickParticleSpriteMaterialPopup",
+                    assetDatabase,
+                    Asset::GenaAssetType::Material,
+                    particle->spriteMaterialAssetId))
+            {
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear Sprite Material"))
+            {
+                particle->spriteMaterialAssetId = Asset::AssetID::Invalid();
+            }
         }
     }
 
-    i32 randomSeed = static_cast<i32>(particle->randomSeed);
-    if (ImGui::InputInt("Random Seed", &randomSeed))
+    if (ImGui::CollapsingHeader("Advanced"))
     {
-        randomSeed = std::max(randomSeed, 0);
-        particle->randomSeed = static_cast<u32>(randomSeed);
+        i32 randomSeed = static_cast<i32>(particle->randomSeed);
+        if (ImGui::InputInt("Random Seed", &randomSeed))
+        {
+            randomSeed = std::max(randomSeed, 0);
+            particle->randomSeed = static_cast<u32>(randomSeed);
+        }
     }
 
     particle->maxParticles = std::max(particle->maxParticles, 1u);

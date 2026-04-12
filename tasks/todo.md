@@ -1,3 +1,15 @@
+# TODO - Particle Inspector Readability Pass (2026-04-12)
+
+## Plan
+- [x] Group major particle component feature sets into collapsible UI sections.
+- [x] Keep existing behavior/field semantics unchanged while improving visual scanability.
+- [x] Validate diagnostics and build `GenesisEditor`.
+
+## Review
+- Refactored particle inspector layout into collapsible blocks: `Simulation`, `Appearance`, `Shape`, `Renderer`, and `Advanced`.
+- Preserved all existing particle fields and constraints; no behavior contract changes in runtime/editor simulation or serialization.
+- Verification: diagnostics clean and `Build_CMakeTools` target `GenesisEditor` succeeds.
+
 # TODO - Particle Shapes + Renderer Modes (2026-04-12)
 
 ## Plan
