@@ -22,6 +22,7 @@ namespace Genesis::Editor
 {
 
 class SubMeshProxyStore;
+struct DeleteEntitySnapshot;
 
 /// @brief Abstract base for undoable editor commands.
 struct EditorCommand
@@ -124,6 +125,9 @@ struct DeleteEntityCommand final : EditorCommand
 {
     ECS::Registry* registry = nullptr;
     ECS::Entity    entity   = ECS::Entity::Invalid();
+    DeleteEntitySnapshot* snapshot = nullptr;
+
+    ~DeleteEntityCommand() override;
 
     void Execute() override;
     void Undo() override;

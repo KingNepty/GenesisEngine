@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Input - Entity Deletion Must Be Undoable
+
+❌ WRONG:
+Destroying selected entities directly from hierarchy/context/shortcut handlers (`Registry::DestroyEntity`) instead of routing through editor commands
+
+✅ CORRECT:
+Route all editor deletion entry points through `DeleteEntityCommand`, and snapshot deleted-entity component data so undo restores a fully authored entity
+
+RULE:
+Entity deletion in editor UI must always go through undo/redo command execution; direct registry destroy from panel input handlers is a regression
+
+---
+
+### Editor/Input - Viewport Keyboard Movement Requires Focus
+
+❌ WRONG:
+Allowing viewport camera keyboard movement when the viewport is only hovered
+
+✅ CORRECT:
+Gate viewport keyboard camera movement on viewport focus (click-to-focus) while preserving hover behavior for non-keyboard interactions
+
+RULE:
+Camera movement keys must respond only when the viewport panel is focused, never on hover-only state
+
+---
+
 ### Editor/Rendering – Particle Shape Visualizer Space Contract
 
 ❌ WRONG:

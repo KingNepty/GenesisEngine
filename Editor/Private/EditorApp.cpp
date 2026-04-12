@@ -3063,7 +3063,7 @@ void EditorApp::RunFrame()
         (input.IsPhysicalKeyDown(Platform::Key::LeftControl) || input.IsPhysicalKeyDown(Platform::Key::RightControl)) ||
         (input.IsPhysicalKeyDown(Platform::Key::LeftSuper) || input.IsPhysicalKeyDown(Platform::Key::RightSuper));
     const bool allowCameraKeyboardInput =
-        (m_state.viewportHovered || m_state.viewportFocused) && !uiWantsKeyboardForText && !shortcutChordActive;
+        m_state.viewportFocused && !uiWantsKeyboardForText && !shortcutChordActive;
 
     // ── Editor camera update ────────────────────────────────────────────
     m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
@@ -5157,6 +5157,19 @@ void EditorApp::ProcessShortcuts()
     if (ctrl && input.IsLayoutLetterPressed('d'))
     {
         DuplicateSelectedEntity();
+    }
+
+    // Delete: remove selected entity.
+    if (!ctrl && input.IsPhysicalKeyPressed(Platform::Key::Delete) && m_ctx->registry != nullptr)
+    {
+        if (m_state.HasSelection() && m_ctx->registry->IsAlive(m_state.selectedEntity))
+        {
+            auto* cmd = new DeleteEntityCommand();
+            cmd->registry = m_ctx->registry;
+            cmd->entity = m_state.selectedEntity;
+            m_undoRedo.Execute(cmd);
+            m_state.ClearSelection();
+        }
     }
 
     // Ctrl+O: Open scene (layout-aware letter).

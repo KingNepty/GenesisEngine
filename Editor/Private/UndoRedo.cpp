@@ -7,9 +7,14 @@
 #include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Asset/GenaReader.h>
 #include <Genesis/ECS/Registry.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
+#include <Genesis/Scene/RenderSettingsComponent.h>
+#include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Log/Log.h>
@@ -21,9 +26,389 @@
 namespace Genesis::Editor
 {
 
+struct DeleteEntitySnapshot
+{
+    bool hasTransform = false;
+    Scene::TransformComponent transform{};
+
+    bool hasMesh = false;
+    Scene::MeshComponent mesh{};
+
+    bool hasSkeletalMesh = false;
+    Scene::SkeletalMeshComponent skeletalMesh{};
+
+    bool hasAnimationPlayer = false;
+    Scene::AnimationPlayerComponent animationPlayer{};
+
+    bool hasSkeletalPose = false;
+    Scene::SkeletalPoseComponent skeletalPose{};
+
+    bool hasMaterial = false;
+    Scene::MaterialComponent material{};
+
+    bool hasName = false;
+    Scene::NameComponent name{};
+
+    bool hasCamera = false;
+    Scene::CameraComponent camera{};
+
+    bool hasDirectionalLight = false;
+    Scene::DirectionalLightComponent directionalLight{};
+
+    bool hasSkylight = false;
+    Scene::SkylightComponent skylight{};
+
+    bool hasSkybox = false;
+    Scene::SkyboxComponent skybox{};
+
+    bool hasPointLight = false;
+    Scene::PointLightComponent pointLight{};
+
+    bool hasSpotLight = false;
+    Scene::SpotLightComponent spotLight{};
+
+    bool hasParticleSystem = false;
+    Scene::ParticleSystemComponent particleSystem{};
+
+    bool hasRenderSettings = false;
+    Scene::RenderSettingsComponent renderSettings{};
+
+    bool hasPostProcessSettings = false;
+    Scene::PostProcessSettingsComponent postProcessSettings{};
+
+    bool hasCollider = false;
+    Physics::ColliderComponent collider{};
+
+    bool hasPhysicsBody = false;
+    Physics::PhysicsBodyComponent physicsBody{};
+
+    bool hasCharacterController = false;
+    Gameplay::CharacterControllerComponent characterController{};
+
+    bool hasCameraFollow = false;
+    Gameplay::CameraFollowComponent cameraFollow{};
+
+    bool hasHealth = false;
+    Gameplay::HealthComponent health{};
+
+    bool hasTeam = false;
+    Gameplay::TeamComponent team{};
+
+    bool hasInteractable = false;
+    Gameplay::InteractableComponent interactable{};
+
+    bool hasDamageOnContact = false;
+    Gameplay::DamageOnContactComponent damageOnContact{};
+
+    bool hasLifetime = false;
+    Gameplay::LifetimeComponent lifetime{};
+
+    bool hasGameplayTags = false;
+    Gameplay::GameplayTagSetComponent gameplayTags{};
+
+    bool hasAbility = false;
+    Gameplay::AbilityComponent ability{};
+
+    bool hasScript = false;
+    Gameplay::ScriptComponent script{};
+};
+
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
+
+static void SanitizeScriptRuntimeRefs(Gameplay::ScriptComponent& script)
+{
+    script.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+    script.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+    script.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+    script.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+    script.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+    script.loaded = false;
+    script.createdCalled = false;
+    script.lastWriteTimeToken = 0;
+}
+
+static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,
+                                        ECS::Entity entity,
+                                        DeleteEntitySnapshot& outSnapshot)
+{
+    outSnapshot = DeleteEntitySnapshot{};
+
+    if (const auto* comp = registry.TryGetComponent<Scene::TransformComponent>(entity))
+    {
+        outSnapshot.hasTransform = true;
+        outSnapshot.transform = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::MeshComponent>(entity))
+    {
+        outSnapshot.hasMesh = true;
+        outSnapshot.mesh = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::SkeletalMeshComponent>(entity))
+    {
+        outSnapshot.hasSkeletalMesh = true;
+        outSnapshot.skeletalMesh = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity))
+    {
+        outSnapshot.hasAnimationPlayer = true;
+        outSnapshot.animationPlayer = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::SkeletalPoseComponent>(entity))
+    {
+        outSnapshot.hasSkeletalPose = true;
+        outSnapshot.skeletalPose = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::MaterialComponent>(entity))
+    {
+        outSnapshot.hasMaterial = true;
+        outSnapshot.material = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::NameComponent>(entity))
+    {
+        outSnapshot.hasName = true;
+        outSnapshot.name = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::CameraComponent>(entity))
+    {
+        outSnapshot.hasCamera = true;
+        outSnapshot.camera = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::DirectionalLightComponent>(entity))
+    {
+        outSnapshot.hasDirectionalLight = true;
+        outSnapshot.directionalLight = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::SkylightComponent>(entity))
+    {
+        outSnapshot.hasSkylight = true;
+        outSnapshot.skylight = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::SkyboxComponent>(entity))
+    {
+        outSnapshot.hasSkybox = true;
+        outSnapshot.skybox = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::PointLightComponent>(entity))
+    {
+        outSnapshot.hasPointLight = true;
+        outSnapshot.pointLight = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::SpotLightComponent>(entity))
+    {
+        outSnapshot.hasSpotLight = true;
+        outSnapshot.spotLight = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::ParticleSystemComponent>(entity))
+    {
+        outSnapshot.hasParticleSystem = true;
+        outSnapshot.particleSystem = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::RenderSettingsComponent>(entity))
+    {
+        outSnapshot.hasRenderSettings = true;
+        outSnapshot.renderSettings = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Scene::PostProcessSettingsComponent>(entity))
+    {
+        outSnapshot.hasPostProcessSettings = true;
+        outSnapshot.postProcessSettings = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Physics::ColliderComponent>(entity))
+    {
+        outSnapshot.hasCollider = true;
+        outSnapshot.collider = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Physics::PhysicsBodyComponent>(entity))
+    {
+        outSnapshot.hasPhysicsBody = true;
+        outSnapshot.physicsBody = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::CharacterControllerComponent>(entity))
+    {
+        outSnapshot.hasCharacterController = true;
+        outSnapshot.characterController = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::CameraFollowComponent>(entity))
+    {
+        outSnapshot.hasCameraFollow = true;
+        outSnapshot.cameraFollow = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::HealthComponent>(entity))
+    {
+        outSnapshot.hasHealth = true;
+        outSnapshot.health = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::TeamComponent>(entity))
+    {
+        outSnapshot.hasTeam = true;
+        outSnapshot.team = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::InteractableComponent>(entity))
+    {
+        outSnapshot.hasInteractable = true;
+        outSnapshot.interactable = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::DamageOnContactComponent>(entity))
+    {
+        outSnapshot.hasDamageOnContact = true;
+        outSnapshot.damageOnContact = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::LifetimeComponent>(entity))
+    {
+        outSnapshot.hasLifetime = true;
+        outSnapshot.lifetime = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::GameplayTagSetComponent>(entity))
+    {
+        outSnapshot.hasGameplayTags = true;
+        outSnapshot.gameplayTags = *comp;
+    }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::AbilityComponent>(entity))
+    {
+        outSnapshot.hasAbility = true;
+        outSnapshot.ability = *comp;
+    }
+
+    if (const auto* script = registry.TryGetComponent<Gameplay::ScriptComponent>(entity))
+    {
+        outSnapshot.hasScript = true;
+        outSnapshot.script = *script;
+        SanitizeScriptRuntimeRefs(outSnapshot.script);
+    }
+}
+
+[[nodiscard]] static ECS::Entity RestoreDeleteEntitySnapshot(ECS::Registry& registry,
+                                                             const DeleteEntitySnapshot& snapshot)
+{
+    const ECS::Entity restored = registry.CreateEntity();
+
+    if (snapshot.hasTransform)
+    {
+        Scene::TransformComponent transform = snapshot.transform;
+        if (transform.parent.IsValid() && !registry.IsAlive(transform.parent))
+        {
+            transform.parent = ECS::Entity::Invalid();
+        }
+        transform.dirty = true;
+        registry.AddComponent<Scene::TransformComponent>(restored, transform);
+    }
+
+    if (snapshot.hasMesh)
+    {
+        registry.AddComponent<Scene::MeshComponent>(restored, snapshot.mesh);
+    }
+    if (snapshot.hasSkeletalMesh)
+    {
+        registry.AddComponent<Scene::SkeletalMeshComponent>(restored, snapshot.skeletalMesh);
+    }
+    if (snapshot.hasAnimationPlayer)
+    {
+        registry.AddComponent<Scene::AnimationPlayerComponent>(restored, snapshot.animationPlayer);
+    }
+    if (snapshot.hasSkeletalPose)
+    {
+        registry.AddComponent<Scene::SkeletalPoseComponent>(restored, snapshot.skeletalPose);
+    }
+    if (snapshot.hasMaterial)
+    {
+        registry.AddComponent<Scene::MaterialComponent>(restored, snapshot.material);
+    }
+    if (snapshot.hasName)
+    {
+        registry.AddComponent<Scene::NameComponent>(restored, snapshot.name);
+    }
+    if (snapshot.hasCamera)
+    {
+        registry.AddComponent<Scene::CameraComponent>(restored, snapshot.camera);
+    }
+    if (snapshot.hasDirectionalLight)
+    {
+        registry.AddComponent<Scene::DirectionalLightComponent>(restored, snapshot.directionalLight);
+    }
+    if (snapshot.hasSkylight)
+    {
+        registry.AddComponent<Scene::SkylightComponent>(restored, snapshot.skylight);
+    }
+    if (snapshot.hasSkybox)
+    {
+        registry.AddComponent<Scene::SkyboxComponent>(restored, snapshot.skybox);
+    }
+    if (snapshot.hasPointLight)
+    {
+        registry.AddComponent<Scene::PointLightComponent>(restored, snapshot.pointLight);
+    }
+    if (snapshot.hasSpotLight)
+    {
+        registry.AddComponent<Scene::SpotLightComponent>(restored, snapshot.spotLight);
+    }
+    if (snapshot.hasParticleSystem)
+    {
+        registry.AddComponent<Scene::ParticleSystemComponent>(restored, snapshot.particleSystem);
+    }
+    if (snapshot.hasRenderSettings)
+    {
+        registry.AddComponent<Scene::RenderSettingsComponent>(restored, snapshot.renderSettings);
+    }
+    if (snapshot.hasPostProcessSettings)
+    {
+        registry.AddComponent<Scene::PostProcessSettingsComponent>(restored, snapshot.postProcessSettings);
+    }
+    if (snapshot.hasCollider)
+    {
+        registry.AddComponent<Physics::ColliderComponent>(restored, snapshot.collider);
+    }
+    if (snapshot.hasPhysicsBody)
+    {
+        registry.AddComponent<Physics::PhysicsBodyComponent>(restored, snapshot.physicsBody);
+    }
+    if (snapshot.hasCharacterController)
+    {
+        registry.AddComponent<Gameplay::CharacterControllerComponent>(restored, snapshot.characterController);
+    }
+    if (snapshot.hasCameraFollow)
+    {
+        registry.AddComponent<Gameplay::CameraFollowComponent>(restored, snapshot.cameraFollow);
+    }
+    if (snapshot.hasHealth)
+    {
+        registry.AddComponent<Gameplay::HealthComponent>(restored, snapshot.health);
+    }
+    if (snapshot.hasTeam)
+    {
+        registry.AddComponent<Gameplay::TeamComponent>(restored, snapshot.team);
+    }
+    if (snapshot.hasInteractable)
+    {
+        registry.AddComponent<Gameplay::InteractableComponent>(restored, snapshot.interactable);
+    }
+    if (snapshot.hasDamageOnContact)
+    {
+        registry.AddComponent<Gameplay::DamageOnContactComponent>(restored, snapshot.damageOnContact);
+    }
+    if (snapshot.hasLifetime)
+    {
+        registry.AddComponent<Gameplay::LifetimeComponent>(restored, snapshot.lifetime);
+    }
+    if (snapshot.hasGameplayTags)
+    {
+        registry.AddComponent<Gameplay::GameplayTagSetComponent>(restored, snapshot.gameplayTags);
+    }
+    if (snapshot.hasAbility)
+    {
+        registry.AddComponent<Gameplay::AbilityComponent>(restored, snapshot.ability);
+    }
+
+    if (snapshot.hasScript)
+    {
+        Gameplay::ScriptComponent scriptCopy = snapshot.script;
+        SanitizeScriptRuntimeRefs(scriptCopy);
+        registry.AddComponent<Gameplay::ScriptComponent>(restored, scriptCopy);
+    }
+
+    return restored;
+}
 
 [[nodiscard]] bool CanMutateTransform(ECS::Registry* registry, ECS::Entity entity)
 {
@@ -435,21 +820,46 @@ void CreateEntityCommand::Undo()
 
 // ── DeleteEntityCommand ─────────────────────────────────────────────────────
 
+DeleteEntityCommand::~DeleteEntityCommand()
+{
+    delete snapshot;
+    snapshot = nullptr;
+}
+
 void DeleteEntityCommand::Execute()
 {
     GEN_ASSERT(registry != nullptr, "DeleteEntityCommand: null registry");
-    if (entity.IsValid())
+    if (!entity.IsValid())
+    {
+        return;
+    }
+
+    if (snapshot == nullptr)
+    {
+        if (!registry->IsAlive(entity))
+        {
+            return;
+        }
+
+        snapshot = new DeleteEntitySnapshot();
+        CaptureDeleteEntitySnapshot(*registry, entity, *snapshot);
+    }
+
+    if (registry->IsAlive(entity))
     {
         registry->DestroyEntity(entity);
     }
-    // TODO: store component data for full undo restoration.
 }
 
 void DeleteEntityCommand::Undo()
 {
-    // Simplified: cannot fully restore a destroyed entity without
-    // snapshotting all component data before deletion.
-    // TODO: implement component snapshot for proper undo.
+    GEN_ASSERT(registry != nullptr, "DeleteEntityCommand: null registry");
+    if (snapshot == nullptr)
+    {
+        return;
+    }
+
+    entity = RestoreDeleteEntitySnapshot(*registry, *snapshot);
 }
 
 // ── SpawnMeshEntityCommand ────────────────────────────────────────────────

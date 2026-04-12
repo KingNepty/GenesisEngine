@@ -1,3 +1,18 @@
+# TODO - Editor Delete/Undo + Viewport Focus Input Fixes (2026-04-12)
+
+## Plan
+- [x] Add a keyboard shortcut to delete the selected entity through the undo/redo command system.
+- [x] Fix entity deletion undo by snapshotting and restoring deleted entity component data.
+- [x] Ensure editor camera arrow-key movement is gated by viewport focus (click-to-focus), not hover.
+- [x] Build `GenesisEditor`, check diagnostics, and update lessons.
+
+## Review
+- Added `Delete` keyboard shortcut in editor shortcut processing; selected-entity deletion now executes via `DeleteEntityCommand` so it participates in undo/redo history.
+- Updated hierarchy deferred delete path to execute `DeleteEntityCommand` instead of direct `Registry::DestroyEntity`, fixing context-menu delete undo.
+- Implemented component snapshot/restore in `DeleteEntityCommand` so undo recreates deleted entities with authored scene/gameplay/physics components, including script runtime-ref sanitization.
+- Updated editor camera keyboard input gating so arrow/PageUp/PageDown movement requires viewport focus (click-to-focus), not mere hover.
+- Verification: diagnostics clean on touched files and `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Particle Shape Visualizers (2026-04-12)
 
 ## Plan

@@ -412,10 +412,17 @@ void HierarchyPanel::Draw(EditorState& state,
     }
 
     // Process deferred delete.
-    if (m_requestDelete && state.HasSelection())
+    if (m_requestDelete)
     {
-        registry.DestroyEntity(state.selectedEntity);
-        state.ClearSelection();
+        if (state.HasSelection() && registry.IsAlive(state.selectedEntity))
+        {
+            auto* cmd = new DeleteEntityCommand();
+            cmd->registry = &registry;
+            cmd->entity = state.selectedEntity;
+            undoRedo.Execute(cmd);
+            state.ClearSelection();
+        }
+
         m_requestDelete = false;
     }
 
