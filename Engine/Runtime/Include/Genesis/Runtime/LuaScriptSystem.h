@@ -54,6 +54,7 @@ private:
     void ApplySandbox();
 
     void TickScripts(Gameplay::GameplayWorld& world, f32 dt);
+    void FlushPendingControllerIntents(ECS::Registry& registry);
     void DispatchEvents(Gameplay::GameplayWorld& world, const Gameplay::GameplayEvent* events, usize count);
 
     bool EnsureScriptLoaded(ECS::Registry& registry, ECS::Entity entity, Gameplay::ScriptComponent& script);
@@ -90,6 +91,10 @@ private:
     static int Lua_HealthGet(lua_State* L);
     static int Lua_HealthSet(lua_State* L);
 
+    static int Lua_CharacterControllerSetScriptDriven(lua_State* L);
+    static int Lua_CharacterControllerSetMoveInput(lua_State* L);
+    static int Lua_CharacterControllerJump(lua_State* L);
+
     static int Lua_ECSHasComponent(lua_State* L);
     static int Lua_ECSGetComponent(lua_State* L);
     static int Lua_ECSSetComponent(lua_State* L);
@@ -117,6 +122,16 @@ private:
     bool ReadVec3(lua_State* L, int index, f32& x, f32& y, f32& z) const;
 
 private:
+    struct PendingControllerIntent
+    {
+        bool hasScriptDriven = false;
+        bool scriptDriven = false;
+        bool hasMoveInput = false;
+        f32 moveForward = 0.0f;
+        f32 moveRight = 0.0f;
+        bool jumpRequested = false;
+    };
+
     lua_State* m_lua = nullptr;
     Gameplay::GameplayWorld* m_world = nullptr;
     f32 m_currentDt = 0.0f;
@@ -125,6 +140,7 @@ private:
 
     std::unordered_set<u64> m_seenEntities{};
     std::unordered_map<u64, std::string> m_eventNameByHash{};
+    std::unordered_map<u64, PendingControllerIntent> m_pendingControllerIntents{};
 };
 
 } // namespace Genesis::Runtime

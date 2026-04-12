@@ -62,8 +62,10 @@ void GameplayWorld::TickFixed(f32 fixedDt, const Platform::Input* input)
         return;
     }
 
-    if (input != nullptr && input != m_lastInput)
+    if (input != nullptr)
     {
+        // Input is a persistent object in editor/runtime loops; refresh
+        // action states every fixed tick instead of pointer-change gating.
         SyncInput(input);
     }
 

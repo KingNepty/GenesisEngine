@@ -761,6 +761,25 @@ Character-controller keyboard movement bindings must be defined once in the runt
 
 ---
 
+### Scripting – Character Controller Ownership
+
+❌ WRONG:
+Driving a character-controller entity from Lua with `Transform:Translate(...)`, which teleports the transform after fixed-step gameplay and bypasses controller collision/gravity
+
+✅ CORRECT:
+Submit scripted move/jump intent into `CharacterControllerSystem` and keep the controller authoritative for fixed-step movement, collision response, and gravity
+
+RULE:
+Lua locomotion on controller-backed entities must use controller-intent bindings, not direct transform writes
+
+RULE:
+When scripted controller movement is refreshed from render-frame Lua, stale move input must fall back safely instead of sticking forever, and jump requests must stay latched until a fixed tick consumes them
+
+RULE:
+Controller-intent Lua bindings must not silently no-op when the controller component is missing; stage intent and apply it after script iteration (including safe component attach) so script intent reaches fixed-step controller code
+
+---
+
 ### Gameplay Input – Fixed-Step Edge Latching
 
 ❌ WRONG:

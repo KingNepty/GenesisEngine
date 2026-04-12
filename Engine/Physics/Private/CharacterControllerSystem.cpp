@@ -187,9 +187,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
     const auto* moveRight = world.InputActions().FindAction(StringId("Move.Right"));
     const auto* jump = world.InputActions().FindAction(StringId("Jump"));
-    f32 inputForward = (moveForward != nullptr) ? moveForward->value : 0.0f;
-    f32 inputRight = (moveRight != nullptr) ? moveRight->value : 0.0f;
-    const bool jumpPressed = (jump != nullptr) && jump->IsPressed();
+    const f32 nativeInputForward = (moveForward != nullptr) ? moveForward->value : 0.0f;
+    const f32 nativeInputRight = (moveRight != nullptr) ? moveRight->value : 0.0f;
+    const bool nativeJumpPressed = (jump != nullptr) && jump->IsPressed();
 
     ECS::Query<ECS::Write<Scene::TransformComponent>,
                ECS::Write<Gameplay::CharacterControllerComponent>,
@@ -233,6 +233,17 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         };
         const u64 controllerMemoryKey = GroundMemoryKey(entity);
         f32& jumpImpulseRemaining = s_jumpImpulseRemaining[controllerMemoryKey];
+
+        f32 inputForward = nativeInputForward;
+        f32 inputRight = nativeInputRight;
+        if (controller.scriptDriven && controller.scriptMoveInputSubmitted)
+        {
+            inputForward = controller.scriptMoveForward;
+            inputRight = controller.scriptMoveRight;
+        }
+
+        const bool jumpPressed = nativeJumpPressed || controller.scriptJumpRequested;
+        controller.scriptJumpRequested = false;
 
         // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);

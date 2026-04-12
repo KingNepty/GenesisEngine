@@ -23,6 +23,11 @@ struct CharacterControllerComponent
 
     Vec3 velocity = Vec3::Zero();
     bool grounded = false;
+    bool scriptDriven = false;
+    f32 scriptMoveForward = 0.0f;
+    f32 scriptMoveRight = 0.0f;
+    bool scriptMoveInputSubmitted = false;
+    bool scriptJumpRequested = false;
 };
 
 struct CameraFollowComponent

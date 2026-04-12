@@ -59,6 +59,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 ## Runtime
 
 - Engine config/context, module manager, main loop.
+- **Scripting**: Lua gameplay runtime with entity lifecycle callbacks, input/events/world-query bindings, and character-controller intent submission that keeps fixed-step collision and gravity authoritative.
 - **Rendering prep**: Frustum culling (per submesh), render prep system, skeletal submission.
 - **Camera & debug**: Fly camera, debug overlay (including RT shadow debug), Tracy CPU/GPU profiling integration.
 

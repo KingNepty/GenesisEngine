@@ -3,11 +3,10 @@
 local DAMAGE_EVENT_HASH = Hash("DamageEvent")
 
 function OnCreate(entity)
-    Script:SetNumber(entity, "speed", 4.0)
+    CharacterController:SetScriptDriven(entity, true)
 end
 
 function OnUpdate(entity, dt)
-    local speed = Script:GetNumber(entity, "speed")
     local inputForward = Input:Value("Move.Forward")
     local inputRight = Input:Value("Move.Right")
     local inputLengthSq = inputForward * inputForward + inputRight * inputRight
@@ -18,9 +17,11 @@ function OnUpdate(entity, dt)
         inputRight = inputRight * invLength
     end
 
-    local velocity = vec3(inputRight * speed, 0, -inputForward * speed)
+    CharacterController:SetMoveInput(entity, inputForward, inputRight)
 
-    Transform:Translate(entity, velocity * dt)
+    if Input:IsPressed("Jump") then
+        CharacterController:Jump(entity)
+    end
 end
 
 function OnEvent(entity, event)

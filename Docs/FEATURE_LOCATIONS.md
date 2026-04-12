@@ -195,6 +195,7 @@ This document maps every major engine feature to its source files. All paths are
 | Basic Gameplay Components (`CharacterController`, `CameraFollow`, `Health`, `Team`, `Interactable`, `DamageOnContact`, `Lifetime`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | — |
 | Gameplay Tag Container + Ability Components (`GameplayTagSetComponent`, `AbilityComponent`) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | — |
 | Ability Execution System (`CanActivate/Activate/Tick/End` with event emission) | `Engine/Gameplay/Include/Genesis/Gameplay/AbilitySystem.h` | `Engine/Gameplay/Private/AbilitySystem.cpp` |
+| Script-Driven Character Controller Intent State (`scriptDriven`, scripted move/jump latches) | `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h` | `Engine/Physics/Private/CharacterControllerSystem.cpp` / `Engine/Runtime/Private/LuaScriptSystem.cpp` |
 
 ---
 
@@ -206,6 +207,7 @@ This document maps every major engine feature to its source files. All paths are
 | Engine Config | `Engine/Runtime/Include/Genesis/Runtime/EngineConfig.h` | `Engine/Runtime/Private/EngineConfig.cpp` |
 | Engine Context | `Engine/Runtime/Include/Genesis/Runtime/EngineContext.h` | `Engine/Runtime/Private/EngineContext.cpp` |
 | Fly Camera (Runtime) | `Engine/Runtime/Include/Genesis/Runtime/FlyCamera.h` | `Engine/Runtime/Private/FlyCamera.cpp` |
+| Lua Gameplay Script Runtime (entity lifecycle callbacks, bindings, script-driven character-controller submission) | `Engine/Runtime/Include/Genesis/Runtime/LuaScriptSystem.h` | `Engine/Runtime/Private/LuaScriptSystem.cpp` |
 | Main Loop | `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` | `Engine/Runtime/Private/MainLoop.cpp` |
 | Shared Material Resolver (material asset cache, importer slot fallback, runtime texture-slot binding, shared draw-packet material application) | `Engine/Runtime/Include/Genesis/Runtime/MaterialResolver.h` | `Engine/Runtime/Private/MaterialResolver.cpp` / `Engine/Runtime/Private/MainLoop.cpp` / `Editor/Private/EditorApp.cpp` |
 | Runtime Scene Mesh Submission Boundary (frame-local gather, stable material/batch-key preparation, visible mesh/texture residency prep, then renderer flush over runtime-owned packets) | `Engine/Runtime/Include/Genesis/Runtime/MainLoop.h` | `Engine/Runtime/Private/MainLoop.cpp` |

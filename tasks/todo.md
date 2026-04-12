@@ -1,3 +1,35 @@
+# TODO - Lua Character Controller Movement Seam (2026-04-12)
+
+## Plan
+- [x] Add a minimal script-driven intent contract to `CharacterControllerComponent` and consume it in `CharacterControllerSystem` fixed-step movement.
+- [x] Expose Lua bindings for enabling script-driven controller mode, submitting movement axes, and requesting jump.
+- [x] Update `ProjectAssets/Scripts/player.lua` to drive the character controller instead of mutating the transform directly.
+- [x] Validate diagnostics/build, then update docs and anti-regression lessons.
+
+## Review
+- Root cause: the Lua sample moved controller-backed entities with `Transform:Translate(...)` during `LuaScriptSystem::OnUpdate`, which bypassed `CharacterControllerSystem` fixed-step collision/gravity ownership and caused overlap-style movement.
+- Fix in `Engine/Gameplay/Include/Genesis/Gameplay/GameplayComponents.h`, `Engine/Physics/Private/CharacterControllerSystem.cpp`, and `Engine/Runtime/Private/LuaScriptSystem.cpp`:
+	- added runtime-only scripted controller intent fields to `CharacterControllerComponent`,
+	- exposed `CharacterController:SetScriptDriven`, `CharacterController:SetMoveInput`, and `CharacterController:Jump` to Lua,
+	- consumed scripted movement intent inside `CharacterControllerSystem::OnFixedUpdate` while preserving native action-map fallback,
+	- latched scripted jump requests until the next fixed tick consumes them,
+	- cleared per-update scripted move submission before ticking Lua so failed scripts do not leave stale locomotion stuck on.
+- Fix in `ProjectAssets/Scripts/player.lua`:
+	- enabled script-driven controller mode on create,
+	- submitted signed forward/right movement axes through the controller API,
+	- requested jump through the controller seam instead of translating the transform.
+- Docs updated in `Docs/IMPLEMENTED_FEATURES.md` and `Docs/FEATURE_LOCATIONS.md` so the runtime scripting/controller seam is part of the documented source of truth.
+- Verification: targeted diagnostics for all touched files were clean, and `Build_CMakeTools` target `GenesisEditor` succeeded after recompiling `CharacterControllerSystem.cpp`, `LuaScriptSystem.cpp`, and dependent gameplay/runtime targets.
+
+## Follow-up (Lua controller intent no-op on missing component)
+- Root cause: `CharacterController:*` Lua bindings required an existing `CharacterControllerComponent`; if scripts called the API on entities that had script + collider but no controller component, calls returned early and movement/jump appeared dead.
+- Fix in `Engine/Runtime/Include/Genesis/Runtime/LuaScriptSystem.h` and `Engine/Runtime/Private/LuaScriptSystem.cpp`:
+	- added deferred `PendingControllerIntent` staging in `LuaScriptSystem`,
+	- queued `SetScriptDriven`, `SetMoveInput`, and `Jump` requests when controller component is missing,
+	- flushed staged intents after script iteration and auto-attached `CharacterControllerComponent` safely outside query iteration,
+	- applied staged script-driven mode, movement axes, and jump latch to the attached controller before the next fixed tick.
+- Verification: diagnostics clean for edited runtime files, and `Build_CMakeTools` target `GenesisEditor` succeeded after recompiling `LuaScriptSystem.cpp`.
+
 # TODO - Editor Delete/Undo + Viewport Focus Input Fixes (2026-04-12)
 
 ## Plan

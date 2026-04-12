@@ -221,6 +221,7 @@ void LuaScriptSystem::OnEndPlay(Gameplay::GameplayWorld& world)
     m_world = nullptr;
     m_seenEntities.clear();
     m_eventNameByHash.clear();
+    m_pendingControllerIntents.clear();
     m_gamepadLogIssued = false;
 }
 
@@ -234,6 +235,15 @@ void LuaScriptSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt)
 
 void LuaScriptSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
 {
+    if (ECS::Registry* registry = world.GetRegistry(); registry != nullptr)
+    {
+        ECS::Query<ECS::Write<Gameplay::CharacterControllerComponent>> query(*registry);
+        query.ForEach([](Gameplay::CharacterControllerComponent& controller)
+        {
+            controller.scriptMoveInputSubmitted = false;
+        });
+    }
+
     TickScripts(world, dt);
 
     const Span<const Gameplay::GameplayEvent> frameEvents = world.Events().FrameEvents();
@@ -339,6 +349,12 @@ void LuaScriptSystem::RegisterBindings()
     PushFunctionWithSelf(m_lua, this, "Get", &LuaScriptSystem::Lua_HealthGet);
     PushFunctionWithSelf(m_lua, this, "Set", &LuaScriptSystem::Lua_HealthSet);
     lua_setglobal(m_lua, "Health");
+
+    lua_newtable(m_lua);
+    PushFunctionWithSelf(m_lua, this, "SetScriptDriven", &LuaScriptSystem::Lua_CharacterControllerSetScriptDriven);
+    PushFunctionWithSelf(m_lua, this, "SetMoveInput", &LuaScriptSystem::Lua_CharacterControllerSetMoveInput);
+    PushFunctionWithSelf(m_lua, this, "Jump", &LuaScriptSystem::Lua_CharacterControllerJump);
+    lua_setglobal(m_lua, "CharacterController");
 
     lua_newtable(m_lua);
     PushFunctionWithSelf(m_lua, this, "HasComponent", &LuaScriptSystem::Lua_ECSHasComponent);
@@ -448,7 +464,65 @@ void LuaScriptSystem::TickScripts(Gameplay::GameplayWorld& world, f32 dt)
         }
     });
 
+    FlushPendingControllerIntents(*registry);
+
     CleanupMissingEntities(*registry);
+}
+
+void LuaScriptSystem::FlushPendingControllerIntents(ECS::Registry& registry)
+{
+    if (m_pendingControllerIntents.empty())
+    {
+        return;
+    }
+
+    for (auto& [entityKey, pending] : m_pendingControllerIntents)
+    {
+        const ECS::Entity entity = UnpackEntity(entityKey);
+        if (!registry.IsAlive(entity))
+        {
+            continue;
+        }
+
+        Gameplay::CharacterControllerComponent* controller =
+            registry.TryGetComponent<Gameplay::CharacterControllerComponent>(entity);
+        if (controller == nullptr &&
+            (pending.hasScriptDriven || pending.hasMoveInput || pending.jumpRequested))
+        {
+            controller = &registry.AddComponent<Gameplay::CharacterControllerComponent>(entity);
+        }
+
+        if (controller == nullptr)
+        {
+            continue;
+        }
+
+        if (pending.hasScriptDriven)
+        {
+            controller->scriptDriven = pending.scriptDriven;
+            if (!controller->scriptDriven)
+            {
+                controller->scriptMoveForward = 0.0f;
+                controller->scriptMoveRight = 0.0f;
+                controller->scriptMoveInputSubmitted = false;
+                controller->scriptJumpRequested = false;
+            }
+        }
+
+        if (pending.hasMoveInput)
+        {
+            controller->scriptMoveForward = pending.moveForward;
+            controller->scriptMoveRight = pending.moveRight;
+            controller->scriptMoveInputSubmitted = true;
+        }
+
+        if (pending.jumpRequested)
+        {
+            controller->scriptJumpRequested = true;
+        }
+    }
+
+    m_pendingControllerIntents.clear();
 }
 
 void LuaScriptSystem::DispatchEvents(Gameplay::GameplayWorld& world, const Gameplay::GameplayEvent* events, usize count)
@@ -1169,6 +1243,109 @@ int LuaScriptSystem::Lua_HealthSet(lua_State* L)
 
     const f32 value = static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 2), health->current));
     health->current = std::clamp(value, 0.0f, health->max);
+    return 0;
+}
+
+int LuaScriptSystem::Lua_CharacterControllerSetScriptDriven(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    const bool scriptDriven = lua_toboolean(L, ResolveArgIndex(L, 2)) != 0;
+    Gameplay::CharacterControllerComponent* controller = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::CharacterControllerComponent>(entity)
+        : nullptr;
+    if (controller == nullptr)
+    {
+        PendingControllerIntent& pending = self->m_pendingControllerIntents[PackEntity(entity)];
+        pending.hasScriptDriven = true;
+        pending.scriptDriven = scriptDriven;
+        return 0;
+    }
+
+    controller->scriptDriven = scriptDriven;
+    if (!controller->scriptDriven)
+    {
+        controller->scriptMoveForward = 0.0f;
+        controller->scriptMoveRight = 0.0f;
+        controller->scriptMoveInputSubmitted = false;
+        controller->scriptJumpRequested = false;
+    }
+
+    return 0;
+}
+
+int LuaScriptSystem::Lua_CharacterControllerSetMoveInput(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    const f32 moveForward = static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 2), 0.0));
+    const f32 moveRight = static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 3), 0.0));
+    Gameplay::CharacterControllerComponent* controller = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::CharacterControllerComponent>(entity)
+        : nullptr;
+    if (controller == nullptr)
+    {
+        PendingControllerIntent& pending = self->m_pendingControllerIntents[PackEntity(entity)];
+        pending.hasMoveInput = true;
+        pending.moveForward = moveForward;
+        pending.moveRight = moveRight;
+        return 0;
+    }
+
+    controller->scriptMoveForward = moveForward;
+    controller->scriptMoveRight = moveRight;
+    controller->scriptMoveInputSubmitted = true;
+    return 0;
+}
+
+int LuaScriptSystem::Lua_CharacterControllerJump(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::CharacterControllerComponent* controller = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::CharacterControllerComponent>(entity)
+        : nullptr;
+    if (controller == nullptr)
+    {
+        PendingControllerIntent& pending = self->m_pendingControllerIntents[PackEntity(entity)];
+        pending.jumpRequested = true;
+        return 0;
+    }
+
+    controller->scriptJumpRequested = true;
     return 0;
 }
 
