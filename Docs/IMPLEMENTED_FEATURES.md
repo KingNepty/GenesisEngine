@@ -39,6 +39,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 - **World**: World, scene manager, transforms, cameras, lights (with RT shadow / skylight settings persistence).
 - **Content**: Mesh, material, name, render settings, post-process settings; prefabs; **scene serialization** (versioned format including physics colliders and gameplay data).
+- **Effects authoring**: First-pass **particle system component** authoring data, scene persistence, and editor inspector controls/entity creation entry.
 - **Animation**: Skeletons, clips, animation player, skeletal pose; CPU animation system feeding GPU skinning.
 
 ## Physics
@@ -64,7 +65,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 ## Editor
 
 - **Application**: ImGui-based editor app, preferences (incl. VSync / uncapped FPS), **recent scenes** and **panel layout** persistence, native file dialogs, play mode with runtime world clone and gameplay startup; **per-scene editor camera** save/load (sidecar next to the `.gscene`); optional **scene snapshot** restore (`.editor_snapshot.gscene`) for recovery flows.
-- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
+- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags, particle-system basics), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
 - **UX**: Undo/redo (including component commands), selection system, duplicate, entity naming, overlay stats.
 
 ## Tools

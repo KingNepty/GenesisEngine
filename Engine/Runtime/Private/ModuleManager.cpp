@@ -36,6 +36,7 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 
@@ -401,6 +402,11 @@ bool LoadStartupSceneToRegistry(
     {
         (void)ensureMapped(e);
     });
+    ECS::Query<ECS::Read<Scene::ParticleSystemComponent>> srcParticleSystems(src);
+    srcParticleSystems.ForEachWithEntity([&](ECS::Entity e, const Scene::ParticleSystemComponent&)
+    {
+        (void)ensureMapped(e);
+    });
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
     {
@@ -446,6 +452,11 @@ bool LoadStartupSceneToRegistry(
                 src.TryGetComponent<Scene::PostProcessSettingsComponent>(srcEntity))
         {
             registry.AddComponent<Scene::PostProcessSettingsComponent>(dstEntity, *postProcess);
+        }
+        if (const Scene::ParticleSystemComponent* particleSystem =
+                src.TryGetComponent<Scene::ParticleSystemComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::ParticleSystemComponent>(dstEntity, *particleSystem);
         }
     }
 

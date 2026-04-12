@@ -165,6 +165,7 @@ private:
     void CreateSpotLightEntity();
     void CreateSkylightEntity();
     void CreateSkyboxEntity();
+    void CreateParticleSystemEntity();
 
     /// @brief Imports one or more external assets into destination directory.
     bool ImportAssetsToDirectory(const std::filesystem::path& destinationDirectory);

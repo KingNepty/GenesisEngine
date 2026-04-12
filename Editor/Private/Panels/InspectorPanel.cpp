@@ -14,6 +14,7 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/MaterialSource.h>
@@ -961,6 +962,7 @@ void InspectorPanel::Draw(EditorState& state,
     DrawGameplayTagSetComponent(entity, registry, undoRedo);
     DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
     DrawAbilityComponent(entity, registry, undoRedo);
+    DrawParticleSystemComponent(entity, registry, undoRedo);
     DrawColliderComponent(entity, registry, undoRedo);
 
     ImGui::End();
@@ -993,6 +995,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasCharacterController = registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
     const bool hasGameplayTagSet = registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity);
     const bool hasAbility = registry.HasComponent<Gameplay::AbilityComponent>(entity);
+    const bool hasParticleSystem = registry.HasComponent<Scene::ParticleSystemComponent>(entity);
     const bool hasScript = registry.HasComponent<Gameplay::ScriptComponent>(entity);
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
     const bool hasPhysicsBody = registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
@@ -1113,6 +1116,12 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasParticleSystem && ImGui::MenuItem("Particle System"))
+    {
+        registry.AddComponent<Scene::ParticleSystemComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (!hasScript && ImGui::MenuItem("Script"))
     {
         registry.AddComponent<Gameplay::ScriptComponent>(entity);
@@ -1134,8 +1143,8 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     }
 
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
-        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility && hasScript
-        && hasCollider && hasPhysicsBody)
+        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility
+        && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -2519,6 +2528,71 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
     if (ImGui::Button("Remove Component##Ability"))
     {
         registry.RemoveComponent<Gameplay::AbilityComponent>(entity);
+        return;
+    }
+}
+
+void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
+                                                 ECS::Registry& registry,
+                                                 UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* particle = registry.TryGetComponent<Scene::ParticleSystemComponent>(entity);
+    if (particle == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Particle System", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::Checkbox("Playing", &particle->playing);
+    ImGui::Checkbox("Looping", &particle->looping);
+    ImGui::Checkbox("World Space", &particle->worldSpace);
+
+    i32 maxParticles = static_cast<i32>(particle->maxParticles);
+    if (ImGui::InputInt("Max Particles", &maxParticles))
+    {
+        maxParticles = std::clamp(maxParticles, 1, 1000000);
+        particle->maxParticles = static_cast<u32>(maxParticles);
+    }
+
+    ImGui::DragFloat("Emission Rate", &particle->emissionRate, 0.1f, 0.0f, 100000.0f, "%.2f");
+    ImGui::DragFloat("Duration", &particle->duration, 0.05f, 0.0f, 600.0f, "%.2f");
+    ImGui::DragFloat("Lifetime Min", &particle->lifetimeMin, 0.01f, 0.001f, 60.0f, "%.3f");
+    ImGui::DragFloat("Lifetime Max", &particle->lifetimeMax, 0.01f, 0.001f, 60.0f, "%.3f");
+    ImGui::DragFloat("Start Speed", &particle->startSpeed, 0.05f, 0.0f, 500.0f, "%.2f");
+    ImGui::DragFloat("Speed Randomness", &particle->speedRandomness, 0.01f, 0.0f, 100.0f, "%.3f");
+    ImGui::DragFloat3("Gravity", &particle->gravity.x, 0.05f, -100.0f, 100.0f, "%.2f");
+    ImGui::ColorEdit4("Start Color", &particle->startColor.x);
+    ImGui::ColorEdit4("End Color", &particle->endColor.x);
+    ImGui::DragFloat("Start Size", &particle->startSize, 0.005f, 0.0f, 100.0f, "%.3f");
+    ImGui::DragFloat("End Size", &particle->endSize, 0.005f, 0.0f, 100.0f, "%.3f");
+
+    i32 randomSeed = static_cast<i32>(particle->randomSeed);
+    if (ImGui::InputInt("Random Seed", &randomSeed))
+    {
+        randomSeed = std::max(randomSeed, 0);
+        particle->randomSeed = static_cast<u32>(randomSeed);
+    }
+
+    particle->maxParticles = std::max(particle->maxParticles, 1u);
+    particle->emissionRate = std::max(particle->emissionRate, 0.0f);
+    particle->duration = std::max(particle->duration, 0.0f);
+    particle->lifetimeMin = std::max(particle->lifetimeMin, 0.001f);
+    particle->lifetimeMax = std::max(particle->lifetimeMax, particle->lifetimeMin);
+    particle->startSpeed = std::max(particle->startSpeed, 0.0f);
+    particle->speedRandomness = std::max(particle->speedRandomness, 0.0f);
+    particle->startSize = std::max(particle->startSize, 0.0f);
+    particle->endSize = std::max(particle->endSize, 0.0f);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##ParticleSystem"))
+    {
+        registry.RemoveComponent<Scene::ParticleSystemComponent>(entity);
         return;
     }
 }

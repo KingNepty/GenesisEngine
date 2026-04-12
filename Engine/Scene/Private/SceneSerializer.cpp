@@ -19,6 +19,7 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -82,6 +83,8 @@ struct SerializedEntity
     Gameplay::AbilityComponent ability{};
     bool                          hasScript = false;
     Gameplay::ScriptComponent     script{};
+    bool                          hasParticleSystem = false;
+    ParticleSystemComponent       particleSystem{};
     bool                         hasCollider = false;
     Physics::ColliderComponent   collider{};
     bool                          hasPhysicsBody = false;
@@ -531,6 +534,27 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<ParticleSystemComponent>> particleSystemQuery(registry);
+    particleSystemQuery.ForEachWithEntity([&](ECS::Entity entity, const ParticleSystemComponent& particleSystem)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasParticleSystem = true;
+            records[*existing].particleSystem = particleSystem;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasParticleSystem = true;
+        rec.particleSystem = particleSystem;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     ECS::Query<ECS::Read<Physics::ColliderComponent>> colliderQuery(registry);
     colliderQuery.ForEachWithEntity([&](ECS::Entity entity, const Physics::ColliderComponent& collider)
     {
@@ -586,9 +610,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 33");
+    AppendLine(output, "GENESIS_SCENE 34");
 
-    char line[4096] = {};
+    char line[8192] = {};
     std::snprintf(
         line,
         sizeof(line),
@@ -637,6 +661,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Gameplay::ScriptComponent script = rec.hasScript
             ? rec.script
             : Gameplay::ScriptComponent{};
+        const ParticleSystemComponent ps = rec.hasParticleSystem
+            ? rec.particleSystem
+            : ParticleSystemComponent{};
         const Physics::ColliderComponent col = rec.hasCollider
             ? rec.collider
             : Physics::ColliderComponent{};
@@ -1093,6 +1120,43 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             static_cast<u32>(pb.bodyType),
             pb.useGravity ? 1u : 0u);
 
+        const usize psStart = std::strlen(line);
+        std::snprintf(
+            line + psStart,
+            sizeof(line) - psStart,
+            " PS %u %u %u %u %u"
+            " %.9g %.9g %.9g %.9g %.9g %.9g"
+            " %.9g %.9g %.9g"
+            " %.9g %.9g %.9g %.9g"
+            " %.9g %.9g %.9g %.9g"
+            " %.9g %.9g"
+            " %u",
+            rec.hasParticleSystem ? 1u : 0u,
+            ps.playing ? 1u : 0u,
+            ps.looping ? 1u : 0u,
+            ps.worldSpace ? 1u : 0u,
+            ps.maxParticles,
+            ps.emissionRate,
+            ps.duration,
+            ps.lifetimeMin,
+            ps.lifetimeMax,
+            ps.startSpeed,
+            ps.speedRandomness,
+            ps.gravity.x,
+            ps.gravity.y,
+            ps.gravity.z,
+            ps.startColor.x,
+            ps.startColor.y,
+            ps.startColor.z,
+            ps.startColor.w,
+            ps.endColor.x,
+            ps.endColor.y,
+            ps.endColor.z,
+            ps.endColor.w,
+            ps.startSize,
+            ps.endSize,
+            ps.randomSeed);
+
         AppendLine(output, line);
     }
 
@@ -1183,7 +1247,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 33u)
+    if (sceneVersion < 1u || sceneVersion > 34u)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
@@ -3152,6 +3216,70 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             }
         }
 
+        if (sceneVersion >= 34u)
+        {
+            const char* particleSuffix = std::strstr(line, " PS ");
+            if (particleSuffix != nullptr)
+            {
+                unsigned int hasParticleSystem = 0u;
+                unsigned int playing = 1u;
+                unsigned int looping = 1u;
+                unsigned int worldSpace = 0u;
+                unsigned int maxParticles = 256u;
+                unsigned int randomSeed = 1337u;
+                const int psParsed = std::sscanf(
+                    particleSuffix,
+                    " PS %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %u",
+                    &hasParticleSystem,
+                    &playing,
+                    &looping,
+                    &worldSpace,
+                    &maxParticles,
+                    &rec.particleSystem.emissionRate,
+                    &rec.particleSystem.duration,
+                    &rec.particleSystem.lifetimeMin,
+                    &rec.particleSystem.lifetimeMax,
+                    &rec.particleSystem.startSpeed,
+                    &rec.particleSystem.speedRandomness,
+                    &rec.particleSystem.gravity.x,
+                    &rec.particleSystem.gravity.y,
+                    &rec.particleSystem.gravity.z,
+                    &rec.particleSystem.startColor.x,
+                    &rec.particleSystem.startColor.y,
+                    &rec.particleSystem.startColor.z,
+                    &rec.particleSystem.startColor.w,
+                    &rec.particleSystem.endColor.x,
+                    &rec.particleSystem.endColor.y,
+                    &rec.particleSystem.endColor.z,
+                    &rec.particleSystem.endColor.w,
+                    &rec.particleSystem.startSize,
+                    &rec.particleSystem.endSize,
+                    &randomSeed);
+                if (psParsed == 25)
+                {
+                    rec.hasParticleSystem = (hasParticleSystem != 0u);
+                    rec.particleSystem.playing = (playing != 0u);
+                    rec.particleSystem.looping = (looping != 0u);
+                    rec.particleSystem.worldSpace = (worldSpace != 0u);
+                    rec.particleSystem.maxParticles = maxParticles;
+                    rec.particleSystem.randomSeed = randomSeed;
+                }
+            }
+        }
+
+        if (rec.hasParticleSystem)
+        {
+            rec.particleSystem.maxParticles = std::max(rec.particleSystem.maxParticles, 1u);
+            rec.particleSystem.emissionRate = std::max(rec.particleSystem.emissionRate, 0.0f);
+            rec.particleSystem.duration = std::max(rec.particleSystem.duration, 0.0f);
+            rec.particleSystem.lifetimeMin = std::max(rec.particleSystem.lifetimeMin, 0.001f);
+            rec.particleSystem.lifetimeMax = std::max(rec.particleSystem.lifetimeMax, rec.particleSystem.lifetimeMin);
+            rec.particleSystem.startSpeed = std::max(rec.particleSystem.startSpeed, 0.0f);
+            rec.particleSystem.speedRandomness = std::max(rec.particleSystem.speedRandomness, 0.0f);
+            rec.particleSystem.startSize = std::max(rec.particleSystem.startSize, 0.0f);
+            rec.particleSystem.endSize = std::max(rec.particleSystem.endSize, 0.0f);
+        }
+
         records.PushBack(rec);
     }
 
@@ -3282,6 +3410,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             Physics::PhysicsBodyComponent physicsBody = rec.physicsBody;
             Physics::UpdateInverseMass(physicsBody);
             registry.AddComponent<Physics::PhysicsBodyComponent>(entity, physicsBody);
+        }
+
+        if (rec.hasParticleSystem)
+        {
+            registry.AddComponent<ParticleSystemComponent>(entity, rec.particleSystem);
         }
     }
 

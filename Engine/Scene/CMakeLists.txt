@@ -27,6 +27,7 @@ genesis_add_module(
         Include/Genesis/Scene/TransformSystem.h
         Include/Genesis/Scene/MeshComponent.h
         Include/Genesis/Scene/MaterialComponent.h
+        Include/Genesis/Scene/ParticleSystemComponent.h
         Include/Genesis/Scene/MaterialSource.h
         Include/Genesis/Scene/RenderSettingsComponent.h
         Include/Genesis/Scene/PostProcessSettingsComponent.h

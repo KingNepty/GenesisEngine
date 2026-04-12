@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Architecture/Editor – New Component Integration Completeness
+
+❌ WRONG:
+Adding a new ECS component only in one surface (for example menu + inspector) while missing serializer, world-clone, duplicate, or startup-scene transfer paths
+
+✅ CORRECT:
+When introducing a component, wire it end-to-end across scene save/load versioning, editor/runtime registry copy helpers, duplicate/prefab flows, and startup/world bootstrap copy paths
+
+RULE:
+Every new component must be integration-checked across all entity copy/persistence seams; partial wiring is considered a regression even if UI authoring appears to work
+
+---
+
 ### Rendering – Translucent Opacity Source Contract
 
 ❌ WRONG:

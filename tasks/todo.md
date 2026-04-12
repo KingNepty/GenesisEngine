@@ -1,3 +1,20 @@
+# TODO - Editor Particle System Basics (2026-04-06)
+
+## Plan
+- [x] Add a minimal `ParticleSystemComponent` in `Engine/Scene` and ensure scene serialization/load supports it without breaking older scene versions.
+- [x] Propagate particle component through editor/runtime registry copy paths (duplicate, play-mode clone, save/open clone paths).
+- [x] Add `Entity -> Effects -> Particle System` creation flow in the editor.
+- [x] Add particle component editing in Inspector (including add/remove component support).
+- [x] Build `GenesisEditor`, verify no new diagnostics, and update docs/lessons.
+
+## Review
+- Added `Scene::ParticleSystemComponent` as first-pass authoring data and registered it in `Engine/Scene/CMakeLists.txt`.
+- Scene persistence now supports particle systems in scene format `GENESIS_SCENE 34` via tagged `PS` suffix payload, while preserving load compatibility for older scene versions.
+- Editor creation flow now includes `Entity -> Effects -> Particle System`, creating entities with `TransformComponent` + `ParticleSystemComponent`.
+- Inspector now supports adding/removing particle systems and editing core particle fields (`playing`, looping, space, counts/rates, lifetime/speed/gravity, colors, size, seed).
+- Particle component propagation was added to all relevant clone/duplication paths (`EditorApp` copy helpers and runtime startup scene transfer in `ModuleManager`) to prevent silent component loss.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded; diagnostics were clean on all touched files.
+
 # TODO - Translucent Albedo Opacity Regression Fix (2026-04-06)
 
 ## Plan

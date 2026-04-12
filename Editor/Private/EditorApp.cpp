@@ -55,6 +55,7 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/SceneSerializer.h>
@@ -1251,6 +1252,10 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Scene::SpotLightComponent>(*dstEntity, *spot);
         }
+        if (const auto* particleSystem = src.TryGetComponent<Scene::ParticleSystemComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::ParticleSystemComponent>(*dstEntity, *particleSystem);
+        }
         if (const auto* renderSettings = src.TryGetComponent<Scene::RenderSettingsComponent>(srcEntity))
         {
             dst.AddComponent<Scene::RenderSettingsComponent>(*dstEntity, *renderSettings);
@@ -1453,6 +1458,10 @@ void CopyEntitySubtreeToRegistry(
         {
             dst.AddComponent<Scene::SpotLightComponent>(*dstEntity, *spot);
         }
+        if (const auto* particleSystem = src.TryGetComponent<Scene::ParticleSystemComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::ParticleSystemComponent>(*dstEntity, *particleSystem);
+        }
         if (const auto* renderSettings = src.TryGetComponent<Scene::RenderSettingsComponent>(srcEntity))
         {
             dst.AddComponent<Scene::RenderSettingsComponent>(*dstEntity, *renderSettings);
@@ -1633,6 +1642,10 @@ void CopyEntitySubtreeToRegistry(
     if (const auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(srcEntity))
     {
         registry.AddComponent<Scene::SpotLightComponent>(dstEntity, *spot);
+    }
+    if (const auto* particleSystem = registry.TryGetComponent<Scene::ParticleSystemComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::ParticleSystemComponent>(dstEntity, *particleSystem);
     }
     if (const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(srcEntity))
     {
@@ -4304,6 +4317,15 @@ void EditorApp::DrawMenuBar()
             ImGui::EndMenu();
         }
 
+        if (ImGui::BeginMenu("Effects"))
+        {
+            if (ImGui::MenuItem("Particle System"))
+            {
+                CreateParticleSystemEntity();
+            }
+            ImGui::EndMenu();
+        }
+
         ImGui::EndMenu();
     }
 
@@ -4952,6 +4974,20 @@ void EditorApp::CreateSkyboxEntity()
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
     m_ctx->registry->AddComponent<Scene::SkyboxComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Skybox");
+    m_state.selectedEntity = e;
+}
+
+void EditorApp::CreateParticleSystemEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity e = m_ctx->registry->CreateEntity();
+    m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ParticleSystemComponent>(e);
+    AssignUniqueEntityName(e, *m_ctx->registry, "Particle System");
     m_state.selectedEntity = e;
 }
 

@@ -88,6 +88,10 @@ private:
                               ECS::Registry& registry,
                               UndoRedoSystem& undoRedo);
 
+    void DrawParticleSystemComponent(ECS::Entity entity,
+                                     ECS::Registry& registry,
+                                     UndoRedoSystem& undoRedo);
+
     void DrawScriptComponent(ECS::Entity entity,
                              ECS::Registry& registry,
                              UndoRedoSystem& undoRedo,
