@@ -543,6 +543,7 @@ struct Renderer::Impl
         u32   bonePaletteOffset = 0;
         u32   boneCount = 0;
         Mat4x4 model = Mat4x4::Identity();
+        f32   transparentSortDistanceSq = 0.0f;
         Mat4x4 rayTracingModel = Mat4x4::Identity();
         bool  hasRayTracingModelOverride = false;
         u32   textureIndex = 0;
@@ -5634,6 +5635,9 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.bonePaletteOffset = useSkinning ? draw.bonePaletteOffset : 0u;
     queued.boneCount = useSkinning ? draw.boneCount : 0u;
     queued.model = draw.model;
+    const Vec3 drawWorldPosition = draw.model.GetTranslation();
+    const f32 transparentSortDistanceSq = drawWorldPosition.DistanceSquared(m_impl->cameraPosition);
+    queued.transparentSortDistanceSq = std::isfinite(transparentSortDistanceSq) ? transparentSortDistanceSq : 0.0f;
     queued.rayTracingModel = draw.rayTracingModel;
     queued.hasRayTracingModelOverride = draw.hasRayTracingModelOverride;
     queued.textureIndex = draw.textureIndex;
@@ -5833,7 +5837,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
         return compareMaterialState(lhs, rhs) == 0;
     };
 
-    // ── Sort draws by instancing-compatible key to maximize batch runs ───
+    // ── Opaque draws are sorted for instancing; transparent draws are
+    //    sorted back-to-front to improve alpha compositing depth buildup. ──
     if (m_impl->sceneDrawCount > 1)
     {
         std::sort(
@@ -5847,6 +5852,40 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 {
                     return !aTransparent;
                 }
+
+                if (aTransparent)
+                {
+                    if (a.transparentSortDistanceSq != b.transparentSortDistanceSq)
+                    {
+                        return a.transparentSortDistanceSq > b.transparentSortDistanceSq;
+                    }
+
+                    const i32 materialCmp = compareMaterialState(a, b);
+                    if (materialCmp != 0)
+                    {
+                        return materialCmp < 0;
+                    }
+
+                    if (a.enableSkinning != b.enableSkinning)
+                    {
+                        return !a.enableSkinning;
+                    }
+                    if (a.meshCacheIndex != b.meshCacheIndex)
+                    {
+                        return a.meshCacheIndex < b.meshCacheIndex;
+                    }
+                    if (a.indexOffset != b.indexOffset)
+                    {
+                        return a.indexOffset < b.indexOffset;
+                    }
+                    if (a.indexCount != b.indexCount)
+                    {
+                        return a.indexCount < b.indexCount;
+                    }
+
+                    return false;
+                }
+
                 if (a.enableSkinning != b.enableSkinning)
                 {
                     return !a.enableSkinning;

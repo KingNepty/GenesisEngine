@@ -1,3 +1,16 @@
+# TODO - Particle Transparent Depth Buildup Fix (2026-04-12)
+
+## Plan
+- [x] Investigate particle depth/compositing behavior in the transparent pass.
+- [x] Ensure transparent particle draws are ordered for correct back-to-front alpha blending.
+- [x] Validate diagnostics and build `GenesisEditor`.
+
+## Review
+- Root cause: scene transparent draws were sorted primarily for instancing/material state, not by camera depth, so dense particle billboards did not compose into expected visual thickness.
+- Added a transparent draw sort-distance key in renderer scene draw items and populated it from model translation vs camera position at submission time.
+- Updated renderer scene queue sorting so transparent draws are ordered back-to-front while opaque draws keep the existing instancing-oriented sort path.
+- Verification: diagnostics clean for `Renderer.cpp`; `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Particle Inspector Readability Pass (2026-04-12)
 
 ## Plan

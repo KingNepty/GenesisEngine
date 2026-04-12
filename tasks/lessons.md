@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Rendering – Transparent Draw Order For Depth Buildup
+
+❌ WRONG:
+Sorting transparent scene draws only by instancing/material compatibility, which breaks back-to-front alpha compositing for dense effects like particles
+
+✅ CORRECT:
+Sort transparent draws back-to-front using camera distance (with stable state-based tie-breakers), while keeping opaque draws sorted for batching
+
+RULE:
+Transparent alpha-blended draws must preserve depth-aware back-to-front ordering; batching order must not override compositing correctness
+
+---
+
 ### Architecture/Editor – New Component Integration Completeness
 
 ❌ WRONG:
