@@ -1,3 +1,21 @@
+# TODO - Lua Multi-Script Component + Public Variables (2026-04-12)
+
+## Plan
+- [x] Refactor `ScriptComponent` to hold multiple script instances per entity.
+- [x] Update `LuaScriptSystem` execution/load/event flow to iterate all script instances on each entity.
+- [x] Update Script inspector UI to add/remove/assign multiple scripts and expose per-script numeric public variables.
+- [x] Extend scene serialization with backward-compatible multi-script payload support.
+- [x] Ensure copy/clone/undo flows sanitize runtime Lua refs for every script instance slot.
+- [x] Validate diagnostics/build and update docs/lessons.
+
+## Review
+- Refactored `Gameplay::ScriptComponent` from single-script fields to `scripts` (`ScriptInstance`) so entities can own multiple Lua scripts.
+- Updated `LuaScriptSystem` to load/tick/dispatch callbacks per script slot, preserve script-local state per slot, and route `Script.GetNumber/SetNumber` through the active script context.
+- Reworked inspector Script component UI to support `Add Script`, per-slot assignment/clear/remove, and per-script `Public Variables` editing backed by each script's numeric state map.
+- Bumped scene format version to `36`, added `SCX` multi-script serialization/load, and retained legacy `SC` support for backward compatibility.
+- Updated editor copy/clone and undo/redo restoration paths to reset Lua runtime refs across all script slots (not just one legacy slot).
+- Build validation: fixed `LuaScriptSystem.h` type-completeness compile errors by including full definitions for `Gameplay::ScriptComponent` and `ECS::Entity`; `Build_CMakeTools` target `GenesisEditor` now succeeds.
+
 # TODO - Lua Character Controller Movement Seam (2026-04-12)
 
 ## Plan

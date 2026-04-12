@@ -611,7 +611,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 35");
+    AppendLine(output, "GENESIS_SCENE 36");
 
     char line[8192] = {};
     std::snprintf(
@@ -1054,7 +1054,12 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 static_cast<unsigned long long>(slot.grantTagWhileActive.id.GetHash()));
         }
 
-        const char* scriptPathToken = script.scriptPath.empty() ? "-" : script.scriptPath.c_str();
+        const u32 scriptCount = rec.hasScript
+            ? static_cast<u32>(script.scripts.size())
+            : 0u;
+        const char* scriptPathToken = (scriptCount > 0u && !script.scripts[0].scriptPath.empty())
+            ? script.scripts[0].scriptPath.c_str()
+            : "-";
         const usize scriptStart = std::strlen(line);
         std::snprintf(
             line + scriptStart,
@@ -1062,6 +1067,21 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             " SC %u %s",
             rec.hasScript ? 1u : 0u,
             scriptPathToken);
+
+        const usize scriptListStart = std::strlen(line);
+        std::snprintf(
+            line + scriptListStart,
+            sizeof(line) - scriptListStart,
+            " SCX %u",
+            scriptCount);
+        for (u32 scriptIndex = 0; scriptIndex < scriptCount; ++scriptIndex)
+        {
+            const char* token = script.scripts[scriptIndex].scriptPath.empty()
+                ? "-"
+                : script.scripts[scriptIndex].scriptPath.c_str();
+            const usize tokenStart = std::strlen(line);
+            std::snprintf(line + tokenStart, sizeof(line) - tokenStart, " %s", token);
+        }
 
         const usize uvStart = std::strlen(line);
         std::snprintf(
@@ -3236,8 +3256,46 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     rec.script = Gameplay::ScriptComponent{};
                     if (rec.hasScript && scriptPath[0] != '\0' && std::strcmp(scriptPath, "-") != 0)
                     {
-                        rec.script.scriptPath = scriptPath;
+                        Gameplay::ScriptComponent::ScriptInstance scriptEntry{};
+                        scriptEntry.scriptPath = scriptPath;
+                        rec.script.scripts.push_back(std::move(scriptEntry));
                     }
+                }
+            }
+        }
+
+        if (sceneVersion >= 36u)
+        {
+            const char* scriptListSuffix = std::strstr(line, " SCX ");
+            if (scriptListSuffix != nullptr)
+            {
+                unsigned int scriptCount = 0u;
+                int consumed = 0;
+                if (std::sscanf(scriptListSuffix, " SCX %u%n", &scriptCount, &consumed) == 1)
+                {
+                    rec.script = Gameplay::ScriptComponent{};
+                    const char* cursor = scriptListSuffix + consumed;
+                    for (unsigned int scriptIndex = 0u; scriptIndex < scriptCount; ++scriptIndex)
+                    {
+                        char scriptPath[512] = {};
+                        int tokenConsumed = 0;
+                        if (std::sscanf(cursor, " %511s%n", scriptPath, &tokenConsumed) != 1 || tokenConsumed <= 0)
+                        {
+                            break;
+                        }
+
+                        cursor += tokenConsumed;
+                        if (scriptPath[0] == '\0' || std::strcmp(scriptPath, "-") == 0)
+                        {
+                            continue;
+                        }
+
+                        Gameplay::ScriptComponent::ScriptInstance scriptEntry{};
+                        scriptEntry.scriptPath = scriptPath;
+                        rec.script.scripts.push_back(std::move(scriptEntry));
+                    }
+
+                    rec.hasScript = (scriptCount > 0u) || rec.hasScript;
                 }
             }
         }

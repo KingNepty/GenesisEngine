@@ -222,6 +222,8 @@ void LuaScriptSystem::OnEndPlay(Gameplay::GameplayWorld& world)
     m_seenEntities.clear();
     m_eventNameByHash.clear();
     m_pendingControllerIntents.clear();
+    m_activeScript = nullptr;
+    m_activeScriptEntity = ECS::Entity::Invalid();
     m_gamepadLogIssued = false;
 }
 
@@ -304,12 +306,15 @@ void LuaScriptSystem::ShutdownLua(Gameplay::GameplayWorld& world)
     if (registry != nullptr)
     {
         ECS::Query<ECS::Write<Gameplay::ScriptComponent>> query(*registry);
-        query.ForEachWithEntity([&](ECS::Entity, Gameplay::ScriptComponent& script)
+        query.ForEachWithEntity([&](ECS::Entity, Gameplay::ScriptComponent& scriptComponent)
         {
-            ReleaseScriptRefs(script);
-            script.loaded = false;
-            script.createdCalled = false;
-            script.lastWriteTimeToken = 0;
+            for (Gameplay::ScriptComponent::ScriptInstance& script : scriptComponent.scripts)
+            {
+                ReleaseScriptRefs(script);
+                script.loaded = false;
+                script.createdCalled = false;
+                script.lastWriteTimeToken = 0;
+            }
         });
     }
 
@@ -430,9 +435,9 @@ void LuaScriptSystem::TickScripts(Gameplay::GameplayWorld& world, f32 dt)
     m_currentDt = dt;
 
     ECS::Query<ECS::Write<Gameplay::ScriptComponent>> query(*registry);
-    query.ForEachWithEntity([&](ECS::Entity entity, Gameplay::ScriptComponent& script)
+    query.ForEachWithEntity([&](ECS::Entity entity, Gameplay::ScriptComponent& scriptComponent)
     {
-        if (script.scriptPath.empty())
+        if (scriptComponent.scripts.empty())
         {
             return;
         }
@@ -440,27 +445,35 @@ void LuaScriptSystem::TickScripts(Gameplay::GameplayWorld& world, f32 dt)
         const u64 entityKey = PackEntity(entity);
         m_seenEntities.insert(entityKey);
 
-        if (!EnsureScriptLoaded(*registry, entity, script))
+        for (Gameplay::ScriptComponent::ScriptInstance& script : scriptComponent.scripts)
         {
-            return;
-        }
-
-        if (!script.createdCalled)
-        {
-            if (script.onCreateRef != kLuaNoRef)
+            if (script.scriptPath.empty())
             {
-                const bool ok = CallFunctionRef(script.onCreateRef, entity, 0.0f);
-                if (!ok)
-                {
-                    return;
-                }
+                continue;
             }
-            script.createdCalled = true;
-        }
 
-        if (script.onUpdateRef != kLuaNoRef)
-        {
-            static_cast<void>(CallFunctionRef(script.onUpdateRef, entity, dt));
+            if (!EnsureScriptLoaded(*registry, entity, script))
+            {
+                continue;
+            }
+
+            if (!script.createdCalled)
+            {
+                if (script.onCreateRef != kLuaNoRef)
+                {
+                    const bool ok = CallFunctionRef(script.onCreateRef, entity, 0.0f, &script);
+                    if (!ok)
+                    {
+                        continue;
+                    }
+                }
+                script.createdCalled = true;
+            }
+
+            if (script.onUpdateRef != kLuaNoRef)
+            {
+                static_cast<void>(CallFunctionRef(script.onUpdateRef, entity, dt, &script));
+            }
         }
     });
 
@@ -543,27 +556,37 @@ void LuaScriptSystem::DispatchEvents(Gameplay::GameplayWorld& world, const Gamep
             continue;
         }
 
-        Gameplay::ScriptComponent* script = registry->TryGetComponent<Gameplay::ScriptComponent>(evt.target);
-        if (script == nullptr || script->scriptPath.empty())
+        Gameplay::ScriptComponent* scriptComponent = registry->TryGetComponent<Gameplay::ScriptComponent>(evt.target);
+        if (scriptComponent == nullptr || scriptComponent->scripts.empty())
         {
             continue;
         }
 
         m_seenEntities.insert(PackEntity(evt.target));
 
-        if (!EnsureScriptLoaded(*registry, evt.target, *script))
+        for (Gameplay::ScriptComponent::ScriptInstance& script : scriptComponent->scripts)
         {
-            continue;
-        }
+            if (script.scriptPath.empty())
+            {
+                continue;
+            }
 
-        if (script->onEventRef != kLuaNoRef)
-        {
-            static_cast<void>(CallEventFunctionRef(script->onEventRef, evt.target, evt));
+            if (!EnsureScriptLoaded(*registry, evt.target, script))
+            {
+                continue;
+            }
+
+            if (script.onEventRef != kLuaNoRef)
+            {
+                static_cast<void>(CallEventFunctionRef(script.onEventRef, evt.target, evt, &script));
+            }
         }
     }
 }
 
-bool LuaScriptSystem::EnsureScriptLoaded(ECS::Registry& registry, ECS::Entity entity, Gameplay::ScriptComponent& script)
+bool LuaScriptSystem::EnsureScriptLoaded(ECS::Registry& registry,
+                                         ECS::Entity entity,
+                                         Gameplay::ScriptComponent::ScriptInstance& script)
 {
     if (m_lua == nullptr)
     {
@@ -608,7 +631,8 @@ bool LuaScriptSystem::EnsureScriptLoaded(ECS::Registry& registry, ECS::Entity en
     return script.loaded;
 }
 
-bool LuaScriptSystem::LoadScriptChunk(Gameplay::ScriptComponent& script, const std::string& resolvedPath)
+bool LuaScriptSystem::LoadScriptChunk(Gameplay::ScriptComponent::ScriptInstance& script,
+                                      const std::string& resolvedPath)
 {
     if (m_lua == nullptr)
     {
@@ -684,7 +708,7 @@ bool LuaScriptSystem::LoadScriptChunk(Gameplay::ScriptComponent& script, const s
     return true;
 }
 
-void LuaScriptSystem::ReleaseScriptRefs(Gameplay::ScriptComponent& script)
+void LuaScriptSystem::ReleaseScriptRefs(Gameplay::ScriptComponent::ScriptInstance& script)
 {
     if (m_lua == nullptr)
     {
@@ -713,7 +737,10 @@ void LuaScriptSystem::ReleaseScriptRefs(Gameplay::ScriptComponent& script)
     // State is intentionally preserved across hot reloads. It is released on EndPlay.
 }
 
-bool LuaScriptSystem::CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 dt)
+bool LuaScriptSystem::CallFunctionRef(i32 functionRef,
+                                      ECS::Entity entity,
+                                      f32 dt,
+                                      Gameplay::ScriptComponent::ScriptInstance* scriptContext)
 {
     if (m_lua == nullptr || functionRef == kLuaNoRef)
     {
@@ -726,6 +753,11 @@ bool LuaScriptSystem::CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 d
         lua_pop(m_lua, 1);
         return false;
     }
+
+    const ECS::Entity previousActiveEntity = m_activeScriptEntity;
+    Gameplay::ScriptComponent::ScriptInstance* previousActiveScript = m_activeScript;
+    m_activeScriptEntity = entity;
+    m_activeScript = scriptContext;
 
     lua_pushinteger(m_lua, static_cast<lua_Integer>(PackEntity(entity)));
     if (dt > 0.0f)
@@ -738,8 +770,12 @@ bool LuaScriptSystem::CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 d
                           "[LuaScriptSystem] Script callback failed: %s",
                           (err != nullptr) ? err : "unknown Lua callback error");
             lua_pop(m_lua, 1);
+            m_activeScriptEntity = previousActiveEntity;
+            m_activeScript = previousActiveScript;
             return false;
         }
+        m_activeScriptEntity = previousActiveEntity;
+        m_activeScript = previousActiveScript;
         return true;
     }
 
@@ -750,13 +786,20 @@ bool LuaScriptSystem::CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 d
                       "[LuaScriptSystem] Script callback failed: %s",
                       (err != nullptr) ? err : "unknown Lua callback error");
         lua_pop(m_lua, 1);
+        m_activeScriptEntity = previousActiveEntity;
+        m_activeScript = previousActiveScript;
         return false;
     }
 
+    m_activeScriptEntity = previousActiveEntity;
+    m_activeScript = previousActiveScript;
     return true;
 }
 
-bool LuaScriptSystem::CallEventFunctionRef(i32 functionRef, ECS::Entity entity, const Gameplay::GameplayEvent& event)
+bool LuaScriptSystem::CallEventFunctionRef(i32 functionRef,
+                                           ECS::Entity entity,
+                                           const Gameplay::GameplayEvent& event,
+                                           Gameplay::ScriptComponent::ScriptInstance* scriptContext)
 {
     if (m_lua == nullptr || functionRef == kLuaNoRef)
     {
@@ -769,6 +812,11 @@ bool LuaScriptSystem::CallEventFunctionRef(i32 functionRef, ECS::Entity entity, 
         lua_pop(m_lua, 1);
         return false;
     }
+
+    const ECS::Entity previousActiveEntity = m_activeScriptEntity;
+    Gameplay::ScriptComponent::ScriptInstance* previousActiveScript = m_activeScript;
+    m_activeScriptEntity = entity;
+    m_activeScript = scriptContext;
 
     lua_pushinteger(m_lua, static_cast<lua_Integer>(PackEntity(entity)));
 
@@ -804,9 +852,13 @@ bool LuaScriptSystem::CallEventFunctionRef(i32 functionRef, ECS::Entity entity, 
                       "[LuaScriptSystem] Script event callback failed: %s",
                       (err != nullptr) ? err : "unknown Lua callback error");
         lua_pop(m_lua, 1);
+        m_activeScriptEntity = previousActiveEntity;
+        m_activeScript = previousActiveScript;
         return false;
     }
 
+    m_activeScriptEntity = previousActiveEntity;
+    m_activeScript = previousActiveScript;
     return true;
 }
 
@@ -1799,9 +1851,25 @@ int LuaScriptSystem::Lua_ScriptGetNumber(lua_State* L)
     }
 
     ECS::Registry* registry = self->m_world->GetRegistry();
-    Gameplay::ScriptComponent* script = (registry != nullptr)
+    Gameplay::ScriptComponent* scriptComponent = (registry != nullptr)
         ? registry->TryGetComponent<Gameplay::ScriptComponent>(entity)
         : nullptr;
+    if (scriptComponent == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    Gameplay::ScriptComponent::ScriptInstance* script = nullptr;
+    if (self->m_activeScript != nullptr && self->m_activeScriptEntity == entity)
+    {
+        script = self->m_activeScript;
+    }
+    else if (!scriptComponent->scripts.empty())
+    {
+        script = &scriptComponent->scripts[0];
+    }
+
     if (script == nullptr)
     {
         lua_pushnumber(L, 0.0);
@@ -1836,9 +1904,24 @@ int LuaScriptSystem::Lua_ScriptSetNumber(lua_State* L)
     const f64 value = static_cast<f64>(luaL_optnumber(L, ResolveArgIndex(L, 3), 0.0));
 
     ECS::Registry* registry = self->m_world->GetRegistry();
-    Gameplay::ScriptComponent* script = (registry != nullptr)
+    Gameplay::ScriptComponent* scriptComponent = (registry != nullptr)
         ? registry->TryGetComponent<Gameplay::ScriptComponent>(entity)
         : nullptr;
+    if (scriptComponent == nullptr)
+    {
+        return 0;
+    }
+
+    Gameplay::ScriptComponent::ScriptInstance* script = nullptr;
+    if (self->m_activeScript != nullptr && self->m_activeScriptEntity == entity)
+    {
+        script = self->m_activeScript;
+    }
+    else if (!scriptComponent->scripts.empty())
+    {
+        script = &scriptComponent->scripts[0];
+    }
+
     if (script == nullptr)
     {
         return 0;

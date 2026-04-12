@@ -251,6 +251,19 @@ Script inspector must not silently replace existing scripts from drag-drop or br
 
 ---
 
+### Scripting – Multi-Slot Execution Contract
+
+❌ WRONG:
+Keeping script execution, serialization, or Lua-ref sanitization logic hardcoded to a single script field after introducing multi-script authoring
+
+✅ CORRECT:
+Iterate every `ScriptComponent::ScriptInstance` in runtime tick/event paths, scene persistence paths, and editor clone/undo sanitization paths
+
+RULE:
+When script authoring is multi-slot, all runtime and editor data paths must process every script slot consistently
+
+---
+
 ### Editor – Asset Browser View Parity
 
 ❌ WRONG:

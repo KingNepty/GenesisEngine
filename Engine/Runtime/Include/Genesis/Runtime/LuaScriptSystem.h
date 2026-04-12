@@ -4,7 +4,9 @@
 /// @brief Lua-driven gameplay script system with ECS component integration.
 
 #include <Genesis/Gameplay/GameplaySystem.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Core/Types.h>
+#include <Genesis/ECS/Entity.h>
 
 #include <unordered_map>
 #include <unordered_set>
@@ -15,13 +17,11 @@ struct lua_State;
 namespace Genesis::Gameplay
 {
 class GameplayWorld;
-struct ScriptComponent;
 struct GameplayEvent;
 }
 
 namespace Genesis::ECS
 {
-struct Entity;
 class Registry;
 }
 
@@ -57,12 +57,20 @@ private:
     void FlushPendingControllerIntents(ECS::Registry& registry);
     void DispatchEvents(Gameplay::GameplayWorld& world, const Gameplay::GameplayEvent* events, usize count);
 
-    bool EnsureScriptLoaded(ECS::Registry& registry, ECS::Entity entity, Gameplay::ScriptComponent& script);
-    bool LoadScriptChunk(Gameplay::ScriptComponent& script, const std::string& resolvedPath);
-    void ReleaseScriptRefs(Gameplay::ScriptComponent& script);
+    bool EnsureScriptLoaded(ECS::Registry& registry,
+                            ECS::Entity entity,
+                            Gameplay::ScriptComponent::ScriptInstance& script);
+    bool LoadScriptChunk(Gameplay::ScriptComponent::ScriptInstance& script, const std::string& resolvedPath);
+    void ReleaseScriptRefs(Gameplay::ScriptComponent::ScriptInstance& script);
 
-    bool CallFunctionRef(i32 functionRef, ECS::Entity entity, f32 dt);
-    bool CallEventFunctionRef(i32 functionRef, ECS::Entity entity, const Gameplay::GameplayEvent& event);
+    bool CallFunctionRef(i32 functionRef,
+                         ECS::Entity entity,
+                         f32 dt,
+                         Gameplay::ScriptComponent::ScriptInstance* scriptContext);
+    bool CallEventFunctionRef(i32 functionRef,
+                              ECS::Entity entity,
+                              const Gameplay::GameplayEvent& event,
+                              Gameplay::ScriptComponent::ScriptInstance* scriptContext);
 
     [[nodiscard]] u64 ReadScriptWriteToken(const std::string& path) const;
     void CleanupMissingEntities(ECS::Registry& registry);
@@ -141,6 +149,8 @@ private:
     std::unordered_set<u64> m_seenEntities{};
     std::unordered_map<u64, std::string> m_eventNameByHash{};
     std::unordered_map<u64, PendingControllerIntent> m_pendingControllerIntents{};
+    Gameplay::ScriptComponent::ScriptInstance* m_activeScript = nullptr;
+    ECS::Entity m_activeScriptEntity = ECS::Entity::Invalid();
 };
 
 } // namespace Genesis::Runtime

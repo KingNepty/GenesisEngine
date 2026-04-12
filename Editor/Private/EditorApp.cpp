@@ -1684,14 +1684,17 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         if (const auto* script = src.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
         {
             Gameplay::ScriptComponent copy = *script;
-            copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.loaded = false;
-            copy.createdCalled = false;
-            copy.lastWriteTimeToken = 0;
+            for (auto& scriptSlot : copy.scripts)
+            {
+                scriptSlot.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.loaded = false;
+                scriptSlot.createdCalled = false;
+                scriptSlot.lastWriteTimeToken = 0;
+            }
             dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
         }
     }
@@ -1890,14 +1893,17 @@ void CopyEntitySubtreeToRegistry(
         if (const auto* script = src.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
         {
             Gameplay::ScriptComponent copy = *script;
-            copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
-            copy.loaded = false;
-            copy.createdCalled = false;
-            copy.lastWriteTimeToken = 0;
+            for (auto& scriptSlot : copy.scripts)
+            {
+                scriptSlot.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.loaded = false;
+                scriptSlot.createdCalled = false;
+                scriptSlot.lastWriteTimeToken = 0;
+            }
             dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
         }
     }
@@ -2067,14 +2073,17 @@ void CopyEntitySubtreeToRegistry(
     if (const auto* script = registry.TryGetComponent<Gameplay::ScriptComponent>(srcEntity))
     {
         Gameplay::ScriptComponent copy = *script;
-        copy.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
-        copy.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        copy.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        copy.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
-        copy.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        copy.loaded = false;
-        copy.createdCalled = false;
-        copy.lastWriteTimeToken = 0;
+        for (auto& scriptSlot : copy.scripts)
+        {
+            scriptSlot.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+            scriptSlot.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            scriptSlot.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            scriptSlot.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+            scriptSlot.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+            scriptSlot.loaded = false;
+            scriptSlot.createdCalled = false;
+            scriptSlot.lastWriteTimeToken = 0;
+        }
         registry.AddComponent<Gameplay::ScriptComponent>(dstEntity, copy);
     }
 

@@ -59,14 +59,14 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 ## Runtime
 
 - Engine config/context, module manager, main loop.
-- **Scripting**: Lua gameplay runtime with entity lifecycle callbacks, input/events/world-query bindings, and character-controller intent submission that keeps fixed-step collision and gravity authoritative.
+- **Scripting**: Lua gameplay runtime with entity lifecycle callbacks, input/events/world-query bindings, multi-script-per-entity execution, inspector-exposed per-script numeric public variables, and character-controller intent submission that keeps fixed-step collision and gravity authoritative.
 - **Rendering prep**: Frustum culling (per submesh), render prep system, skeletal submission.
 - **Camera & debug**: Fly camera, debug overlay (including RT shadow debug), Tracy CPU/GPU profiling integration.
 
 ## Editor
 
 - **Application**: ImGui-based editor app, preferences (incl. VSync / uncapped FPS), **recent scenes** and **panel layout** persistence, native file dialogs, play mode with runtime world clone and gameplay startup; **per-scene editor camera** save/load (sidecar next to the `.gscene`); optional **scene snapshot** restore (`.editor_snapshot.gscene`) for recovery flows.
-- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags, particle-system basics), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
+- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags, multi-slot script component with per-script public variable editing, particle-system basics), asset browser, console, viewport (picking, box select, submesh proxies/gizmos), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
 - **UX**: Undo/redo (including component commands), selection system, duplicate, entity naming, overlay stats.
 
 ## Tools

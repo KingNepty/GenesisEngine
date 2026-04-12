@@ -2756,141 +2756,178 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
         return;
     }
 
-    auto resetRuntimeState = [&]()
+    auto resetRuntimeState = [&](Gameplay::ScriptComponent::ScriptInstance& scriptSlot)
     {
-        script->chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
-        script->onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        script->onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        script->onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
-        script->stateRef = Gameplay::ScriptComponent::kLuaNoRef;
-        script->lastWriteTimeToken = 0;
-        script->loaded = false;
-        script->createdCalled = false;
+        scriptSlot.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.lastWriteTimeToken = 0;
+        scriptSlot.loaded = false;
+        scriptSlot.createdCalled = false;
     };
 
-    static ECS::Entity s_scriptEditEntity = ECS::Entity::Invalid();
-    static char s_scriptPathBuffer[1024] = {};
-    if (s_scriptEditEntity != entity)
+    if (ImGui::Button("Add Script"))
     {
-        std::snprintf(s_scriptPathBuffer, sizeof(s_scriptPathBuffer), "%s", script->scriptPath.c_str());
-        NormalizePathSlashes(s_scriptPathBuffer);
-        s_scriptEditEntity = entity;
+        script->scripts.emplace_back();
     }
 
-    auto tryAssignScriptPath = [&](const char* candidatePath) -> bool
+    if (script->scripts.empty())
     {
-        if (candidatePath == nullptr || candidatePath[0] == '\0' || !IsLuaFilePath(candidatePath))
+        ImGui::TextDisabled("No scripts assigned.");
+    }
+
+    bool removedAnyScript = false;
+    for (usize scriptIndex = 0; scriptIndex < script->scripts.size(); ++scriptIndex)
+    {
+        Gameplay::ScriptComponent::ScriptInstance& scriptSlot = script->scripts[scriptIndex];
+
+        ImGui::PushID(static_cast<int>(scriptIndex));
+        ImGui::Separator();
+        ImGui::Text("Script %u", static_cast<unsigned int>(scriptIndex + 1u));
+
+        char scriptPathBuffer[1024] = {};
+        std::snprintf(scriptPathBuffer, sizeof(scriptPathBuffer), "%s", scriptSlot.scriptPath.c_str());
+        NormalizePathSlashes(scriptPathBuffer);
+        ImGui::InputText("Path", scriptPathBuffer, sizeof(scriptPathBuffer), ImGuiInputTextFlags_ReadOnly);
+
+        auto tryAssignScriptPath = [&](const char* candidatePath) -> bool
         {
-            return false;
+            if (candidatePath == nullptr || candidatePath[0] == '\0' || !IsLuaFilePath(candidatePath))
+            {
+                return false;
+            }
+
+            if (!scriptSlot.scriptPath.empty())
+            {
+                return false;
+            }
+
+            char relativePath[1024] = {};
+            if (IsAbsolutePath(candidatePath) && TryMakeProjectRelativePath(projectRoot,
+                                                                            candidatePath,
+                                                                            relativePath,
+                                                                            sizeof(relativePath)))
+            {
+                scriptSlot.scriptPath = relativePath;
+            }
+            else
+            {
+                scriptSlot.scriptPath = candidatePath;
+                for (char& c : scriptSlot.scriptPath)
+                {
+                    if (c == '\\')
+                    {
+                        c = '/';
+                    }
+                }
+            }
+
+            resetRuntimeState(scriptSlot);
+            scriptSlot.numericState.clear();
+            return true;
+        };
+
+        const char* dropLabel = scriptSlot.scriptPath.empty()
+            ? "Drop .lua asset from Asset Browser"
+            : "Script already assigned";
+        ImGui::Button(dropLabel, ImVec2(ImGui::GetContentRegionAvail().x, 28.0f));
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+            {
+                if (payload->DataSize == sizeof(AssetDragDropPayload))
+                {
+                    const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+
+                    const char* droppedPath = nullptr;
+                    if (assetDatabase != nullptr && dropped->assetId.IsValid())
+                    {
+                        if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(dropped->assetId))
+                        {
+                            if (descriptor->sourcePath[0] != '\0')
+                            {
+                                droppedPath = descriptor->sourcePath;
+                            }
+                        }
+                    }
+
+                    if (droppedPath == nullptr && dropped->runtimePath[0] != '\0')
+                    {
+                        droppedPath = dropped->runtimePath;
+                    }
+
+                    if (droppedPath != nullptr && IsLuaFilePath(droppedPath))
+                    {
+                        static_cast<void>(tryAssignScriptPath(droppedPath));
+                    }
+                }
+            }
+            ImGui::EndDragDropTarget();
         }
 
-        if (!script->scriptPath.empty())
+        if (ImGui::Button("Browse Lua..."))
         {
-            return false;
+            char pickedPath[1024] = {};
+            if (OpenLuaScriptDialog(projectRoot, pickedPath, sizeof(pickedPath)))
+            {
+                static_cast<void>(tryAssignScriptPath(pickedPath));
+            }
         }
 
-        char relativePath[1024] = {};
-        if (IsAbsolutePath(candidatePath) && TryMakeProjectRelativePath(projectRoot,
-                                                                        candidatePath,
-                                                                        relativePath,
-                                                                        sizeof(relativePath)))
+        ImGui::SameLine();
+        if (ImGui::Button("Clear Script"))
         {
-            script->scriptPath = relativePath;
+            scriptSlot.scriptPath.clear();
+            resetRuntimeState(scriptSlot);
+            scriptSlot.numericState.clear();
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Remove Script"))
+        {
+            script->scripts.erase(script->scripts.begin() + scriptIndex);
+            removedAnyScript = true;
+            ImGui::PopID();
+            break;
+        }
+
+        ImGui::Text("Loaded: %s", scriptSlot.loaded ? "yes" : "no");
+        ImGui::Text("OnCreate Called: %s", scriptSlot.createdCalled ? "yes" : "no");
+
+        if (!scriptSlot.numericState.empty())
+        {
+            if (ImGui::TreeNode("Public Variables"))
+            {
+                for (auto& [name, value] : scriptSlot.numericState)
+                {
+                    f32 numericValue = static_cast<f32>(value);
+                    if (ImGui::DragFloat(name.c_str(), &numericValue, 0.05f))
+                    {
+                        value = static_cast<f64>(numericValue);
+                    }
+                }
+                ImGui::TreePop();
+            }
         }
         else
         {
-            script->scriptPath = candidatePath;
-            for (char& c : script->scriptPath)
-            {
-                if (c == '\\')
-                {
-                    c = '/';
-                }
-            }
+            ImGui::TextDisabled("No public variables discovered yet.");
         }
 
-        resetRuntimeState();
-        script->numericState.clear();
-        std::snprintf(s_scriptPathBuffer, sizeof(s_scriptPathBuffer), "%s", script->scriptPath.c_str());
-        NormalizePathSlashes(s_scriptPathBuffer);
-        return true;
-    };
-
-    ImGui::InputText("Script Path", s_scriptPathBuffer, sizeof(s_scriptPathBuffer), ImGuiInputTextFlags_ReadOnly);
-
-    const char* dropLabel = script->scriptPath.empty()
-        ? "Drop .lua asset from Asset Browser"
-        : "Script already assigned";
-    ImGui::Button(dropLabel, ImVec2(ImGui::GetContentRegionAvail().x, 28.0f));
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
-        {
-            if (payload->DataSize == sizeof(AssetDragDropPayload))
-            {
-                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
-
-                const char* droppedPath = nullptr;
-                if (assetDatabase != nullptr && dropped->assetId.IsValid())
-                {
-                    if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(dropped->assetId))
-                    {
-                        if (descriptor->sourcePath[0] != '\0')
-                        {
-                            droppedPath = descriptor->sourcePath;
-                        }
-                    }
-                }
-
-                if (droppedPath == nullptr && dropped->runtimePath[0] != '\0')
-                {
-                    droppedPath = dropped->runtimePath;
-                }
-
-                if (droppedPath != nullptr && IsLuaFilePath(droppedPath))
-                {
-                    static_cast<void>(tryAssignScriptPath(droppedPath));
-                }
-            }
-        }
-        ImGui::EndDragDropTarget();
+        ImGui::PopID();
     }
 
-    if (ImGui::Button("Browse Lua..."))
+    if (removedAnyScript && script->scripts.empty())
     {
-        char pickedPath[1024] = {};
-        if (OpenLuaScriptDialog(projectRoot, pickedPath, sizeof(pickedPath)))
-        {
-            static_cast<void>(tryAssignScriptPath(pickedPath));
-        }
+        ImGui::TextDisabled("No scripts assigned.");
     }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Clear Script"))
-    {
-        script->scriptPath.clear();
-        resetRuntimeState();
-        script->numericState.clear();
-        s_scriptPathBuffer[0] = '\0';
-    }
-
-    if (!script->scriptPath.empty())
-    {
-        ImGui::TextDisabled("Script already exists. Clear it before adding another.");
-    }
-
-    ImGui::Text("Loaded: %s", script->loaded ? "yes" : "no");
-    ImGui::Text("OnCreate Called: %s", script->createdCalled ? "yes" : "no");
 
     ImGui::Spacing();
     if (ImGui::Button("Remove Component##Script"))
     {
         registry.RemoveComponent<Gameplay::ScriptComponent>(entity);
-        if (s_scriptEditEntity == entity)
-        {
-            s_scriptEditEntity = ECS::Entity::Invalid();
-            s_scriptPathBuffer[0] = '\0';
-        }
         return;
     }
 }

@@ -119,14 +119,17 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
 
 static void SanitizeScriptRuntimeRefs(Gameplay::ScriptComponent& script)
 {
-    script.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
-    script.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
-    script.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
-    script.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
-    script.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
-    script.loaded = false;
-    script.createdCalled = false;
-    script.lastWriteTimeToken = 0;
+    for (auto& scriptSlot : script.scripts)
+    {
+        scriptSlot.chunkRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onCreateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onUpdateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.onEventRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.stateRef = Gameplay::ScriptComponent::kLuaNoRef;
+        scriptSlot.loaded = false;
+        scriptSlot.createdCalled = false;
+        scriptSlot.lastWriteTimeToken = 0;
+    }
 }
 
 static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,

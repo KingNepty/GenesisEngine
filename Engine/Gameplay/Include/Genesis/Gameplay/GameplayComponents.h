@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Genesis::Gameplay
 {
@@ -185,19 +186,24 @@ struct ScriptComponent
 {
     static constexpr i32 kLuaNoRef = -2;
 
-    std::string scriptPath{};
+    struct ScriptInstance
+    {
+        std::string scriptPath{};
 
-    i32 chunkRef = kLuaNoRef;
-    i32 onCreateRef = kLuaNoRef;
-    i32 onUpdateRef = kLuaNoRef;
-    i32 onEventRef = kLuaNoRef;
-    i32 stateRef = kLuaNoRef;
+        i32 chunkRef = kLuaNoRef;
+        i32 onCreateRef = kLuaNoRef;
+        i32 onUpdateRef = kLuaNoRef;
+        i32 onEventRef = kLuaNoRef;
+        i32 stateRef = kLuaNoRef;
 
-    u64 lastWriteTimeToken = 0;
-    bool loaded = false;
-    bool createdCalled = false;
+        u64 lastWriteTimeToken = 0;
+        bool loaded = false;
+        bool createdCalled = false;
 
-    std::unordered_map<std::string, f64> numericState{};
+        std::unordered_map<std::string, f64> numericState{};
+    };
+
+    std::vector<ScriptInstance> scripts{};
 };
 
 } // namespace Genesis::Gameplay
