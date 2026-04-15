@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Mesh Sweep Contact Response Contract
+
+❌ WRONG:
+Using mesh capsule contacts with triangle->capsule normals and deepest-penetration selection only, then accepting fraction-0 support start-overlap as an unconditional sweep stop during horizontal movement
+
+✅ CORRECT:
+Return mesh sweep normals in the same capsule->obstacle convention as primitive contacts, prioritize contact normals that align with sweep approach for blocking response, and skip horizontal fraction-0 support early-out when it is non-blocking so forward blockers can still be found
+
+RULE:
+Character-controller sweeps against mesh colliders must preserve primitive contact semantics (normal orientation, blocker prioritization, and start-overlap handling) or lateral barriers will be bypassed while support grounding still appears correct
+
+---
+
 ### Physics/Gameplay - Controller Sweep Reuse Contract
 
 ❌ WRONG:

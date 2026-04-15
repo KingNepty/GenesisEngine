@@ -1,3 +1,24 @@
+# TODO - Character Controller Mesh Response Fix Set (2026-04-16)
+
+## Plan
+- [x] Normalize mesh sweep normals to the same controller contact convention used by primitive contacts.
+- [x] Improve mesh capsule contact selection so horizontal blocking triangles are preferred over support triangles during movement sweeps.
+- [x] Prevent non-blocking support start-overlap from prematurely terminating horizontal sweeps.
+- [x] Build `GenesisEditor` and verify diagnostics are clean for touched files.
+
+## Review
+- Root cause: mesh sweep contact generation and controller response contracts diverged from primitive behavior:
+	- mesh capsule-triangle normals were returned in triangle->capsule orientation,
+	- mesh contact selection preferred deepest penetration, which let support triangles dominate over lateral blocking triangles,
+	- fraction-0 support start-overlap could terminate horizontal sweeps before forward blockers were evaluated.
+- Fix in `Engine/Physics/Private/PhysicsQueries.cpp`:
+	- canonicalized mesh sweep normals to capsule->triangle orientation,
+	- extended mesh capsule contact selection to prioritize movement-approach blocking normals first and penetration second,
+	- gated start-overlap early-out for horizontal sweeps when contact is support-like and non-blocking, allowing continued sweep for forward blockers.
+- Verification:
+	- `Build_CMakeTools` succeeded (full workspace build including `GenesisEditor`).
+	- Diagnostics are clean for `Engine/Physics/Private/PhysicsQueries.cpp` and `tasks/todo.md`.
+
 # TODO - Character Controller Sweep Reuse Step 4 (2026-04-16)
 
 ## Plan

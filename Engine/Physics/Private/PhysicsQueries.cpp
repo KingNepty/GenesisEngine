@@ -34,6 +34,10 @@ static constexpr f32 kSweepStepDistanceFactor = 0.5f;
 static constexpr i32 kSweepRefinementIterations = 3;
 static constexpr u32 kDebugLogInterval = 60u;
 static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
+static constexpr f32 kSweepSupportNormalDotThreshold = 0.5f;
+static constexpr f32 kSweepHorizontalDirectionYThreshold = 0.25f;
+static constexpr f32 kSweepSupportStartOverlapApproachThreshold = 0.2f;
+static constexpr f32 kMeshContactApproachEpsilon = 0.01f;
 static constexpr f32 kTriangleGridMinCellSize = 0.25f;
 static constexpr f32 kTriangleGridTargetCellsPerAxis = 24.0f;
 static constexpr i32 kTriangleGridMaxCellsPerTriangle = 64;
@@ -703,6 +707,7 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
 [[nodiscard]] static bool CapsuleTriangleMeshContact(const Vec3& center,
                                                      f32 halfHeight,
                                                      f32 radius,
+                                                     const Vec3& sweepDirection,
                                                      const TriangleMeshData& mesh,
                                                      WorldTriangleMeshData& worldMesh,
                                                      Vec3& outNormal,
@@ -721,8 +726,10 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
         std::max(segA.z, segB.z) + radius);
 
     bool hit = false;
+    f32 bestApproach = -kF32Max;
     f32 bestPenetration = 0.0f;
     Vec3 bestNormal = Vec3::Up();
+    const Vec3 normalizedSweepDirection = sweepDirection.NormalizedSafe();
 
     const AABB queryBounds(capsuleMin, capsuleMax);
     CollectTriangleCandidates(worldMesh, queryBounds, s_triangleQueryCandidates);
@@ -765,9 +772,19 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
                 continue;
             }
 
-            if (!hit || penetration > bestPenetration)
+            // SphereTriangleContact returns triangle->capsule normal. Queries and
+            // character response expect capsule->triangle for consistency with
+            // primitive narrowphase manifold orientation.
+            n = n * -1.0f;
+
+            const f32 approach = n.Dot(normalizedSweepDirection);
+            if (!hit
+                || approach > (bestApproach + kMeshContactApproachEpsilon)
+                || (std::fabs(approach - bestApproach) <= kMeshContactApproachEpsilon
+                    && penetration > bestPenetration))
             {
                 hit = true;
+                bestApproach = approach;
                 bestPenetration = penetration;
                 bestNormal = n;
             }
@@ -1072,6 +1089,7 @@ bool SweepCapsule(
                     sweepCenter,
                     capsuleHalfHeight,
                     capsuleRadius,
+                    direction,
                     *meshTriangleData,
                     *worldTriangleMeshData,
                     outNormal,
@@ -1111,15 +1129,31 @@ bool SweepCapsule(
                     return;
                 }
 
-                found = true;
-                bestFraction = 0.0f;
-                outHit.entity = entity;
-                outHit.fraction = 0.0f;
-                outHit.penetration = startPenetration;
-                outHit.startOverlap = true;
-                outHit.normal = startNormal;
-                outHit.point = capsuleCenter;
-                return;
+                const f32 startNormalDotUpAbs = std::fabs(startNormal.Dot(Vec3::Up()));
+                const bool horizontalSweep = std::fabs(direction.y) < kSweepHorizontalDirectionYThreshold;
+                const bool supportLikeNormal = startNormalDotUpAbs >= kSweepSupportNormalDotThreshold;
+                const f32 startApproach = startNormal.Dot(direction);
+                const bool nonBlockingSupportTouch = horizontalSweep
+                    && supportLikeNormal
+                    && startApproach < kSweepSupportStartOverlapApproachThreshold;
+                if (nonBlockingSupportTouch)
+                {
+                    // Horizontal movement frequently starts in floor support touch.
+                    // Keep sweeping for forward blockers instead of terminating at
+                    // fraction 0 with a non-blocking support contact.
+                }
+                else
+                {
+                    found = true;
+                    bestFraction = 0.0f;
+                    outHit.entity = entity;
+                    outHit.fraction = 0.0f;
+                    outHit.penetration = startPenetration;
+                    outHit.startOverlap = true;
+                    outHit.normal = startNormal;
+                    outHit.point = capsuleCenter;
+                    return;
+                }
             }
         }
 
