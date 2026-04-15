@@ -1,3 +1,23 @@
+# TODO - Character Controller Sweep Reuse Step 4 (2026-04-16)
+
+## Plan
+- [x] Reduce redundant overlap-recovery sweeps after movement by gating post-move recovery to frames that actually moved or collided.
+- [x] Reuse walkable vertical movement hits as a ground-support hint to avoid unnecessary full ground-probe sweeps.
+- [x] Preserve jump-takeoff and slope contracts while applying the grounding fast path.
+- [x] Build `GenesisEditor` and verify diagnostics are clean for touched files.
+
+## Review
+- Root cause: controller fixed-update still performed avoidable sweep work:
+	- unconditional second overlap-recovery pass,
+	- full ground probe even when vertical movement sweep already confirmed nearby walkable support.
+- Fix in `CharacterControllerSystem.cpp`:
+	- added conditional post-move overlap recovery (`movedThisStep || sweepHitDistance >= 0`),
+	- captured walkable vertical-contact hint during movement sweep,
+	- used that hint as a safe grounded fast path when descending/non-jump-takeoff and within ground-distance budget, otherwise fell back to existing probe behavior.
+- Verification:
+	- `Build_CMakeTools` succeeded (full workspace build including `GenesisEditor`).
+	- Diagnostics are clean for `Engine/Physics/Private/CharacterControllerSystem.cpp` and `Engine/Physics/Private/PhysicsQueries.cpp`.
+
 # TODO - Character Controller Adaptive Sweep Step 3 (2026-04-16)
 
 ## Plan

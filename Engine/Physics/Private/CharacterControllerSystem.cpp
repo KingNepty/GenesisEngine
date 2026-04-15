@@ -362,6 +362,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         // stabilization sweeps cannot mask horizontal input intent.
         f32 sweepHitDistance = -1.0f;
         Vec3 lastHitNormal = Vec3::Zero();
+        bool hasWalkableVerticalContactHint = false;
+        f32 walkableVerticalContactDistance = std::numeric_limits<f32>::max();
+        Vec3 walkableVerticalContactNormal = Vec3::Up();
         auto moveWithSweepSlide = [&](const Vec3& requested, bool updateSweepDistance, bool horizontalPass)
         {
             Vec3 remaining = requested;
@@ -391,6 +394,16 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 const bool hitWalkableSurface = IsWalkableSurfaceEntity(*registry, hit.entity);
                 const f32 normalDotUp = ComputeSlopeDot(hit.normal);
                 const f32 normalDotUpAbs = std::fabs(normalDotUp);
+                if (!horizontalPass && hitWalkableSurface && normalDotUpAbs >= kMinWalkableSlopeDot)
+                {
+                    hasWalkableVerticalContactHint = true;
+                    const f32 clampedHitDistance = std::max(hitDistance, 0.0f);
+                    if (clampedHitDistance < walkableVerticalContactDistance)
+                    {
+                        walkableVerticalContactDistance = clampedHitDistance;
+                        walkableVerticalContactNormal = hit.normal;
+                    }
+                }
 
                 // Recover from meaningful start-overlap before relying on the hit for
                 // slide or grounding. The extra skin width keeps the controller from
@@ -502,7 +515,11 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         moveWithSweepSlide(Vec3(0.0f, displacement.y, 0.0f), true, false);
 
         // Resolve residual overlap generated during movement before grounding.
-        recoverStartOverlaps();
+        const bool movedThisStep = displacement.LengthSquared() > (kMinSweepDistance * kMinSweepDistance);
+        if (movedThisStep || sweepHitDistance >= 0.0f)
+        {
+            recoverStartOverlaps();
+        }
 
         // STEP 4: Recompute grounded AFTER movement.
         center = CenterFromFeet(position, feetToCenter);
@@ -647,7 +664,28 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         const bool jumpTakeoffActive = controller.velocity.y > 0.0f;
 
-        GroundProbeResult postMoveGround = probeGround(center);
+        GroundProbeResult postMoveGround{};
+        const bool canUseVerticalGroundHint = !jumpTakeoffActive
+            && displacement.y <= 0.0f
+            && hasWalkableVerticalContactHint
+            && walkableVerticalContactDistance <= (kMaxGroundDistance + kSkinWidth);
+        if (canUseVerticalGroundHint)
+        {
+            const f32 hintNormalDotUpAbs = std::fabs(ComputeSlopeDot(walkableVerticalContactNormal));
+            postMoveGround.hasHit = true;
+            postMoveGround.hasWalkableHit = true;
+            postMoveGround.validGround = true;
+            postMoveGround.hitDistance = walkableVerticalContactDistance;
+            postMoveGround.normalDotUp = hintNormalDotUpAbs;
+            postMoveGround.walkableDistance = walkableVerticalContactDistance;
+            postMoveGround.walkableNormalDotUp = hintNormalDotUpAbs;
+            postMoveGround.normal = walkableVerticalContactNormal;
+        }
+        else
+        {
+            postMoveGround = probeGround(center);
+        }
+
         // Preserve jump takeoff: do not reacquire ground while traveling upward.
         bool finalGrounded = !jumpTakeoffActive && postMoveGround.validGround;
 

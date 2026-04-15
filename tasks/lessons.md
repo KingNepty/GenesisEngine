@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Controller Sweep Reuse Contract
+
+❌ WRONG:
+Running unconditional post-move overlap recovery and full ground probes even when movement sweeps already provide valid walkable support information
+
+✅ CORRECT:
+Gate expensive post-move overlap recovery to frames that actually moved/collided, and reuse vertical movement walkable contacts as a grounded hint when jump-takeoff and distance constraints allow it
+
+RULE:
+Character controller grounding should consume existing sweep evidence before issuing extra probes, while preserving jump-takeoff and slope invariants
+
+---
+
 ### Physics/Gameplay - Adaptive Sweep Stepping Contract
 
 ❌ WRONG:
