@@ -1430,12 +1430,12 @@ void ViewportPanel::Draw(EditorState& state,
     }
 
     const bool viewportItemHovered = ImGui::IsItemHovered();
-    if (viewportItemHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    if (viewportItemHovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
     {
         ImGui::SetWindowFocus();
         state.viewportFocused = true;
 
-        if (!ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
             const ImVec2 mousePos = ImGui::GetMousePos();
             const f32 localX = mousePos.x - imageMin.x;

@@ -35,6 +35,9 @@ namespace Genesis::Scene
 
 namespace
 {
+static constexpr unsigned int kMinSupportedSceneVersion = 1u;
+static constexpr unsigned int kCurrentSceneVersion = 36u;
+
 struct LegacyPrimitiveData
 {
     u32            primitiveType = 0;
@@ -611,9 +614,10 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     }
 
     String output(m_allocator);
-    AppendLine(output, "GENESIS_SCENE 36");
-
     char line[8192] = {};
+    std::snprintf(line, sizeof(line), "GENESIS_SCENE %u", kCurrentSceneVersion);
+    AppendLine(output, line);
+
     std::snprintf(
         line,
         sizeof(line),
@@ -1293,7 +1297,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }
-    if (sceneVersion < 1u || sceneVersion > 35u)
+    if (sceneVersion < kMinSupportedSceneVersion || sceneVersion > kCurrentSceneVersion)
     {
         return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
     }

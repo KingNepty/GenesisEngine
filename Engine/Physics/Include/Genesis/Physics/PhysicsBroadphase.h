@@ -36,6 +36,7 @@ public:
     void Rebuild(ECS::Registry& registry);
 
     [[nodiscard]] const std::vector<BroadphaseCandidate>& Candidates() const { return m_candidates; }
+    void CollectEntitiesOverlappingAABB(const AABB& bounds, std::vector<ECS::Entity>& outEntities) const;
 
 private:
     static constexpr usize kMaxCellsPerEntityInGrid = 1024;
@@ -88,6 +89,8 @@ private:
     std::vector<ECS::Entity> m_globalEntities{};
     std::vector<ECS::Entity> m_staleEntities{};
     std::unordered_set<u64> m_emittedPairs{};
+    mutable u32 m_queryStamp = 1u;
+    mutable std::unordered_map<ECS::Entity, u32, ECS::EntityHash> m_queryVisitedStamp{};
 };
 
 } // namespace Genesis::Physics

@@ -4,6 +4,7 @@
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Physics/PhysicsBroadphase.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 #include <Genesis/Asset/GenaReader.h>
 #include <Genesis/Core/Log/Log.h>
@@ -30,6 +31,9 @@ static constexpr i32 kSweepMaxSteps = 64;
 static constexpr f32 kSweepStepDistanceFactor = 0.5f;
 static constexpr u32 kDebugLogInterval = 60u;
 static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
+static constexpr f32 kTriangleGridMinCellSize = 0.25f;
+static constexpr f32 kTriangleGridTargetCellsPerAxis = 24.0f;
+static constexpr i32 kTriangleGridMaxCellsPerTriangle = 64;
 
 struct TriangleMeshData
 {
@@ -40,12 +44,80 @@ struct TriangleMeshData
 
 struct WorldTriangleMeshData
 {
+    struct GridCellKey
+    {
+        i32 x = 0;
+        i32 y = 0;
+        i32 z = 0;
+
+        [[nodiscard]] bool operator==(const GridCellKey& other) const
+        {
+            return x == other.x && y == other.y && z == other.z;
+        }
+    };
+
+    struct GridCellKeyHash
+    {
+        [[nodiscard]] usize operator()(const GridCellKey& key) const
+        {
+            const usize hx = static_cast<usize>(static_cast<u32>(key.x) * 73856093u);
+            const usize hy = static_cast<usize>(static_cast<u32>(key.y) * 19349663u);
+            const usize hz = static_cast<usize>(static_cast<u32>(key.z) * 83492791u);
+            return hx ^ hy ^ hz;
+        }
+    };
+
     u32 transformVersion = std::numeric_limits<u32>::max();
     std::vector<Vec3> worldPositions{};
+    std::vector<AABB> triangleBounds{};
+    std::unordered_map<GridCellKey, std::vector<u32>, GridCellKeyHash> triangleGrid{};
+    std::vector<u32> spillTriangles{};
+    std::vector<u32> queryVisitedStamps{};
+    u32 queryStamp = 1u;
+    Vec3 gridOrigin = Vec3::Zero();
+    f32 gridCellSize = 1.0f;
+    f32 gridInvCellSize = 1.0f;
 };
 
 static std::unordered_map<std::string, TriangleMeshData> s_triangleMeshCache;
 static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
+static const UniformGridBroadphase* s_activeQueryBroadphase = nullptr;
+static std::vector<ECS::Entity> s_broadphaseQueryCandidates;
+static std::vector<u32> s_triangleQueryCandidates;
+
+template<typename Func>
+static void ForEachPotentialCollider(ECS::Registry& registry, const AABB* broadphaseBounds, Func&& func)
+{
+    if (s_activeQueryBroadphase != nullptr && broadphaseBounds != nullptr)
+    {
+        s_activeQueryBroadphase->CollectEntitiesOverlappingAABB(*broadphaseBounds, s_broadphaseQueryCandidates);
+        for (ECS::Entity entity : s_broadphaseQueryCandidates)
+        {
+            if (!registry.IsAlive(entity))
+            {
+                continue;
+            }
+
+            const Scene::TransformComponent* tx = registry.TryGetComponent<Scene::TransformComponent>(entity);
+            PhysicsColliderComponent* collider = registry.TryGetComponent<PhysicsColliderComponent>(entity);
+            if (tx == nullptr || collider == nullptr)
+            {
+                continue;
+            }
+
+            func(entity, *tx, *collider);
+        }
+        return;
+    }
+
+    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
+    query.ForEachWithEntity([&](ECS::Entity entity,
+                                const Scene::TransformComponent& tx,
+                                PhysicsColliderComponent& collider)
+    {
+        func(entity, tx, collider);
+    });
+}
 
 [[nodiscard]] static u64 MakeEntityKey(ECS::Entity entity)
 {
@@ -237,30 +309,191 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
     return insertedIt->second.valid ? &insertedIt->second : nullptr;
 }
 
-[[nodiscard]] static const std::vector<Vec3>* GetWorldTrianglePositions(ECS::Entity entity,
-                                                                        const Scene::TransformComponent& tx,
-                                                                        const TriangleMeshData& mesh)
+[[nodiscard]] static WorldTriangleMeshData::GridCellKey ToTriangleGridCell(
+    const WorldTriangleMeshData& worldMesh,
+    const Vec3& point)
+{
+    const Vec3 relative = point - worldMesh.gridOrigin;
+    return WorldTriangleMeshData::GridCellKey{
+        static_cast<i32>(std::floor(relative.x * worldMesh.gridInvCellSize)),
+        static_cast<i32>(std::floor(relative.y * worldMesh.gridInvCellSize)),
+        static_cast<i32>(std::floor(relative.z * worldMesh.gridInvCellSize)),
+    };
+}
+
+[[nodiscard]] static WorldTriangleMeshData* GetWorldTriangleMeshData(ECS::Entity entity,
+                                                                     const Scene::TransformComponent& tx,
+                                                                     const TriangleMeshData& mesh)
 {
     const u64 key = MakeEntityKey(entity);
     auto [it, inserted] = s_worldTriangleMeshCache.emplace(key, WorldTriangleMeshData{});
     WorldTriangleMeshData& cached = it->second;
 
+    const usize triangleCount = mesh.indices.size() / 3u;
     const bool requiresRebuild = inserted
         || cached.transformVersion != tx.version
-        || cached.worldPositions.size() != mesh.positions.size();
+        || cached.worldPositions.size() != mesh.positions.size()
+        || cached.triangleBounds.size() != triangleCount;
     if (!requiresRebuild)
     {
-        return &cached.worldPositions;
+        return &cached;
     }
 
     const Mat4x4 world = EffectiveWorldMatrix(tx);
     cached.worldPositions.resize(mesh.positions.size());
+    AABB worldBounds{};
     for (usize i = 0; i < mesh.positions.size(); ++i)
     {
         cached.worldPositions[i] = world.TransformPoint(mesh.positions[i]);
+        worldBounds.Expand(cached.worldPositions[i]);
     }
+
+    cached.triangleBounds.assign(triangleCount, AABB{});
+    cached.triangleGrid.clear();
+    cached.spillTriangles.clear();
+    cached.queryVisitedStamps.assign(triangleCount, 0u);
+    cached.queryStamp = 1u;
+
+    cached.gridOrigin = worldBounds.IsValid() ? worldBounds.min : Vec3::Zero();
+    const Vec3 worldSize = worldBounds.IsValid() ? worldBounds.Size() : Vec3::Zero();
+    const f32 worldMaxExtent = std::max(worldSize.x, std::max(worldSize.y, worldSize.z));
+    cached.gridCellSize = std::max(worldMaxExtent / kTriangleGridTargetCellsPerAxis, kTriangleGridMinCellSize);
+    if (cached.gridCellSize <= kEpsilon)
+    {
+        cached.gridCellSize = 1.0f;
+    }
+    cached.gridInvCellSize = 1.0f / cached.gridCellSize;
+
+    for (usize triIndex = 0; triIndex < triangleCount; ++triIndex)
+    {
+        const usize triBase = triIndex * 3u;
+        const u32 ia = mesh.indices[triBase + 0u];
+        const u32 ib = mesh.indices[triBase + 1u];
+        const u32 ic = mesh.indices[triBase + 2u];
+        if (ia >= cached.worldPositions.size() || ib >= cached.worldPositions.size() || ic >= cached.worldPositions.size())
+        {
+            continue;
+        }
+
+        const Vec3 a = cached.worldPositions[ia];
+        const Vec3 b = cached.worldPositions[ib];
+        const Vec3 c = cached.worldPositions[ic];
+        const Vec3 triMin(
+            std::min(a.x, std::min(b.x, c.x)),
+            std::min(a.y, std::min(b.y, c.y)),
+            std::min(a.z, std::min(b.z, c.z)));
+        const Vec3 triMax(
+            std::max(a.x, std::max(b.x, c.x)),
+            std::max(a.y, std::max(b.y, c.y)),
+            std::max(a.z, std::max(b.z, c.z)));
+
+        const AABB triBounds(triMin, triMax);
+        cached.triangleBounds[triIndex] = triBounds;
+
+        const WorldTriangleMeshData::GridCellKey minCell = ToTriangleGridCell(cached, triBounds.min);
+        const WorldTriangleMeshData::GridCellKey maxCell = ToTriangleGridCell(cached, triBounds.max);
+        const i64 dx = static_cast<i64>(maxCell.x) - static_cast<i64>(minCell.x) + 1ll;
+        const i64 dy = static_cast<i64>(maxCell.y) - static_cast<i64>(minCell.y) + 1ll;
+        const i64 dz = static_cast<i64>(maxCell.z) - static_cast<i64>(minCell.z) + 1ll;
+        const i64 cellVolume = dx * dy * dz;
+        if (dx <= 0 || dy <= 0 || dz <= 0 || cellVolume > kTriangleGridMaxCellsPerTriangle)
+        {
+            cached.spillTriangles.push_back(static_cast<u32>(triIndex));
+            continue;
+        }
+
+        for (i32 z = minCell.z; z <= maxCell.z; ++z)
+        {
+            for (i32 y = minCell.y; y <= maxCell.y; ++y)
+            {
+                for (i32 x = minCell.x; x <= maxCell.x; ++x)
+                {
+                    cached.triangleGrid[WorldTriangleMeshData::GridCellKey{x, y, z}].push_back(static_cast<u32>(triIndex));
+                }
+            }
+        }
+    }
+
     cached.transformVersion = tx.version;
-    return &cached.worldPositions;
+    return &cached;
+}
+
+static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
+                                      const AABB& queryBounds,
+                                      std::vector<u32>& outTriangleIndices)
+{
+    outTriangleIndices.clear();
+    if (!queryBounds.IsValid() || worldMesh.triangleBounds.empty())
+    {
+        return;
+    }
+
+    ++worldMesh.queryStamp;
+    if (worldMesh.queryStamp == 0u)
+    {
+        std::fill(worldMesh.queryVisitedStamps.begin(), worldMesh.queryVisitedStamps.end(), 0u);
+        worldMesh.queryStamp = 1u;
+    }
+
+    auto appendTriangle = [&](u32 triangleIndex)
+    {
+        if (triangleIndex >= worldMesh.triangleBounds.size())
+        {
+            return;
+        }
+
+        if (worldMesh.queryVisitedStamps[triangleIndex] == worldMesh.queryStamp)
+        {
+            return;
+        }
+
+        const AABB& triBounds = worldMesh.triangleBounds[triangleIndex];
+        if (!triBounds.IsValid() || !triBounds.Intersects(queryBounds))
+        {
+            return;
+        }
+
+        worldMesh.queryVisitedStamps[triangleIndex] = worldMesh.queryStamp;
+        outTriangleIndices.push_back(triangleIndex);
+    };
+
+    if (worldMesh.triangleGrid.empty())
+    {
+        for (u32 triangleIndex = 0u; triangleIndex < static_cast<u32>(worldMesh.triangleBounds.size()); ++triangleIndex)
+        {
+            appendTriangle(triangleIndex);
+        }
+    }
+    else
+    {
+        const WorldTriangleMeshData::GridCellKey minCell = ToTriangleGridCell(worldMesh, queryBounds.min);
+        const WorldTriangleMeshData::GridCellKey maxCell = ToTriangleGridCell(worldMesh, queryBounds.max);
+
+        for (i32 z = minCell.z; z <= maxCell.z; ++z)
+        {
+            for (i32 y = minCell.y; y <= maxCell.y; ++y)
+            {
+                for (i32 x = minCell.x; x <= maxCell.x; ++x)
+                {
+                    const auto it = worldMesh.triangleGrid.find(WorldTriangleMeshData::GridCellKey{x, y, z});
+                    if (it == worldMesh.triangleGrid.end())
+                    {
+                        continue;
+                    }
+
+                    for (u32 triangleIndex : it->second)
+                    {
+                        appendTriangle(triangleIndex);
+                    }
+                }
+            }
+        }
+    }
+
+    for (u32 triangleIndex : worldMesh.spillTriangles)
+    {
+        appendTriangle(triangleIndex);
+    }
 }
 
 [[nodiscard]] static Vec3 ClosestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c)
@@ -400,7 +633,7 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
 [[nodiscard]] static bool RaycastTriangleMesh(const Ray& ray,
                                               f32 maxDistance,
                                               const TriangleMeshData& mesh,
-                                              const std::vector<Vec3>& worldPositions,
+                                              WorldTriangleMeshData& worldMesh,
                                               f32& outDistance,
                                               Vec3& outNormal)
 {
@@ -408,19 +641,36 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
     f32 bestDistance = maxDistance;
     Vec3 bestNormal = Vec3::Up();
 
-    for (usize i = 0; i + 2u < mesh.indices.size(); i += 3u)
+    const Vec3 rayDirection = Vec3(ray.direction).NormalizedSafe();
+    const Vec3 rayEnd = ray.origin + rayDirection * std::max(maxDistance, 0.0f);
+    const AABB rayBounds = AABB(Vec3::Min(ray.origin, rayEnd), Vec3::Max(ray.origin, rayEnd)).Padded(0.01f);
+    CollectTriangleCandidates(worldMesh, rayBounds, s_triangleQueryCandidates);
+    if (s_triangleQueryCandidates.empty())
     {
-        const u32 ia = mesh.indices[i + 0u];
-        const u32 ib = mesh.indices[i + 1u];
-        const u32 ic = mesh.indices[i + 2u];
-        if (ia >= mesh.positions.size() || ib >= mesh.positions.size() || ic >= mesh.positions.size())
+        return false;
+    }
+
+    for (u32 triangleIndex : s_triangleQueryCandidates)
+    {
+        const usize triBase = static_cast<usize>(triangleIndex) * 3u;
+        if (triBase + 2u >= mesh.indices.size())
         {
             continue;
         }
 
-        const Vec3 a = worldPositions[ia];
-        const Vec3 b = worldPositions[ib];
-        const Vec3 c = worldPositions[ic];
+        const u32 ia = mesh.indices[triBase + 0u];
+        const u32 ib = mesh.indices[triBase + 1u];
+        const u32 ic = mesh.indices[triBase + 2u];
+        if (ia >= worldMesh.worldPositions.size()
+            || ib >= worldMesh.worldPositions.size()
+            || ic >= worldMesh.worldPositions.size())
+        {
+            continue;
+        }
+
+        const Vec3 a = worldMesh.worldPositions[ia];
+        const Vec3 b = worldMesh.worldPositions[ib];
+        const Vec3 c = worldMesh.worldPositions[ic];
 
         f32 t = 0.0f;
         Vec3 n = Vec3::Up();
@@ -451,7 +701,7 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
                                                      f32 halfHeight,
                                                      f32 radius,
                                                      const TriangleMeshData& mesh,
-                                                     const std::vector<Vec3>& worldPositions,
+                                                     WorldTriangleMeshData& worldMesh,
                                                      Vec3& outNormal,
                                                      f32& outPenetration)
 {
@@ -471,35 +721,34 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
     f32 bestPenetration = 0.0f;
     Vec3 bestNormal = Vec3::Up();
 
-    for (usize tri = 0; tri + 2u < mesh.indices.size(); tri += 3u)
+    const AABB queryBounds(capsuleMin, capsuleMax);
+    CollectTriangleCandidates(worldMesh, queryBounds, s_triangleQueryCandidates);
+    if (s_triangleQueryCandidates.empty())
     {
-        const u32 ia = mesh.indices[tri + 0u];
-        const u32 ib = mesh.indices[tri + 1u];
-        const u32 ic = mesh.indices[tri + 2u];
-        if (ia >= mesh.positions.size() || ib >= mesh.positions.size() || ic >= mesh.positions.size())
+        return false;
+    }
+
+    for (u32 triangleIndex : s_triangleQueryCandidates)
+    {
+        const usize triBase = static_cast<usize>(triangleIndex) * 3u;
+        if (triBase + 2u >= mesh.indices.size())
         {
             continue;
         }
 
-        const Vec3 a = worldPositions[ia];
-        const Vec3 b = worldPositions[ib];
-        const Vec3 c = worldPositions[ic];
-
-        const Vec3 triMin(
-            std::min(a.x, std::min(b.x, c.x)),
-            std::min(a.y, std::min(b.y, c.y)),
-            std::min(a.z, std::min(b.z, c.z)));
-        const Vec3 triMax(
-            std::max(a.x, std::max(b.x, c.x)),
-            std::max(a.y, std::max(b.y, c.y)),
-            std::max(a.z, std::max(b.z, c.z)));
-
-        if (triMax.x < capsuleMin.x || triMin.x > capsuleMax.x
-            || triMax.y < capsuleMin.y || triMin.y > capsuleMax.y
-            || triMax.z < capsuleMin.z || triMin.z > capsuleMax.z)
+        const u32 ia = mesh.indices[triBase + 0u];
+        const u32 ib = mesh.indices[triBase + 1u];
+        const u32 ic = mesh.indices[triBase + 2u];
+        if (ia >= worldMesh.worldPositions.size()
+            || ib >= worldMesh.worldPositions.size()
+            || ic >= worldMesh.worldPositions.size())
         {
             continue;
         }
+
+        const Vec3 a = worldMesh.worldPositions[ia];
+        const Vec3 b = worldMesh.worldPositions[ib];
+        const Vec3 c = worldMesh.worldPositions[ic];
 
         for (u32 sample = 0; sample < 5u; ++sample)
         {
@@ -533,6 +782,17 @@ static std::unordered_map<u64, WorldTriangleMeshData> s_worldTriangleMeshCache;
 }
 } // namespace
 
+void BeginQueryBroadphaseContext(const UniformGridBroadphase* broadphase)
+{
+    s_activeQueryBroadphase = broadphase;
+}
+
+void EndQueryBroadphaseContext()
+{
+    s_activeQueryBroadphase = nullptr;
+    s_broadphaseQueryCandidates.clear();
+}
+
 bool Raycast(
     ECS::Registry& registry,
     const Ray& ray,
@@ -554,10 +814,12 @@ bool Raycast(
         rayDir.y != 0.0f ? (1.0f / rayDir.y) : kF32Max,
         rayDir.z != 0.0f ? (1.0f / rayDir.z) : kF32Max);
 
-    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
-    query.ForEachWithEntity([&](ECS::Entity entity,
-                                const Scene::TransformComponent& tx,
-                                PhysicsColliderComponent& collider)
+    const Vec3 rayEnd = ray.origin + rayDir * std::max(maxDistance, 0.0f);
+    const AABB rayBounds(Vec3::Min(ray.origin, rayEnd), Vec3::Max(ray.origin, rayEnd));
+
+    ForEachPotentialCollider(registry, &rayBounds, [&](ECS::Entity entity,
+                                                       const Scene::TransformComponent& tx,
+                                                       PhysicsColliderComponent& collider)
     {
         ++testedColliders;
         ++typeCounts[ColliderTypeToIndex(collider.type)];
@@ -597,15 +859,15 @@ bool Raycast(
             const TriangleMeshData* mesh = GetTriangleMeshData(collider);
             if (mesh != nullptr)
             {
-                const std::vector<Vec3>* worldPositions = GetWorldTrianglePositions(entity, tx, *mesh);
-                if (worldPositions == nullptr || worldPositions->size() != mesh->positions.size())
+                WorldTriangleMeshData* worldMeshData = GetWorldTriangleMeshData(entity, tx, *mesh);
+                if (worldMeshData == nullptr || worldMeshData->worldPositions.size() != mesh->positions.size())
                 {
                     return;
                 }
 
                 f32 hitDistance = 0.0f;
                 Vec3 hitNormal = Vec3::Up();
-                if (!RaycastTriangleMesh(ray, bestDistance, *mesh, *worldPositions, hitDistance, hitNormal))
+                if (!RaycastTriangleMesh(ray, bestDistance, *mesh, *worldMeshData, hitDistance, hitNormal))
                 {
                     return;
                 }
@@ -671,10 +933,11 @@ bool OverlapSphere(
 {
     const auto startTime = std::chrono::high_resolution_clock::now();
     const f32 radiusSq = radius * radius;
-    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
-    query.ForEachWithEntity([&](ECS::Entity entity,
-                                const Scene::TransformComponent& tx,
-                                PhysicsColliderComponent& collider)
+    const AABB overlapBounds = AABB::FromCenterExtents(center, Vec3(radius));
+
+    ForEachPotentialCollider(registry, &overlapBounds, [&](ECS::Entity entity,
+                                                            const Scene::TransformComponent& tx,
+                                                            PhysicsColliderComponent& collider)
     {
         if (outEntity.IsValid())
         {
@@ -755,10 +1018,9 @@ bool SweepCapsule(
         Vec3::Min(capsuleCenter, sweepEndCenter) - capsuleExtents,
         Vec3::Max(capsuleCenter, sweepEndCenter) + capsuleExtents);
 
-    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
-    query.ForEachWithEntity([&](ECS::Entity entity,
-                                const Scene::TransformComponent& tx,
-                                PhysicsColliderComponent& collider)
+    ForEachPotentialCollider(registry, &sweepBounds, [&](ECS::Entity entity,
+                                                          const Scene::TransformComponent& tx,
+                                                          PhysicsColliderComponent& collider)
     {
         ++testedColliders;
         ++typeCounts[ColliderTypeToIndex(collider.type)];
@@ -784,11 +1046,12 @@ bool SweepCapsule(
         const TriangleMeshData* meshTriangleData = nullptr;
         const bool useMeshTriangles = (collider.type == ColliderType::Mesh)
             && ((meshTriangleData = GetTriangleMeshData(collider)) != nullptr);
-        const std::vector<Vec3>* worldTrianglePositions = nullptr;
+        WorldTriangleMeshData* worldTriangleMeshData = nullptr;
         if (useMeshTriangles)
         {
-            worldTrianglePositions = GetWorldTrianglePositions(entity, tx, *meshTriangleData);
-            if (worldTrianglePositions == nullptr || worldTrianglePositions->size() != meshTriangleData->positions.size())
+            worldTriangleMeshData = GetWorldTriangleMeshData(entity, tx, *meshTriangleData);
+            if (worldTriangleMeshData == nullptr
+                || worldTriangleMeshData->worldPositions.size() != meshTriangleData->positions.size())
             {
                 return;
             }
@@ -806,7 +1069,7 @@ bool SweepCapsule(
                         capsuleHalfHeight,
                         capsuleRadius,
                         *meshTriangleData,
-                    *worldTrianglePositions,
+                    *worldTriangleMeshData,
                         startNormal,
                         startPenetration))
                 {
@@ -880,7 +1143,7 @@ bool SweepCapsule(
                         capsuleHalfHeight,
                         capsuleRadius,
                         *meshTriangleData,
-                    *worldTrianglePositions,
+                    *worldTriangleMeshData,
                         contactNormal,
                         contactPenetration))
                 {
@@ -930,7 +1193,6 @@ bool SweepCapsule(
     s_sweepMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
     if (s_sweepFrames >= kDebugLogInterval)
     {
-        const f32 closestHitDistance = found ? (distance * bestFraction) : -1.0f;
       //  GEN_LOG_INFO(
       //      kLogCategory,
       //      "[PhysicsQueries::SweepCapsule] avg=%.4fms tested=%u passed=%u excludedSelf=%u types(B/S/C/P)=(%u/%u/%u/%u) found=%d closest=%.4f center=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f) dist=%.3f",

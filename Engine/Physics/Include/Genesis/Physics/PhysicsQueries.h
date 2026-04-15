@@ -15,6 +15,8 @@ class Registry;
 namespace Genesis::Physics
 {
 
+class UniformGridBroadphase;
+
 struct PhysicsQueryFilter
 {
     u32 mask = 0xFFFFFFFFu;
@@ -40,6 +42,9 @@ struct SweepHit
     f32 penetration = 0.0f;
     bool startOverlap = false;
 };
+
+void BeginQueryBroadphaseContext(const UniformGridBroadphase* broadphase);
+void EndQueryBroadphaseContext();
 
 [[nodiscard]] bool Raycast(
     ECS::Registry& registry,

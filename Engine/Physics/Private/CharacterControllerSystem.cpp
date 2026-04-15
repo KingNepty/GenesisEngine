@@ -7,6 +7,7 @@
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsQueries.h>
+#include <Genesis/Physics/PhysicsBroadphase.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/Math/MathCommon.h>
@@ -43,6 +44,7 @@ static constexpr f32 kCharacterPushMaxDeltaSpeed = 0.6f;
 static constexpr f32 kCharacterPushMinSpeed = 0.15f;
 static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
 static constexpr f32 kJumpImpulseRampTime = 0.12f;
+static UniformGridBroadphase s_characterQueryBroadphase{};
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
 {
@@ -190,6 +192,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     const f32 nativeInputForward = (moveForward != nullptr) ? moveForward->value : 0.0f;
     const f32 nativeInputRight = (moveRight != nullptr) ? moveRight->value : 0.0f;
     const bool nativeJumpPressed = (jump != nullptr) && jump->IsPressed();
+
+    s_characterQueryBroadphase.Rebuild(*registry);
+    BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
 
     ECS::Query<ECS::Write<Scene::TransformComponent>,
                ECS::Write<Gameplay::CharacterControllerComponent>,
@@ -713,6 +718,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
            //     sweepHitDistance);
        // }
     });
+
+    EndQueryBroadphaseContext();
 }
 
 } // namespace Genesis::Physics

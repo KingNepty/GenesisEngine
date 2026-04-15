@@ -1,3 +1,54 @@
+# TODO - Character Controller Mesh Query Acceleration Step 2 (2026-04-16)
+
+## Plan
+- [x] Extend world triangle mesh cache with acceleration metadata for triangle candidate lookup.
+- [x] Route mesh raycast and capsule contact tests through candidate-triangle collection instead of full triangle scans.
+- [x] Keep compatibility with current world-position cache and transform-version invalidation.
+- [x] Build `GenesisEditor` and confirm diagnostics are clean for touched files.
+
+## Review
+- Root cause: even after broadphase collider filtering, mesh queries still iterated all mesh triangles for each sweep/raycast contact test.
+- Fix:
+	- upgraded `WorldTriangleMeshData` in `PhysicsQueries.cpp` with per-triangle bounds, a hashed triangle grid, spill list for large triangles, and per-query dedupe stamps,
+	- replaced world-position-only mesh caching with `GetWorldTriangleMeshData(...)` so transform rebuild also rebuilds acceleration data,
+	- added `CollectTriangleCandidates(...)` and used it in `RaycastTriangleMesh(...)` and `CapsuleTriangleMeshContact(...)` to test only candidate triangles.
+- Verification:
+	- `Build_CMakeTools` succeeded (full workspace build including `GenesisEditor`).
+	- Diagnostics are clean for `Engine/Physics/Private/PhysicsQueries.cpp`.
+
+# TODO - Character Controller Query Broadphase Step 1 (2026-04-15)
+
+## Plan
+- [x] Add a broadphase API to collect collider entities overlapping a query AABB.
+- [x] Add frame-scoped query broadphase context in physics queries and route sweep/raycast/overlap through candidate iteration.
+- [x] Rebuild controller fixed-update flow to rebuild broadphase once and enable query context during controller sweeps.
+- [x] Build `GenesisEditor` and verify touched files are diagnostics-clean.
+
+## Review
+- Root cause: `PhysicsQueries` (especially `SweepCapsule`) scanned every collider on each query call, and `CharacterControllerSystem` issues many sweeps per fixed tick on dense maps.
+- Fix:
+	- added `UniformGridBroadphase::CollectEntitiesOverlappingAABB(...)` in `PhysicsBroadphase`,
+	- added `BeginQueryBroadphaseContext(...)` / `EndQueryBroadphaseContext()` in `PhysicsQueries`,
+	- routed `Raycast`, `OverlapSphere`, and `SweepCapsule` through broadphase candidate iteration when context is active,
+	- rebuilt and activated a controller-owned broadphase once per fixed update in `CharacterControllerSystem` so all controller sweeps reuse filtered candidates.
+- Verification:
+	- `Build_CMakeTools` succeeded (full workspace build including `GenesisEditor`).
+	- Diagnostics are clean for touched files in `Engine/Physics` after the change.
+
+# TODO - Scene Open Error=3 (Version 36 Gate) Fix (2026-04-12)
+
+## Plan
+- [x] Reproduce and confirm the failing scene format/version for `ProjectAssets/Maps/KF/kf.gscene`.
+- [x] Fix `SceneSerializer` version handling so save/load use one canonical current-version value.
+- [x] Rebuild `GenesisEditor` and verify the scene opens without `error=3`.
+
+## Review
+- Root cause: `SceneSerializer::SaveWorld` writes `GENESIS_SCENE 36`, but `SceneSerializer::LoadWorld` rejected versions above `35`, so valid v36 scenes failed with `SceneSerializerError::InvalidFormat` (`error=3`).
+- Fix: added shared serializer version constants in `SceneSerializer.cpp` and used them for both header writing and load gate validation.
+- Verification:
+	- `Build_CMakeTools` completed successfully.
+	- Runtime launch of rebuilt `GenesisEditor.exe` shows: `Opened scene: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Maps/KF/kf.gscene` and no matching `Failed to open scene ... (error=3)` log.
+
 # TODO - Lua Multi-Script Component + Public Variables (2026-04-12)
 
 ## Plan

@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Mesh Query Candidate Filtering
+
+❌ WRONG:
+Keeping mesh raycast/sweep contact tests on full triangle scans after collider-level broadphase filtering, which still causes heavy-map controller stalls
+
+✅ CORRECT:
+Cache triangle acceleration data per world mesh state (triangle bounds plus spatial lookup) and collect candidate triangles per query bounds before narrow contact tests
+
+RULE:
+Dense-mesh gameplay queries must perform triangle-level candidate filtering; full-triangle traversal in high-frequency controller paths is a regression
+
+---
+
+### Physics/Gameplay - Query Path Must Reuse Broadphase
+
+❌ WRONG:
+Running controller and gameplay sweeps through full ECS collider scans (`PhysicsQueries`) while physics contact generation already maintains a broadphase, causing severe cost amplification on dense maps
+
+✅ CORRECT:
+Provide a frame-scoped broadphase query context and iterate only broadphase-overlapping candidate colliders for sweeps/raycast/overlap in high-frequency gameplay paths
+
+RULE:
+High-frequency physics queries (character movement, grounding, short probes) must consume broadphase candidate filtering instead of full-world collider iteration
+
+---
+
+### Scene Persistence - Serializer Version Gate Sync
+
+❌ WRONG:
+Hardcoding scene format version in save and load paths separately (for example save writes `GENESIS_SCENE 36` while load only accepts `<= 35`), causing valid scenes to fail with `SceneSerializerError::InvalidFormat`
+
+✅ CORRECT:
+Use a single canonical `kCurrentSceneVersion` (and min version constant) consumed by both `SaveWorld` header emission and `LoadWorld` version validation
+
+RULE:
+Scene serializer version acceptance must be defined once and shared between save/load; bumping scene format must only require updating the canonical version constant
+
+---
+
 ### Editor/Input - Entity Deletion Must Be Undoable
 
 ❌ WRONG:

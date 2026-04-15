@@ -29,6 +29,71 @@ UniformGridBroadphase::CellKey UniformGridBroadphase::ToCell(const Vec3& worldPo
     };
 }
 
+void UniformGridBroadphase::CollectEntitiesOverlappingAABB(const AABB& bounds,
+                                                           std::vector<ECS::Entity>& outEntities) const
+{
+    outEntities.clear();
+
+    if (m_entityStates.empty())
+    {
+        return;
+    }
+
+    ++m_queryStamp;
+    if (m_queryStamp == 0u)
+    {
+        m_queryVisitedStamp.clear();
+        m_queryStamp = 1u;
+    }
+
+    auto appendUnique = [this, &outEntities](ECS::Entity entity)
+    {
+        if (!entity.IsValid())
+        {
+            return;
+        }
+
+        const auto [it, _] = m_queryVisitedStamp.emplace(entity, 0u);
+        if (it->second == m_queryStamp)
+        {
+            return;
+        }
+
+        it->second = m_queryStamp;
+        outEntities.push_back(entity);
+    };
+
+    const CellRange range{
+        .min = ToCell(bounds.min),
+        .max = ToCell(bounds.max),
+    };
+
+    for (i32 z = range.min.z; z <= range.max.z; ++z)
+    {
+        for (i32 y = range.min.y; y <= range.max.y; ++y)
+        {
+            for (i32 x = range.min.x; x <= range.max.x; ++x)
+            {
+                const auto it = m_cells.find(CellKey{x, y, z});
+                if (it == m_cells.end())
+                {
+                    continue;
+                }
+
+                for (ECS::Entity entity : it->second)
+                {
+                    appendUnique(entity);
+                }
+            }
+        }
+    }
+
+    for (ECS::Entity entity : m_globalEntities)
+    {
+        appendUnique(entity);
+    }
+}
+
 void UniformGridBroadphase::AddEntityToRange(ECS::Entity entity, const CellRange& range)
 {
     for (i32 z = range.min.z; z <= range.max.z; ++z)
