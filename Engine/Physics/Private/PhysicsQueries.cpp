@@ -26,9 +26,12 @@ namespace Genesis::Physics
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Physics;
-static constexpr i32 kSweepMinSteps = 16;
+static constexpr i32 kSweepAdaptiveMinStepsNear = 2;
+static constexpr i32 kSweepAdaptiveMinStepsMid = 4;
+static constexpr i32 kSweepAdaptiveMinStepsFar = 8;
 static constexpr i32 kSweepMaxSteps = 64;
 static constexpr f32 kSweepStepDistanceFactor = 0.5f;
+static constexpr i32 kSweepRefinementIterations = 3;
 static constexpr u32 kDebugLogInterval = 60u;
 static constexpr f32 kStartOverlapPenetrationEpsilon = 0.0005f;
 static constexpr f32 kTriangleGridMinCellSize = 0.25f;
@@ -1006,9 +1009,12 @@ bool SweepCapsule(
     u32 excludedSelf = 0;
     u32 typeCounts[5]{};
     const f32 stepDistance = std::max(capsuleRadius * kSweepStepDistanceFactor, 0.01f);
+    const i32 adaptiveMinSteps = (distance <= capsuleRadius * 0.75f)
+        ? kSweepAdaptiveMinStepsNear
+        : ((distance <= capsuleRadius * 2.0f) ? kSweepAdaptiveMinStepsMid : kSweepAdaptiveMinStepsFar);
     const i32 sweepSteps = std::clamp(
         static_cast<i32>(std::ceil(distance / stepDistance)),
-        kSweepMinSteps,
+        adaptiveMinSteps,
         kSweepMaxSteps);
     const Vec3 capsuleExtents(capsuleRadius,
                               capsuleHalfHeight + capsuleRadius,
@@ -1057,73 +1063,67 @@ bool SweepCapsule(
             }
         }
 
+        auto testContactAtFraction = [&](f32 fraction, Vec3& outNormal, f32& outPenetration) -> bool
+        {
+            const Vec3 sweepCenter = capsuleCenter + direction * (distance * fraction);
+            if (useMeshTriangles)
+            {
+                return CapsuleTriangleMeshContact(
+                    sweepCenter,
+                    capsuleHalfHeight,
+                    capsuleRadius,
+                    *meshTriangleData,
+                    *worldTriangleMeshData,
+                    outNormal,
+                    outPenetration);
+            }
+
+            Scene::TransformComponent tempTx{};
+            tempTx.localPosition = sweepCenter;
+
+            PhysicsColliderComponent tempCollider{};
+            tempCollider.type = ColliderType::Capsule;
+            tempCollider.radius = capsuleRadius;
+            tempCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
+            tempCollider.layerMask = 0xFFFFFFFFu;
+            SyncColliderWorldData(tempTx, tempCollider);
+
+            ContactManifold manifold{};
+            if (!ComputeContact(ECS::Entity::Invalid(), tempTx, tempCollider, entity, tx, collider, manifold))
+            {
+                return false;
+            }
+
+            outNormal = manifold.normal;
+            outPenetration = manifold.penetration;
+            return true;
+        };
+
         // Handle start-overlap explicitly so callers don't miss grounded contacts
         // when the capsule begins touching/penetrating due to integration drift.
         {
-            if (useMeshTriangles)
+            Vec3 startNormal = Vec3::Up();
+            f32 startPenetration = 0.0f;
+            if (testContactAtFraction(0.0f, startNormal, startPenetration))
             {
-                Vec3 startNormal = Vec3::Up();
-                f32 startPenetration = 0.0f;
-                if (CapsuleTriangleMeshContact(
-                        capsuleCenter,
-                        capsuleHalfHeight,
-                        capsuleRadius,
-                        *meshTriangleData,
-                    *worldTriangleMeshData,
-                        startNormal,
-                        startPenetration))
+                if (startPenetration <= kStartOverlapPenetrationEpsilon)
                 {
-                    if (startPenetration <= kStartOverlapPenetrationEpsilon)
-                    {
-                        return;
-                    }
-
-                    found = true;
-                    bestFraction = 0.0f;
-                    outHit.entity = entity;
-                    outHit.fraction = 0.0f;
-                    outHit.penetration = startPenetration;
-                    outHit.startOverlap = true;
-                    outHit.normal = startNormal;
-                    outHit.point = capsuleCenter;
                     return;
                 }
-            }
-            else
-            {
-                Scene::TransformComponent startTx{};
-                startTx.localPosition = capsuleCenter;
 
-                PhysicsColliderComponent startCollider{};
-                startCollider.type = ColliderType::Capsule;
-                startCollider.radius = capsuleRadius;
-                startCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
-                startCollider.layerMask = 0xFFFFFFFFu;
-                SyncColliderWorldData(startTx, startCollider);
-
-                ContactManifold startManifold{};
-                if (ComputeContact(ECS::Entity::Invalid(), startTx, startCollider, entity, tx, collider, startManifold))
-                {
-                    if (startManifold.penetration <= kStartOverlapPenetrationEpsilon)
-                    {
-                        // Ignore tiny touching/nearly-touching start contacts so short
-                        // downward probes don't report grounded too early at fraction 0.
-                        return;
-                    }
-
-                    found = true;
-                    bestFraction = 0.0f;
-                    outHit.entity = entity;
-                    outHit.fraction = 0.0f;
-                    outHit.penetration = startManifold.penetration;
-                    outHit.startOverlap = true;
-                    outHit.normal = startManifold.normal;
-                    outHit.point = startTx.localPosition;
-                    return;
-                }
+                found = true;
+                bestFraction = 0.0f;
+                outHit.entity = entity;
+                outHit.fraction = 0.0f;
+                outHit.penetration = startPenetration;
+                outHit.startOverlap = true;
+                outHit.normal = startNormal;
+                outHit.point = capsuleCenter;
+                return;
             }
         }
 
+        f32 previousFraction = 0.0f;
         for (i32 step = 1; step <= sweepSteps; ++step)
         {
             const f32 fraction = static_cast<f32>(step) / static_cast<f32>(sweepSteps);
@@ -1132,58 +1132,50 @@ bool SweepCapsule(
                 break;
             }
 
-            const Vec3 sweepCenter = capsuleCenter + direction * (distance * fraction);
-
-            if (useMeshTriangles)
+            Vec3 contactNormal = Vec3::Up();
+            f32 contactPenetration = 0.0f;
+            if (testContactAtFraction(fraction, contactNormal, contactPenetration))
             {
-                Vec3 contactNormal = Vec3::Up();
-                f32 contactPenetration = 0.0f;
-                if (CapsuleTriangleMeshContact(
-                        sweepCenter,
-                        capsuleHalfHeight,
-                        capsuleRadius,
-                        *meshTriangleData,
-                    *worldTriangleMeshData,
-                        contactNormal,
-                        contactPenetration))
-                {
-                    found = true;
-                    bestFraction = fraction;
-                    outHit.entity = entity;
-                    outHit.fraction = fraction;
-                    outHit.penetration = contactPenetration;
-                    outHit.startOverlap = false;
-                    outHit.normal = contactNormal;
-                    outHit.point = sweepCenter;
-                    break;
-                }
-            }
-            else
-            {
-                Scene::TransformComponent tempTx{};
-                tempTx.localPosition = sweepCenter;
+                f32 resolvedFraction = fraction;
+                Vec3 resolvedNormal = contactNormal;
+                f32 resolvedPenetration = contactPenetration;
 
-                PhysicsColliderComponent tempCollider{};
-                tempCollider.type = ColliderType::Capsule;
-                tempCollider.radius = capsuleRadius;
-                tempCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
-                tempCollider.layerMask = 0xFFFFFFFFu;
-                SyncColliderWorldData(tempTx, tempCollider);
-
-                ContactManifold manifold{};
-                if (ComputeContact(ECS::Entity::Invalid(), tempTx, tempCollider, entity, tx, collider, manifold))
+                if (step > 1 && kSweepRefinementIterations > 0)
                 {
-                    found = true;
-                    bestFraction = fraction;
-                    outHit.entity = entity;
-                    outHit.fraction = fraction;
-                    outHit.penetration = manifold.penetration;
-                    outHit.startOverlap = false;
-                    outHit.normal = manifold.normal;
-                    outHit.point = tempTx.localPosition;
-                    break;
+                    f32 lowerFraction = previousFraction;
+                    f32 upperFraction = fraction;
+                    for (i32 refine = 0; refine < kSweepRefinementIterations; ++refine)
+                    {
+                        const f32 midFraction = (lowerFraction + upperFraction) * 0.5f;
+                        Vec3 midNormal = Vec3::Up();
+                        f32 midPenetration = 0.0f;
+                        if (testContactAtFraction(midFraction, midNormal, midPenetration))
+                        {
+                            upperFraction = midFraction;
+                            resolvedFraction = midFraction;
+                            resolvedNormal = midNormal;
+                            resolvedPenetration = midPenetration;
+                        }
+                        else
+                        {
+                            lowerFraction = midFraction;
+                        }
+                    }
                 }
+
+                const Vec3 hitPoint = capsuleCenter + direction * (distance * resolvedFraction);
+                found = true;
+                bestFraction = resolvedFraction;
+                outHit.entity = entity;
+                outHit.fraction = resolvedFraction;
+                outHit.penetration = resolvedPenetration;
+                outHit.startOverlap = false;
+                outHit.normal = resolvedNormal;
+                outHit.point = hitPoint;
+                break;
             }
+
+            previousFraction = fraction;
         }
     });
 

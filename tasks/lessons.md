@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Adaptive Sweep Stepping Contract
+
+❌ WRONG:
+Keeping a high fixed minimum sweep step count for all capsule queries, so tiny grounding and stabilization probes burn the same budget as long movement sweeps
+
+✅ CORRECT:
+Use distance-aware adaptive minimum step counts and refine the first hit interval to recover precise contact fraction without paying full fixed-step cost
+
+RULE:
+High-frequency controller sweeps must scale step count with travel distance and preserve hit precision via bounded refinement
+
+---
+
 ### Physics/Gameplay - Mesh Query Candidate Filtering
 
 ❌ WRONG:

@@ -1,3 +1,21 @@
+# TODO - Character Controller Adaptive Sweep Step 3 (2026-04-16)
+
+## Plan
+- [x] Replace fixed sweep minimum with distance-aware adaptive step floors for short, medium, and long queries.
+- [x] Add hit-fraction refinement so lower step counts preserve accurate contact location.
+- [x] Keep start-overlap behavior and contact manifold contract intact.
+- [x] Build `GenesisEditor` and verify touched diagnostics are clean.
+
+## Review
+- Root cause: `SweepCapsule` always enforced a high fixed minimum step count, so tiny controller probes still paid large per-query cost.
+- Fix:
+	- replaced fixed `kSweepMinSteps` with adaptive near/mid/far minimums,
+	- added a contact-test lambda reused for start-overlap and sweep march,
+	- added bounded binary refinement iterations on the first detected hit interval to improve final hit fraction precision after adaptive stepping.
+- Verification:
+	- `Build_CMakeTools` succeeded (full workspace build including `GenesisEditor`).
+	- Diagnostics are clean for `Engine/Physics/Private/PhysicsQueries.cpp`.
+
 # TODO - Character Controller Mesh Query Acceleration Step 2 (2026-04-16)
 
 ## Plan
