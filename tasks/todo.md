@@ -1,3 +1,25 @@
+# TODO - Viewport Gizmo Rect + Depth-Tested Grid Fix (2026-04-16)
+
+## Plan
+- [x] Root-cause gizmo position drift introduced by toolbar layout changes.
+- [x] Fix gizmo rect anchoring to use the viewport image rectangle instead of window content origin.
+- [x] Replace non-depth-tested ImGuizmo grid overlay with a depth-tested scene-submitted helper grid draw.
+- [x] Build `GenesisEditor` and validate diagnostics for touched files.
+
+## Review
+- Root cause 1 (gizmo drift): `ImGuizmo::SetRect(...)` still used window-content origin in `ViewportPanel`, while the viewport image moved down after toolbar insertion; this created a projection/hit-test mismatch that appeared camera-distance dependent.
+- Fix 1: gizmo rect now uses the exact image-space viewport origin (`imageMin.x`, `imageMin.y`) before calling `Gizmos::Draw`.
+- Root cause 2 (grid depth): grid rendering used `ImGuizmo::DrawGrid`, which is an ImGui overlay and does not participate in scene depth testing.
+- Fix 2: removed the ImGuizmo overlay grid path and submit the editor grid as a regular bindless scene draw in `EditorApp` when `showGrid` is enabled; this path participates in the renderer depth test.
+- Grid draw details:
+	- uses built-in `MeshGeometryType::Grid`,
+	- scales by `gridSize`, UV-tiles by `gridSize / gridSpacing`,
+	- unlit + transparent with shadows disabled,
+	- slight negative Y offset to reduce coplanar shimmer.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Viewport Toolbar Style Alignment (2026-04-16)
 
 ## Plan

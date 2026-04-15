@@ -17,6 +17,32 @@ Viewport manipulation controls must preserve modern-engine toolbar ergonomics an
 
 ---
 
+### Editor/UI - Viewport Rect Ownership Contract
+
+❌ WRONG:
+Feeding gizmo projection/hit-test rect from window content origin after adding extra UI bands (toolbars) above the scene image
+
+✅ CORRECT:
+Always source gizmo rect from the actual rendered viewport image rectangle (`imageMin` + image size)
+
+RULE:
+Any viewport UI chrome changes (toolbars/overlays) must not change gizmo/world projection mapping; gizmo rect must remain image-anchored
+
+---
+
+### Editor/Rendering - Grid Depth Contract
+
+❌ WRONG:
+Rendering editor grid through ImGui/ImGuizmo overlay paths when depth-tested world occlusion is expected
+
+✅ CORRECT:
+Render editor helper grid through the renderer scene pipeline so it participates in depth testing against scene depth
+
+RULE:
+World-space helper visuals that should be occluded by scene geometry must be scene-rendered, not draw-list overlays
+
+---
+
 ### Physics/Gameplay - Mesh Sweep Contact Response Contract
 
 ❌ WRONG:

@@ -72,7 +72,7 @@ namespace Genesis::Editor
 void Gizmos::Draw(EditorState& state,
                   ECS::Registry& registry,
                   Runtime::EngineContext& ctx,
-                  const EditorPreferences& preferences,
+                  [[maybe_unused]] const EditorPreferences& preferences,
                   SubMeshProxyStore& subMeshProxyStore,
                   UndoRedoSystem& undoRedo,
                   const Mat4x4& view,
@@ -129,18 +129,6 @@ void Gizmos::Draw(EditorState& state,
     glm::mat4 viewMat = static_cast<glm::mat4>(view);
     glm::mat4 projMat = static_cast<glm::mat4>(proj);
     projMat[1][1] *= -1.0f;   // cancel Vulkan Y-flip for ImGuizmo
-
-    if (preferences.showGrid)
-    {
-        const f32 spacing = (preferences.gridSpacing > 0.001f) ? preferences.gridSpacing : 0.001f;
-        const f32 size = (preferences.gridSize > spacing) ? preferences.gridSize : spacing;
-        const glm::mat4 gridMatrix = static_cast<glm::mat4>(Mat4x4::Scale(Vec3(spacing, spacing, spacing)));
-        ImGuizmo::DrawGrid(
-            glm::value_ptr(viewMat),
-            glm::value_ptr(projMat),
-            glm::value_ptr(gridMatrix),
-            size);
-    }
 
     // Work on a copy of the active gizmo matrix so we can diff it.
     Mat4x4 gizmoMatrix = hasSubMeshSelection

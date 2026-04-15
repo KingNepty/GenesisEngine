@@ -3958,6 +3958,44 @@ void EditorApp::RunFrame()
             return true;
         };
 
+        if (m_preferences.showGrid)
+        {
+            Asset::GenaMeshView gridMeshView{};
+            u64 gridMeshKey = 0;
+            if (tryResolvePrimitiveMesh(Scene::MeshGeometryType::Grid, gridMeshView, gridMeshKey))
+            {
+                Render::BindlessMeshDrawDesc gridDraw{};
+                gridDraw.meshKey = gridMeshKey;
+                gridDraw.vertexData = gridMeshView.vertexData;
+                gridDraw.indexData = gridMeshView.indexData;
+                gridDraw.vertexStride = gridMeshView.vertexStride;
+                gridDraw.indexElementSize = gridMeshView.indexElementSize;
+                gridDraw.indexOffset = 0;
+                gridDraw.indexCount = gridMeshView.indexCount;
+
+                const f32 gridScale = std::max(m_preferences.gridSize, 0.001f);
+                const f32 gridSpacing = std::max(m_preferences.gridSpacing, 0.001f);
+                const f32 tiling = std::max(gridScale / gridSpacing, 1.0f);
+
+                // Keep helper grid visually below authored geometry to avoid coplanar shimmer.
+                gridDraw.model = Mat4x4::TRS(
+                    Vec3(0.0f, -0.001f, 0.0f),
+                    Quat::Identity(),
+                    Vec3(gridScale, 1.0f, gridScale));
+                gridDraw.baseColor = Vec4(
+                    m_preferences.gridColor.x,
+                    m_preferences.gridColor.y,
+                    m_preferences.gridColor.z,
+                    0.55f);
+                gridDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                gridDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Transparent;
+                gridDraw.uvType = Render::BindlessMeshDrawDesc::UVType::Repeat;
+                gridDraw.uvTiling = Vec2(tiling, tiling);
+                gridDraw.castShadows = false;
+                renderer.SubmitBindlessMeshDraw(gridDraw);
+            }
+        }
+
         u32 defaultSoftParticleTextureIndex = 0;
         const bool hasDefaultSoftParticleTexture =
             EnsureDefaultSoftParticleTexture(renderer, defaultSoftParticleTextureIndex);

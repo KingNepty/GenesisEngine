@@ -1612,11 +1612,10 @@ void ViewportPanel::Draw(EditorState& state,
         }
     }
 
-    // Gizmo overlay -- compute viewport screen rect for gizmo hit-testing.
-    ImVec2 vpMin = ImGui::GetWindowPos();
-    ImVec2 contentMin = ImGui::GetWindowContentRegionMin();
-    f32 vpX = vpMin.x + contentMin.x;
-    f32 vpY = vpMin.y + contentMin.y;
+    // Gizmo overlay uses the exact scene image rectangle.
+    // This keeps gizmo projection stable when UI is added above the viewport image.
+    const f32 vpX = imageMin.x;
+    const f32 vpY = imageMin.y;
 
     const Scene::Camera& cam = camera.GetCamera();
     Mat4x4 view = cam.GetViewMatrix();
