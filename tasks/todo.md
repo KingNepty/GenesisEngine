@@ -1,3 +1,22 @@
+# TODO - Wireframe Editor Grid Rendering Fix (2026-04-16)
+
+## Plan
+- [x] Remove textured-surface editor grid submission path.
+- [x] Render grid through depth-tested editor wire primitive pass.
+- [x] Keep `gridSize` and `gridSpacing` behavior by rebuilding wire grid mesh when settings change.
+- [x] Build `GenesisEditor` and validate diagnostics for touched files.
+
+## Review
+- Root cause: the previous depth-tested fix submitted `MeshGeometryType::Grid` through bindless shaded draws, producing a textured plane look rather than line-based editor grid.
+- Fix:
+	- Added editor wire primitive type `Grid` in renderer wire-primitive enum/index mapping.
+	- Replaced bindless grid submission in `EditorApp` with `SubmitEditorWireDraw(EditorWirePrimitive::Grid)`.
+	- Added procedural wire grid mesh generation (`BuildWireGridMesh`) and wired runtime mesh refresh only when `gridSize`/`gridSpacing` change.
+- Result: grid is now true line-based wireframe and still depth-tested via editor wire overlay pass.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Viewport Gizmo Rect + Depth-Tested Grid Fix (2026-04-16)
 
 ## Plan

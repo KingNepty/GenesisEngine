@@ -1028,6 +1028,63 @@ struct EditorRuntimeMeshAssetTag {};
     return worldBounds;
 }
 
+[[nodiscard]] static bool BuildWireGridMesh(f32 gridSize,
+                                            f32 gridSpacing,
+                                            std::vector<Vec3>& outVertices,
+                                            std::vector<u16>& outIndices)
+{
+    outVertices.clear();
+    outIndices.clear();
+
+    const f32 clampedSize = std::max(gridSize, 1.0f);
+    const f32 clampedSpacing = std::max(gridSpacing, 0.05f);
+    const f32 halfExtent = clampedSize * 0.5f;
+
+    i32 halfCells = static_cast<i32>(std::floor(halfExtent / clampedSpacing));
+    halfCells = std::max(halfCells, 1);
+    halfCells = std::min(halfCells, 8000);
+
+    const u32 lineCount = static_cast<u32>((halfCells * 2 + 1) * 2 + 4);
+    const u32 vertexCount = lineCount * 2;
+    if (vertexCount >= 65535u)
+    {
+        return false;
+    }
+
+    outVertices.reserve(vertexCount);
+    outIndices.reserve(vertexCount);
+
+    auto addLine = [&](const Vec3& a, const Vec3& b)
+    {
+        const u16 baseIndex = static_cast<u16>(outVertices.size());
+        outVertices.push_back(a);
+        outVertices.push_back(b);
+        outIndices.push_back(baseIndex);
+        outIndices.push_back(static_cast<u16>(baseIndex + 1u));
+    };
+
+    // Regular grid lines at fixed spacing.
+    for (i32 i = -halfCells; i <= halfCells; ++i)
+    {
+        const f32 axis = static_cast<f32>(i) * clampedSpacing;
+        if (axis < -halfExtent || axis > halfExtent)
+        {
+            continue;
+        }
+
+        addLine(Vec3(axis, 0.0f, -halfExtent), Vec3(axis, 0.0f, halfExtent));
+        addLine(Vec3(-halfExtent, 0.0f, axis), Vec3(halfExtent, 0.0f, axis));
+    }
+
+    // Ensure explicit border lines.
+    addLine(Vec3(-halfExtent, 0.0f, -halfExtent), Vec3(halfExtent, 0.0f, -halfExtent));
+    addLine(Vec3(-halfExtent, 0.0f, halfExtent), Vec3(halfExtent, 0.0f, halfExtent));
+    addLine(Vec3(-halfExtent, 0.0f, -halfExtent), Vec3(-halfExtent, 0.0f, halfExtent));
+    addLine(Vec3(halfExtent, 0.0f, -halfExtent), Vec3(halfExtent, 0.0f, halfExtent));
+
+    return !outVertices.empty() && !outIndices.empty();
+}
+
 [[nodiscard]] static bool TryReadMeshIndex(const Asset::GenaMeshView& view,
                                            u32 indexOffset,
                                            u32& outVertexIndex)
@@ -3960,39 +4017,51 @@ void EditorApp::RunFrame()
 
         if (m_preferences.showGrid)
         {
-            Asset::GenaMeshView gridMeshView{};
-            u64 gridMeshKey = 0;
-            if (tryResolvePrimitiveMesh(Scene::MeshGeometryType::Grid, gridMeshView, gridMeshKey))
+            const f32 gridSize = std::max(m_preferences.gridSize, 1.0f);
+            const f32 gridSpacing = std::max(m_preferences.gridSpacing, 0.05f);
+
+            static f32 s_lastGridSize = -1.0f;
+            static f32 s_lastGridSpacing = -1.0f;
+            static bool s_gridMeshReady = false;
+            static bool s_gridMeshWarned = false;
+
+            const bool needsRebuild =
+                !s_gridMeshReady
+                || std::fabs(s_lastGridSize - gridSize) > 0.0001f
+                || std::fabs(s_lastGridSpacing - gridSpacing) > 0.0001f;
+
+            if (needsRebuild)
             {
-                Render::BindlessMeshDrawDesc gridDraw{};
-                gridDraw.meshKey = gridMeshKey;
-                gridDraw.vertexData = gridMeshView.vertexData;
-                gridDraw.indexData = gridMeshView.indexData;
-                gridDraw.vertexStride = gridMeshView.vertexStride;
-                gridDraw.indexElementSize = gridMeshView.indexElementSize;
-                gridDraw.indexOffset = 0;
-                gridDraw.indexCount = gridMeshView.indexCount;
+                std::vector<Vec3> gridVertices{};
+                std::vector<u16> gridIndices{};
+                const bool built = BuildWireGridMesh(gridSize, gridSpacing, gridVertices, gridIndices);
 
-                const f32 gridScale = std::max(m_preferences.gridSize, 0.001f);
-                const f32 gridSpacing = std::max(m_preferences.gridSpacing, 0.001f);
-                const f32 tiling = std::max(gridScale / gridSpacing, 1.0f);
+                if (built && renderer.InitializeEditorWireMesh(
+                    Render::EditorWirePrimitive::Grid,
+                    Render::EditorWireMeshDesc{
+                        .vertices = Span<const Vec3>(gridVertices.data(), gridVertices.size()),
+                        .indices = Span<const u16>(gridIndices.data(), gridIndices.size()),
+                    }))
+                {
+                    s_gridMeshReady = true;
+                    s_lastGridSize = gridSize;
+                    s_lastGridSpacing = gridSpacing;
+                    s_gridMeshWarned = false;
+                }
+                else if (!s_gridMeshWarned)
+                {
+                    GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire grid mesh");
+                    s_gridMeshWarned = true;
+                }
+            }
 
-                // Keep helper grid visually below authored geometry to avoid coplanar shimmer.
-                gridDraw.model = Mat4x4::TRS(
-                    Vec3(0.0f, -0.001f, 0.0f),
-                    Quat::Identity(),
-                    Vec3(gridScale, 1.0f, gridScale));
-                gridDraw.baseColor = Vec4(
-                    m_preferences.gridColor.x,
-                    m_preferences.gridColor.y,
-                    m_preferences.gridColor.z,
-                    0.55f);
-                gridDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
-                gridDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Transparent;
-                gridDraw.uvType = Render::BindlessMeshDrawDesc::UVType::Repeat;
-                gridDraw.uvTiling = Vec2(tiling, tiling);
-                gridDraw.castShadows = false;
-                renderer.SubmitBindlessMeshDraw(gridDraw);
+            if (s_gridMeshReady)
+            {
+                renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                    .primitive = Render::EditorWirePrimitive::Grid,
+                    .transform = Mat4x4::Translation(Vec3(0.0f, -0.001f, 0.0f)),
+                    .color = m_preferences.gridColor,
+                });
             }
         }
 

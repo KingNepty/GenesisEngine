@@ -95,6 +95,7 @@ enum class EditorWirePrimitive : u8
     Cylinder,
     Cone,
     Hemisphere,
+    Grid,
 };
 
 struct EditorWireMeshDesc

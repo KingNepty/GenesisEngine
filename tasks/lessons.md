@@ -43,6 +43,19 @@ World-space helper visuals that should be occluded by scene geometry must be sce
 
 ---
 
+### Editor/Rendering - Grid Visual Contract
+
+❌ WRONG:
+Rendering editor grid with shaded mesh/material paths that produce a textured plane appearance
+
+✅ CORRECT:
+Render editor grid as line-based wire geometry through the editor wire primitive overlay pipeline
+
+RULE:
+Editor grid must remain a wireframe helper visual; textured/surface-looking grid presentation is a regression
+
+---
+
 ### Physics/Gameplay - Mesh Sweep Contact Response Contract
 
 ❌ WRONG:
