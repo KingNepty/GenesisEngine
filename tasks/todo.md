@@ -1,3 +1,48 @@
+# TODO - Viewport Toolbar Style Alignment (2026-04-16)
+
+## Plan
+- [x] Replace bulky collapsible viewport controls with a compact modern toolbar layout.
+- [x] Keep the same feature surface (pivot/space selection, grid/snap toggles, snap increments, move/rotate/scale tools).
+- [x] Rebuild `GenesisEditor` and validate diagnostics for touched files.
+
+## Review
+- Replaced the old stacked `CollapsingHeader` control layout in `ViewportPanel` with a single compact top toolbar child panel.
+- Implemented modern toolbar visual treatment:
+	- dark toolbar background,
+	- compact rounded buttons,
+	- active-state highlighting for selected tool/toggle buttons,
+	- dropdown popup menus for pivot mode, transform space, and snap increments.
+- Preserved behavior and defaults from the previous functional pass while aligning visual hierarchy with modern-engine expectations.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Viewport Tools/Grid/Snap Subpanels (2026-04-16)
+
+## Plan
+- [x] Add viewport-side tool settings controls for pivot mode (pivot/center) and transform space (global/local).
+- [x] Add viewport-side grid and snapping controls (grid toggle, snap toggle, per-operation snap increments).
+- [x] Add viewport-side transform tool buttons (move, rotate, scale) wired to gizmo operation state.
+- [x] Wire gizmo behavior for snap increments and pivot-mode handling, then verify build/diagnostics.
+
+## Review
+- Added new editor interaction state in `EditorState` for gizmo pivot mode and snapping values with defaults:
+	- pivot mode defaults to `Pivot`,
+	- transform space remains `World` by default,
+	- snapping defaults to disabled with translate/rotate/scale increments seeded to common values.
+- Added three viewport subpanels in `ViewportPanel`:
+	- `Tools Settings` (pivot/center selector with collapsible options + global/local transform button),
+	- `Grid and Snap` (grid toggle, snap toggle, snap-increment collapsible controls),
+	- `Tools` (Move/Rotate/Scale transform buttons).
+- Updated gizmo behavior in `Gizmos`:
+	- added optional snap values into `ImGuizmo::Manipulate` for translate/rotate/scale,
+	- added pivot-center mode support using a center-origin gizmo matrix and delta-matrix world transform application,
+	- added `ImGuizmo::DrawGrid` rendering tied to grid preferences so viewport grid toggles have immediate visual effect.
+- Verification:
+	- `get_errors` reports no errors in touched files.
+	- `Build_CMakeTools` completed successfully and produced `build/bin/Debug/GenesisEditor.exe`.
+	- Updated source-of-truth docs: `Docs/IMPLEMENTED_FEATURES.md` and `Docs/FEATURE_LOCATIONS.md`.
+
 # TODO - Character Controller Mesh Response Fix Set (2026-04-16)
 
 ## Plan

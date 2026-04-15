@@ -16,6 +16,7 @@ namespace Genesis::Editor
 {
 
 struct EditorState;
+struct EditorPreferences;
 class SubMeshProxyStore;
 class UndoRedoSystem;
 
@@ -42,6 +43,7 @@ public:
     void Draw(EditorState& state,
               ECS::Registry& registry,
               Runtime::EngineContext& ctx,
+              const EditorPreferences& preferences,
               SubMeshProxyStore& subMeshProxyStore,
               UndoRedoSystem& undoRedo,
               const Mat4x4& view,

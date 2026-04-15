@@ -2,6 +2,7 @@
 /// @brief Transform gizmo rendering using ImGuizmo.
 
 #include <Genesis/Editor/Gizmos.h>
+#include <Genesis/Editor/EditorPreferences.h>
 #include <Genesis/Editor/SubMeshProxy.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Runtime/EngineContext.h>
@@ -16,12 +17,62 @@
 
 #include <glm/gtx/matrix_decompose.hpp>
 
+namespace
+{
+
+[[nodiscard]] static Genesis::AABB GetMeshLocalBounds(Genesis::Scene::MeshGeometryType type)
+{
+    using Genesis::Vec3;
+
+    switch (type)
+    {
+        case Genesis::Scene::MeshGeometryType::Plane:
+            return Genesis::AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Sphere:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Cylinder:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Cone:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Capsule:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Grid:
+            return Genesis::AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::Cube:
+        default:
+            return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
+    }
+}
+
+[[nodiscard]] static bool TryComputeEntityCenterWorld(const Genesis::Scene::TransformComponent& transform,
+                                                      const Genesis::Scene::MeshComponent* mesh,
+                                                      Genesis::Vec3& outCenterWorld)
+{
+    if (mesh == nullptr)
+    {
+        return false;
+    }
+
+    const Genesis::AABB localBounds = GetMeshLocalBounds(mesh->geometryType);
+    if (!localBounds.IsValid())
+    {
+        return false;
+    }
+
+    const Genesis::Vec3 localCenter = (localBounds.min + localBounds.max) * 0.5f;
+    outCenterWorld = transform.worldMatrix.TransformPoint(localCenter);
+    return true;
+}
+
+} // namespace
+
 namespace Genesis::Editor
 {
 
 void Gizmos::Draw(EditorState& state,
                   ECS::Registry& registry,
                   Runtime::EngineContext& ctx,
+                  const EditorPreferences& preferences,
                   SubMeshProxyStore& subMeshProxyStore,
                   UndoRedoSystem& undoRedo,
                   const Mat4x4& view,
@@ -43,13 +94,15 @@ void Gizmos::Draw(EditorState& state,
         return;
     }
 
+    const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(state.selectedEntity);
+
     const bool hasSubMeshSelection = state.HasSubMeshSelection();
     Vec3 localPivot = Vec3::Zero();
     SubMeshProxyTransform subMeshProxy{};
 
     if (hasSubMeshSelection)
     {
-        if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(state.selectedEntity))
+        if (mesh != nullptr)
         {
             AABB localBounds{};
             if (TryResolveSubMeshLocalBounds(*mesh, ctx, state.selectedSubMeshIndex, localBounds))
@@ -77,10 +130,35 @@ void Gizmos::Draw(EditorState& state,
     glm::mat4 projMat = static_cast<glm::mat4>(proj);
     projMat[1][1] *= -1.0f;   // cancel Vulkan Y-flip for ImGuizmo
 
+    if (preferences.showGrid)
+    {
+        const f32 spacing = (preferences.gridSpacing > 0.001f) ? preferences.gridSpacing : 0.001f;
+        const f32 size = (preferences.gridSize > spacing) ? preferences.gridSize : spacing;
+        const glm::mat4 gridMatrix = static_cast<glm::mat4>(Mat4x4::Scale(Vec3(spacing, spacing, spacing)));
+        ImGuizmo::DrawGrid(
+            glm::value_ptr(viewMat),
+            glm::value_ptr(projMat),
+            glm::value_ptr(gridMatrix),
+            size);
+    }
+
     // Work on a copy of the active gizmo matrix so we can diff it.
-    const Mat4x4 gizmoMatrix = hasSubMeshSelection
+    Mat4x4 gizmoMatrix = hasSubMeshSelection
         ? ComposeSubMeshProxyGizmoMatrix(tx->worldMatrix, localPivot, subMeshProxy)
         : tx->worldMatrix;
+
+    if (!hasSubMeshSelection && state.gizmoPivotMode == GizmoPivotMode::Center)
+    {
+        Vec3 centerWorld = gizmoMatrix.GetTranslation();
+        if (TryComputeEntityCenterWorld(*tx, mesh, centerWorld))
+        {
+            glm::mat4 centerMatrix = static_cast<glm::mat4>(gizmoMatrix);
+            centerMatrix[3] = glm::vec4(centerWorld.x, centerWorld.y, centerWorld.z, 1.0f);
+            gizmoMatrix = Mat4x4(centerMatrix);
+        }
+    }
+
+    const Mat4x4 gizmoStartMatrix = gizmoMatrix;
     glm::mat4 modelMat = static_cast<glm::mat4>(gizmoMatrix);
 
     // ── Operation / Mode ─────────────────────────────────────────────────
@@ -96,6 +174,46 @@ void Gizmos::Draw(EditorState& state,
     ImGuizmo::MODE mode = (state.gizmoSpace == GizmoSpace::Local)
         ? ImGuizmo::LOCAL
         : ImGuizmo::WORLD;
+
+    f32 snapValues[3] = { 0.0f, 0.0f, 0.0f };
+    f32* snapPtr = nullptr;
+    if (state.gizmoSnapEnabled)
+    {
+        switch (state.gizmoOp)
+        {
+            case GizmoOperation::Translate:
+            {
+                const f32 step = (state.translateSnapIncrement > 0.001f)
+                    ? state.translateSnapIncrement
+                    : 0.001f;
+                snapValues[0] = step;
+                snapValues[1] = step;
+                snapValues[2] = step;
+                snapPtr = snapValues;
+                break;
+            }
+            case GizmoOperation::Rotate:
+            {
+                const f32 step = (state.rotateSnapIncrementDegrees > 0.1f)
+                    ? state.rotateSnapIncrementDegrees
+                    : 0.1f;
+                snapValues[0] = step;
+                snapPtr = snapValues;
+                break;
+            }
+            case GizmoOperation::Scale:
+            {
+                const f32 step = (state.scaleSnapIncrement > 0.001f)
+                    ? state.scaleSnapIncrement
+                    : 0.001f;
+                snapValues[0] = step;
+                snapValues[1] = step;
+                snapValues[2] = step;
+                snapPtr = snapValues;
+                break;
+            }
+        }
+    }
 
     // ── Record pre-drag state (first frame of new drag) ──────────────────
 
@@ -124,7 +242,8 @@ void Gizmos::Draw(EditorState& state,
         glm::value_ptr(projMat),
         op,
         mode,
-        glm::value_ptr(modelMat));
+        glm::value_ptr(modelMat),
+        snapPtr);
 
     m_isUsing  = ImGuizmo::IsUsing();
     m_wasUsing = m_isUsing;
@@ -143,13 +262,17 @@ void Gizmos::Draw(EditorState& state,
         }
         else
         {
+            const Mat4x4 manipulatedGizmoWorld = Mat4x4(modelMat);
+            const Mat4x4 deltaWorld = Mat4x4(manipulatedGizmoWorld * gizmoStartMatrix.Inverse());
+            const Mat4x4 newWorld = Mat4x4(deltaWorld * tx->worldMatrix);
+
             glm::vec3 scale;
             glm::quat rotation;
             glm::vec3 translation;
             glm::vec3 skew;
             glm::vec4 perspective;
 
-            if (glm::decompose(modelMat, scale, rotation, translation, skew, perspective))
+            if (glm::decompose(static_cast<glm::mat4>(newWorld), scale, rotation, translation, skew, perspective))
             {
                 tx->localPosition = Vec3(translation.x, translation.y, translation.z);
                 tx->localRotation = Quat(rotation);

@@ -1233,7 +1233,7 @@ void ViewportPanel::Draw(EditorState& state,
                          EditorCamera& camera,
                          Render::EditorViewportDebugView viewportDebugView,
                          EditorSelectionSystem& selectionSystem,
-                         const EditorPreferences& preferences,
+                         EditorPreferences& preferences,
                          Gizmos& gizmos,
                          SubMeshProxyStore& subMeshProxyStore,
                          UndoRedoSystem& undoRedo,
@@ -1247,6 +1247,141 @@ void ViewportPanel::Draw(EditorState& state,
     // Track hover / focus for input routing.
     state.viewportHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
     state.viewportFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+
+    const ImVec4 toolbarBg(0.15f, 0.16f, 0.18f, 1.0f);
+    const ImVec4 buttonBg(0.20f, 0.22f, 0.25f, 1.0f);
+    const ImVec4 buttonHover(0.27f, 0.30f, 0.34f, 1.0f);
+    const ImVec4 buttonActive(0.23f, 0.45f, 0.72f, 1.0f);
+    const ImVec4 toolbarBorder(0.30f, 0.32f, 0.36f, 1.0f);
+
+    const auto drawToolbarButton = [&](const char* label,
+                                       bool active,
+                                       ImVec2 size = ImVec2(0.0f, 0.0f)) -> bool
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? buttonActive : buttonBg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? buttonActive : buttonHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, buttonActive);
+        const bool pressed = ImGui::Button(label, size);
+        ImGui::PopStyleColor(3);
+        return pressed;
+    };
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Border, toolbarBorder);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, toolbarBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+    const f32 toolbarHeight = ImGui::GetFrameHeight() + 10.0f;
+    ImGui::BeginChild("##ViewportToolbar",
+                      ImVec2(0.0f, toolbarHeight),
+                      true,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+
+    const char* pivotLabel = (state.gizmoPivotMode == GizmoPivotMode::Pivot) ? "Pivot v" : "Center v";
+    if (drawToolbarButton(pivotLabel, false, ImVec2(85.0f, 0.0f)))
+    {
+        ImGui::OpenPopup("##ViewportPivotPopup");
+    }
+    if (ImGui::BeginPopup("##ViewportPivotPopup"))
+    {
+        if (ImGui::Selectable("Pivot", state.gizmoPivotMode == GizmoPivotMode::Pivot))
+        {
+            state.gizmoPivotMode = GizmoPivotMode::Pivot;
+        }
+        if (ImGui::Selectable("Center", state.gizmoPivotMode == GizmoPivotMode::Center))
+        {
+            state.gizmoPivotMode = GizmoPivotMode::Center;
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SameLine();
+
+    const char* spaceLabel = (state.gizmoSpace == GizmoSpace::World) ? "Global v" : "Local v";
+    if (drawToolbarButton(spaceLabel, false, ImVec2(90.0f, 0.0f)))
+    {
+        ImGui::OpenPopup("##ViewportSpacePopup");
+    }
+    if (ImGui::BeginPopup("##ViewportSpacePopup"))
+    {
+        if (ImGui::Selectable("Global", state.gizmoSpace == GizmoSpace::World))
+        {
+            state.gizmoSpace = GizmoSpace::World;
+        }
+        if (ImGui::Selectable("Local", state.gizmoSpace == GizmoSpace::Local))
+        {
+            state.gizmoSpace = GizmoSpace::Local;
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+
+    if (drawToolbarButton("Move", state.gizmoOp == GizmoOperation::Translate, ImVec2(58.0f, 0.0f)))
+    {
+        state.gizmoOp = GizmoOperation::Translate;
+    }
+    ImGui::SameLine();
+    if (drawToolbarButton("Rotate", state.gizmoOp == GizmoOperation::Rotate, ImVec2(62.0f, 0.0f)))
+    {
+        state.gizmoOp = GizmoOperation::Rotate;
+    }
+    ImGui::SameLine();
+    if (drawToolbarButton("Scale", state.gizmoOp == GizmoOperation::Scale, ImVec2(58.0f, 0.0f)))
+    {
+        state.gizmoOp = GizmoOperation::Scale;
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+
+    if (drawToolbarButton("Grid", preferences.showGrid, ImVec2(55.0f, 0.0f)))
+    {
+        preferences.showGrid = !preferences.showGrid;
+    }
+    ImGui::SameLine();
+    if (drawToolbarButton("Snap", state.gizmoSnapEnabled, ImVec2(55.0f, 0.0f)))
+    {
+        state.gizmoSnapEnabled = !state.gizmoSnapEnabled;
+    }
+    ImGui::SameLine();
+    if (drawToolbarButton("Step v", false, ImVec2(64.0f, 0.0f)))
+    {
+        ImGui::OpenPopup("##ViewportSnapPopup");
+    }
+    if (ImGui::BeginPopup("##ViewportSnapPopup"))
+    {
+        if (ImGui::DragFloat("Translate", &state.translateSnapIncrement, 0.05f, 0.001f, 1024.0f, "%.3f"))
+        {
+            if (state.translateSnapIncrement < 0.001f)
+            {
+                state.translateSnapIncrement = 0.001f;
+            }
+        }
+        if (ImGui::DragFloat("Rotate (Deg)", &state.rotateSnapIncrementDegrees, 0.5f, 0.1f, 360.0f, "%.1f"))
+        {
+            if (state.rotateSnapIncrementDegrees < 0.1f)
+            {
+                state.rotateSnapIncrementDegrees = 0.1f;
+            }
+        }
+        if (ImGui::DragFloat("Scale", &state.scaleSnapIncrement, 0.01f, 0.001f, 128.0f, "%.3f"))
+        {
+            if (state.scaleSnapIncrement < 0.001f)
+            {
+                state.scaleSnapIncrement = 0.001f;
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
 
     // Content region size determines viewport dimensions.
     ImVec2 regionAvail = ImGui::GetContentRegionAvail();
@@ -1497,7 +1632,7 @@ void ViewportPanel::Draw(EditorState& state,
 
     if (registry != nullptr)
     {
-        gizmos.Draw(state, *registry, ctx, subMeshProxyStore, undoRedo, view, proj, vpX, vpY, width, height);
+        gizmos.Draw(state, *registry, ctx, preferences, subMeshProxyStore, undoRedo, view, proj, vpX, vpY, width, height);
     }
 
     ImGui::End();

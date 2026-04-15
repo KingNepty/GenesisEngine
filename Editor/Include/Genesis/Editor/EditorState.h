@@ -40,6 +40,13 @@ enum class GizmoSpace : u8
     Local,
 };
 
+/// @brief Active gizmo pivot mode.
+enum class GizmoPivotMode : u8
+{
+    Pivot,
+    Center,
+};
+
 /// @brief Central state shared across all editor panels.
 struct EditorState
 {
@@ -51,6 +58,11 @@ struct EditorState
     u32             selectedSubMeshIndex = kInvalidSubMeshIndex;
     GizmoOperation  gizmoOp        = GizmoOperation::Translate;
     GizmoSpace      gizmoSpace     = GizmoSpace::World;
+    GizmoPivotMode  gizmoPivotMode = GizmoPivotMode::Pivot;
+    bool            gizmoSnapEnabled = false;
+    f32             translateSnapIncrement = 1.0f;
+    f32             rotateSnapIncrementDegrees = 15.0f;
+    f32             scaleSnapIncrement = 0.1f;
 
     bool viewportHovered  = false;
     bool viewportFocused  = false;

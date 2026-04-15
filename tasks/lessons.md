@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/UI - Viewport Toolbar Visual Contract
+
+❌ WRONG:
+Implementing viewport tool controls as large stacked collapsible sections that break the expected compact editor-toolbar visual language
+
+✅ CORRECT:
+Use a compact top toolbar with grouped buttons, clear active states, and lightweight dropdown popups for option sets (pivot/space/snap increments)
+
+RULE:
+Viewport manipulation controls must preserve modern-engine toolbar ergonomics and density; feature-complete but bulky form-style layouts are a UI regression
+
+---
+
 ### Physics/Gameplay - Mesh Sweep Contact Response Contract
 
 ❌ WRONG:

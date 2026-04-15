@@ -47,7 +47,7 @@ public:
               EditorCamera& camera,
               Render::EditorViewportDebugView viewportDebugView,
               EditorSelectionSystem& selectionSystem,
-              const EditorPreferences& preferences,
+              EditorPreferences& preferences,
               Gizmos& gizmos,
               SubMeshProxyStore& subMeshProxyStore,
               UndoRedoSystem& undoRedo,
