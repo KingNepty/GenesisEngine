@@ -231,6 +231,7 @@ void Gizmos::Draw(EditorState& state,
         op,
         mode,
         glm::value_ptr(modelMat),
+        nullptr,
         snapPtr);
 
     m_isUsing  = ImGuizmo::IsUsing();

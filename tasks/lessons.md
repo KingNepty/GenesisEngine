@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Gizmos - ImGuizmo Manipulate Parameter Contract
+
+❌ WRONG:
+Passing snap increments as the 6th `ImGuizmo::Manipulate(...)` argument (delta-matrix output pointer)
+
+✅ CORRECT:
+Pass `nullptr` (or a real 4x4 delta buffer) in arg 6 and pass snap increments in arg 7 (`snap`)
+
+RULE:
+`ImGuizmo::Manipulate` argument ordering must be respected exactly; never pass small snap arrays into the delta-matrix slot
+
+---
+
 ### Editor/UI - Viewport Toolbar Visual Contract
 
 ❌ WRONG:

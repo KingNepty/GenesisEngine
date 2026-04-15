@@ -1,3 +1,18 @@
+# TODO - Snap Toggle Stack Corruption Fix (2026-04-16)
+
+## Plan
+- [x] Root-cause stack corruption when enabling snap with a selected entity.
+- [x] Fix `ImGuizmo::Manipulate` call argument ordering so snap values are passed to the snap parameter.
+- [x] Validate diagnostics/build for touched files and document verification.
+
+## Review
+- Root cause: `snapPtr` was passed as the 6th `ImGuizmo::Manipulate` argument, which is the delta-matrix output slot, not the snap slot.
+- Impact: when snap was enabled, ImGuizmo wrote a 4x4 delta matrix into the local `snapValues[3]` buffer, corrupting stack memory and triggering Run-Time Check Failure #2.
+- Fix: passed `nullptr` for delta-matrix and moved `snapPtr` to the 7th argument (snap parameter).
+- Verification:
+	- `get_errors` reports no diagnostics for `Editor/Private/Gizmos.cpp`, `tasks/todo.md`, and `tasks/lessons.md`.
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Wireframe Editor Grid Rendering Fix (2026-04-16)
 
 ## Plan
