@@ -1,3 +1,22 @@
+# TODO - Main Menu Play Controls Bar (2026-04-16)
+
+## Plan
+- [x] Add a dedicated play-controls strip below the main menu bar in the dockspace host window.
+- [x] Center Play/Pause/Step buttons and wire them to existing play mode methods.
+- [x] Validate diagnostics for touched files and document verification.
+
+## Review
+- Added `DrawPlayModeToolbar()` to `EditorApp` and positioned it directly under the main menu bar in the dockspace window.
+- Reordered dockspace composition to: menu bar -> play controls strip -> dockspace, so controls are visually anchored above panel content.
+- Follow-up polish: reduced toolbar strip height by compacting button frame padding and removing extra spacer row before the separator.
+- Toolbar behavior:
+	- `Play` toggles to `Stop` while in play mode.
+	- `Pause` toggles to `Resume` while in play mode.
+	- `Step` is enabled only while paused/stepping in play mode.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Snap Toggle Stack Corruption Fix (2026-04-16)
 
 ## Plan

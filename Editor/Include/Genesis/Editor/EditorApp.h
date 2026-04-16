@@ -93,6 +93,9 @@ private:
     /// @brief Draws the main menu bar.
     void DrawMenuBar();
 
+    /// @brief Draws centered play controls below the main menu bar.
+    void DrawPlayModeToolbar();
+
     /// @brief Sets up the ImGui docking space.
     void BeginDockSpace();
 

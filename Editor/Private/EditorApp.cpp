@@ -4229,7 +4229,6 @@ void EditorApp::RunFrame()
 
         // ── ImGui docking layout ────────────────────────────────────────────
         BeginDockSpace();
-        DrawMenuBar();
         ProcessShortcuts();
 
         // ── Editor panels ───────────────────────────────────────────────────
@@ -4935,6 +4934,9 @@ void EditorApp::BeginDockSpace()
         ImGui::DockBuilderFinish(dockspaceId);
     }
 
+    DrawMenuBar();
+    DrawPlayModeToolbar();
+
     ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f),
                      ImGuiDockNodeFlags_PassthruCentralNode);
 }
@@ -5222,6 +5224,71 @@ void EditorApp::DrawMenuBar()
     }
 
     ImGui::EndMenuBar();
+}
+
+void EditorApp::DrawPlayModeToolbar()
+{
+    const bool isPlaying = (m_state.mode == EditorMode::Play);
+    const bool isPaused = (m_state.simClockState == SimulationClockState::Paused);
+    const bool canStep = isPlaying
+        && (isPaused || m_state.simClockState == SimulationClockState::Stepping);
+
+    const char* playLabel = isPlaying ? "Stop" : "Play";
+    const char* pauseLabel = isPaused ? "Resume" : "Pause";
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float framePaddingWidth = style.FramePadding.x * 2.0f;
+    const float spacing = style.ItemSpacing.x;
+    const ImVec2 compactFramePadding(style.FramePadding.x, std::max(1.0f, style.FramePadding.y - 2.0f));
+
+    const float playButtonWidth = ImGui::CalcTextSize(playLabel).x + framePaddingWidth + 14.0f;
+    const float pauseButtonWidth = ImGui::CalcTextSize(pauseLabel).x + framePaddingWidth + 14.0f;
+    const float stepButtonWidth = ImGui::CalcTextSize("Step").x + framePaddingWidth + 14.0f;
+    const float controlsWidth = playButtonWidth + pauseButtonWidth + stepButtonWidth + (spacing * 2.0f);
+
+    const float horizontalSpace = ImGui::GetContentRegionAvail().x;
+    const float centerOffset = std::max(0.0f, (horizontalSpace - controlsWidth) * 0.5f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + centerOffset);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, compactFramePadding);
+
+    if (ImGui::Button(playLabel, ImVec2(playButtonWidth, 0.0f)))
+    {
+        if (isPlaying)
+        {
+            ExitPlayMode();
+        }
+        else
+        {
+            EnterPlayMode();
+        }
+    }
+
+    ImGui::SameLine(0.0f, spacing);
+    ImGui::BeginDisabled(!isPlaying);
+    if (ImGui::Button(pauseLabel, ImVec2(pauseButtonWidth, 0.0f)))
+    {
+        if (isPaused)
+        {
+            ResumePlayMode();
+        }
+        else
+        {
+            PausePlayMode();
+        }
+    }
+    ImGui::EndDisabled();
+
+    ImGui::SameLine(0.0f, spacing);
+    ImGui::BeginDisabled(!canStep);
+    if (ImGui::Button("Step", ImVec2(stepButtonWidth, 0.0f)))
+    {
+        StepPlayMode();
+    }
+    ImGui::EndDisabled();
+    ImGui::PopStyleVar();
+
+    ImGui::Separator();
 }
 
 // ── Shortcuts ───────────────────────────────────────────────────────────────
