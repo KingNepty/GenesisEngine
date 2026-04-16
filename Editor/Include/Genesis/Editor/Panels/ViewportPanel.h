@@ -58,8 +58,18 @@ public:
     static void ClearMeshViewCache();
 
 private:
-    f32 m_lastWidth  = 0.0f;
-    f32 m_lastHeight = 0.0f;
+    enum class ViewportScalingMode : u8
+    {
+        StretchToFit = 0,
+        MaxAspectFit,
+        OriginalCentered,
+    };
+
+    ViewportScalingMode m_scalingMode = ViewportScalingMode::MaxAspectFit;
+    u32 m_nativeWidth = 0;
+    u32 m_nativeHeight = 0;
+    u32 m_lastRenderWidth = 0;
+    u32 m_lastRenderHeight = 0;
 };
 
 } // namespace Genesis::Editor

@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/UI - Viewport Scaling Image-Rect Mapping Contract
+
+❌ WRONG:
+Applying letterbox/pillarbox viewport scaling modes while still using full panel content size for picks, drag selection, raycasts, gizmo rects, or overlay projection
+
+✅ CORRECT:
+When viewport scaling is not full stretch, anchor all interaction and projection math to the rendered image rectangle and its effective viewport dimensions, not the panel content region
+
+RULE:
+Viewport scaling and viewport interaction must share the same image-space rectangle/size contract to keep picking, gizmos, and overlays spatially aligned
+
+---
+
 ### Physics/Gameplay - Camera-Attached Input Direction Contract
 
 ❌ WRONG:

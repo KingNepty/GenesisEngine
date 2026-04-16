@@ -1,3 +1,29 @@
+# TODO - Viewport Scaling Modes In Viewport Panel (2026-04-16)
+
+## Plan
+- [x] Add viewport scaling mode state to `ViewportPanel` with default `Max Aspect Fit`.
+- [x] Add `Settings` toolbar button next to `Step` and expose a collapsible `Viewport Scaling` section with `Stretch to Fit`, `Max Aspect Fit`, and `Original Centered` options.
+- [x] Update viewport image sizing and offscreen resize logic to follow the selected mode while preserving correct image-anchored input/gizmo/selection mapping.
+- [x] Validate diagnostics and build.
+
+## Review
+- Added viewport scaling state to `ViewportPanel` with default mode `Max Aspect Fit`.
+- Added a `Settings` toolbar button next to `Step` with a collapsible `Viewport Scaling` section exposing:
+	- `Stretch to Fit`
+	- `Max Aspect Fit`
+	- `Original Centered`
+- Updated viewport sizing behavior:
+	- computes display size from selected scaling mode,
+	- centers the rendered image in the available viewport panel region,
+	- resizes offscreen viewport to the selected render size.
+- Preserved image-anchored interaction invariants:
+	- drag-drop spawn raycasts use the rendered image size,
+	- selection drag/pick uses image-local coordinates with bounds-clamped pick pixels,
+	- gizmo and overlay rects remain anchored to the rendered image rect.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Character Controller Camera-Attached Direction Input (2026-04-16)
 
 ## Plan
