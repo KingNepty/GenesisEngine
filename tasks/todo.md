@@ -4085,3 +4085,41 @@
 	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
 	- `get_errors` reports no diagnostics in changed files.
 	- Remaining CMake diagnostics are pre-existing external `glm` deprecation warnings.
+
+# TODO - Mesh Collision Toggle + Synthetic SubMesh Hierarchy Cleanup (2026-04-16)
+
+## Plan
+- [x] Add `Enable Collisions` checkbox in Mesh inspector near `Cast Shadows`.
+- [x] Wire the toggle to collider participation without introducing per-frame resource churn.
+- [x] Prevent hierarchy from showing synthetic `SubMesh X` rows generated only from material-slot counts.
+- [x] Ensure primitive creation starts with one empty material slot by default.
+- [x] Run diagnostics on modified files.
+
+## Review
+- Root cause 1: mesh entities only exposed shadow participation, while collision participation required navigating the separate collider section.
+- Fix 1: added Mesh-level `Enable Collisions` toggle in inspector that maps to collider activation via `layerMask` (`0` disables collisions, non-zero enables); when enabling on entities without a collider, a default collider is created and mesh-import collider generation is applied when available.
+- Root cause 2: hierarchy submesh nodes were synthesized from material-slot counts even when the mesh had no real submesh metadata, creating misleading `SubMesh X` rows.
+- Fix 2: hierarchy now renders submesh children only when real submesh metadata exists in imported mesh data.
+- Additional: primitive entity creation now initializes one empty material slot (and matching default per-slot cast-shadows state).
+- Verification:
+	- `get_errors` reports no diagnostics in changed files (`InspectorPanel.cpp`, `HierarchyPanel.cpp`).
+
+# TODO - Material Slot Collision + Shadow Controls (2026-04-16)
+
+## Plan
+- [x] Add per-material-slot `Enable Collisions` checkbox in Mesh > Materials inspector slot UI.
+- [x] Rename per-slot shadow checkbox to `Enable Shadows` for consistent semantics.
+- [x] Persist per-slot collision flags in scene serialization/load with backward compatibility.
+- [x] Enforce per-slot collision flags in mesh-triangle physics queries (raycast/capsule sweep).
+- [x] Build `GenesisEditor` and validate diagnostics.
+
+## Review
+- Root cause: slot-level authoring exposed only shadow control while collision participation remained entity-wide, which prevented per-slot collision design and created inspector semantic inconsistency.
+- Fixes:
+	- Added `subMeshEnableCollisions` mesh data and inspector slot checkbox.
+	- Updated slot UI text to `Enable Shadows` and added sibling `Enable Collisions` control.
+	- Extended scene format to version `37` with `SMC` token for per-slot collision state persistence.
+	- Updated mesh triangle physics query path to map triangles to material slots and skip triangles for slots with collisions disabled.
+- Verification:
+	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+	- `get_errors` reports no diagnostics in changed files.

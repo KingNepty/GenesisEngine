@@ -41,6 +41,10 @@ struct MeshComponent
     /// Missing entries default to true.
     std::vector<u8> subMeshCastShadows{};
 
+    /// @brief Optional per-submesh collision overrides (1=true, 0=false).
+    /// Missing entries default to true.
+    std::vector<u8> subMeshEnableCollisions{};
+
     /// @brief Optional material asset reference (.gmat logical asset).
     Asset::AssetID materialAssetId{};
 
@@ -68,6 +72,24 @@ struct MeshComponent
             subMeshCastShadows.resize(static_cast<usize>(subMeshIndex) + 1u, 1u);
         }
         subMeshCastShadows[subMeshIndex] = enabled ? 1u : 0u;
+    }
+
+    [[nodiscard]] bool GetSubMeshEnableCollisions(u32 subMeshIndex) const
+    {
+        if (subMeshIndex >= static_cast<u32>(subMeshEnableCollisions.size()))
+        {
+            return true;
+        }
+        return subMeshEnableCollisions[subMeshIndex] != 0u;
+    }
+
+    void SetSubMeshEnableCollisions(u32 subMeshIndex, bool enabled)
+    {
+        if (subMeshIndex >= static_cast<u32>(subMeshEnableCollisions.size()))
+        {
+            subMeshEnableCollisions.resize(static_cast<usize>(subMeshIndex) + 1u, 1u);
+        }
+        subMeshEnableCollisions[subMeshIndex] = enabled ? 1u : 0u;
     }
 };
 

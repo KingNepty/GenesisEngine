@@ -1174,3 +1174,29 @@ Known bugs must NEVER come back
 * Overlap recovery only on movement frames (idle overlap persists)
 * Penetration-only depenetration causing re-overlap jitter and floor sink
 * Airborne vertical clamp that collapses positive jump velocity into negative bias
+
+---
+
+### Editor/UI - Mesh Collision Toggle and Synthetic SubMesh Contract
+
+WRONG:
+Deriving hierarchy submesh children from material-slot counts and forcing users into Collider panel for basic collision on/off control
+
+CORRECT:
+Expose mesh-level collision activation in the Mesh inspector, and only show hierarchy submesh children when imported mesh metadata provides real submesh entries
+
+RULE:
+Hierarchy submesh rows must represent real mesh submeshes, not UI-authored slot counts; mesh collision participation should be directly controllable from the Mesh inspector without breaking collider lifetime invariants
+
+---
+
+### Editor/Physics - Material Slot Collision and Shadow Authoring Contract
+
+WRONG:
+Providing per-slot shadow control while leaving collisions entity-only, or storing slot collision UI state without applying it to mesh triangle query results
+
+CORRECT:
+Expose both `Enable Shadows` and `Enable Collisions` per material slot, persist slot collision flags in scene serialization, and enforce them in mesh-triangle collision query paths
+
+RULE:
+Material-slot collision toggles must be data-backed and query-enforced; inspector-only slot toggles without runtime query integration are a regression

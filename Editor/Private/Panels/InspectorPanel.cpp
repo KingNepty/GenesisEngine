@@ -1311,10 +1311,78 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     ImGui::Checkbox("Visible", &mesh->visible);
     ImGui::Checkbox("Cast Shadows", &mesh->castShadows);
 
+    bool collisionsEnabled = false;
+    if (const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
+    {
+        collisionsEnabled = (collider->layerMask != 0u);
+    }
+
+    if (ImGui::Checkbox("Enable Collisions", &collisionsEnabled))
+    {
+        auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+        if (collisionsEnabled)
+        {
+            if (collider == nullptr)
+            {
+                Physics::ColliderComponent newCollider{};
+                switch (mesh->geometryType)
+                {
+                    case Scene::MeshGeometryType::Sphere:
+                        newCollider.type = Physics::ColliderType::Sphere;
+                        newCollider.radius = 0.5f;
+                        break;
+                    case Scene::MeshGeometryType::Capsule:
+                        newCollider.type = Physics::ColliderType::Capsule;
+                        newCollider.radius = 0.5f;
+                        newCollider.height = 2.0f;
+                        break;
+                    case Scene::MeshGeometryType::Plane:
+                        newCollider.type = Physics::ColliderType::Plane;
+                        newCollider.planeExtents = Vec3(0.5f, 0.05f, 0.5f);
+                        break;
+                    case Scene::MeshGeometryType::Cube:
+                    case Scene::MeshGeometryType::Cylinder:
+                    case Scene::MeshGeometryType::Cone:
+                    case Scene::MeshGeometryType::Grid:
+                    default:
+                        newCollider.type = Physics::ColliderType::Box;
+                        newCollider.halfExtents = Vec3(0.5f);
+                        break;
+                }
+
+                registry.AddComponent<Physics::ColliderComponent>(entity, newCollider);
+                collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+
+                if (mesh->meshAssetId.IsValid())
+                {
+                    ApplyGeneratedColliderForMeshAsset(
+                        registry,
+                        entity,
+                        assetDatabase,
+                        projectRoot,
+                        mesh->meshAssetId);
+                    collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+                }
+            }
+
+            if (collider != nullptr && collider->layerMask == 0u)
+            {
+                collider->layerMask = 0xFFFFFFFFu;
+                collider->dirty = true;
+            }
+        }
+        else if (collider != nullptr)
+        {
+            collider->layerMask = 0u;
+            collider->dirty = true;
+        }
+    }
+
     auto resetAllMaterialSlots = [&]()
     {
         mesh->materialSlots.clear();
         mesh->subMeshCastShadows.clear();
+        mesh->subMeshEnableCollisions.clear();
         mesh->materialAssetId = Asset::AssetID::Invalid();
 
         if (registry.HasComponent<Scene::MaterialComponent>(entity))
@@ -1563,6 +1631,10 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         {
             mesh->subMeshCastShadows.erase(mesh->subMeshCastShadows.begin() + slotIndex);
         }
+        if (slotIndex < mesh->subMeshEnableCollisions.size())
+        {
+            mesh->subMeshEnableCollisions.erase(mesh->subMeshEnableCollisions.begin() + slotIndex);
+        }
 
         trimTrailingEmptySlots();
         syncLegacyMaterial();
@@ -1721,6 +1793,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         {
             mesh->materialSlots.push_back(Asset::AssetID::Invalid());
             mesh->subMeshCastShadows.push_back(1u);
+            mesh->subMeshEnableCollisions.push_back(1u);
             syncLegacyMaterial();
             slotCountToShow = static_cast<u32>(mesh->materialSlots.size());
         }
@@ -1779,11 +1852,22 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                     char castShadowLabel[96] = {};
                     std::snprintf(castShadowLabel,
                                   sizeof(castShadowLabel),
-                                  "Cast Shadows##MaterialSlotShadow_%u",
+                                  "Enable Shadows##MaterialSlotShadow_%u",
                                   slotIndex);
                     if (ImGui::Checkbox(castShadowLabel, &slotCastShadows))
                     {
                         mesh->SetSubMeshCastShadows(slotIndex, slotCastShadows);
+                    }
+
+                    bool slotEnableCollisions = mesh->GetSubMeshEnableCollisions(slotIndex);
+                    char collisionsLabel[96] = {};
+                    std::snprintf(collisionsLabel,
+                                  sizeof(collisionsLabel),
+                                  "Enable Collisions##MaterialSlotCollision_%u",
+                                  slotIndex);
+                    if (ImGui::Checkbox(collisionsLabel, &slotEnableCollisions))
+                    {
+                        mesh->SetSubMeshEnableCollisions(slotIndex, slotEnableCollisions);
                     }
 
                     if (importedSlotInfo != nullptr)

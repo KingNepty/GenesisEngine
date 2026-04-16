@@ -3,6 +3,7 @@
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsBroadphase.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
@@ -46,8 +47,11 @@ struct TriangleMeshData
 {
     std::vector<Vec3> positions{};
     std::vector<u32> indices{};
+    std::vector<u32> triangleMaterialSlots{};
     bool valid = false;
 };
+
+static constexpr u32 kInvalidMaterialSlot = std::numeric_limits<u32>::max();
 
 struct WorldTriangleMeshData
 {
@@ -290,6 +294,35 @@ static void ForEachPotentialCollider(ECS::Registry& registry, const AABB* broadp
     else
     {
         return false;
+    }
+
+    const usize triangleCount = outData.indices.size() / 3u;
+    outData.triangleMaterialSlots.assign(triangleCount, kInvalidMaterialSlot);
+    if (meshView.subMeshCount > 0)
+    {
+        for (u32 subMeshIndex = 0; subMeshIndex < meshView.subMeshCount; ++subMeshIndex)
+        {
+            const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
+            const u32 subMeshStart = std::min(subMesh.indexOffset, meshView.indexCount);
+            const u32 subMeshEnd = std::min(subMesh.indexOffset + subMesh.indexCount, meshView.indexCount);
+            if (subMeshStart >= subMeshEnd)
+            {
+                continue;
+            }
+
+            const usize startTriangle = static_cast<usize>(subMeshStart / 3u);
+            const usize endTriangle = static_cast<usize>(subMeshEnd / 3u);
+            if (startTriangle >= outData.triangleMaterialSlots.size())
+            {
+                continue;
+            }
+
+            const usize clampedEnd = std::min(endTriangle, outData.triangleMaterialSlots.size());
+            for (usize triangleIndex = startTriangle; triangleIndex < clampedEnd; ++triangleIndex)
+            {
+                outData.triangleMaterialSlots[triangleIndex] = subMesh.materialIndex;
+            }
+        }
     }
 
     outData.valid = (outData.indices.size() >= 3u && outData.positions.size() >= 3u);
@@ -641,6 +674,7 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
                                               f32 maxDistance,
                                               const TriangleMeshData& mesh,
                                               WorldTriangleMeshData& worldMesh,
+                                              const Scene::MeshComponent* meshComponent,
                                               f32& outDistance,
                                               Vec3& outNormal)
 {
@@ -659,6 +693,17 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
 
     for (u32 triangleIndex : s_triangleQueryCandidates)
     {
+        if (meshComponent != nullptr
+            && triangleIndex < mesh.triangleMaterialSlots.size())
+        {
+            const u32 materialSlot = mesh.triangleMaterialSlots[triangleIndex];
+            if (materialSlot != kInvalidMaterialSlot
+                && !meshComponent->GetSubMeshEnableCollisions(materialSlot))
+            {
+                continue;
+            }
+        }
+
         const usize triBase = static_cast<usize>(triangleIndex) * 3u;
         if (triBase + 2u >= mesh.indices.size())
         {
@@ -710,6 +755,7 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
                                                      const Vec3& sweepDirection,
                                                      const TriangleMeshData& mesh,
                                                      WorldTriangleMeshData& worldMesh,
+                                                     const Scene::MeshComponent* meshComponent,
                                                      Vec3& outNormal,
                                                      f32& outPenetration)
 {
@@ -740,6 +786,17 @@ static void CollectTriangleCandidates(WorldTriangleMeshData& worldMesh,
 
     for (u32 triangleIndex : s_triangleQueryCandidates)
     {
+        if (meshComponent != nullptr
+            && triangleIndex < mesh.triangleMaterialSlots.size())
+        {
+            const u32 materialSlot = mesh.triangleMaterialSlots[triangleIndex];
+            if (materialSlot != kInvalidMaterialSlot
+                && !meshComponent->GetSubMeshEnableCollisions(materialSlot))
+            {
+                continue;
+            }
+        }
+
         const usize triBase = static_cast<usize>(triangleIndex) * 3u;
         if (triBase + 2u >= mesh.indices.size())
         {
@@ -879,6 +936,7 @@ bool Raycast(
             const TriangleMeshData* mesh = GetTriangleMeshData(collider);
             if (mesh != nullptr)
             {
+                const Scene::MeshComponent* meshComponent = registry.TryGetComponent<Scene::MeshComponent>(entity);
                 WorldTriangleMeshData* worldMeshData = GetWorldTriangleMeshData(entity, tx, *mesh);
                 if (worldMeshData == nullptr || worldMeshData->worldPositions.size() != mesh->positions.size())
                 {
@@ -887,7 +945,14 @@ bool Raycast(
 
                 f32 hitDistance = 0.0f;
                 Vec3 hitNormal = Vec3::Up();
-                if (!RaycastTriangleMesh(ray, bestDistance, *mesh, *worldMeshData, hitDistance, hitNormal))
+                if (!RaycastTriangleMesh(
+                        ray,
+                        bestDistance,
+                        *mesh,
+                        *worldMeshData,
+                        meshComponent,
+                        hitDistance,
+                        hitNormal))
                 {
                     return;
                 }
@@ -1069,6 +1134,8 @@ bool SweepCapsule(
         const TriangleMeshData* meshTriangleData = nullptr;
         const bool useMeshTriangles = (collider.type == ColliderType::Mesh)
             && ((meshTriangleData = GetTriangleMeshData(collider)) != nullptr);
+        const Scene::MeshComponent* meshComponent =
+            useMeshTriangles ? registry.TryGetComponent<Scene::MeshComponent>(entity) : nullptr;
         WorldTriangleMeshData* worldTriangleMeshData = nullptr;
         if (useMeshTriangles)
         {
@@ -1092,6 +1159,7 @@ bool SweepCapsule(
                     direction,
                     *meshTriangleData,
                     *worldTriangleMeshData,
+                    meshComponent,
                     outNormal,
                     outPenetration);
             }

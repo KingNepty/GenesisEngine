@@ -173,21 +173,6 @@ static std::unordered_map<AssetIdKey, ResolvedSubMeshHierarchy, AssetIdKeyHash> 
 {
     ResolvedSubMeshHierarchy out{};
 
-    out.count = static_cast<u32>(mesh.materialSlots.size());
-    if (out.count == 0 && mesh.meshAssetId.IsValid())
-    {
-        out.count = 1;
-    }
-
-    out.names.resize(out.count);
-
-    for (u32 i = 0; i < out.count; ++i)
-    {
-        char defaultName[64] = {};
-        std::snprintf(defaultName, sizeof(defaultName), "SubMesh %u", i);
-        out.names[i] = defaultName;
-    }
-
     if (!mesh.meshAssetId.IsValid() || ctx.assetDatabase == nullptr || ctx.assetRegistry == nullptr)
     {
         return out;
@@ -332,6 +317,9 @@ static ECS::Entity CreatePrimitive(ECS::Registry& registry, Scene::MeshGeometryT
     registry.AddComponent<Scene::TransformComponent>(e);
     auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
     mesh.geometryType = type;
+    mesh.materialSlots.push_back(Asset::AssetID::Invalid());
+    mesh.subMeshCastShadows.push_back(1u);
+    mesh.subMeshEnableCollisions.push_back(1u);
     registry.AddComponent<Physics::ColliderComponent>(e, BuildDefaultPrimitiveCollider(type));
     char baseName[64] = {};
     BuildDefaultEntityBaseName(e, registry, baseName, sizeof(baseName));

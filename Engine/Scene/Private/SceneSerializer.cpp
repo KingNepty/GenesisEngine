@@ -36,7 +36,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 36u;
+static constexpr unsigned int kCurrentSceneVersion = 37u;
 
 struct LegacyPrimitiveData
 {
@@ -954,6 +954,23 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 sizeof(line) - valueStart,
                 " %u",
                 mesh.subMeshCastShadows[subMeshShadowIndex] != 0u ? 1u : 0u);
+        }
+
+        const u32 subMeshCollisionCountToWrite = static_cast<u32>(mesh.subMeshEnableCollisions.size());
+        const usize subCollisionStart = std::strlen(line);
+        std::snprintf(
+            line + subCollisionStart,
+            sizeof(line) - subCollisionStart,
+            " SMC %u",
+            static_cast<unsigned int>(subMeshCollisionCountToWrite));
+        for (u32 subMeshCollisionIndex = 0; subMeshCollisionIndex < subMeshCollisionCountToWrite; ++subMeshCollisionIndex)
+        {
+            const usize valueStart = std::strlen(line);
+            std::snprintf(
+                line + valueStart,
+                sizeof(line) - valueStart,
+                " %u",
+                mesh.subMeshEnableCollisions[subMeshCollisionIndex] != 0u ? 1u : 0u);
         }
 
         const usize ccStart = std::strlen(line);
@@ -2281,6 +2298,30 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                     }
 
                                     rec.mesh.subMeshCastShadows.push_back(subMeshCasts != 0u ? 1u : 0u);
+                                    slotValues += static_cast<usize>(subMeshChars);
+                                }
+                            }
+                        }
+
+                        rec.mesh.subMeshEnableCollisions.clear();
+                        {
+                            unsigned int subMeshCollisionCount = 0u;
+                            int smcChars = 0;
+                            if (sceneVersion >= 37u
+                                && std::sscanf(slotValues, " SMC %u%n", &subMeshCollisionCount, &smcChars) == 1)
+                            {
+                                slotValues += static_cast<usize>(smcChars);
+                                rec.mesh.subMeshEnableCollisions.reserve(static_cast<usize>(subMeshCollisionCount));
+                                for (u32 subMeshCollisionIndex = 0; subMeshCollisionIndex < subMeshCollisionCount; ++subMeshCollisionIndex)
+                                {
+                                    unsigned int subMeshCollisionEnabled = 1u;
+                                    int subMeshChars = 0;
+                                    if (std::sscanf(slotValues, " %u%n", &subMeshCollisionEnabled, &subMeshChars) != 1)
+                                    {
+                                        break;
+                                    }
+
+                                    rec.mesh.subMeshEnableCollisions.push_back(subMeshCollisionEnabled != 0u ? 1u : 0u);
                                     slotValues += static_cast<usize>(subMeshChars);
                                 }
                             }
