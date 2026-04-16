@@ -9,6 +9,7 @@
 - Added `DrawPlayModeToolbar()` to `EditorApp` and positioned it directly under the main menu bar in the dockspace window.
 - Reordered dockspace composition to: menu bar -> play controls strip -> dockspace, so controls are visually anchored above panel content.
 - Follow-up polish: reduced toolbar strip height by compacting button frame padding and removing extra spacer row before the separator.
+- Follow-up polish 2: applied Unity-like compact sizing by enforcing a smaller fixed button height, tighter vertical frame padding, and zero vertical item spacing for the play strip row.
 - Toolbar behavior:
 	- `Play` toggles to `Stop` while in play mode.
 	- `Pause` toggles to `Resume` while in play mode.

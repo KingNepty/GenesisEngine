@@ -5237,9 +5237,10 @@ void EditorApp::DrawPlayModeToolbar()
     const char* pauseLabel = isPaused ? "Resume" : "Pause";
 
     const ImGuiStyle& style = ImGui::GetStyle();
+    const float compactButtonHeight = std::max(16.0f, ImGui::GetTextLineHeight() + 3.0f);
     const float framePaddingWidth = style.FramePadding.x * 2.0f;
     const float spacing = style.ItemSpacing.x;
-    const ImVec2 compactFramePadding(style.FramePadding.x, std::max(1.0f, style.FramePadding.y - 2.0f));
+    const ImVec2 compactFramePadding(style.FramePadding.x, std::max(0.0f, style.FramePadding.y - 3.0f));
 
     const float playButtonWidth = ImGui::CalcTextSize(playLabel).x + framePaddingWidth + 14.0f;
     const float pauseButtonWidth = ImGui::CalcTextSize(pauseLabel).x + framePaddingWidth + 14.0f;
@@ -5251,8 +5252,9 @@ void EditorApp::DrawPlayModeToolbar()
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + centerOffset);
 
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, compactFramePadding);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, 0.0f));
 
-    if (ImGui::Button(playLabel, ImVec2(playButtonWidth, 0.0f)))
+    if (ImGui::Button(playLabel, ImVec2(playButtonWidth, compactButtonHeight)))
     {
         if (isPlaying)
         {
@@ -5266,7 +5268,7 @@ void EditorApp::DrawPlayModeToolbar()
 
     ImGui::SameLine(0.0f, spacing);
     ImGui::BeginDisabled(!isPlaying);
-    if (ImGui::Button(pauseLabel, ImVec2(pauseButtonWidth, 0.0f)))
+    if (ImGui::Button(pauseLabel, ImVec2(pauseButtonWidth, compactButtonHeight)))
     {
         if (isPaused)
         {
@@ -5281,13 +5283,14 @@ void EditorApp::DrawPlayModeToolbar()
 
     ImGui::SameLine(0.0f, spacing);
     ImGui::BeginDisabled(!canStep);
-    if (ImGui::Button("Step", ImVec2(stepButtonWidth, 0.0f)))
+    if (ImGui::Button("Step", ImVec2(stepButtonWidth, compactButtonHeight)))
     {
         StepPlayMode();
     }
     ImGui::EndDisabled();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 1.0f);
     ImGui::Separator();
 }
 
