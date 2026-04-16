@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Debug - Selected Camera Frustum Simplification Contract
+
+❌ WRONG:
+Removing too much frustum structure (for example both side connectors and perspective origin rays) for selected cameras so overlays become hard to perceive from common view angles
+
+✅ CORRECT:
+Use a simplified selected-camera frustum overlay that preserves readable depth cues (near/far planes + side connectors) while omitting high-noise extras (perspective origin rays)
+
+RULE:
+Selected-camera frustum debug should prioritize authoring readability over maximal diagnostic detail
+
+---
+
+### Editor/Debug - Selected Camera Frustum Visibility Contract
+
+❌ WRONG:
+Hiding all camera frustum debug geometry when the global toggle is off, including the currently selected camera entity
+
+✅ CORRECT:
+Always render selected camera frustum debug in edit mode so camera authoring has immediate visual feedback, while non-selected camera frustums still follow the global toggle
+
+RULE:
+Selected camera entities must force frustum debug visibility in edit mode regardless of the global camera-debug toggle
+
+---
+
+### Editor/Runtime Render - Frustum Culling Camera Source Contract
+
+❌ WRONG:
+Building frustum-culling tests from editor camera matrices while renderer view is driven by runtime/play camera
+
+✅ CORRECT:
+Build frustum-culling frustum from the same active render camera view-projection used by `SetViewProjection` each frame
+
+RULE:
+Visibility culling camera source must be identical to active renderer camera source in both edit and play modes
+
+---
+
 ### Editor/Debug - Play Mode Frustum Overlay Gating
 
 ❌ WRONG:

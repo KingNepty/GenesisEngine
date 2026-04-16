@@ -3238,6 +3238,7 @@ void EditorApp::RunFrame()
                     allowCameraKeyboardInput);
 
     Vec3 activeRenderCameraPosition = m_camera.GetCamera().position;
+    Mat4x4 activeRenderCameraViewProjection = m_camera.GetCamera().GetViewProjectionMatrix();
 
     // ── Camera -> Renderer ──────────────────────────────────────────────
     {
@@ -3271,7 +3272,8 @@ void EditorApp::RunFrame()
             });
         }
 
-        renderer.SetViewProjection(renderCamera->GetViewProjectionMatrix());
+        activeRenderCameraViewProjection = renderCamera->GetViewProjectionMatrix();
+        renderer.SetViewProjection(activeRenderCameraViewProjection);
         renderer.SetCameraData(
             renderCamera->GetViewMatrix(),
             renderCamera->GetProjectionMatrix(),
@@ -3686,7 +3688,7 @@ void EditorApp::RunFrame()
         bool hasCameraFrustum = false;
         if (enableFrustumCulling)
         {
-            cameraFrustum = Frustum(m_camera.GetCamera().GetViewProjectionMatrix());
+            cameraFrustum = Frustum(activeRenderCameraViewProjection);
             hasCameraFrustum = true;
         }
 
@@ -4781,8 +4783,7 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
 
 void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
 {
-    if (!m_showCameraPlanes
-        || m_state.mode == EditorMode::Play
+    if (m_state.mode == EditorMode::Play
         || m_ctx == nullptr
         || m_ctx->registry == nullptr)
     {
@@ -4790,9 +4791,28 @@ void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
     }
 
     ECS::Registry& registry = *m_ctx->registry;
+    const bool selectedEntityIsCamera =
+        m_state.HasSelection()
+        && registry.IsAlive(m_state.selectedEntity)
+        && registry.TryGetComponent<Scene::CameraComponent>(m_state.selectedEntity) != nullptr;
+    if (!m_showCameraPlanes && !selectedEntityIsCamera)
+    {
+        return;
+    }
+
+    const ECS::Entity selectedCameraEntity = selectedEntityIsCamera
+        ? m_state.selectedEntity
+        : ECS::Entity::Invalid();
+
     ECS::Query<ECS::Read<Scene::CameraComponent>> cameraQuery(registry);
     cameraQuery.ForEachWithEntity([&](ECS::Entity entity, const Scene::CameraComponent& cameraComponent)
     {
+        const bool isSelectedCamera = selectedCameraEntity.IsValid() && entity == selectedCameraEntity;
+        if (!m_showCameraPlanes && !isSelectedCamera)
+        {
+            return;
+        }
+
         Scene::Camera debugCamera = cameraComponent.camera;
 
         if (const auto* tx = registry.TryGetComponent<Scene::TransformComponent>(entity); tx != nullptr)
@@ -4867,15 +4887,21 @@ void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
         const f32 farThickness = std::clamp(farPlane * 0.001f, 0.01f, 0.25f);
         const f32 edgeThickness = std::clamp(farPlane * 0.0006f, 0.004f, 0.08f);
 
-        const Vec3 nearColor = cameraComponent.isActive
+        const Vec3 nearColor = isSelectedCamera
+            ? Vec3(0.30f, 1.00f, 0.30f)
+            : (cameraComponent.isActive
             ? Vec3(0.15f, 0.95f, 1.0f)
-            : Vec3(0.25f, 0.60f, 0.75f);
-        const Vec3 farColor = cameraComponent.isActive
+            : Vec3(0.25f, 0.60f, 0.75f));
+        const Vec3 farColor = isSelectedCamera
+            ? Vec3(1.00f, 0.95f, 0.25f)
+            : (cameraComponent.isActive
             ? Vec3(1.0f, 0.75f, 0.20f)
-            : Vec3(0.65f, 0.45f, 0.20f);
-        const Vec3 edgeColor = cameraComponent.isActive
+            : Vec3(0.65f, 0.45f, 0.20f));
+        const Vec3 edgeColor = isSelectedCamera
+            ? Vec3(0.80f, 1.00f, 0.45f)
+            : (cameraComponent.isActive
             ? Vec3(0.95f, 0.95f, 1.0f)
-            : Vec3(0.55f, 0.68f, 0.78f);
+            : Vec3(0.55f, 0.68f, 0.78f));
 
         const auto submitFrustumEdge = [&](const Vec3& a, const Vec3& b, const Vec3& color)
         {
@@ -4936,12 +4962,17 @@ void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
         submitFrustumEdge(nearBottomRight, farBottomRight, edgeColor);
         submitFrustumEdge(nearBottomLeft, farBottomLeft, edgeColor);
 
-        if (debugCamera.projectionMode == Scene::ProjectionMode::Perspective)
+        // Selected camera uses a cleaner frustum debug to reduce viewport clutter:
+        // keep near/far planes + side connectors, hide only perspective origin rays.
+        if (!isSelectedCamera)
         {
-            submitFrustumEdge(debugCamera.position, nearTopLeft, edgeColor);
-            submitFrustumEdge(debugCamera.position, nearTopRight, edgeColor);
-            submitFrustumEdge(debugCamera.position, nearBottomRight, edgeColor);
-            submitFrustumEdge(debugCamera.position, nearBottomLeft, edgeColor);
+            if (debugCamera.projectionMode == Scene::ProjectionMode::Perspective)
+            {
+                submitFrustumEdge(debugCamera.position, nearTopLeft, edgeColor);
+                submitFrustumEdge(debugCamera.position, nearTopRight, edgeColor);
+                submitFrustumEdge(debugCamera.position, nearBottomRight, edgeColor);
+                submitFrustumEdge(debugCamera.position, nearBottomLeft, edgeColor);
+            }
         }
     });
 }

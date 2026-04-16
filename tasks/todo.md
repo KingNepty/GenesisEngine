@@ -1,3 +1,65 @@
+# TODO - Selected Camera Frustum Simplification Visibility Tweak (2026-04-16)
+
+## Plan
+- [x] Keep selected-camera frustum simplified without making it visually disappear.
+- [x] Restore high-readability depth cues for selected frustums while retaining reduced clutter.
+- [x] Validate diagnostics/build.
+
+## Review
+- Adjusted selected-camera frustum simplification behavior:
+	- side connectors (near->far corners) are now rendered for selected cameras,
+	- perspective origin rays remain hidden for selected cameras to keep the view simplified.
+- Result: selected camera frustums remain clearly visible while still less noisy than full debug mode.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Simplified Selected Camera Frustum Debug (2026-04-16)
+
+## Plan
+- [x] Simplify frustum debug rendering for selected camera entities to reduce visual clutter.
+- [x] Preserve full frustum debug connectors/rays for non-selected cameras when global debug is enabled.
+- [x] Validate diagnostics/build.
+
+## Review
+- Updated selected-camera frustum rendering in `SubmitCameraPlaneVisualization(...)`:
+	- selected cameras now render near/far planes + plane perimeter edges only,
+	- selected cameras no longer render side connectors or perspective origin rays.
+- Non-selected cameras keep the full frustum edge/ray visualization.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Selected Camera Frustum Visibility (2026-04-16)
+
+## Plan
+- [x] Ensure camera frustum debug geometry is visible when a camera entity is selected.
+- [x] Preserve existing play-mode suppression and global toggle behavior for non-selected cameras.
+- [x] Validate diagnostics/build.
+
+## Review
+- Updated `SubmitCameraPlaneVisualization(...)` so selected camera entities always render frustum debug in edit mode, even when the global camera debug toggle is off.
+- Non-selected cameras still respect the global toggle; play mode suppression remains unchanged.
+- Added selected-camera color emphasis for near/far planes and edge connectors.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Play Camera Frustum Culling Source Fix (2026-04-16)
+
+## Plan
+- [x] Verify frustum culling source camera in editor render submission path.
+- [x] Route culling frustum to active render camera view-projection (editor in edit mode, runtime/play camera in play mode).
+- [x] Validate diagnostics/build after change.
+
+## Review
+- Root cause: frustum culling frustum was always built from `m_camera` (editor camera), even in play mode.
+- Fix: introduced per-frame `activeRenderCameraViewProjection` set from the exact camera selected for renderer submission, then used it for frustum culling construction.
+- Result: frustum culling now follows runtime/play camera in play mode and editor camera in edit mode.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Hide Camera Frustum Debug In Play Mode (2026-04-16)
 
 ## Plan
