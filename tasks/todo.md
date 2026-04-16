@@ -1,3 +1,20 @@
+# TODO - Character Controller Camera-Attached Direction Input (2026-04-16)
+
+## Plan
+- [x] Resolve active runtime/play camera basis from camera entity transform.
+- [x] Apply camera-relative planar movement only when active camera is attached to the controlled character entity hierarchy.
+- [x] Preserve default input direction when camera is not attached, and keep script-submitted move intent behavior unchanged.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added active play-camera input basis resolution in `CharacterControllerSystem` from the active `CameraComponent` + `TransformComponent`.
+- Added hierarchy attachment gating (`camera entity` descendant-of `character entity`) before applying camera-relative movement.
+- Movement now remains legacy world-direction when the active play camera is not attached to that character.
+- Script-submitted move input still uses existing default world-direction interpretation.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Selected Camera Frustum Simplification Visibility Tweak (2026-04-16)
 
 ## Plan

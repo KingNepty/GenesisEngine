@@ -5,6 +5,7 @@
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsQueries.h>
 #include <Genesis/Physics/PhysicsBroadphase.h>
@@ -45,6 +46,87 @@ static constexpr f32 kCharacterPushMinSpeed = 0.15f;
 static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
 static constexpr f32 kJumpImpulseRampTime = 0.12f;
 static UniformGridBroadphase s_characterQueryBroadphase{};
+
+struct ActivePlayCameraInputBasis
+{
+    ECS::Entity entity = ECS::Entity::Invalid();
+    Vec3 planarForward = Vec3::Forward();
+    Vec3 planarRight = Vec3::Right();
+};
+
+[[nodiscard]] static Vec3 BuildPlanarDirectionOrFallback(const Vec3& direction, const Vec3& fallback)
+{
+    Vec3 planar(direction.x, 0.0f, direction.z);
+    if (planar.LengthSquared() <= kEpsilon)
+    {
+        return fallback;
+    }
+
+    return planar.NormalizedSafe();
+}
+
+[[nodiscard]] static ActivePlayCameraInputBasis ResolveActivePlayCameraInputBasis(ECS::Registry& registry)
+{
+    ActivePlayCameraInputBasis out{};
+
+    ECS::Query<ECS::Read<Scene::CameraComponent>, ECS::Read<Scene::TransformComponent>> cameraQuery(registry);
+    cameraQuery.ForEachWithEntity(
+        [&](ECS::Entity entity,
+            const Scene::CameraComponent& camera,
+            const Scene::TransformComponent& transform)
+        {
+            if (out.entity.IsValid() || !camera.isActive)
+            {
+                return;
+            }
+
+            out.entity = entity;
+            out.planarForward = BuildPlanarDirectionOrFallback(
+                transform.worldMatrix.TransformDirection(Vec3::Forward()),
+                Vec3::Forward());
+            out.planarRight = BuildPlanarDirectionOrFallback(
+                transform.worldMatrix.TransformDirection(Vec3::Right()),
+                Vec3::Right());
+
+            if (std::fabs(out.planarForward.Dot(out.planarRight)) > 0.99f)
+            {
+                out.planarRight = Cross(out.planarForward, Vec3::Up()).NormalizedSafe();
+                if (out.planarRight.LengthSquared() <= kEpsilon)
+                {
+                    out.planarRight = Vec3::Right();
+                }
+            }
+        });
+
+    return out;
+}
+
+[[nodiscard]] static bool IsEntityAttachedTo(ECS::Registry& registry, ECS::Entity child, ECS::Entity ancestor)
+{
+    if (!child.IsValid() || !ancestor.IsValid())
+    {
+        return false;
+    }
+
+    ECS::Entity current = child;
+    for (i32 depth = 0; depth < 256 && current.IsValid(); ++depth)
+    {
+        if (current == ancestor)
+        {
+            return true;
+        }
+
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr || !transform->parent.IsValid() || transform->parent == current)
+        {
+            return false;
+        }
+
+        current = transform->parent;
+    }
+
+    return false;
+}
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
 {
@@ -193,6 +275,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     const f32 nativeInputRight = (moveRight != nullptr) ? moveRight->value : 0.0f;
     const bool nativeJumpPressed = (jump != nullptr) && jump->IsPressed();
 
+    const ActivePlayCameraInputBasis activePlayCameraInputBasis = ResolveActivePlayCameraInputBasis(*registry);
+
     s_characterQueryBroadphase.Rebuild(*registry);
     BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
 
@@ -241,7 +325,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         f32 inputForward = nativeInputForward;
         f32 inputRight = nativeInputRight;
-        if (controller.scriptDriven && controller.scriptMoveInputSubmitted)
+        const bool usingScriptMoveInput = controller.scriptDriven && controller.scriptMoveInputSubmitted;
+        if (usingScriptMoveInput)
         {
             inputForward = controller.scriptMoveForward;
             inputRight = controller.scriptMoveRight;
@@ -252,6 +337,15 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);
+        const bool useCameraRelativeInput = !usingScriptMoveInput
+            && activePlayCameraInputBasis.entity.IsValid()
+            && IsEntityAttachedTo(*registry, activePlayCameraInputBasis.entity, entity);
+        if (useCameraRelativeInput)
+        {
+            moveInput = (activePlayCameraInputBasis.planarForward * inputForward)
+                + (activePlayCameraInputBasis.planarRight * inputRight);
+        }
+
         if (moveInput.LengthSquared() > 1.0f)
         {
             moveInput = moveInput.NormalizedSafe();

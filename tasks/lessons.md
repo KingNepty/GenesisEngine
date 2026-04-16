@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Camera-Attached Input Direction Contract
+
+❌ WRONG:
+Always rotating character movement input by the active play camera basis, even when that camera is not attached to the controlled character
+
+✅ CORRECT:
+Apply camera-relative movement only when the active play camera entity is attached (directly or through hierarchy ancestry) to that character; otherwise keep default world input direction mapping
+
+RULE:
+Character controller camera-relative movement must be attachment-gated per controlled entity to avoid cross-character/input-frame regressions
+
+---
+
 ### Editor/Debug - Selected Camera Frustum Simplification Contract
 
 ❌ WRONG:
