@@ -184,6 +184,7 @@ private:
     void SubmitBoundsSelectionVisualization(Render::Renderer& renderer);
     void SubmitParticleShapeVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
+    void SubmitCameraPlaneVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.
     void LoadRecentScenes();
@@ -251,6 +252,7 @@ private:
     bool m_showPostProcessSettingsPanel = true;
     bool m_showImportSettingsPanel = true;
     bool m_showProfilerPanel = true;
+    bool m_showCameraPlanes = false;
     Render::EditorViewportDebugView m_viewportDebugView = static_cast<Render::EditorViewportDebugView>(0);
 
     // ── Loop State ───────────────────────────────────────────────────────

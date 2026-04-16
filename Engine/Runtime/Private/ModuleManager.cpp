@@ -44,6 +44,7 @@
 #include <thread>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 namespace Genesis::Runtime
 {
@@ -212,9 +213,17 @@ void AddDefaultCamera(ECS::Registry& registry)
 {
     using namespace Genesis::Scene;
     ECS::Entity camera = registry.CreateEntity();
+
+    TransformComponent tx{};
+    tx.localPosition = Vec3(0.0f, 2.5f, 6.0f);
+    tx.localRotation = Quat::Identity();
+    tx.dirty = true;
+    registry.AddComponent<TransformComponent>(camera, tx);
+
     CameraComponent cam{};
     cam.isActive = true;
-    cam.camera.position = Vec3(0.0f, 2.5f, 6.0f);
+    cam.camera.position = tx.localPosition;
+    cam.camera.orientation = tx.localRotation;
     registry.AddComponent<CameraComponent>(camera, cam);
 }
 
@@ -320,6 +329,37 @@ bool HasSkyboxComponent(ECS::Registry& registry)
 {
     ECS::Query<ECS::Read<Scene::SkyboxComponent>> query(registry);
     return query.Count() > 0;
+}
+
+u32 EnsureCameraTransforms(ECS::Registry& registry)
+{
+    std::vector<ECS::Entity> missingTransformCameras{};
+
+    ECS::Query<ECS::Read<Scene::CameraComponent>> query(registry);
+    query.ForEachWithEntity([&](ECS::Entity entity, const Scene::CameraComponent&)
+    {
+        if (registry.TryGetComponent<Scene::TransformComponent>(entity) == nullptr)
+        {
+            missingTransformCameras.push_back(entity);
+        }
+    });
+
+    for (const ECS::Entity entity : missingTransformCameras)
+    {
+        const Scene::CameraComponent* camera = registry.TryGetComponent<Scene::CameraComponent>(entity);
+        if (camera == nullptr)
+        {
+            continue;
+        }
+
+        Scene::TransformComponent tx{};
+        tx.localPosition = camera->camera.position;
+        tx.localRotation = camera->camera.orientation;
+        tx.dirty = true;
+        registry.AddComponent<Scene::TransformComponent>(entity, tx);
+    }
+
+    return static_cast<u32>(missingTransformCameras.size());
 }
 
 bool LoadStartupSceneToRegistry(
@@ -742,6 +782,15 @@ bool LoadStartupSceneToRegistry(
             GEN_LOG_WARN(kLogCategory, "[7/11] Startup scene had no skybox; added default gradient skybox");
         }
         GEN_LOG_INFO(kLogCategory, "[7/11] Loaded startup scene: %s", startupScenePath.Data());
+    }
+
+    const u32 repairedCameraTransforms = EnsureCameraTransforms(*m_registry);
+    if (repairedCameraTransforms > 0)
+    {
+        GEN_LOG_WARN(
+            kLogCategory,
+            "[7/11] Added missing TransformComponent to %u camera entity(ies)",
+            repairedCameraTransforms);
     }
 
     // ── 8. System Scheduler ─────────────────────────────────────────────

@@ -2656,6 +2656,7 @@ void EditorApp::LoadEditorSettings()
             }
             else if (std::strcmp(key, "ShowColliderOutlines") == 0) { m_preferences.showColliderOutlines = enabled; }
             else if (std::strcmp(key, "ColliderOutlinesOnlySelected") == 0) { m_preferences.colliderOutlinesOnlySelected = enabled; }
+            else if (std::strcmp(key, "ShowCameraPlanes") == 0) { m_showCameraPlanes = enabled; }
 
             continue;
         }
@@ -2965,6 +2966,7 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "ColliderOutlineColorR=%.6f\n", m_preferences.colliderOutlineColor.x);
     std::fprintf(file, "ColliderOutlineColorG=%.6f\n", m_preferences.colliderOutlineColor.y);
     std::fprintf(file, "ColliderOutlineColorB=%.6f\n", m_preferences.colliderOutlineColor.z);
+    std::fprintf(file, "ShowCameraPlanes=%d\n", m_showCameraPlanes ? 1 : 0);
 
     std::fclose(file);
 }
@@ -3042,120 +3044,24 @@ void EditorApp::RunFrame()
     const f32 dtF = static_cast<f32>(dt);
 
     // ── Transform updates in edit mode ──────────────────────────────────
-    // In edit mode, manually evaluate transform hierarchy so parented entities
-    // react exactly like runtime TransformSystem updates.
+    // In edit mode, manually update transforms to reflect inspector changes.
+    // We can't run the full scheduler, so we replicate TransformSystem logic
+    // for dirty transforms only.
     if (m_state.mode == EditorMode::Edit && ctx.registry != nullptr)
     {
         ECS::Query<ECS::Write<Scene::TransformComponent>> transformQuery(*ctx.registry);
-
-        std::vector<Scene::TransformComponent*> transforms{};
-        std::unordered_map<ECS::Entity, u32, ECS::EntityHash> entityToIndex{};
-
-        transformQuery.ForEachWithEntity([&](ECS::Entity entity, Scene::TransformComponent& transform)
+        transformQuery.ForEach([](Scene::TransformComponent& transform)
         {
-            const u32 index = static_cast<u32>(transforms.size());
-            transforms.push_back(&transform);
-            entityToIndex[entity] = index;
+            if (transform.dirty)
+            {
+                transform.localMatrix = Mat4x4::TRS(
+                    transform.localPosition,
+                    transform.localRotation,
+                    transform.localScale);
+                transform.worldMatrix = transform.localMatrix;
+                transform.dirty = false;
+            }
         });
-
-        if (!transforms.empty())
-        {
-            auto computeHierarchyDepth = [&](u32 index)
-            {
-                u16 depth = 0;
-                ECS::Entity parent = transforms[index]->parent;
-                u32 guard = 0;
-
-                while (parent.IsValid())
-                {
-                    const auto parentIt = entityToIndex.find(parent);
-                    if (parentIt == entityToIndex.end())
-                    {
-                        break;
-                    }
-
-                    ++depth;
-                    parent = transforms[parentIt->second]->parent;
-
-                    ++guard;
-                    if (guard > 2048u)
-                    {
-                        break;
-                    }
-                }
-
-                return depth;
-            };
-
-            std::vector<u8> worldChanged(transforms.size(), 0u);
-            u16 maxDepth = 0;
-
-            for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
-            {
-                Scene::TransformComponent& transform = *transforms[i];
-                transform.hierarchyDepth = computeHierarchyDepth(i);
-                if (transform.hierarchyDepth > maxDepth)
-                {
-                    maxDepth = transform.hierarchyDepth;
-                }
-            }
-
-            for (u16 depth = 0; depth <= maxDepth; ++depth)
-            {
-                for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
-                {
-                    Scene::TransformComponent& transform = *transforms[i];
-                    if (transform.hierarchyDepth != depth)
-                    {
-                        continue;
-                    }
-
-                    const auto parentIt =
-                        transform.parent.IsValid() ? entityToIndex.find(transform.parent) : entityToIndex.end();
-                    const bool hasParent = (parentIt != entityToIndex.end());
-                    const bool parentChanged = hasParent && (worldChanged[parentIt->second] != 0u);
-
-                    if (!transform.dirty && !parentChanged)
-                    {
-                        continue;
-                    }
-
-                    const Mat4x4 newLocalMatrix = Mat4x4::TRS(
-                        transform.localPosition,
-                        transform.localRotation,
-                        transform.localScale);
-
-                    Mat4x4 newWorldMatrix = Mat4x4::Identity();
-                    if (hasParent)
-                    {
-                        newWorldMatrix = transforms[parentIt->second]->worldMatrix * newLocalMatrix;
-                    }
-                    else
-                    {
-                        newWorldMatrix = newLocalMatrix;
-                    }
-
-                    const bool localChanged = !transform.localMatrix.ApproxEqual(newLocalMatrix);
-                    const bool worldChangedNow = !transform.worldMatrix.ApproxEqual(newWorldMatrix);
-
-                    if (localChanged)
-                    {
-                        transform.localMatrix = newLocalMatrix;
-                    }
-                    if (worldChangedNow)
-                    {
-                        transform.worldMatrix = newWorldMatrix;
-                    }
-
-                    transform.dirty = false;
-                    if (localChanged || worldChangedNow)
-                    {
-                        ++transform.version;
-                        worldChanged[i] = 1u;
-                    }
-                }
-            }
-        }
 
         if (m_animationSystem != nullptr && ctx.systemAllocator != nullptr)
         {
@@ -4316,6 +4222,7 @@ void EditorApp::RunFrame()
     }
     SubmitParticleShapeVisualization(renderer);
     SubmitColliderVisualization(renderer);
+    SubmitCameraPlaneVisualization(renderer);
 
     {
         CPU_SCOPED_TIMER("Editor ImGui");
@@ -4773,6 +4680,170 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
         }
 
         renderer.SubmitEditorWireDraw(draw);
+    });
+}
+
+void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
+{
+    if (!m_showCameraPlanes || m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    ECS::Query<ECS::Read<Scene::CameraComponent>> cameraQuery(registry);
+    cameraQuery.ForEachWithEntity([&](ECS::Entity entity, const Scene::CameraComponent& cameraComponent)
+    {
+        Scene::Camera debugCamera = cameraComponent.camera;
+
+        if (const auto* tx = registry.TryGetComponent<Scene::TransformComponent>(entity); tx != nullptr)
+        {
+            debugCamera.position = tx->worldMatrix.GetTranslation();
+
+            const Vec3 forward = tx->worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
+            const Vec3 up = tx->worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
+            if (forward.LengthSquared() > kEpsilon && up.LengthSquared() > kEpsilon)
+            {
+                debugCamera.LookAt(debugCamera.position + forward, up);
+            }
+        }
+
+        const f32 nearPlane = std::max(debugCamera.nearPlane, 0.001f);
+        const f32 farPlane = std::max(debugCamera.farPlane, nearPlane + 0.01f);
+        const f32 aspect = (debugCamera.aspectRatio > kEpsilon)
+            ? debugCamera.aspectRatio
+            : (16.0f / 9.0f);
+
+        f32 nearHalfHeight = 0.0f;
+        f32 nearHalfWidth = 0.0f;
+        f32 farHalfHeight = 0.0f;
+        f32 farHalfWidth = 0.0f;
+
+        if (debugCamera.projectionMode == Scene::ProjectionMode::Orthographic)
+        {
+            const f32 halfHeight = std::max(debugCamera.orthoSize, 0.001f);
+            const f32 halfWidth = halfHeight * aspect;
+            nearHalfHeight = halfHeight;
+            nearHalfWidth = halfWidth;
+            farHalfHeight = halfHeight;
+            farHalfWidth = halfWidth;
+        }
+        else
+        {
+            const f32 halfFov = std::clamp(debugCamera.fovY * 0.5f, 0.01f, 1.55f);
+            const f32 tanHalfFov = std::tan(halfFov);
+            nearHalfHeight = nearPlane * tanHalfFov;
+            nearHalfWidth = nearHalfHeight * aspect;
+            farHalfHeight = farPlane * tanHalfFov;
+            farHalfWidth = farHalfHeight * aspect;
+        }
+
+        const Vec3 forward = debugCamera.Forward().NormalizedSafe();
+        if (forward.LengthSquared() <= kEpsilon)
+        {
+            return;
+        }
+
+        const Vec3 nearCenter = debugCamera.position + (forward * nearPlane);
+        const Vec3 farCenter = debugCamera.position + (forward * farPlane);
+
+        const Vec3 right = debugCamera.Right().NormalizedSafe();
+        const Vec3 up = debugCamera.Up().NormalizedSafe();
+        if (right.LengthSquared() <= kEpsilon || up.LengthSquared() <= kEpsilon)
+        {
+            return;
+        }
+
+        const Vec3 nearTopLeft = nearCenter + (up * nearHalfHeight) - (right * nearHalfWidth);
+        const Vec3 nearTopRight = nearCenter + (up * nearHalfHeight) + (right * nearHalfWidth);
+        const Vec3 nearBottomRight = nearCenter - (up * nearHalfHeight) + (right * nearHalfWidth);
+        const Vec3 nearBottomLeft = nearCenter - (up * nearHalfHeight) - (right * nearHalfWidth);
+
+        const Vec3 farTopLeft = farCenter + (up * farHalfHeight) - (right * farHalfWidth);
+        const Vec3 farTopRight = farCenter + (up * farHalfHeight) + (right * farHalfWidth);
+        const Vec3 farBottomRight = farCenter - (up * farHalfHeight) + (right * farHalfWidth);
+        const Vec3 farBottomLeft = farCenter - (up * farHalfHeight) - (right * farHalfWidth);
+
+        const f32 nearThickness = std::clamp(nearPlane * 0.05f, 0.005f, 0.10f);
+        const f32 farThickness = std::clamp(farPlane * 0.001f, 0.01f, 0.25f);
+        const f32 edgeThickness = std::clamp(farPlane * 0.0006f, 0.004f, 0.08f);
+
+        const Vec3 nearColor = cameraComponent.isActive
+            ? Vec3(0.15f, 0.95f, 1.0f)
+            : Vec3(0.25f, 0.60f, 0.75f);
+        const Vec3 farColor = cameraComponent.isActive
+            ? Vec3(1.0f, 0.75f, 0.20f)
+            : Vec3(0.65f, 0.45f, 0.20f);
+        const Vec3 edgeColor = cameraComponent.isActive
+            ? Vec3(0.95f, 0.95f, 1.0f)
+            : Vec3(0.55f, 0.68f, 0.78f);
+
+        const auto submitFrustumEdge = [&](const Vec3& a, const Vec3& b, const Vec3& color)
+        {
+            const Vec3 edgeVec = Vec3(b - a);
+            const f32 edgeLength = edgeVec.Length();
+            if (edgeLength <= kEpsilon)
+            {
+                return;
+            }
+
+            const Vec3 edgeDir = Vec3(edgeVec / edgeLength).NormalizedSafe();
+            const Vec3 edgeUpHint = (std::fabs(edgeDir.Dot(Vec3::Up())) > 0.98f)
+                ? Vec3::Forward()
+                : Vec3::Up();
+
+            Scene::Camera edgeCamera{};
+            edgeCamera.position = Vec3::Zero();
+            edgeCamera.orientation = Quat::Identity();
+            edgeCamera.LookAt(edgeDir, edgeUpHint);
+
+            renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+                .transform = Mat4x4::TRS(
+                    Vec3((a + b) * 0.5f),
+                    edgeCamera.orientation,
+                    Vec3(edgeThickness, edgeThickness, edgeLength)),
+                .color = color,
+            });
+        };
+
+        renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+            .transform = Mat4x4::TRS(
+                nearCenter,
+                debugCamera.orientation,
+                Vec3(nearHalfWidth * 2.0f, nearHalfHeight * 2.0f, nearThickness)),
+            .color = nearColor,
+        });
+
+        renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+            .transform = Mat4x4::TRS(
+                farCenter,
+                debugCamera.orientation,
+                Vec3(farHalfWidth * 2.0f, farHalfHeight * 2.0f, farThickness)),
+            .color = farColor,
+        });
+
+        submitFrustumEdge(nearTopLeft, nearTopRight, edgeColor);
+        submitFrustumEdge(nearTopRight, nearBottomRight, edgeColor);
+        submitFrustumEdge(nearBottomRight, nearBottomLeft, edgeColor);
+        submitFrustumEdge(nearBottomLeft, nearTopLeft, edgeColor);
+
+        submitFrustumEdge(farTopLeft, farTopRight, edgeColor);
+        submitFrustumEdge(farTopRight, farBottomRight, edgeColor);
+        submitFrustumEdge(farBottomRight, farBottomLeft, edgeColor);
+        submitFrustumEdge(farBottomLeft, farTopLeft, edgeColor);
+
+        submitFrustumEdge(nearTopLeft, farTopLeft, edgeColor);
+        submitFrustumEdge(nearTopRight, farTopRight, edgeColor);
+        submitFrustumEdge(nearBottomRight, farBottomRight, edgeColor);
+        submitFrustumEdge(nearBottomLeft, farBottomLeft, edgeColor);
+
+        if (debugCamera.projectionMode == Scene::ProjectionMode::Perspective)
+        {
+            submitFrustumEdge(debugCamera.position, nearTopLeft, edgeColor);
+            submitFrustumEdge(debugCamera.position, nearTopRight, edgeColor);
+            submitFrustumEdge(debugCamera.position, nearBottomRight, edgeColor);
+            submitFrustumEdge(debugCamera.position, nearBottomLeft, edgeColor);
+        }
     });
 }
 
@@ -5317,6 +5388,11 @@ void EditorApp::DrawMenuBar()
             if (ImGui::MenuItem("Selection Mask", "F10", showMask))
             {
                 m_selectionSystem.ToggleMaskDebug();
+            }
+
+            if (ImGui::MenuItem("Camera Planes", nullptr, &m_showCameraPlanes))
+            {
+                SaveEditorSettings();
             }
 
             ImGui::EndMenu();

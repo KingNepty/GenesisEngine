@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Runtime/Scene Bootstrap - Camera Transform Ownership Contract
+
+❌ WRONG:
+Creating or loading camera entities without `TransformComponent`, leaving camera authoring without transform controls and preventing gizmo placement
+
+✅ CORRECT:
+Ensure startup/default camera entities always include transform data and backfill missing transforms on loaded camera entities from legacy/default scenes
+
+RULE:
+Every camera entity intended for editor authoring/runtime view selection must own both `CameraComponent` and `TransformComponent`
+
+---
+
+### Editor/Debug - Camera Frustum Edge Completeness
+
+❌ WRONG:
+Rendering only near/far plane slabs without connector edges, making frustum volume orientation and extent ambiguous in 3D scenes
+
+✅ CORRECT:
+Render near/far planes plus frustum edge connectors (and perspective origin rays) so debug volume shape is spatially explicit
+
+RULE:
+Camera frustum debug overlays must include edge connectivity, not plane faces alone
+
+---
+
+### Editor/Debug - Camera Plane Visualization Contract
+
+❌ WRONG:
+Drawing camera debug planes from editor camera state or raw component orientation only, ignoring entity transform-driven camera pose used at runtime
+
+✅ CORRECT:
+Build camera plane overlays from authored `CameraComponent` projection data and resolve world pose from `TransformComponent` when present so debug matches scene behavior
+
+RULE:
+Camera debug overlays must represent authored scene camera projection + transform state, not editor-view camera state
+
+---
+
 ### Editor/Play Mode - Scene Camera Activation Contract
 
 ❌ WRONG:
@@ -1024,19 +1063,6 @@ Gate each debug view menu entry by live renderer availability and only show `(Un
 
 RULE:
 Debug UI availability must be derived from renderer capability/state, never from stale temporary hardcoded disables
-
----
-
-### Editor – Parented Transform Composition In Edit Mode
-
-❌ WRONG:
-Updating dirty editor transforms with `world = local` and skipping parent hierarchy composition
-
-✅ CORRECT:
-In edit mode, evaluate transforms in hierarchy order and compose child world transforms as `parent.world * local` so local zero values stay parent-relative
-
-RULE:
-Editor-only transform refresh paths must preserve the same local-to-world parenting semantics as runtime `TransformSystem`
 
 ---
 

@@ -62,11 +62,12 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **Scripting**: Lua gameplay runtime with entity lifecycle callbacks, input/events/world-query bindings, multi-script-per-entity execution, inspector-exposed per-script numeric public variables, and character-controller intent submission that keeps fixed-step collision and gravity authoritative.
 - **Rendering prep**: Frustum culling (per submesh), render prep system, skeletal submission.
 - **Camera & debug**: Fly camera, debug overlay (including RT shadow debug), Tracy CPU/GPU profiling integration.
+- **Startup world safety**: startup scene camera backfill to guarantee camera entities have transform ownership when missing in loaded/default scenes.
 
 ## Editor
 
 - **Application**: ImGui-based editor app, preferences (incl. VSync / uncapped FPS), **recent scenes** and **panel layout** persistence, native file dialogs, play mode with runtime world clone and gameplay startup; **per-scene editor camera** save/load (sidecar next to the `.gscene`); editor `Entity -> Camera` creation; play-mode camera activation fallback that auto-activates a scene camera when cameras exist but none is active; optional **scene snapshot** restore (`.editor_snapshot.gscene`) for recovery flows.
-- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags, multi-slot script component with per-script public variable editing, particle-system basics), asset browser, console, viewport (picking, box select, submesh proxies/gizmos, tool settings with pivot/space modes, grid toggle, snap toggle/increments, move/rotate/scale tool buttons), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
+- **Editing**: Hierarchy, inspector (components, lights, skybox, mesh slots, colliders, abilities/tags, multi-slot script component with per-script public variable editing, particle-system basics), asset browser, console, viewport (picking, box select, submesh proxies/gizmos, tool settings with pivot/space modes, grid toggle, snap toggle/increments, move/rotate/scale tool buttons, camera frustum debug overlay toggle with near/far planes + edge connectors), material editor (`.gmat` — shading type, alpha, PBR scalars, UV animation, albedo/normal), render/post-process panels (including bloom), profiler panel, import settings.
 - **UX**: Undo/redo (including component commands), selection system, duplicate, entity naming, overlay stats.
 
 ## Tools

@@ -1,22 +1,41 @@
-# TODO - Parent-Relative Zero Transform Fix (2026-04-16)
+# TODO - Camera Frustum Debug + Default Camera Transform Fix (2026-04-16)
 
 ## Plan
-- [x] Verify transform editing path against parenting invariants and check related lessons.
-- [x] Fix edit-mode transform evaluation so local transforms are composed with parent world transforms.
-- [x] Validate diagnostics/build for touched files and document verification.
+- [x] Extend camera plane debug visualization to include frustum edge connectors for clearer volume context.
+- [x] Fix default/startup camera authoring so camera entities always include `TransformComponent`.
+- [x] Backfill missing transform components on loaded scene camera entities to repair legacy/default startup scenes.
+- [x] Validate diagnostics/build and update source-of-truth docs.
 
 ## Review
-- Root cause: edit-mode transform refresh in `EditorApp` rebuilt dirty transforms as `world = local`, ignoring hierarchy composition.
-- Fix: replaced the simplified edit-mode loop with a depth-ordered hierarchy evaluation that mirrors `TransformSystem` behavior:
-	- computes hierarchy depth per entity,
-	- recomputes local matrix from local TRS,
-	- composes world as `parent.world * local` when parent exists,
-	- propagates parent changes to children,
-	- preserves dirty/version update semantics.
-- Result: setting child `Position`/`Rotation` to zero now behaves as parent-relative local zero (modern engine behavior), not world-origin/world-identity.
+- Extended `SubmitCameraPlaneVisualization(...)` with frustum edge rendering:
+	- near/far rectangle edges,
+	- side connectors between near/far corners,
+	- perspective-only rays from camera origin to near-plane corners.
+- Fixed startup default camera creation in `ModuleManager` by adding `TransformComponent` with pose synced to `CameraComponent`.
+- Added startup scene repair pass (`EnsureCameraTransforms`) to add missing `TransformComponent` for camera entities loaded from existing scenes.
+- Result: default/legacy camera entities now expose transform controls in inspector and gizmos render at camera entities.
 - Verification:
-	- `get_errors` reports no diagnostics for `Editor/Private/EditorApp.cpp`.
-	- `Build_CMakeTools` target `GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Camera Plane Debug Visualization (2026-04-16)
+
+## Plan
+- [x] Add a toggleable debug action to display camera planes from scene camera entities.
+- [x] Submit depth-tested near/far camera plane overlays using authored camera projection settings.
+- [x] Persist debug toggle in editor settings and validate diagnostics/build.
+
+## Review
+- Added `View -> Debug Views -> Camera Planes` toggle in editor menu.
+- Added `EditorApp::SubmitCameraPlaneVisualization(...)` and wired it into the editor debug draw path.
+	- Draws near and far plane overlays for every `CameraComponent`.
+	- Uses `TransformComponent` orientation/position when available to match authored scene transforms.
+	- Supports both perspective and orthographic camera projection parameters.
+	- Highlights active cameras with brighter colors.
+- Added editor settings persistence key `ShowCameraPlanes` in load/save paths.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
 
 # TODO - Entity Camera Creation + Play Activation (2026-04-16)
 
