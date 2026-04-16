@@ -222,6 +222,105 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
     return !ec;
 }
 
+[[nodiscard]] std::filesystem::path BuildRuntimeAbsolutePath(const char* assetRoot,
+                                                             const char* runtimePath)
+{
+    if (assetRoot == nullptr || assetRoot[0] == '\0' || runtimePath == nullptr || runtimePath[0] == '\0')
+    {
+        return std::filesystem::path();
+    }
+
+    const std::filesystem::path runtime(runtimePath);
+    if (runtime.is_absolute())
+    {
+        return runtime;
+    }
+
+    const std::filesystem::path projectRoot = std::filesystem::path(assetRoot).parent_path();
+    if (projectRoot.empty())
+    {
+        return std::filesystem::path();
+    }
+
+    return projectRoot / runtime;
+}
+
+[[nodiscard]] bool DeleteAssetBrowserEntryOnDisk(const AssetBrowserEntry& entry,
+                                                 const char* assetRoot)
+{
+    if (entry.relativePath[0] == '\0')
+    {
+        return false;
+    }
+
+    const std::filesystem::path sourcePath(entry.relativePath);
+    std::error_code ec;
+
+    if (entry.isDirectory)
+    {
+        const auto removedCount = std::filesystem::remove_all(sourcePath, ec);
+        if (ec)
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[AssetBrowser] Delete failed for directory '%s'",
+                         entry.relativePath);
+            return false;
+        }
+        return removedCount > 0;
+    }
+
+    const bool removedSource = std::filesystem::remove(sourcePath, ec);
+    if (ec)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[AssetBrowser] Delete failed for file '%s'",
+                     entry.relativePath);
+        return false;
+    }
+
+    // Clean up importer sidecar/runtime artifacts when descriptor data is available.
+    std::filesystem::path sidecarPath(sourcePath);
+    sidecarPath += ".genasset";
+    ec.clear();
+    std::filesystem::remove(sidecarPath, ec);
+
+    const std::filesystem::path runtimeAbsolute = BuildRuntimeAbsolutePath(assetRoot, entry.runtimePath);
+    if (!runtimeAbsolute.empty())
+    {
+        ec.clear();
+        std::filesystem::remove(runtimeAbsolute, ec);
+    }
+
+    return removedSource;
+}
+
+[[nodiscard]] bool IsPathPrefix(const char* path, const char* prefix);
+
+void ClearSelectionForDeletedPath(const char* deletedPath,
+                                  char* selectedPath,
+                                  char* dragPath,
+                                  bool* isDragging)
+{
+    if (deletedPath == nullptr || deletedPath[0] == '\0')
+    {
+        return;
+    }
+
+    if (selectedPath != nullptr && IsPathPrefix(selectedPath, deletedPath))
+    {
+        selectedPath[0] = '\0';
+    }
+
+    if (dragPath != nullptr && IsPathPrefix(dragPath, deletedPath))
+    {
+        dragPath[0] = '\0';
+        if (isDragging != nullptr)
+        {
+            *isDragging = false;
+        }
+    }
+}
+
 void NormalizePathSlashes(char* path)
 {
     if (path == nullptr)
@@ -1531,6 +1630,18 @@ void AssetBrowserPanel::DrawContentArea(
                     m_openRenamePopup = true;
                 }
 
+                if (ImGui::MenuItem("Delete"))
+                {
+                    if (DeleteAssetBrowserEntryOnDisk(entry, m_assetRoot))
+                    {
+                        ClearSelectionForDeletedPath(entry.relativePath,
+                                                     m_selectedPath,
+                                                     m_dragPath,
+                                                     &m_isDragging);
+                        m_needsRefresh = true;
+                    }
+                }
+
                 if (entry.isSourceAsset && importer != nullptr)
                 {
                     if (ImGui::MenuItem("Reimport"))
@@ -1791,6 +1902,18 @@ void AssetBrowserPanel::DrawAssetEntry(
             std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
             std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", entry.name);
             m_openRenamePopup = true;
+        }
+
+        if (ImGui::MenuItem("Delete"))
+        {
+            if (DeleteAssetBrowserEntryOnDisk(entry, m_assetRoot))
+            {
+                ClearSelectionForDeletedPath(entry.relativePath,
+                                             m_selectedPath,
+                                             m_dragPath,
+                                             &m_isDragging);
+                m_needsRefresh = true;
+            }
         }
 
         if (entry.isSourceAsset && importer != nullptr)

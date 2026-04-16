@@ -1200,3 +1200,16 @@ Expose both `Enable Shadows` and `Enable Collisions` per material slot, persist 
 
 RULE:
 Material-slot collision toggles must be data-backed and query-enforced; inspector-only slot toggles without runtime query integration are a regression
+
+---
+
+### Editor/UI - Asset Browser Delete Action Parity
+
+WRONG:
+Adding item context-menu actions in only one Asset Browser rendering path (grid or list)
+
+CORRECT:
+Implement per-item context-menu actions, including delete, in both grid and list view code paths and share the same deletion/state-cleanup helper
+
+RULE:
+Any Asset Browser per-entry action must be added with list/grid parity and must clear stale selection/drag paths after destructive operations

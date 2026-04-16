@@ -3433,6 +3433,7 @@
 ## Review
 - Root cause 1: `SceneSerializer::SaveWorld` writes `GENESIS_SCENE 13`, but `LoadWorld` rejected version 13, causing startup load failure and fallback path activation.
 - Root cause 2: fallback path rewrote startup scene file even when the file existed but failed to load, allowing features to be replaced by fallback defaults.
+
 - `SceneSerializer` now accepts v13 on load (`sceneVersion != 13u` added to accepted list).
 - `ModuleManager` startup fallback now writes a default scene only when the startup file is missing; if file exists but load fails, engine uses in-memory defaults and leaves file untouched.
 - Added `AddDefaultSkylight` and included it in `PopulateDefaultScene` so fallback defaults include explicit skylight entity.
@@ -3441,6 +3442,19 @@
 	- `Build_CMakeTools` succeeded (result code 0).
 	- Editor startup logs now show `Loaded startup scene: default.gscene` with no "had no skybox" injection warning.
 	- File immutability check confirmed `default.gscene` hash is unchanged across editor startup (`unchanged=True`).
+
+# TODO - Asset Browser Right-Click Delete Action (2026-04-16)
+
+## Plan
+- [x] Add shared delete-on-disk helper in `AssetBrowserPanel` that handles files/directories and clears stale selection/drag state.
+- [x] Add `Delete` item action to asset-entry context menus in both grid and list views.
+- [x] Build `GenesisEditor` and verify compile success.
+
+## Review
+- Added `DeleteAssetBrowserEntryOnDisk(...)` helper in `AssetBrowserPanel.cpp` to remove selected files/directories and clean related source sidecar/runtime artifact files when available.
+- Added `Delete` action to asset-entry right-click menus in both grid and list rendering paths to keep Asset Browser view parity.
+- Added state cleanup after deletion so stale selected/dragged asset paths are cleared before refresh.
+- Verification: `Build_CMakeTools` completed successfully (result code `0`) and rebuilt `GenesisEditor`.
 
 # TODO - Default Skylight Tuning + Scene Persistence Fix (2026-03-15)
 
