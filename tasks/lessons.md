@@ -1066,6 +1066,19 @@ Debug UI availability must be derived from renderer capability/state, never from
 
 ---
 
+### Editor – Parented Transform Composition In Edit Mode
+
+❌ WRONG:
+Updating dirty editor transforms with `world = local` and skipping parent hierarchy composition
+
+✅ CORRECT:
+In edit mode, evaluate transforms in hierarchy order and compose child world transforms as `parent.world * local` so local zero values stay parent-relative
+
+RULE:
+Editor-only transform refresh paths must preserve the same local-to-world parenting semantics as runtime `TransformSystem`
+
+---
+
 ### Anti-Regression
 
 ❌ WRONG:

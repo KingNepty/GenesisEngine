@@ -3044,24 +3044,120 @@ void EditorApp::RunFrame()
     const f32 dtF = static_cast<f32>(dt);
 
     // ── Transform updates in edit mode ──────────────────────────────────
-    // In edit mode, manually update transforms to reflect inspector changes.
-    // We can't run the full scheduler, so we replicate TransformSystem logic
-    // for dirty transforms only.
+    // In edit mode, manually evaluate transform hierarchy so parented entities
+    // react exactly like runtime TransformSystem updates.
     if (m_state.mode == EditorMode::Edit && ctx.registry != nullptr)
     {
         ECS::Query<ECS::Write<Scene::TransformComponent>> transformQuery(*ctx.registry);
-        transformQuery.ForEach([](Scene::TransformComponent& transform)
+
+        std::vector<Scene::TransformComponent*> transforms{};
+        std::unordered_map<ECS::Entity, u32, ECS::EntityHash> entityToIndex{};
+
+        transformQuery.ForEachWithEntity([&](ECS::Entity entity, Scene::TransformComponent& transform)
         {
-            if (transform.dirty)
-            {
-                transform.localMatrix = Mat4x4::TRS(
-                    transform.localPosition,
-                    transform.localRotation,
-                    transform.localScale);
-                transform.worldMatrix = transform.localMatrix;
-                transform.dirty = false;
-            }
+            const u32 index = static_cast<u32>(transforms.size());
+            transforms.push_back(&transform);
+            entityToIndex[entity] = index;
         });
+
+        if (!transforms.empty())
+        {
+            auto computeHierarchyDepth = [&](u32 index)
+            {
+                u16 depth = 0;
+                ECS::Entity parent = transforms[index]->parent;
+                u32 guard = 0;
+
+                while (parent.IsValid())
+                {
+                    const auto parentIt = entityToIndex.find(parent);
+                    if (parentIt == entityToIndex.end())
+                    {
+                        break;
+                    }
+
+                    ++depth;
+                    parent = transforms[parentIt->second]->parent;
+
+                    ++guard;
+                    if (guard > 2048u)
+                    {
+                        break;
+                    }
+                }
+
+                return depth;
+            };
+
+            std::vector<u8> worldChanged(transforms.size(), 0u);
+            u16 maxDepth = 0;
+
+            for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
+            {
+                Scene::TransformComponent& transform = *transforms[i];
+                transform.hierarchyDepth = computeHierarchyDepth(i);
+                if (transform.hierarchyDepth > maxDepth)
+                {
+                    maxDepth = transform.hierarchyDepth;
+                }
+            }
+
+            for (u16 depth = 0; depth <= maxDepth; ++depth)
+            {
+                for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
+                {
+                    Scene::TransformComponent& transform = *transforms[i];
+                    if (transform.hierarchyDepth != depth)
+                    {
+                        continue;
+                    }
+
+                    const auto parentIt =
+                        transform.parent.IsValid() ? entityToIndex.find(transform.parent) : entityToIndex.end();
+                    const bool hasParent = (parentIt != entityToIndex.end());
+                    const bool parentChanged = hasParent && (worldChanged[parentIt->second] != 0u);
+
+                    if (!transform.dirty && !parentChanged)
+                    {
+                        continue;
+                    }
+
+                    const Mat4x4 newLocalMatrix = Mat4x4::TRS(
+                        transform.localPosition,
+                        transform.localRotation,
+                        transform.localScale);
+
+                    Mat4x4 newWorldMatrix = Mat4x4::Identity();
+                    if (hasParent)
+                    {
+                        newWorldMatrix = transforms[parentIt->second]->worldMatrix * newLocalMatrix;
+                    }
+                    else
+                    {
+                        newWorldMatrix = newLocalMatrix;
+                    }
+
+                    const bool localChanged = !transform.localMatrix.ApproxEqual(newLocalMatrix);
+                    const bool worldChangedNow = !transform.worldMatrix.ApproxEqual(newWorldMatrix);
+
+                    if (localChanged)
+                    {
+                        transform.localMatrix = newLocalMatrix;
+                    }
+                    if (worldChangedNow)
+                    {
+                        transform.worldMatrix = newWorldMatrix;
+                    }
+
+                    transform.dirty = false;
+                    if (localChanged || worldChangedNow)
+                    {
+                        ++transform.version;
+                        worldChanged[i] = 1u;
+                    }
+                }
+            }
+        }
 
         if (m_animationSystem != nullptr && ctx.systemAllocator != nullptr)
         {

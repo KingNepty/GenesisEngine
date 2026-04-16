@@ -1,3 +1,23 @@
+# TODO - Parent-Relative Zero Transform Fix (2026-04-16)
+
+## Plan
+- [x] Verify regression source in edit-mode transform evaluation path.
+- [x] Re-add hierarchy-aware local-to-world transform composition for parented entities.
+- [x] Validate diagnostics/build after re-adding the fix.
+
+## Review
+- Root cause: the edit-mode transform update path had regressed back to `world = local`, so parent transforms were ignored while editing.
+- Re-added fix in `EditorApp` edit-mode path:
+	- evaluates hierarchy depth,
+	- rebuilds local matrix from TRS,
+	- composes world as `parent.world * local` when parent exists,
+	- propagates parent-changed state to descendants,
+	- preserves dirty/version semantics aligned with runtime `TransformSystem`.
+- Result: setting child position/rotation to zero is parent-relative again.
+- Verification:
+	- `get_errors` reports no diagnostics for `Editor/Private/EditorApp.cpp`.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Camera Frustum Debug + Default Camera Transform Fix (2026-04-16)
 
 ## Plan
