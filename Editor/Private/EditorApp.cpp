@@ -4781,7 +4781,10 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
 
 void EditorApp::SubmitCameraPlaneVisualization(Render::Renderer& renderer)
 {
-    if (!m_showCameraPlanes || m_ctx == nullptr || m_ctx->registry == nullptr)
+    if (!m_showCameraPlanes
+        || m_state.mode == EditorMode::Play
+        || m_ctx == nullptr
+        || m_ctx->registry == nullptr)
     {
         return;
     }

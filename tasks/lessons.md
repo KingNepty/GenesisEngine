@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Debug - Play Mode Frustum Overlay Gating
+
+❌ WRONG:
+Rendering editor camera frustum debug overlays during play mode, polluting runtime view output
+
+✅ CORRECT:
+Gate camera frustum debug rendering to edit mode only while preserving toggle behavior for edit-time diagnostics
+
+RULE:
+Editor-only debug frustum overlays must be disabled when editor enters play mode
+
+---
+
 ### Runtime/Scene Bootstrap - Camera Transform Ownership Contract
 
 ❌ WRONG:

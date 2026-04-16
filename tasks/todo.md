@@ -1,3 +1,17 @@
+# TODO - Hide Camera Frustum Debug In Play Mode (2026-04-16)
+
+## Plan
+- [x] Gate camera frustum debug visualization so it does not render while editor is in play mode.
+- [x] Keep existing debug toggle behavior in edit mode unchanged.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added an explicit `EditorMode::Play` early return in `SubmitCameraPlaneVisualization(...)`.
+- Result: frustum debug planes/edges/rays are visible in edit mode only and hidden immediately when entering play mode.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Parent-Relative Zero Transform Fix (2026-04-16)
 
 ## Plan
