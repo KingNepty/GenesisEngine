@@ -166,6 +166,7 @@ private:
     void CreateDirectionalLightEntity();
     void CreatePointLightEntity();
     void CreateSpotLightEntity();
+    void CreateCameraEntity();
     void CreateSkylightEntity();
     void CreateSkyboxEntity();
     void CreateParticleSystemEntity();

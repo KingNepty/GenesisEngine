@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Play Mode - Scene Camera Activation Contract
+
+❌ WRONG:
+Allowing play mode to fall back to editor camera when scene camera entities exist but none is marked active (for example, new camera entities defaulting inactive)
+
+✅ CORRECT:
+Ensure editor-authored camera creation produces an active camera, and ensure play-mode runtime bootstrap auto-activates a scene camera when cameras exist but active flag state is unset
+
+RULE:
+If a scene contains camera entities, runtime play entry must guarantee at least one active scene camera so authored game view drives rendering
+
+---
+
 ### Editor/Gizmos - ImGuizmo Manipulate Parameter Contract
 
 ❌ WRONG:

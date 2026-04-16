@@ -5068,6 +5068,11 @@ void EditorApp::DrawMenuBar()
             ImGui::EndMenu();
         }
 
+        if (ImGui::MenuItem("Camera"))
+        {
+            CreateCameraEntity();
+        }
+
         if (ImGui::BeginMenu("Primitive Shapes"))
         {
             if (ImGui::MenuItem("Cube"))     { CreatePrimitiveEntity(static_cast<i32>(Scene::MeshGeometryType::Cube)); }
@@ -5801,6 +5806,37 @@ void EditorApp::CreateSpotLightEntity()
     m_state.selectedEntity = e;
 }
 
+void EditorApp::CreateCameraEntity()
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    ECS::Entity e = registry.CreateEntity();
+
+    Scene::TransformComponent transform{};
+    transform.localPosition = m_camera.GetCamera().position;
+    transform.localRotation = m_camera.GetCamera().orientation;
+    transform.dirty = true;
+    registry.AddComponent<Scene::TransformComponent>(e, transform);
+
+    Scene::CameraComponent cameraComponent{};
+    cameraComponent.camera = m_camera.GetCamera();
+    cameraComponent.isActive = true;
+    registry.AddComponent<Scene::CameraComponent>(e, cameraComponent);
+
+    ECS::Query<ECS::Write<Scene::CameraComponent>> cameraQuery(registry);
+    cameraQuery.ForEachWithEntity([e](ECS::Entity entity, Scene::CameraComponent& camera)
+    {
+        camera.isActive = (entity == e);
+    });
+
+    AssignUniqueEntityName(e, registry, "Camera");
+    m_state.selectedEntity = e;
+}
+
 void EditorApp::CreateSkylightEntity()
 {
     if (m_ctx == nullptr || m_ctx->registry == nullptr)
@@ -6031,6 +6067,55 @@ bool EditorApp::BeginRuntimePlaySession()
     // 3) Bind action map/context.
     // 4) Dispatch OnBeginPlay.
     m_ctx->registry = m_runtimeRegistry;
+
+    // If the scene has authored cameras but none is marked active,
+    // activate the first camera (prefer one that has a transform).
+    {
+        bool hasActiveRuntimeCamera = false;
+        ECS::Entity firstRuntimeCamera = ECS::Entity::Invalid();
+        ECS::Entity firstRuntimeCameraWithTransform = ECS::Entity::Invalid();
+
+        ECS::Query<ECS::Write<Scene::CameraComponent>> cameraQuery(*m_runtimeRegistry);
+        cameraQuery.ForEachWithEntity(
+            [&](ECS::Entity entity, Scene::CameraComponent& camera)
+            {
+                if (!firstRuntimeCamera.IsValid())
+                {
+                    firstRuntimeCamera = entity;
+                }
+
+                if (!firstRuntimeCameraWithTransform.IsValid()
+                    && m_runtimeRegistry->TryGetComponent<Scene::TransformComponent>(entity) != nullptr)
+                {
+                    firstRuntimeCameraWithTransform = entity;
+                }
+
+                if (camera.isActive)
+                {
+                    hasActiveRuntimeCamera = true;
+                }
+            });
+
+        if (!hasActiveRuntimeCamera)
+        {
+            const ECS::Entity cameraToActivate = firstRuntimeCameraWithTransform.IsValid()
+                ? firstRuntimeCameraWithTransform
+                : firstRuntimeCamera;
+            if (cameraToActivate.IsValid())
+            {
+                if (auto* cameraComponent =
+                        m_runtimeRegistry->TryGetComponent<Scene::CameraComponent>(cameraToActivate);
+                    cameraComponent != nullptr)
+                {
+                    cameraComponent->isActive = true;
+                    GEN_LOG_INFO(
+                        kLogCategory,
+                        "[EditorApp] Activated runtime camera entity %u for play mode",
+                        cameraToActivate.index);
+                }
+            }
+        }
+    }
 
     // Rebuild runtime action map at Play start to avoid stale/cleared bindings
     // across editor sessions and hot-reload style transitions.

@@ -1,3 +1,24 @@
+# TODO - Entity Camera Creation + Play Activation (2026-04-16)
+
+## Plan
+- [x] Add a direct `Entity -> Camera` menu action in editor toolbar menus.
+- [x] Create camera entities with transform + camera component and mark the created camera active.
+- [x] On entering play mode, auto-activate a scene camera when cameras exist but none is active.
+- [x] Validate diagnostics/build for touched files and document verification.
+
+## Review
+- Added a direct `Camera` action under the `Entity` menu in `DrawMenuBar()`.
+- Added `EditorApp::CreateCameraEntity()`:
+	- creates entity with `TransformComponent`,
+	- seeds transform/camera from current editor camera,
+	- adds `CameraComponent` and marks the new camera active,
+	- deactivates other cameras to preserve single-active-camera behavior.
+- Added play-start activation guard in `BeginRuntimePlaySession()`:
+	- if runtime scene has cameras but no active camera, first camera is auto-activated (prefers camera entities that also have a transform).
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
 # TODO - Main Menu Play Controls Bar (2026-04-16)
 
 ## Plan
