@@ -9,8 +9,10 @@
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Physics/PhysicsQueries.h>
 #include <Genesis/Core/Math/MathCommon.h>
+#include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_map>
 
@@ -19,10 +21,12 @@ namespace Genesis::Physics
 
 namespace
 {
+static constexpr auto kLogCategory = Core::Log::Category::Physics;
 static constexpr f32 kOrbitLookSensitivity = 0.15f;
 static constexpr f32 kOrbitCollisionOffset = 0.1f;
 static constexpr f32 kOrbitZoomStep = 0.75f;
 static constexpr i32 kOrbitCollisionMaxIgnoredHits = 8;
+static constexpr f32 kRotationDebugLogYawThreshold = 0.01f;
 
 struct OrbitLookSmoothingState
 {
@@ -169,10 +173,53 @@ struct OrbitLookSmoothingState
     return false;
 }
 
-[[nodiscard]] static Quat ComputeWorldOrientationFromTransform(const Scene::TransformComponent& transform)
+[[nodiscard]] static Mat4x4 ResolveWorldMatrixFromLocalHierarchy(ECS::Registry& registry, ECS::Entity entity)
 {
-    Vec3 forward = transform.worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
-    Vec3 up = transform.worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
+    if (!entity.IsValid())
+    {
+        return Mat4x4::Identity();
+    }
+
+    std::array<const Scene::TransformComponent*, 256> hierarchy{};
+    u32 count = 0;
+
+    ECS::Entity current = entity;
+    for (u32 depth = 0; depth < hierarchy.size() && current.IsValid(); ++depth)
+    {
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr)
+        {
+            break;
+        }
+
+        hierarchy[count++] = transform;
+        if (!transform->parent.IsValid() || transform->parent == current)
+        {
+            break;
+        }
+
+        current = transform->parent;
+    }
+
+    Mat4x4 world = Mat4x4::Identity();
+    for (u32 i = count; i > 0; --i)
+    {
+        const Scene::TransformComponent* transform = hierarchy[i - 1];
+        if (transform == nullptr)
+        {
+            continue;
+        }
+
+        world = world * Mat4x4::TRS(transform->localPosition, transform->localRotation, transform->localScale);
+    }
+
+    return world;
+}
+
+[[nodiscard]] static Quat ComputeWorldOrientationFromMatrix(const Mat4x4& worldMatrix)
+{
+    Vec3 forward = worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
+    Vec3 up = worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
 
     if (forward.LengthSquared() <= kEpsilon)
     {
@@ -200,15 +247,12 @@ static void ApplyWorldPoseToTransform(ECS::Registry& registry,
 
     if (transform.parent.IsValid())
     {
-        const Scene::TransformComponent* parentTransform = registry.TryGetComponent<Scene::TransformComponent>(transform.parent);
-        if (parentTransform != nullptr)
-        {
-            const Mat4x4 parentInverse = parentTransform->worldMatrix.Inverse();
-            transform.localPosition = parentInverse.TransformPoint(worldPosition);
+        const Mat4x4 parentWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(registry, transform.parent);
+        const Mat4x4 parentInverse = parentWorldMatrix.Inverse();
+        transform.localPosition = parentInverse.TransformPoint(worldPosition);
 
-            const Quat parentWorldOrientation = ComputeWorldOrientationFromTransform(*parentTransform);
-            transform.localRotation = Quat(parentWorldOrientation.Inverse().Glm() * worldOrientation.Glm());
-        }
+        const Quat parentWorldOrientation = ComputeWorldOrientationFromMatrix(parentWorldMatrix);
+        transform.localRotation = Quat(parentWorldOrientation.Inverse().Glm() * worldOrientation.Glm());
     }
 
     (void)entity;
@@ -311,35 +355,13 @@ void OrbitCameraSystem::OnBeginPlay(Gameplay::GameplayWorld& world)
     {
         SanitizeOrbitSettings(orbit);
 
-        const Vec3 pivotPosition = transform.worldMatrix.GetTranslation();
+        const Mat4x4 orbitWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(*registry, orbitEntity);
+        const Vec3 pivotPosition = orbitWorldMatrix.GetTranslation();
 
-        const ECS::Entity childCameraEntity = ResolveOrbitChildCameraEntity(orbitChildCameraByParent, orbitEntity);
-        if (childCameraEntity.IsValid())
-        {
-            if (const Scene::TransformComponent* childTransform =
-                    registry->TryGetComponent<Scene::TransformComponent>(childCameraEntity);
-                childTransform != nullptr)
-            {
-                orbit.currentPosition = childTransform->worldMatrix.GetTranslation();
-            }
-        }
-        else
-        {
-            orbit.currentPosition = pivotPosition;
-        }
+        // Keep authored orbit yaw/pitch as the single source of truth.
+        orbit.currentPosition = ComputeDesiredPosition(pivotPosition, orbit.distance, orbit.pitch, orbit.yaw);
 
-        const Vec3 targetToCamera = orbit.currentPosition - pivotPosition;
-        const f32 targetDistance = targetToCamera.Length();
-        if (targetDistance <= kEpsilon)
-        {
-            orbit.currentPosition = ComputeDesiredPosition(pivotPosition, orbit.distance, orbit.pitch, orbit.yaw);
-            return;
-        }
-
-        orbit.distance = std::max(targetDistance, 0.0f);
-        const Vec3 offsetN = targetToCamera / targetDistance;
-        orbit.yaw = RadToDeg(Atan2(-offsetN.x, offsetN.z));
-        orbit.pitch = std::clamp(RadToDeg(Asin(std::clamp(offsetN.y, -1.0f, 1.0f))), orbit.minPitch, orbit.maxPitch);
+        (void)transform;
     });
 }
 
@@ -385,27 +407,67 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
 
         if (input != nullptr && childCamera->isActive && world.IsMouseLookEnabled())
         {
+            const f32 previousYaw = orbit.yaw;
+            const f32 previousPitch = orbit.pitch;
             const f32 rawLookDeltaX = static_cast<f32>(input->MouseDeltaX());
             const f32 rawLookDeltaY = static_cast<f32>(input->MouseDeltaY());
-            if (orbit.lookSmoothingSharpness <= kEpsilon)
+            const bool hasRawLookInput = (std::fabs(rawLookDeltaX) > kEpsilon)
+                || (std::fabs(rawLookDeltaY) > kEpsilon);
+            if (!hasRawLookInput)
             {
-                lookSmoothing.smoothedLookDeltaX = rawLookDeltaX;
-                lookSmoothing.smoothedLookDeltaY = rawLookDeltaY;
+                lookSmoothing.smoothedLookDeltaX = 0.0f;
+                lookSmoothing.smoothedLookDeltaY = 0.0f;
             }
             else
             {
-                const f32 smoothingAlpha =
-                    1.0f - std::exp(-orbit.lookSmoothingSharpness * std::max(dt, 0.0f));
+                if (orbit.lookSmoothingSharpness <= kEpsilon)
+                {
+                    lookSmoothing.smoothedLookDeltaX = rawLookDeltaX;
+                    lookSmoothing.smoothedLookDeltaY = rawLookDeltaY;
+                }
+                else
+                {
+                    const f32 smoothingAlpha =
+                        1.0f - std::exp(-orbit.lookSmoothingSharpness * std::max(dt, 0.0f));
 
-                lookSmoothing.smoothedLookDeltaX +=
-                    (rawLookDeltaX - lookSmoothing.smoothedLookDeltaX) * smoothingAlpha;
-                lookSmoothing.smoothedLookDeltaY +=
-                    (rawLookDeltaY - lookSmoothing.smoothedLookDeltaY) * smoothingAlpha;
+                    lookSmoothing.smoothedLookDeltaX +=
+                        (rawLookDeltaX - lookSmoothing.smoothedLookDeltaX) * smoothingAlpha;
+                    lookSmoothing.smoothedLookDeltaY +=
+                        (rawLookDeltaY - lookSmoothing.smoothedLookDeltaY) * smoothingAlpha;
+                }
+
+                orbit.yaw += lookSmoothing.smoothedLookDeltaX * kOrbitLookSensitivity;
+                orbit.pitch += lookSmoothing.smoothedLookDeltaY * kOrbitLookSensitivity;
+                orbit.pitch = std::clamp(orbit.pitch, orbit.minPitch, orbit.maxPitch);
             }
 
-            orbit.yaw += lookSmoothing.smoothedLookDeltaX * kOrbitLookSensitivity;
-            orbit.pitch += lookSmoothing.smoothedLookDeltaY * kOrbitLookSensitivity;
-            orbit.pitch = std::clamp(orbit.pitch, orbit.minPitch, orbit.maxPitch);
+#if defined(_DEBUG)
+            const f32 yawDelta = orbit.yaw - previousYaw;
+            const f32 pitchDelta = orbit.pitch - previousPitch;
+            if (std::fabs(yawDelta) >= kRotationDebugLogYawThreshold
+                || std::fabs(pitchDelta) >= kRotationDebugLogYawThreshold
+                || std::fabs(rawLookDeltaX) > kEpsilon
+                || std::fabs(rawLookDeltaY) > kEpsilon)
+            {
+                GEN_LOG_INFO(
+                    kLogCategory,
+                    "[RotationTrace][OrbitCamera] orbit=%u:%u camera=%u:%u rawDelta=(%.4f,%.4f) smoothDelta=(%.4f,%.4f) yaw(prev=%.6f curr=%.6f d=%.6f) pitch(prev=%.6f curr=%.6f d=%.6f)",
+                    orbitEntity.index,
+                    orbitEntity.generation,
+                    childCameraEntity.index,
+                    childCameraEntity.generation,
+                    rawLookDeltaX,
+                    rawLookDeltaY,
+                    lookSmoothing.smoothedLookDeltaX,
+                    lookSmoothing.smoothedLookDeltaY,
+                    previousYaw,
+                    orbit.yaw,
+                    yawDelta,
+                    previousPitch,
+                    orbit.pitch,
+                    pitchDelta);
+            }
+#endif
 
             orbit.distance -= static_cast<f32>(input->ScrollDeltaY()) * kOrbitZoomStep;
             orbit.distance = std::max(orbit.distance, 0.0f);
@@ -416,7 +478,8 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
             lookSmoothing.smoothedLookDeltaY = 0.0f;
         }
 
-        const Vec3 pivotPosition = orbitTransform.worldMatrix.GetTranslation();
+        const Mat4x4 orbitWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(*registry, orbitEntity);
+        const Vec3 pivotPosition = orbitWorldMatrix.GetTranslation();
         const Quat orbitRotation = Quat::FromEuler(DegToRad(orbit.pitch), DegToRad(orbit.yaw), 0.0f);
         Vec3 desiredPosition = ComputeDesiredPosition(pivotPosition, orbit.distance, orbit.pitch, orbit.yaw);
 

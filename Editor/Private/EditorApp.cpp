@@ -302,6 +302,122 @@ static std::unordered_map<u64, ParticleEmitterRuntimeState> s_particleEmitterRun
     return sample;
 }
 
+static void EvaluateTransformHierarchyImmediate(ECS::Registry& registry)
+{
+    ECS::Query<ECS::Write<Scene::TransformComponent>> transformQuery(registry);
+
+    std::vector<Scene::TransformComponent*> transforms{};
+    std::unordered_map<ECS::Entity, u32, ECS::EntityHash> entityToIndex{};
+
+    transformQuery.ForEachWithEntity([&](ECS::Entity entity, Scene::TransformComponent& transform)
+    {
+        const u32 index = static_cast<u32>(transforms.size());
+        transforms.push_back(&transform);
+        entityToIndex[entity] = index;
+    });
+
+    if (transforms.empty())
+    {
+        return;
+    }
+
+    auto computeHierarchyDepth = [&](u32 index)
+    {
+        u16 depth = 0;
+        ECS::Entity parent = transforms[index]->parent;
+        u32 guard = 0;
+
+        while (parent.IsValid())
+        {
+            const auto parentIt = entityToIndex.find(parent);
+            if (parentIt == entityToIndex.end())
+            {
+                break;
+            }
+
+            ++depth;
+            parent = transforms[parentIt->second]->parent;
+
+            ++guard;
+            if (guard > 2048u)
+            {
+                break;
+            }
+        }
+
+        return depth;
+    };
+
+    std::vector<u8> worldChanged(transforms.size(), 0u);
+    u16 maxDepth = 0;
+
+    for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
+    {
+        Scene::TransformComponent& transform = *transforms[i];
+        transform.hierarchyDepth = computeHierarchyDepth(i);
+        if (transform.hierarchyDepth > maxDepth)
+        {
+            maxDepth = transform.hierarchyDepth;
+        }
+    }
+
+    for (u16 depth = 0; depth <= maxDepth; ++depth)
+    {
+        for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
+        {
+            Scene::TransformComponent& transform = *transforms[i];
+            if (transform.hierarchyDepth != depth)
+            {
+                continue;
+            }
+
+            const auto parentIt =
+                transform.parent.IsValid() ? entityToIndex.find(transform.parent) : entityToIndex.end();
+            const bool hasParent = (parentIt != entityToIndex.end());
+            const bool parentChanged = hasParent && (worldChanged[parentIt->second] != 0u);
+
+            if (!transform.dirty && !parentChanged)
+            {
+                continue;
+            }
+
+            const Mat4x4 newLocalMatrix = Mat4x4::TRS(
+                transform.localPosition,
+                transform.localRotation,
+                transform.localScale);
+
+            Mat4x4 newWorldMatrix = Mat4x4::Identity();
+            if (hasParent)
+            {
+                newWorldMatrix = transforms[parentIt->second]->worldMatrix * newLocalMatrix;
+            }
+            else
+            {
+                newWorldMatrix = newLocalMatrix;
+            }
+
+            const bool localChanged = !transform.localMatrix.ApproxEqual(newLocalMatrix);
+            const bool worldChangedNow = !transform.worldMatrix.ApproxEqual(newWorldMatrix);
+
+            if (localChanged)
+            {
+                transform.localMatrix = newLocalMatrix;
+            }
+            if (worldChangedNow)
+            {
+                transform.worldMatrix = newWorldMatrix;
+            }
+
+            transform.dirty = false;
+            if (localChanged || worldChangedNow)
+            {
+                ++transform.version;
+                worldChanged[i] = 1u;
+            }
+        }
+    }
+}
+
 [[nodiscard]] static Mat4x4 BuildBillboardPlaneModel(const Vec3& worldPosition,
                                                       f32 size,
                                                       const Vec3& cameraPosition)
@@ -3093,116 +3209,7 @@ void EditorApp::RunFrame()
     // react exactly like runtime TransformSystem updates.
     if (m_state.mode == EditorMode::Edit && ctx.registry != nullptr)
     {
-        ECS::Query<ECS::Write<Scene::TransformComponent>> transformQuery(*ctx.registry);
-
-        std::vector<Scene::TransformComponent*> transforms{};
-        std::unordered_map<ECS::Entity, u32, ECS::EntityHash> entityToIndex{};
-
-        transformQuery.ForEachWithEntity([&](ECS::Entity entity, Scene::TransformComponent& transform)
-        {
-            const u32 index = static_cast<u32>(transforms.size());
-            transforms.push_back(&transform);
-            entityToIndex[entity] = index;
-        });
-
-        if (!transforms.empty())
-        {
-            auto computeHierarchyDepth = [&](u32 index)
-            {
-                u16 depth = 0;
-                ECS::Entity parent = transforms[index]->parent;
-                u32 guard = 0;
-
-                while (parent.IsValid())
-                {
-                    const auto parentIt = entityToIndex.find(parent);
-                    if (parentIt == entityToIndex.end())
-                    {
-                        break;
-                    }
-
-                    ++depth;
-                    parent = transforms[parentIt->second]->parent;
-
-                    ++guard;
-                    if (guard > 2048u)
-                    {
-                        break;
-                    }
-                }
-
-                return depth;
-            };
-
-            std::vector<u8> worldChanged(transforms.size(), 0u);
-            u16 maxDepth = 0;
-
-            for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
-            {
-                Scene::TransformComponent& transform = *transforms[i];
-                transform.hierarchyDepth = computeHierarchyDepth(i);
-                if (transform.hierarchyDepth > maxDepth)
-                {
-                    maxDepth = transform.hierarchyDepth;
-                }
-            }
-
-            for (u16 depth = 0; depth <= maxDepth; ++depth)
-            {
-                for (u32 i = 0; i < static_cast<u32>(transforms.size()); ++i)
-                {
-                    Scene::TransformComponent& transform = *transforms[i];
-                    if (transform.hierarchyDepth != depth)
-                    {
-                        continue;
-                    }
-
-                    const auto parentIt =
-                        transform.parent.IsValid() ? entityToIndex.find(transform.parent) : entityToIndex.end();
-                    const bool hasParent = (parentIt != entityToIndex.end());
-                    const bool parentChanged = hasParent && (worldChanged[parentIt->second] != 0u);
-
-                    if (!transform.dirty && !parentChanged)
-                    {
-                        continue;
-                    }
-
-                    const Mat4x4 newLocalMatrix = Mat4x4::TRS(
-                        transform.localPosition,
-                        transform.localRotation,
-                        transform.localScale);
-
-                    Mat4x4 newWorldMatrix = Mat4x4::Identity();
-                    if (hasParent)
-                    {
-                        newWorldMatrix = transforms[parentIt->second]->worldMatrix * newLocalMatrix;
-                    }
-                    else
-                    {
-                        newWorldMatrix = newLocalMatrix;
-                    }
-
-                    const bool localChanged = !transform.localMatrix.ApproxEqual(newLocalMatrix);
-                    const bool worldChangedNow = !transform.worldMatrix.ApproxEqual(newWorldMatrix);
-
-                    if (localChanged)
-                    {
-                        transform.localMatrix = newLocalMatrix;
-                    }
-                    if (worldChangedNow)
-                    {
-                        transform.worldMatrix = newWorldMatrix;
-                    }
-
-                    transform.dirty = false;
-                    if (localChanged || worldChangedNow)
-                    {
-                        ++transform.version;
-                        worldChanged[i] = 1u;
-                    }
-                }
-            }
-        }
+        EvaluateTransformHierarchyImmediate(*ctx.registry);
 
         if (m_animationSystem != nullptr && ctx.systemAllocator != nullptr)
         {
@@ -3262,6 +3269,14 @@ void EditorApp::RunFrame()
         }
 
         m_gameplayWorld.TickUpdate(dtF);
+
+        if (ctx.registry != nullptr)
+        {
+            // Scheduler executes transforms before gameplay subsystems in fixed
+            // ticks. Refresh once more after gameplay updates so render camera
+            // uses same-frame world transforms for character/camera writes.
+            EvaluateTransformHierarchyImmediate(*ctx.registry);
+        }
     }
 
     // ── Input contexts (UI > shortcuts > camera) ───────────────────────

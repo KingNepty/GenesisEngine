@@ -48,7 +48,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **Filtering**: 32-bit layer ownership + interaction masks for collision/query filtering; symmetric pair checks in simulation and mask-based query filtering in raycast/overlap/sweep.
 - **Simulation**: Uniform-grid broadphase, narrowphase for box/sphere/capsule/plane-style contacts, fixed-step solver.
 - **Queries**: Raycast, overlap sphere, sweep capsule.
-- **Gameplay bridge**: Character controller system; vertical-slice hooks (interact, damage, zones, camera follow, auto-player bootstrap).
+- **Gameplay bridge**: Character controller system (including third-person camera-yaw-relative movement with non-strafing smooth rotate-to-move facing); vertical-slice hooks (interact, damage, zones, camera follow, auto-player bootstrap).
 
 ## Gameplay
 

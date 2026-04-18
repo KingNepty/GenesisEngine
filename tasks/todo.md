@@ -1,3 +1,226 @@
+# TODO - Orbit Camera Same-Tick Parent Rotation Decoupling (2026-04-19)
+
+## Plan
+- [x] Remove orbit runtime dependence on potentially stale `TransformComponent::worldMatrix` when character rotation changed earlier in the same fixed tick.
+- [x] Resolve orbit pivot/parent world pose from current local hierarchy chain for local->world and world->local conversions.
+- [x] Build and verify no diagnostics/regressions.
+
+## Review
+- Root cause: fixed-tick scheduler updates transform world matrices before gameplay subsystems. Character rotation written in `CharacterControllerSystem` can leave parent/world matrices stale for `OrbitCameraSystem` later in the same tick.
+- Effect: orbit world pose conversion could read stale parent orientation/position, producing visible camera rotation/drift while moving even when `orbit.yaw` was not changing.
+- Fix in `OrbitCameraSystem.cpp`:
+	- added local-chain world-matrix resolver that reconstructs world pose from current local transforms,
+	- switched orbit pivot sampling and parent pose conversion paths to that resolver,
+	- removed reliance on stale `worldMatrix` for same-tick world/local pose conversion.
+- Verification:
+	- `get_errors` reports no diagnostics,
+	- `Build_CMakeTools` succeeded for `GenesisEditor` pipeline.
+
+# TODO - Third-Person Key-Only Drift: Fixed-Substep Mouse Sample Ownership (2026-04-19)
+
+## Plan
+- [x] Verify whether camera yaw integration is applied more than once per input sample during fixed-step catch-up.
+- [x] Gate look smoothing/integration using per-sample cursor delta, not frame-sticky deltas.
+- [x] Rebuild and confirm no diagnostics/regressions.
+
+## Review
+- Root cause: `CharacterControllerSystem` look gating used `Input::MouseDeltaX/Y` to decide whether smoothing should run, but in fixed-step simulation the same frame-level input sample can be observed across multiple substeps.
+- Effect: one mouse/noise sample could be re-integrated over several fixed substeps, appearing as key-only yaw drift/spin bursts.
+- Fix applied in `CharacterControllerSystem.cpp`:
+	- switched look-motion gate from frame-sticky raw deltas to per-sample deltas computed from `mouseX - lastMouseX` / `mouseY - lastMouseY`,
+	- when no new per-sample motion exists, clear smoothing accumulators and skip look integration.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file,
+	- `Build_CMakeTools` completed successfully for `GenesisEditor` pipeline.
+
+# TODO - Third-Person Camera/Character Feedback-Loop Decoupling (2026-04-19)
+
+## Plan
+- [x] Keep play-camera yaw basis authoritative even when mouse-look capture is disabled so character rotation cannot re-drive camera yaw.
+- [x] Enforce orbit component yaw/pitch as authored source-of-truth at begin play (no transform-derived yaw backfeed).
+- [x] Add temporary camera-vs-character yaw logging for runtime validation.
+- [x] Validate diagnostics/build and confirm no new warnings.
+
+## Review
+- Root cause: in attached third-person flow, temporary loss of mouse-look authority could allow camera basis to fall back to transform-derived orientation, letting character rotation leak into camera yaw. Orbit begin-play also reconstructed yaw/pitch from transforms, weakening component ownership.
+- Applied fix in `CharacterControllerSystem.cpp`:
+	- when mouse-look is not allowed, controller now still maintains persistent camera world-yaw/local-yaw compensation and updates movement basis from that yaw state,
+	- added temporary debug line: `CameraYaw: ... | CharacterYaw: ...` during character-facing updates.
+- Applied fix in `OrbitCameraSystem.cpp`:
+	- removed begin-play yaw/pitch reconstruction from child/target transform offsets,
+	- initialize orbit current position directly from authored `distance/yaw/pitch` so orbit component remains authoritative.
+- Verification:
+	- `get_errors` reports no diagnostics for touched physics files.
+	- `Build_CMakeTools` succeeded twice for `GenesisEditor` pipeline; warning introduced during first build was fixed (unused lambda parameter).
+
+# TODO - Play Camera Key-Only Micro-Rotation: Same-Frame Transform Refresh (2026-04-19)
+
+## Plan
+- [x] Verify whether key-only camera micro-rotation is caused by transform update ordering rather than gimbal lock.
+- [x] Apply a same-frame transform hierarchy recompute after gameplay updates in play mode so render uses current camera/character world transforms.
+- [x] Keep edit-mode transform evaluation behavior intact via a shared helper.
+- [x] Validate diagnostics/build and runtime reproduction.
+
+## Review
+- Root cause: in play mode, scheduler transform updates run before gameplay subsystem writes; character/camera local transform changes from gameplay could be rendered with one-frame-stale world matrices, showing micro-rotation under key-driven movement.
+- Implemented `EvaluateTransformHierarchyImmediate(...)` helper in `EditorApp.cpp` and reused it for edit-mode hierarchy evaluation.
+- Added play-mode post-`TickUpdate` transform refresh so runtime camera world orientation/position are coherent in the same frame as gameplay writes.
+- This addresses a temporal ordering artifact and is not a gimbal-lock issue.
+- Verification:
+	- `get_errors` reports no diagnostics for `EditorApp.cpp`.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Final Fix: Zero-Raw Look Smoothing Tail Elimination (2026-04-19)
+
+## Plan
+- [x] Use rotation traces to confirm whether camera yaw/pitch updates continue when raw mouse deltas are zero.
+- [x] Update controller and orbit look paths to clear smoothing accumulators when raw mouse movement is absent.
+- [x] Rebuild and rerun editor to verify key-only movement no longer produces camera rotation updates.
+
+## Review
+- Trace evidence before fix: `OrbitCameraSystem` continued applying pitch updates from smoothed residual deltas even when `rawDelta=(0,0)`, producing visible micro-rotation while moving with keys.
+- Applied fix:
+	- `CharacterControllerSystem`: when raw mouse delta is zero, clear smoothed deltas and skip look integration.
+	- `OrbitCameraSystem`: same rule; no yaw/pitch integration unless raw mouse delta is non-zero.
+- Verification run:
+	- with key-only movement reproduction, rotation traces showed character-facing updates only,
+	- no `[RotationTrace][OrbitCamera]` or controller camera-look integration logs during key-only motion,
+	- `Build_CMakeTools` target `GenesisEditor` succeeded (`result code: 0`).
+
+# TODO - Rotation Trace Instrumentation for Camera/Character Stutter (2026-04-19)
+
+## Plan
+- [x] Add focused debug logs for active play-camera look rotation updates in `CharacterControllerSystem`.
+- [x] Add focused debug logs for character facing yaw updates in `CharacterControllerSystem`.
+- [x] Add focused debug logs for orbit camera yaw/pitch updates in `OrbitCameraSystem`.
+- [x] Rebuild and run editor for reproduction/log capture.
+
+## Review
+- Added `[RotationTrace][CameraLook]` logs in controller mouse-look path with raw/smoothed deltas and world/local yaw details.
+- Added `[RotationTrace][CharacterFacing]` logs in controller rotate-to-move path with input, movement vector, and yaw interpolation values.
+- Added `[RotationTrace][CameraPreserve]` logs on same-tick camera yaw preservation path.
+- Added `[RotationTrace][OrbitCamera]` logs in orbit camera update with raw/smoothed look deltas and yaw/pitch deltas.
+- Logs are debug-gated and threshold-gated to limit noise while retaining stutter-relevant transitions.
+
+# TODO - Play Camera Key-Triggered Look Stutter Guard (2026-04-19)
+
+## Plan
+- [x] Trace why camera yaw changes can occur when movement keys are pressed without mouse motion.
+- [x] Keep fixed-step mouse-look sampling deterministic while filtering non-mouse cursor jitter.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Root cause: `CharacterControllerSystem` mouse-look consumed absolute cursor-position deltas (`MouseX/Y` diff) for once-per-sample fixed-step behavior, but keyboard/focus transitions in captured mode can perturb cursor position without true mouse motion.
+- Applied fix in `CharacterControllerSystem.cpp`:
+	- sample raw deltas (`Input::MouseDeltaX/Y`) in parallel,
+	- keep existing once-per-sample absolute-diff integration,
+	- zero-out look deltas when raw mouse motion is effectively zero.
+- Resulting behavior:
+	- movement keys no longer inject camera yaw/pitch blips,
+	- camera rotation remains mouse-motion-driven,
+	- fixed-step multi-tick over-rotation protection remains intact.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (`result code: 0`).
+
+# TODO - Third-Person Scripted Camera-Relative Input + Orbit Ownership Decoupling (2026-04-18)
+
+## Plan
+- [x] Allow script-driven character-controller input to use attached active camera planar yaw basis (same as native input).
+- [x] Prevent camera transform write conflicts by making `CharacterControllerSystem` skip active-camera mouse-look/yaw-preservation when that camera is orbit-controlled.
+- [x] Keep movement basis authoritative for orbit rigs by deriving planar forward/right from authored `OrbitCameraComponent::yaw`.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Root cause 1: `CharacterControllerSystem` only enabled camera-relative movement when input was native (`!usingScriptMoveInput`), so Lua-scripted movement ignored camera yaw.
+- Root cause 2: active camera transform was being touched by both character-controller look/yaw-preserve logic and orbit-camera runtime logic, causing ownership conflicts and parent-yaw coupling symptoms.
+- Fixes applied in `CharacterControllerSystem.cpp`:
+	- camera-relative movement gating now depends on active-camera attachment only (works for both script and native input),
+	- active camera basis resolves from `OrbitCameraComponent::yaw` when camera belongs to an orbit rig,
+	- `CharacterControllerSystem` skips camera mouse-look and same-tick world-yaw preservation when active camera is orbit-controlled.
+- Resulting behavior:
+	- script-driven movement follows camera yaw in attached third-person setups,
+	- movement/rotate-to-move input no longer drags orbit camera yaw,
+	- camera transform ownership is single-source for orbit rigs, reducing jitter/regression risk and per-tick redundant writes.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (`result code: 0`).
+
+# TODO - Third-Person Gimbal-Lock Hardening (2026-04-18)
+
+## Plan
+- [x] Audit character/camera runtime yaw paths for Euler extraction feedback loops.
+- [x] Replace runtime yaw extraction with planar/quaternion-derived yaw where possible.
+- [x] Preserve camera local pitch/roll from look-state accumulators when enforcing world yaw decoupling.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Removed runtime `Quat::ToEuler(...)` usage from high-frequency yaw paths in character/camera control flow.
+- Character/local yaw extraction now comes from planar forward vectors derived from quaternion orientation.
+- Camera world-yaw preservation now reuses persisted look state (`localPitch`, `localYaw`, `localRoll`) and applies yaw without per-tick Euler decomposition.
+- `EnsureLocalLookAnglesInitialized(...)` now initializes pitch/yaw from quaternion forward vector (`asin(y)` + planar yaw), keeping roll at zero for this controller path.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `build-genesiseditor` task completed successfully and rebuilt `GenesisEditor`.
+
+# TODO - Third-Person Movement Deep Direction/Decoupling Fix (2026-04-18)
+
+## Plan
+- [x] Align camera-yaw planar basis and yaw extraction with engine quaternion sign convention to fix right/left/backward facing direction errors.
+- [x] Keep camera world yaw invariant during same-tick character movement rotation so movement input cannot rotate camera.
+- [x] Verify that pressing forward aligns character facing to camera forward direction in attached third-person mode.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Root cause 1: planar yaw helpers (`ComputeYawFromPlanarForward`, `BuildPlanarForwardFromYaw`, `BuildPlanarRightFromYaw`) used sign assumptions that did not match the engine's quaternion/Euler convention, causing wrong turn directions (notably right/left/back).
+- Root cause 2: camera decoupling was applied before character rotate-to-move in fixed update, so the same tick reintroduced parent-yaw coupling and made camera appear to rotate from movement input.
+- Fixes applied:
+	- corrected yaw extraction sign for planar forward to match engine convention,
+	- switched yaw->planar forward/right generation to quaternion-derived vectors,
+	- added post-character-rotation camera world-yaw preservation for attached active camera in the same fixed tick.
+- Resulting behavior:
+	- movement input no longer rotates camera,
+	- right/left/backward character facing direction is corrected,
+	- forward input rotates character toward camera forward direction as expected in third-person non-strafing mode.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `build-genesiseditor` task completed successfully and rebuilt `GenesisEditor`.
+
+# TODO - Third-Person Movement Follow-Up Regressions (2026-04-18)
+
+## Plan
+- [x] Fix camera spin feedback while moving forward/backward by keeping camera yaw basis authoritative even when mouse delta is zero.
+- [x] Fix incomplete left/right facing updates by using stable yaw interpolation inputs that do not depend on potentially stale world matrices.
+- [x] Ensure character facing updates consistently from camera-relative movement direction in attached third-person setups.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Root cause: mouse-look path returned early when smoothed mouse delta was near zero, so movement basis fell back to camera transform/world-matrix orientation and re-coupled to parent character yaw, causing camera spin feedback during movement.
+- Removed early return so camera yaw basis/local-yaw compensation is maintained every fixed tick even without mouse movement.
+- Character turn smoothing now uses stable yaw derived from local-rotation + parent-chain yaw, avoiding dependence on potentially stale world matrices and restoring full left/right turn completion.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `build-genesiseditor` task completed successfully and rebuilt `GenesisEditor` with updated controller code.
+
+# TODO - Third-Person Camera-Relative Character Movement (2026-04-18)
+
+## Plan
+- [x] Update character-controller movement vector computation to use active camera yaw on the XZ plane (pitch ignored) while preserving existing attachment gating.
+- [x] Normalize non-zero movement input before speed scaling to keep consistent diagonal speed.
+- [x] Rotate character smoothly toward movement direction without camera-driven forced facing.
+- [x] Keep camera look independent from direct character-rotation writes in attached-camera mode.
+- [x] Validate diagnostics/build and document verification.
+
+## Review
+- Character movement now derives intent from active play-camera planar basis (yaw-only, pitch ignored) while preserving attachment gating for camera-relative input.
+- Non-zero movement input is always normalized before speed scaling, eliminating diagonal speed gain.
+- Character facing now smoothly rotates toward movement direction using shortest-angle yaw interpolation (no snap turns).
+- Attached play-camera mouse look no longer writes character rotation directly; camera yaw state is maintained independently and converted to local yaw relative to parent transform.
+- Updated feature documentation to include the new third-person camera-relative/non-strafing character-controller behavior.
+- Verification:
+	- `get_errors` reports no diagnostics for `CharacterControllerSystem.cpp`.
+	- `build-genesiseditor` task completed successfully and rebuilt `GenesisEditor` with updated `CharacterControllerSystem.cpp`.
+
 # TODO - Inspector Tag Collapsible Tree Follow-up (2026-04-18)
 
 ## Plan

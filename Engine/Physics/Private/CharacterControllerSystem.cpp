@@ -50,6 +50,8 @@ static constexpr f32 kJumpImpulseRampTime = 0.12f;
 static constexpr f32 kDefaultPlayCameraLookSensitivity = 0.0005f;
 static constexpr f32 kPlayCameraLookSmoothingSharpness = 22.0f;
 static constexpr f32 kDefaultPlayCameraPitchLimit = DegToRad(85.0f);
+static constexpr f32 kCharacterFacingRotationSharpness = 14.0f;
+static constexpr f32 kRotationDebugLogYawThreshold = DegToRad(0.01f);
 static UniformGridBroadphase s_characterQueryBroadphase{};
 
 struct ActivePlayCameraInputBasis
@@ -57,6 +59,8 @@ struct ActivePlayCameraInputBasis
     ECS::Entity entity = ECS::Entity::Invalid();
     Vec3 planarForward = Vec3::Forward();
     Vec3 planarRight = Vec3::Right();
+    ECS::Entity orbitEntity = ECS::Entity::Invalid();
+    bool orbitControlled = false;
 };
 
 struct MouseLookState
@@ -68,12 +72,18 @@ struct MouseLookState
     f32 localYaw = 0.0f;
     f32 localPitch = 0.0f;
     f32 localRoll = 0.0f;
-    ECS::Entity attachedCharacter = ECS::Entity::Invalid();
-    bool attachedCharacterYawInitialized = false;
-    f32 attachedCharacterYaw = 0.0f;
+    bool worldYawInitialized = false;
+    f32 worldYaw = 0.0f;
     f32 smoothedDeltaX = 0.0f;
     f32 smoothedDeltaY = 0.0f;
 };
+
+static std::unordered_map<u64, MouseLookState> s_mouseLookByCamera;
+
+[[nodiscard]] static u64 CameraMemoryKey(ECS::Entity entity)
+{
+    return (static_cast<u64>(entity.generation) << 32u) | static_cast<u64>(entity.index);
+}
 
 [[nodiscard]] static Vec3 BuildPlanarDirectionOrFallback(const Vec3& direction, const Vec3& fallback)
 {
@@ -84,6 +94,33 @@ struct MouseLookState
     }
 
     return planar.NormalizedSafe();
+}
+
+[[nodiscard]] static ECS::Entity FindAttachedOrbitCameraEntity(ECS::Registry& registry, ECS::Entity child)
+{
+    if (!child.IsValid())
+    {
+        return ECS::Entity::Invalid();
+    }
+
+    ECS::Entity current = child;
+    for (i32 depth = 0; depth < 256 && current.IsValid(); ++depth)
+    {
+        if (registry.TryGetComponent<Gameplay::OrbitCameraComponent>(current) != nullptr)
+        {
+            return current;
+        }
+
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr || !transform->parent.IsValid() || transform->parent == current)
+        {
+            break;
+        }
+
+        current = transform->parent;
+    }
+
+    return ECS::Entity::Invalid();
 }
 
 [[nodiscard]] static ActivePlayCameraInputBasis ResolveActivePlayCameraInputBasis(ECS::Registry& registry)
@@ -102,6 +139,23 @@ struct MouseLookState
             }
 
             out.entity = entity;
+
+            const ECS::Entity orbitEntity = FindAttachedOrbitCameraEntity(registry, entity);
+            if (orbitEntity.IsValid())
+            {
+                if (const Gameplay::OrbitCameraComponent* orbit =
+                        registry.TryGetComponent<Gameplay::OrbitCameraComponent>(orbitEntity);
+                    orbit != nullptr)
+                {
+                    const Quat yawRotation = Quat::FromEuler(0.0f, DegToRad(orbit->yaw), 0.0f);
+                    out.orbitEntity = orbitEntity;
+                    out.orbitControlled = true;
+                    out.planarForward = BuildPlanarDirectionOrFallback(yawRotation.GetForward(), Vec3::Forward());
+                    out.planarRight = BuildPlanarDirectionOrFallback(yawRotation.GetRight(), Vec3::Right());
+                    return;
+                }
+            }
+
             out.planarForward = BuildPlanarDirectionOrFallback(
                 transform.worldMatrix.TransformDirection(Vec3::Forward()),
                 Vec3::Forward());
@@ -180,22 +234,107 @@ struct MouseLookState
 [[nodiscard]] static f32 ComputeYawFromPlanarForward(const Vec3& forward)
 {
     const Vec3 planarForward = BuildPlanarDirectionOrFallback(forward, Vec3::Forward());
-    return std::atan2(planarForward.x, -planarForward.z);
+    return std::atan2(-planarForward.x, -planarForward.z);
 }
 
 [[nodiscard]] static Vec3 BuildPlanarForwardFromYaw(f32 yaw)
 {
-    return Vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+    const Quat yawRotation = Quat::FromEuler(0.0f, yaw, 0.0f);
+    return BuildPlanarDirectionOrFallback(yawRotation.GetForward(), Vec3::Forward());
 }
 
 [[nodiscard]] static Vec3 BuildPlanarRightFromYaw(f32 yaw)
 {
-    return Vec3(std::cos(yaw), 0.0f, std::sin(yaw));
+    const Quat yawRotation = Quat::FromEuler(0.0f, yaw, 0.0f);
+    return BuildPlanarDirectionOrFallback(yawRotation.GetRight(), Vec3::Right());
 }
 
 [[nodiscard]] static f32 NormalizeYawRadians(f32 yaw)
 {
     return std::remainder(yaw, kTwoPi);
+}
+
+[[nodiscard]] static f32 SmoothYawTowards(f32 currentYaw, f32 targetYaw, f32 sharpness, f32 dt)
+{
+    const f32 alpha = 1.0f - std::exp(-std::max(sharpness, 0.0f) * std::max(dt, 0.0f));
+    const f32 deltaYaw = NormalizeYawRadians(targetYaw - currentYaw);
+    return NormalizeYawRadians(currentYaw + deltaYaw * alpha);
+}
+
+[[nodiscard]] static f32 ExtractLocalYawRadians(const Quat& rotation)
+{
+    return ComputeYawFromPlanarForward(rotation.GetForward());
+}
+
+[[nodiscard]] static f32 ResolveEntityWorldYawFromLocalChain(ECS::Registry& registry, ECS::Entity entity)
+{
+    if (!entity.IsValid())
+    {
+        return 0.0f;
+    }
+
+    f32 worldYaw = 0.0f;
+    ECS::Entity current = entity;
+    for (i32 depth = 0; depth < 256 && current.IsValid(); ++depth)
+    {
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr)
+        {
+            break;
+        }
+
+        worldYaw = NormalizeYawRadians(worldYaw + ExtractLocalYawRadians(transform->localRotation));
+        if (!transform->parent.IsValid() || transform->parent == current)
+        {
+            break;
+        }
+
+        current = transform->parent;
+    }
+
+    return worldYaw;
+}
+
+[[nodiscard]] static f32 ResolveParentWorldYaw(ECS::Registry& registry, const Scene::TransformComponent& transform)
+{
+    if (!transform.parent.IsValid())
+    {
+        return 0.0f;
+    }
+
+    return ResolveEntityWorldYawFromLocalChain(registry, transform.parent);
+}
+
+static void PreserveCameraWorldYaw(ECS::Registry& registry, ECS::Entity cameraEntity, f32 desiredWorldYaw)
+{
+    if (!cameraEntity.IsValid())
+    {
+        return;
+    }
+
+    Scene::TransformComponent* cameraTransform = registry.TryGetComponent<Scene::TransformComponent>(cameraEntity);
+    if (cameraTransform == nullptr)
+    {
+        return;
+    }
+
+    const u64 cameraKey = CameraMemoryKey(cameraEntity);
+    MouseLookState& state = s_mouseLookByCamera[cameraKey];
+
+    if (!state.localAnglesInitialized)
+    {
+        const Vec3 localForward = cameraTransform->localRotation.GetForward();
+        state.localPitch = std::asin(std::clamp(localForward.y, -1.0f, 1.0f));
+        state.localYaw = ComputeYawFromPlanarForward(localForward);
+        state.localRoll = 0.0f;
+        state.localAnglesInitialized = true;
+    }
+
+    const f32 parentYaw = ResolveParentWorldYaw(registry, *cameraTransform);
+    const f32 localYaw = NormalizeYawRadians(desiredWorldYaw - parentYaw);
+    state.localYaw = localYaw;
+    cameraTransform->localRotation = Quat::FromEuler(state.localPitch, state.localYaw, state.localRoll);
+    cameraTransform->dirty = true;
 }
 
 static void EnsureLocalLookAnglesInitialized(MouseLookState& state, const Scene::TransformComponent& cameraTransform)
@@ -205,15 +344,23 @@ static void EnsureLocalLookAnglesInitialized(MouseLookState& state, const Scene:
         return;
     }
 
-    f32 pitch = 0.0f;
-    f32 yaw = 0.0f;
-    f32 roll = 0.0f;
-    cameraTransform.localRotation.ToEuler(pitch, yaw, roll);
-
-    state.localPitch = pitch;
-    state.localYaw = NormalizeYawRadians(yaw);
-    state.localRoll = roll;
+    const Vec3 localForward = cameraTransform.localRotation.GetForward();
+    state.localPitch = std::asin(std::clamp(localForward.y, -1.0f, 1.0f));
+    state.localYaw = ComputeYawFromPlanarForward(localForward);
+    state.localRoll = 0.0f;
     state.localAnglesInitialized = true;
+}
+
+static void EnsureWorldLookYawInitialized(MouseLookState& state, const Scene::TransformComponent& cameraTransform)
+{
+    if (state.worldYawInitialized)
+    {
+        return;
+    }
+
+    const Vec3 worldForward = cameraTransform.worldMatrix.TransformDirection(Vec3::Forward());
+    state.worldYaw = ComputeYawFromPlanarForward(worldForward);
+    state.worldYawInitialized = true;
 }
 
 static void ApplyMouseLookToActivePlayCamera(
@@ -235,19 +382,18 @@ static void ApplyMouseLookToActivePlayCamera(
         return;
     }
 
-    static std::unordered_map<u64, MouseLookState> s_mouseLookByCamera;
-    const u64 cameraMemoryKey =
-        (static_cast<u64>(inOutBasis.entity.generation) << 32u) | static_cast<u64>(inOutBasis.entity.index);
+    const u64 cameraMemoryKey = CameraMemoryKey(inOutBasis.entity);
     MouseLookState& mouseLookState = s_mouseLookByCamera[cameraMemoryKey];
 
     const f64 mouseX = input->MouseX();
     const f64 mouseY = input->MouseY();
+    const f32 rawMouseDeltaX = static_cast<f32>(input->MouseDeltaX());
+    const f32 rawMouseDeltaY = static_cast<f32>(input->MouseDeltaY());
     if (!mouseLookState.initialized)
     {
         mouseLookState.initialized = true;
         mouseLookState.lastMouseX = mouseX;
         mouseLookState.lastMouseY = mouseY;
-        return;
     }
 
     if (!allowMouseLook)
@@ -256,22 +402,48 @@ static void ApplyMouseLookToActivePlayCamera(
         mouseLookState.lastMouseY = mouseY;
         mouseLookState.smoothedDeltaX = 0.0f;
         mouseLookState.smoothedDeltaY = 0.0f;
+
+        // Keep camera yaw authoritative even when look capture is disabled so
+        // parent character rotation cannot leak back into camera basis.
+        EnsureLocalLookAnglesInitialized(mouseLookState, *cameraTransform);
+        EnsureWorldLookYawInitialized(mouseLookState, *cameraTransform);
+
+        const f32 parentYaw = ResolveParentWorldYaw(registry, *cameraTransform);
+        mouseLookState.localYaw = NormalizeYawRadians(mouseLookState.worldYaw - parentYaw);
+
+        cameraTransform->localRotation = Quat::FromEuler(
+            mouseLookState.localPitch,
+            mouseLookState.localYaw,
+            mouseLookState.localRoll);
+        cameraTransform->dirty = true;
+
+        inOutBasis.planarForward = BuildPlanarForwardFromYaw(mouseLookState.worldYaw);
+        inOutBasis.planarRight = BuildPlanarRightFromYaw(mouseLookState.worldYaw);
         return;
     }
 
-    const f32 mouseDeltaX = static_cast<f32>(mouseX - mouseLookState.lastMouseX);
-    const f32 mouseDeltaY = static_cast<f32>(mouseY - mouseLookState.lastMouseY);
+    f32 mouseDeltaX = static_cast<f32>(mouseX - mouseLookState.lastMouseX);
+    f32 mouseDeltaY = static_cast<f32>(mouseY - mouseLookState.lastMouseY);
     mouseLookState.lastMouseX = mouseX;
     mouseLookState.lastMouseY = mouseY;
 
-    const f32 smoothingAlpha = 1.0f - std::exp(-kPlayCameraLookSmoothingSharpness * std::max(dt, 0.0f));
-    mouseLookState.smoothedDeltaX += (mouseDeltaX - mouseLookState.smoothedDeltaX) * smoothingAlpha;
-    mouseLookState.smoothedDeltaY += (mouseDeltaY - mouseLookState.smoothedDeltaY) * smoothingAlpha;
-
-    if (std::fabs(mouseLookState.smoothedDeltaX) <= kEpsilon
-        && std::fabs(mouseLookState.smoothedDeltaY) <= kEpsilon)
+    // Fixed updates can run multiple substeps per rendered frame while input
+    // deltas are sampled once. Gate look integration on per-sample deltas so
+    // the same mouse sample is not re-applied across substeps.
+    const bool hasMouseSampleMotion = (std::fabs(mouseDeltaX) > kEpsilon)
+        || (std::fabs(mouseDeltaY) > kEpsilon);
+    if (!hasMouseSampleMotion)
     {
-        return;
+        mouseDeltaX = 0.0f;
+        mouseDeltaY = 0.0f;
+        mouseLookState.smoothedDeltaX = 0.0f;
+        mouseLookState.smoothedDeltaY = 0.0f;
+    }
+    else
+    {
+        const f32 smoothingAlpha = 1.0f - std::exp(-kPlayCameraLookSmoothingSharpness * std::max(dt, 0.0f));
+        mouseLookState.smoothedDeltaX += (mouseDeltaX - mouseLookState.smoothedDeltaX) * smoothingAlpha;
+        mouseLookState.smoothedDeltaY += (mouseDeltaY - mouseLookState.smoothedDeltaY) * smoothingAlpha;
     }
 
     const ECS::Entity attachedCharacter = FindAttachedCharacterControllerEntity(registry, inOutBasis.entity);
@@ -292,54 +464,16 @@ static void ApplyMouseLookToActivePlayCamera(
     const f32 pitchDelta = -mouseLookState.smoothedDeltaY * lookSensitivity;
 
     EnsureLocalLookAnglesInitialized(mouseLookState, *cameraTransform);
+    EnsureWorldLookYawInitialized(mouseLookState, *cameraTransform);
 
-    if (mouseLookState.attachedCharacter != attachedCharacter)
-    {
-        mouseLookState.attachedCharacter = attachedCharacter;
-        mouseLookState.attachedCharacterYawInitialized = false;
-    }
-
-    if (attachedCharacter.IsValid())
-    {
-        Scene::TransformComponent* characterTransform =
-            registry.TryGetComponent<Scene::TransformComponent>(attachedCharacter);
-        if (characterTransform != nullptr)
-        {
-            if (!mouseLookState.attachedCharacterYawInitialized)
-            {
-                const Vec3 characterForward = characterTransform->worldMatrix.TransformDirection(Vec3::Forward());
-                mouseLookState.attachedCharacterYaw = ComputeYawFromPlanarForward(characterForward);
-                mouseLookState.attachedCharacterYawInitialized = true;
-            }
-
-            mouseLookState.attachedCharacterYaw = NormalizeYawRadians(mouseLookState.attachedCharacterYaw + yawDelta);
-            mouseLookState.localPitch = std::clamp(
-                mouseLookState.localPitch + pitchDelta,
-                -pitchLimitRadians,
-                pitchLimitRadians);
-
-            characterTransform->localRotation = Quat::FromEuler(0.0f, mouseLookState.attachedCharacterYaw, 0.0f);
-            characterTransform->dirty = true;
-
-            cameraTransform->localRotation = Quat::FromEuler(
-                mouseLookState.localPitch,
-                mouseLookState.localYaw,
-                mouseLookState.localRoll);
-            cameraTransform->dirty = true;
-
-            const f32 cameraYaw = NormalizeYawRadians(
-                mouseLookState.attachedCharacterYaw + mouseLookState.localYaw);
-            inOutBasis.planarForward = BuildPlanarForwardFromYaw(cameraYaw);
-            inOutBasis.planarRight = BuildPlanarRightFromYaw(cameraYaw);
-            return;
-        }
-    }
-
-    mouseLookState.localYaw = NormalizeYawRadians(mouseLookState.localYaw + yawDelta);
+    mouseLookState.worldYaw = NormalizeYawRadians(mouseLookState.worldYaw + yawDelta);
     mouseLookState.localPitch = std::clamp(
         mouseLookState.localPitch + pitchDelta,
         -pitchLimitRadians,
         pitchLimitRadians);
+
+    const f32 parentYaw = ResolveParentWorldYaw(registry, *cameraTransform);
+    mouseLookState.localYaw = NormalizeYawRadians(mouseLookState.worldYaw - parentYaw);
 
     cameraTransform->localRotation = Quat::FromEuler(
         mouseLookState.localPitch,
@@ -347,11 +481,32 @@ static void ApplyMouseLookToActivePlayCamera(
         mouseLookState.localRoll);
     cameraTransform->dirty = true;
 
-    const Vec3 localForward = cameraTransform->localRotation.GetForward();
-    inOutBasis.planarForward = BuildPlanarDirectionOrFallback(localForward, Vec3::Forward());
-    inOutBasis.planarRight = BuildPlanarDirectionOrFallback(
-        cameraTransform->localRotation.GetRight(),
-        Vec3::Right());
+#if defined(_DEBUG)
+    const bool hasAppliedLookDelta = (std::fabs(yawDelta) > kEpsilon) || (std::fabs(pitchDelta) > kEpsilon);
+    if (hasMouseSampleMotion || hasAppliedLookDelta)
+    {
+        GEN_LOG_INFO(
+            kLogCategory,
+            "[RotationTrace][CameraLook] cam=%u:%u rawDelta=(%.4f,%.4f) absDelta=(%.4f,%.4f) smoothDelta=(%.4f,%.4f) yawDelta=%.6f pitchDelta=%.6f worldYaw=%.6f localYaw=%.6f localPitch=%.6f parentYaw=%.6f",
+            inOutBasis.entity.index,
+            inOutBasis.entity.generation,
+            rawMouseDeltaX,
+            rawMouseDeltaY,
+            mouseDeltaX,
+            mouseDeltaY,
+            mouseLookState.smoothedDeltaX,
+            mouseLookState.smoothedDeltaY,
+            yawDelta,
+            pitchDelta,
+            mouseLookState.worldYaw,
+            mouseLookState.localYaw,
+            mouseLookState.localPitch,
+            parentYaw);
+    }
+#endif
+
+    inOutBasis.planarForward = BuildPlanarForwardFromYaw(mouseLookState.worldYaw);
+    inOutBasis.planarRight = BuildPlanarRightFromYaw(mouseLookState.worldYaw);
 }
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
@@ -492,6 +647,10 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     static std::unordered_map<u64, f32> s_lastGroundedTime;
     static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
     static std::unordered_map<u64, f32> s_jumpImpulseRemaining;
+#if defined(_DEBUG)
+    static std::unordered_map<u64, f32> s_lastLoggedCharacterYaw;
+    static std::unordered_map<u64, f32> s_lastLoggedCameraYaw;
+#endif
     s_groundedClock += fixedDt;
 
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
@@ -502,12 +661,15 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     const bool nativeJumpPressed = (jump != nullptr) && jump->IsPressed();
 
     ActivePlayCameraInputBasis activePlayCameraInputBasis = ResolveActivePlayCameraInputBasis(*registry);
-    ApplyMouseLookToActivePlayCamera(
-        *registry,
-        world.GetLastInput(),
-        activePlayCameraInputBasis,
-        world.IsMouseLookEnabled(),
-        fixedDt);
+    if (!activePlayCameraInputBasis.orbitControlled)
+    {
+        ApplyMouseLookToActivePlayCamera(
+            *registry,
+            world.GetLastInput(),
+            activePlayCameraInputBasis,
+            world.IsMouseLookEnabled(),
+            fixedDt);
+    }
 
     s_characterQueryBroadphase.Rebuild(*registry);
     BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
@@ -569,8 +731,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         // STEP 1: Compute movement input and horizontal velocity.
         Vec3 moveInput(inputRight, 0.0f, -inputForward);
-        const bool useCameraRelativeInput = !usingScriptMoveInput
-            && activePlayCameraInputBasis.entity.IsValid()
+        const bool useCameraRelativeInput = activePlayCameraInputBasis.entity.IsValid()
             && IsEntityAttachedTo(*registry, activePlayCameraInputBasis.entity, entity);
         if (useCameraRelativeInput)
         {
@@ -578,12 +739,91 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 + (activePlayCameraInputBasis.planarRight * inputRight);
         }
 
-        if (moveInput.LengthSquared() > 1.0f)
+        const f32 moveInputLengthSq = moveInput.LengthSquared();
+        if (moveInputLengthSq > kEpsilon)
         {
             moveInput = moveInput.NormalizedSafe();
         }
+        else
+        {
+            moveInput = Vec3::Zero();
+        }
+
         controller.velocity.x = moveInput.x * controller.moveSpeed;
         controller.velocity.z = moveInput.z * controller.moveSpeed;
+
+        if (moveInput.LengthSquared() > kEpsilon)
+        {
+            const f32 targetWorldYaw = ComputeYawFromPlanarForward(moveInput);
+            const f32 parentYaw = ResolveParentWorldYaw(*registry, tx);
+            const f32 currentWorldYaw = NormalizeYawRadians(parentYaw + ExtractLocalYawRadians(tx.localRotation));
+            const f32 nextWorldYaw =
+                SmoothYawTowards(currentWorldYaw, targetWorldYaw, kCharacterFacingRotationSharpness, fixedDt);
+            tx.localRotation = Quat::FromEuler(0.0f, NormalizeYawRadians(nextWorldYaw - parentYaw), 0.0f);
+            tx.dirty = true;
+
+#if defined(_DEBUG)
+            const f32 cameraBasisYaw = ComputeYawFromPlanarForward(activePlayCameraInputBasis.planarForward);
+            const u64 characterKey = GroundMemoryKey(entity);
+            const auto prevIt = s_lastLoggedCharacterYaw.find(characterKey);
+            const f32 prevLoggedYaw = (prevIt != s_lastLoggedCharacterYaw.end()) ? prevIt->second : currentWorldYaw;
+            const bool logCharacterRotation = std::fabs(NormalizeYawRadians(nextWorldYaw - prevLoggedYaw)) >= kRotationDebugLogYawThreshold;
+            if (logCharacterRotation || std::fabs(inputForward) > kEpsilon || std::fabs(inputRight) > kEpsilon)
+            {
+                GEN_LOG_INFO(
+                    kLogCategory,
+                    "[RotationTrace][CharacterFacing] char=%u:%u input=(%.3f,%.3f) useCamRelative=%d moveInput=(%.3f,%.3f,%.3f) yaw(current=%.6f target=%.6f next=%.6f parent=%.6f camBasis=%.6f)",
+                    entity.index,
+                    entity.generation,
+                    inputForward,
+                    inputRight,
+                    useCameraRelativeInput ? 1 : 0,
+                    moveInput.x,
+                    moveInput.y,
+                    moveInput.z,
+                    currentWorldYaw,
+                    targetWorldYaw,
+                    nextWorldYaw,
+                    parentYaw,
+                    cameraBasisYaw);
+                GEN_LOG_INFO(
+                    kLogCategory,
+                    "CameraYaw: %.6f | CharacterYaw: %.6f",
+                    cameraBasisYaw,
+                    nextWorldYaw);
+                s_lastLoggedCharacterYaw[characterKey] = nextWorldYaw;
+            }
+#endif
+
+            if (activePlayCameraInputBasis.entity.IsValid()
+                && !activePlayCameraInputBasis.orbitControlled
+                && IsEntityAttachedTo(*registry, activePlayCameraInputBasis.entity, entity))
+            {
+                const f32 activeCameraWorldYaw = ComputeYawFromPlanarForward(activePlayCameraInputBasis.planarForward);
+                PreserveCameraWorldYaw(*registry, activePlayCameraInputBasis.entity, activeCameraWorldYaw);
+
+#if defined(_DEBUG)
+                const u64 cameraKey = CameraMemoryKey(activePlayCameraInputBasis.entity);
+                const auto prevCamIt = s_lastLoggedCameraYaw.find(cameraKey);
+                const f32 prevLoggedCamYaw =
+                    (prevCamIt != s_lastLoggedCameraYaw.end()) ? prevCamIt->second : activeCameraWorldYaw;
+                const bool logCameraPreserve =
+                    std::fabs(NormalizeYawRadians(activeCameraWorldYaw - prevLoggedCamYaw)) >= kRotationDebugLogYawThreshold;
+                if (logCameraPreserve)
+                {
+                    GEN_LOG_INFO(
+                        kLogCategory,
+                        "[RotationTrace][CameraPreserve] cam=%u:%u srcChar=%u:%u preservedWorldYaw=%.6f",
+                        activePlayCameraInputBasis.entity.index,
+                        activePlayCameraInputBasis.entity.generation,
+                        entity.index,
+                        entity.generation,
+                        activeCameraWorldYaw);
+                    s_lastLoggedCameraYaw[cameraKey] = activeCameraWorldYaw;
+                }
+#endif
+            }
+        }
 
         // Use previous frame grounding only for jump takeoff intent.
         if (controller.grounded && jumpPressed)

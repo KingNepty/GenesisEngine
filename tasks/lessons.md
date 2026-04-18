@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Same-Tick Hierarchy Pose Source Contract
+
+❌ WRONG:
+Reading `TransformComponent::worldMatrix` in a gameplay subsystem after another subsystem changed local transforms earlier in the same fixed tick, assuming world matrices are already refreshed.
+
+✅ CORRECT:
+For same-tick world pose needs, resolve world pose from current local transform hierarchy chain (or refresh transforms before read), so subsystem math does not consume stale parent/world orientation.
+
+RULE:
+Gameplay subsystems that depend on same-tick world pose after local transform writes must not rely on stale pre-subsystem `worldMatrix` snapshots.
+
+---
+
+### Physics/Gameplay - Fixed-Substep Mouse Sample Integration Contract
+
+❌ WRONG:
+Gating camera-look smoothing/integration on frame-level mouse deltas that can be observed repeatedly by multiple fixed substeps, allowing one input sample to be integrated multiple times.
+
+✅ CORRECT:
+Gate look integration on per-sample mouse movement (delta against last consumed cursor sample), and clear smoothing state when no new sample exists so fixed-step catch-up cannot re-apply stale look input.
+
+RULE:
+Play-camera yaw/pitch must consume each mouse sample at most once regardless of fixed-step substep count.
+
+---
+
+### Physics/Gameplay - Third-Person Camera Yaw Authority During Capture-Off Frames
+
+❌ WRONG:
+Returning early from attached play-camera yaw maintenance when mouse-look capture is disabled, or reconstructing orbit yaw from transform offsets at begin play, which allows character transform rotation to leak back into camera yaw authority.
+
+✅ CORRECT:
+Maintain persistent camera world-yaw/local-yaw compensation and movement basis updates even on capture-off frames, and keep `OrbitCameraComponent` authored `yaw/pitch` as begin-play source-of-truth instead of deriving from entity transforms.
+
+RULE:
+Third-person camera yaw ownership must remain one-way and state-driven at all times: character reads camera yaw basis; camera yaw is never re-derived from character/target transforms.
+
+---
+
 ### Scene/Runtime - Entity Active Hierarchy Contract
 
 ❌ WRONG:
@@ -238,16 +277,55 @@ Scene save serialization must preserve full suffix token chains (`CC`, `OC`, `CO
 
 ---
 
-### Physics/Gameplay - Play Camera Mouse-Look Facing Sync Contract
+### Physics/Gameplay - Play Camera Mouse-Look and Character Facing Ownership Contract
 
 ❌ WRONG:
-Applying mouse-axis rotation via per-frame quaternion->Euler recomputation (or world-forward re-derivation), causing yaw jitter/feedback drift and unstable facing sync
+Driving character yaw directly from mouse-look camera yaw (especially on attached cameras), or using non-normalized movement vectors that increase diagonal speed
 
 ✅ CORRECT:
-Keep persistent yaw/pitch look state, rebuild camera rotation from that state, and when camera is attached to a character-controller hierarchy update character yaw from the same yaw accumulator while clamping pitch
+Keep persistent camera yaw/pitch look state for camera rotation, derive character movement from camera planar yaw only (ignore pitch), normalize non-zero movement intent, and rotate character smoothly toward movement direction
 
 RULE:
-Mouse-look must use stable accumulated yaw/pitch state (not per-frame angle re-extraction) so yaw stays deterministic, pitch stays clamped, and camera look remains gimbal-safe
+Camera look owns camera orientation; character facing must be movement-intent-driven (smoothed shortest-angle yaw), with camera-relative movement computed on the XZ plane only
+
+---
+
+### Physics/Gameplay - Third-Person Camera Yaw Basis Authority Contract
+
+❌ WRONG:
+Returning early from mouse-look/camera-basis updates when mouse delta is near zero, which lets movement fallback to transform/world-matrix-derived camera basis and re-couple to character yaw during movement
+
+✅ CORRECT:
+Maintain camera yaw basis and local-yaw parent compensation every tick (including zero-mouse-delta frames), and compute character smoothing yaw from stable local/parent-chain rotation state instead of relying on potentially stale world-matrix orientation
+
+RULE:
+Third-person camera-relative movement must keep camera yaw state authoritative continuously; zero mouse input must not change ownership of movement basis or camera-world-yaw preservation
+
+---
+
+### Physics/Gameplay - Third-Person Yaw Convention and Tick-Order Contract
+
+❌ WRONG:
+Using manual planar yaw sign formulas that diverge from engine quaternion/Euler conventions, and preserving camera/character decoupling only before movement rotation so the same fixed tick re-couples camera yaw through parent rotation
+
+✅ CORRECT:
+Derive yaw basis vectors from quaternion yaw (or equivalent convention-consistent math), keep planar-forward->yaw extraction sign-consistent with that convention, and preserve attached camera world yaw after character rotate-to-move writes in the same fixed update
+
+RULE:
+Third-person camera-relative facing math and camera decoupling must be convention-consistent and ordered so character movement rotation cannot modify camera world yaw within the same tick
+
+---
+
+### Physics/Gameplay - Third-Person Euler Feedback and Gimbal-Lock Contract
+
+❌ WRONG:
+Decomposing quaternions to Euler angles in high-frequency control paths (camera yaw preservation, character yaw extraction) each tick, then recomposing, which can introduce singularity behavior/jitter near high pitch
+
+✅ CORRECT:
+Use quaternion-planar direction math for yaw extraction (`GetForward` projected on XZ), keep camera pitch/yaw in persistent state accumulators, and apply yaw corrections from those accumulators without per-tick Euler decomposition
+
+RULE:
+Third-person controller/camera runtime updates must avoid Euler decomposition feedback loops; yaw should be derived from planar quaternion directions and pitch should remain state-driven
 
 ---
 
@@ -261,6 +339,58 @@ Apply camera-relative movement only when the active play camera entity is attach
 
 RULE:
 Character controller camera-relative movement must be attachment-gated per controlled entity to avoid cross-character/input-frame regressions
+
+---
+
+### Physics/Gameplay - Scripted Movement Basis and Orbit Camera Ownership Contract
+
+❌ WRONG:
+Disabling camera-relative movement whenever controller intent is script-driven, and letting `CharacterControllerSystem` write active-camera look/yaw while `OrbitCameraSystem` already owns that camera rig
+
+✅ CORRECT:
+Apply camera-relative movement from attached active-camera planar yaw for both native and script-driven controller intent, and treat orbit-controlled cameras as single-owner (`OrbitCameraSystem`) so controller logic only consumes basis data and never writes camera transform/yaw
+
+RULE:
+Third-person movement basis ownership and camera transform ownership are separate concerns: input basis may be shared, but orbit camera transforms must have one authoritative writer
+
+---
+
+### Physics/Gameplay - Captured Mouse-Look Input Source Contract
+
+❌ WRONG:
+Driving fixed-step camera look directly from absolute cursor-position deltas only, which can react to keyboard/focus-induced cursor perturbations in captured mode and cause key-triggered micro-rotation stutter
+
+✅ CORRECT:
+Keep once-per-sample look integration for fixed substep safety, but gate applied look deltas on actual raw mouse motion (`MouseDeltaX/Y`) so only real mouse movement rotates camera
+
+RULE:
+Captured play-camera rotation must be mouse-motion-authoritative; keyboard input and cursor jitter must never generate look yaw/pitch deltas
+
+---
+
+### Physics/Gameplay - Look Smoothing Tail Ownership Contract
+
+❌ WRONG:
+Continuing to integrate camera yaw/pitch from smoothed look accumulators after raw mouse delta reaches zero, which causes residual camera drift/stutter during key-only movement
+
+✅ CORRECT:
+When raw mouse delta is zero, clear look smoothing accumulators and skip look integration so camera rotation halts immediately until new mouse motion arrives
+
+RULE:
+Look smoothing may filter active mouse motion only; it must not create autonomous camera rotation in frames without raw mouse movement
+
+---
+
+### Gameplay/Scene - Play-Mode Transform Order vs Camera Stability Contract
+
+❌ WRONG:
+Rendering active runtime camera orientation from world matrices that were evaluated before gameplay subsystem writes in the same frame, causing key-driven micro-rotation artifacts that can be mistaken for gimbal lock
+
+✅ CORRECT:
+After play-mode gameplay updates (fixed/update subsystem writes), refresh transform hierarchy once more before render camera extraction so camera/character world transforms are same-frame coherent
+
+RULE:
+Camera stability under key-only movement depends on same-frame transform coherence; avoid one-frame world-matrix lag between gameplay writes and render camera sampling
 
 ---
 
