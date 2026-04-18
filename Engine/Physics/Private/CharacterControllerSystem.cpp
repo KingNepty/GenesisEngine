@@ -3,6 +3,7 @@
 #include <Genesis/Gameplay/GameplayWorld.h>
 #include <Genesis/Gameplay/InputActionRuntime.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Platform/Input.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/CameraComponent.h>
@@ -15,6 +16,7 @@
 #include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -45,6 +47,9 @@ static constexpr f32 kCharacterPushMaxDeltaSpeed = 0.6f;
 static constexpr f32 kCharacterPushMinSpeed = 0.15f;
 static constexpr i32 kGroundProbeMaxDynamicSkips = 4;
 static constexpr f32 kJumpImpulseRampTime = 0.12f;
+static constexpr f32 kDefaultPlayCameraLookSensitivity = 0.0005f;
+static constexpr f32 kPlayCameraLookSmoothingSharpness = 22.0f;
+static constexpr f32 kDefaultPlayCameraPitchLimit = DegToRad(85.0f);
 static UniformGridBroadphase s_characterQueryBroadphase{};
 
 struct ActivePlayCameraInputBasis
@@ -52,6 +57,22 @@ struct ActivePlayCameraInputBasis
     ECS::Entity entity = ECS::Entity::Invalid();
     Vec3 planarForward = Vec3::Forward();
     Vec3 planarRight = Vec3::Right();
+};
+
+struct MouseLookState
+{
+    bool initialized = false;
+    f64 lastMouseX = 0.0;
+    f64 lastMouseY = 0.0;
+    bool localAnglesInitialized = false;
+    f32 localYaw = 0.0f;
+    f32 localPitch = 0.0f;
+    f32 localRoll = 0.0f;
+    ECS::Entity attachedCharacter = ECS::Entity::Invalid();
+    bool attachedCharacterYawInitialized = false;
+    f32 attachedCharacterYaw = 0.0f;
+    f32 smoothedDeltaX = 0.0f;
+    f32 smoothedDeltaY = 0.0f;
 };
 
 [[nodiscard]] static Vec3 BuildPlanarDirectionOrFallback(const Vec3& direction, const Vec3& fallback)
@@ -126,6 +147,211 @@ struct ActivePlayCameraInputBasis
     }
 
     return false;
+}
+
+[[nodiscard]] static ECS::Entity FindAttachedCharacterControllerEntity(
+    ECS::Registry& registry,
+    ECS::Entity child)
+{
+    if (!child.IsValid())
+    {
+        return ECS::Entity::Invalid();
+    }
+
+    ECS::Entity current = child;
+    for (i32 depth = 0; depth < 256 && current.IsValid(); ++depth)
+    {
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr || !transform->parent.IsValid() || transform->parent == current)
+        {
+            break;
+        }
+
+        current = transform->parent;
+        if (registry.TryGetComponent<Gameplay::CharacterControllerComponent>(current) != nullptr)
+        {
+            return current;
+        }
+    }
+
+    return ECS::Entity::Invalid();
+}
+
+[[nodiscard]] static f32 ComputeYawFromPlanarForward(const Vec3& forward)
+{
+    const Vec3 planarForward = BuildPlanarDirectionOrFallback(forward, Vec3::Forward());
+    return std::atan2(planarForward.x, -planarForward.z);
+}
+
+[[nodiscard]] static Vec3 BuildPlanarForwardFromYaw(f32 yaw)
+{
+    return Vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+}
+
+[[nodiscard]] static Vec3 BuildPlanarRightFromYaw(f32 yaw)
+{
+    return Vec3(std::cos(yaw), 0.0f, std::sin(yaw));
+}
+
+[[nodiscard]] static f32 NormalizeYawRadians(f32 yaw)
+{
+    return std::remainder(yaw, kTwoPi);
+}
+
+static void EnsureLocalLookAnglesInitialized(MouseLookState& state, const Scene::TransformComponent& cameraTransform)
+{
+    if (state.localAnglesInitialized)
+    {
+        return;
+    }
+
+    f32 pitch = 0.0f;
+    f32 yaw = 0.0f;
+    f32 roll = 0.0f;
+    cameraTransform.localRotation.ToEuler(pitch, yaw, roll);
+
+    state.localPitch = pitch;
+    state.localYaw = NormalizeYawRadians(yaw);
+    state.localRoll = roll;
+    state.localAnglesInitialized = true;
+}
+
+static void ApplyMouseLookToActivePlayCamera(
+    ECS::Registry& registry,
+    const Platform::Input* input,
+    ActivePlayCameraInputBasis& inOutBasis,
+    bool allowMouseLook,
+    f32 dt)
+{
+    if (input == nullptr || !inOutBasis.entity.IsValid())
+    {
+        return;
+    }
+
+    Scene::TransformComponent* cameraTransform =
+        registry.TryGetComponent<Scene::TransformComponent>(inOutBasis.entity);
+    if (cameraTransform == nullptr)
+    {
+        return;
+    }
+
+    static std::unordered_map<u64, MouseLookState> s_mouseLookByCamera;
+    const u64 cameraMemoryKey =
+        (static_cast<u64>(inOutBasis.entity.generation) << 32u) | static_cast<u64>(inOutBasis.entity.index);
+    MouseLookState& mouseLookState = s_mouseLookByCamera[cameraMemoryKey];
+
+    const f64 mouseX = input->MouseX();
+    const f64 mouseY = input->MouseY();
+    if (!mouseLookState.initialized)
+    {
+        mouseLookState.initialized = true;
+        mouseLookState.lastMouseX = mouseX;
+        mouseLookState.lastMouseY = mouseY;
+        return;
+    }
+
+    if (!allowMouseLook)
+    {
+        mouseLookState.lastMouseX = mouseX;
+        mouseLookState.lastMouseY = mouseY;
+        mouseLookState.smoothedDeltaX = 0.0f;
+        mouseLookState.smoothedDeltaY = 0.0f;
+        return;
+    }
+
+    const f32 mouseDeltaX = static_cast<f32>(mouseX - mouseLookState.lastMouseX);
+    const f32 mouseDeltaY = static_cast<f32>(mouseY - mouseLookState.lastMouseY);
+    mouseLookState.lastMouseX = mouseX;
+    mouseLookState.lastMouseY = mouseY;
+
+    const f32 smoothingAlpha = 1.0f - std::exp(-kPlayCameraLookSmoothingSharpness * std::max(dt, 0.0f));
+    mouseLookState.smoothedDeltaX += (mouseDeltaX - mouseLookState.smoothedDeltaX) * smoothingAlpha;
+    mouseLookState.smoothedDeltaY += (mouseDeltaY - mouseLookState.smoothedDeltaY) * smoothingAlpha;
+
+    if (std::fabs(mouseLookState.smoothedDeltaX) <= kEpsilon
+        && std::fabs(mouseLookState.smoothedDeltaY) <= kEpsilon)
+    {
+        return;
+    }
+
+    const ECS::Entity attachedCharacter = FindAttachedCharacterControllerEntity(registry, inOutBasis.entity);
+    Gameplay::CharacterControllerComponent* attachedController = nullptr;
+    if (attachedCharacter.IsValid())
+    {
+        attachedController = registry.TryGetComponent<Gameplay::CharacterControllerComponent>(attachedCharacter);
+    }
+
+    const f32 lookSensitivity = std::max(
+        (attachedController != nullptr) ? attachedController->lookSensitivity : kDefaultPlayCameraLookSensitivity,
+        0.0f);
+    const f32 pitchLimitRadians = DegToRad(std::clamp(
+        (attachedController != nullptr) ? attachedController->lookPitchLimitDegrees : RadToDeg(kDefaultPlayCameraPitchLimit),
+        1.0f,
+        89.0f));
+    const f32 yawDelta = mouseLookState.smoothedDeltaX * lookSensitivity;
+    const f32 pitchDelta = -mouseLookState.smoothedDeltaY * lookSensitivity;
+
+    EnsureLocalLookAnglesInitialized(mouseLookState, *cameraTransform);
+
+    if (mouseLookState.attachedCharacter != attachedCharacter)
+    {
+        mouseLookState.attachedCharacter = attachedCharacter;
+        mouseLookState.attachedCharacterYawInitialized = false;
+    }
+
+    if (attachedCharacter.IsValid())
+    {
+        Scene::TransformComponent* characterTransform =
+            registry.TryGetComponent<Scene::TransformComponent>(attachedCharacter);
+        if (characterTransform != nullptr)
+        {
+            if (!mouseLookState.attachedCharacterYawInitialized)
+            {
+                const Vec3 characterForward = characterTransform->worldMatrix.TransformDirection(Vec3::Forward());
+                mouseLookState.attachedCharacterYaw = ComputeYawFromPlanarForward(characterForward);
+                mouseLookState.attachedCharacterYawInitialized = true;
+            }
+
+            mouseLookState.attachedCharacterYaw = NormalizeYawRadians(mouseLookState.attachedCharacterYaw + yawDelta);
+            mouseLookState.localPitch = std::clamp(
+                mouseLookState.localPitch + pitchDelta,
+                -pitchLimitRadians,
+                pitchLimitRadians);
+
+            characterTransform->localRotation = Quat::FromEuler(0.0f, mouseLookState.attachedCharacterYaw, 0.0f);
+            characterTransform->dirty = true;
+
+            cameraTransform->localRotation = Quat::FromEuler(
+                mouseLookState.localPitch,
+                mouseLookState.localYaw,
+                mouseLookState.localRoll);
+            cameraTransform->dirty = true;
+
+            const f32 cameraYaw = NormalizeYawRadians(
+                mouseLookState.attachedCharacterYaw + mouseLookState.localYaw);
+            inOutBasis.planarForward = BuildPlanarForwardFromYaw(cameraYaw);
+            inOutBasis.planarRight = BuildPlanarRightFromYaw(cameraYaw);
+            return;
+        }
+    }
+
+    mouseLookState.localYaw = NormalizeYawRadians(mouseLookState.localYaw + yawDelta);
+    mouseLookState.localPitch = std::clamp(
+        mouseLookState.localPitch + pitchDelta,
+        -pitchLimitRadians,
+        pitchLimitRadians);
+
+    cameraTransform->localRotation = Quat::FromEuler(
+        mouseLookState.localPitch,
+        mouseLookState.localYaw,
+        mouseLookState.localRoll);
+    cameraTransform->dirty = true;
+
+    const Vec3 localForward = cameraTransform->localRotation.GetForward();
+    inOutBasis.planarForward = BuildPlanarDirectionOrFallback(localForward, Vec3::Forward());
+    inOutBasis.planarRight = BuildPlanarDirectionOrFallback(
+        cameraTransform->localRotation.GetRight(),
+        Vec3::Right());
 }
 
 [[nodiscard]] static u64 GroundMemoryKey(ECS::Entity entity)
@@ -275,7 +501,13 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     const f32 nativeInputRight = (moveRight != nullptr) ? moveRight->value : 0.0f;
     const bool nativeJumpPressed = (jump != nullptr) && jump->IsPressed();
 
-    const ActivePlayCameraInputBasis activePlayCameraInputBasis = ResolveActivePlayCameraInputBasis(*registry);
+    ActivePlayCameraInputBasis activePlayCameraInputBasis = ResolveActivePlayCameraInputBasis(*registry);
+    ApplyMouseLookToActivePlayCamera(
+        *registry,
+        world.GetLastInput(),
+        activePlayCameraInputBasis,
+        world.IsMouseLookEnabled(),
+        fixedDt);
 
     s_characterQueryBroadphase.Rebuild(*registry);
     BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
@@ -844,7 +1076,6 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
            //     groundDotUpForLog,
            //     lastGroundedTime,
            //     lastHitNormal.x,
-           //     lastHitNormal.y,
            //     lastHitNormal.z,
            //     controller.velocity.y,
            //     sweepHitDistance);

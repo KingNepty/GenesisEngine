@@ -180,6 +180,10 @@ public:
     /// @brief Returns the scroll wheel offset since last frame.
     [[nodiscard]] f64 ScrollDeltaY() const;
 
+    /// @brief Resets mouse delta baseline to current cursor position.
+    /// @details Use after cursor-mode transitions to avoid one-frame jump deltas.
+    void ResetMouseDelta();
+
 private:
     static constexpr usize kMaxScancodes = 512;
 

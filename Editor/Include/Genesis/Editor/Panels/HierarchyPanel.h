@@ -47,13 +47,20 @@ private:
                         ECS::Registry& registry,
                         Runtime::EngineContext& ctx);
 
+    void BeginRenameEntity(ECS::Entity entity, ECS::Registry& registry);
+    void DrawRenamePopup(ECS::Registry& registry);
+
     void DrawContextMenu(EditorState& state,
                          Runtime::EngineContext& ctx,
                          UndoRedoSystem& undoRedo);
 
+    static constexpr usize kRenameBufferSize = 128;
     bool m_requestDelete = false;
     bool m_requestCreatePrefab = false;
+    bool m_openRenamePopup = false;
     ECS::Entity m_dragSource = ECS::Entity::Invalid();
+    ECS::Entity m_renameEntity = ECS::Entity::Invalid();
+    char m_renameBuffer[kRenameBufferSize] = {};
 };
 
 } // namespace Genesis::Editor

@@ -958,6 +958,7 @@ void InspectorPanel::Draw(EditorState& state,
     DrawCameraComponent(entity, registry, undoRedo);
     DrawAnimationPlayerComponent(entity, registry, undoRedo);
     DrawCharacterControllerComponent(entity, registry, undoRedo);
+    DrawOrbitCameraComponent(entity, registry, undoRedo);
     DrawPhysicsBodyComponent(entity, registry, undoRedo);
     DrawGameplayTagSetComponent(entity, registry, undoRedo);
     DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
@@ -993,6 +994,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasCamera = registry.HasComponent<Scene::CameraComponent>(entity);
     const bool hasMaterial = registry.HasComponent<Scene::MaterialComponent>(entity);
     const bool hasCharacterController = registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
+    const bool hasOrbitCamera = registry.HasComponent<Gameplay::OrbitCameraComponent>(entity);
     const bool hasGameplayTagSet = registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity);
     const bool hasAbility = registry.HasComponent<Gameplay::AbilityComponent>(entity);
     const bool hasParticleSystem = registry.HasComponent<Scene::ParticleSystemComponent>(entity);
@@ -1104,6 +1106,12 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasOrbitCamera && ImGui::MenuItem("Orbit Camera"))
+    {
+        registry.AddComponent<Gameplay::OrbitCameraComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (!hasGameplayTagSet && ImGui::MenuItem("Gameplay Tag Set"))
     {
         registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity);
@@ -1143,7 +1151,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     }
 
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
-        && hasCamera && hasMaterial && hasCharacterController && hasGameplayTagSet && hasAbility
+        && hasCamera && hasMaterial && hasCharacterController && hasOrbitCamera && hasGameplayTagSet && hasAbility
         && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody)
     {
         ImGui::TextDisabled("All available components already added");
@@ -2374,6 +2382,8 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
     ImGui::DragFloat("Move Speed", &controller->moveSpeed, 0.05f, 0.0f, 50.0f, "%.2f");
     ImGui::DragFloat("Jump Velocity", &controller->jumpVelocity, 0.05f, 0.0f, 50.0f, "%.2f");
     ImGui::DragFloat("Gravity", &controller->gravity, 0.05f, 0.0f, 100.0f, "%.2f");
+    ImGui::DragFloat("Look Sensitivity", &controller->lookSensitivity, 0.00005f, 0.0f, 0.01f, "%.5f");
+    ImGui::DragFloat("Look Pitch Limit (deg)", &controller->lookPitchLimitDegrees, 0.1f, 1.0f, 89.0f, "%.1f");
 
     ImGui::Text("Velocity: (%.2f, %.2f, %.2f)",
                 controller->velocity.x,
@@ -2384,6 +2394,8 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
     controller->moveSpeed = std::max(controller->moveSpeed, 0.0f);
     controller->jumpVelocity = std::max(controller->jumpVelocity, 0.0f);
     controller->gravity = std::max(controller->gravity, 0.0f);
+    controller->lookSensitivity = std::max(controller->lookSensitivity, 0.0f);
+    controller->lookPitchLimitDegrees = std::clamp(controller->lookPitchLimitDegrees, 1.0f, 89.0f);
 
     ImGui::Spacing();
     if (ImGui::Button("Remove Component##CharacterController"))
@@ -2391,6 +2403,96 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
         if (registry.HasComponent<Gameplay::CharacterControllerComponent>(entity))
         {
             registry.RemoveComponent<Gameplay::CharacterControllerComponent>(entity);
+        }
+        return;
+    }
+}
+
+void InspectorPanel::DrawOrbitCameraComponent(ECS::Entity entity,
+                                              ECS::Registry& registry,
+                                              UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* orbit = registry.TryGetComponent<Gameplay::OrbitCameraComponent>(entity);
+    if (orbit == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Orbit Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    i32 targetIndex = orbit->target.IsValid() ? static_cast<i32>(orbit->target.index) : -1;
+    i32 targetGeneration = orbit->target.IsValid() ? static_cast<i32>(orbit->target.generation) : 0;
+    bool targetEdited = false;
+    targetEdited |= ImGui::InputInt("Target Entity Index", &targetIndex);
+    targetEdited |= ImGui::InputInt("Target Entity Generation", &targetGeneration);
+    if (targetEdited)
+    {
+        if (targetIndex < 0)
+        {
+            orbit->target = ECS::Entity::Invalid();
+        }
+        else
+        {
+            orbit->target.index = static_cast<u32>(targetIndex);
+            orbit->target.generation = static_cast<u32>(std::max(targetGeneration, 0));
+        }
+    }
+
+    if (orbit->target.IsValid() && !registry.IsAlive(orbit->target))
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "Target entity handle is not currently alive");
+    }
+
+    if (auto* tx = registry.TryGetComponent<Scene::TransformComponent>(entity);
+        tx != nullptr && tx->parent.IsValid() && registry.IsAlive(tx->parent))
+    {
+        if (ImGui::Button("Use Parent As Target"))
+        {
+            orbit->target = tx->parent;
+        }
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Clear Target"))
+    {
+        orbit->target = ECS::Entity::Invalid();
+    }
+
+    ImGui::DragFloat("Distance", &orbit->distance, 0.05f, 0.0f, 100.0f, "%.2f");
+
+    ImGui::DragFloat("Yaw", &orbit->yaw, 0.5f, -100000.0f, 100000.0f, "%.2f");
+    ImGui::DragFloat("Pitch", &orbit->pitch, 0.5f, -89.0f, 89.0f, "%.2f");
+    ImGui::DragFloat("Min Pitch", &orbit->minPitch, 0.5f, -89.0f, 89.0f, "%.2f");
+    ImGui::DragFloat("Max Pitch", &orbit->maxPitch, 0.5f, -89.0f, 89.0f, "%.2f");
+
+    ImGui::Checkbox("Enable Collision", &orbit->enableCollision);
+    ImGui::Checkbox("Enable Lag", &orbit->enableLag);
+    ImGui::DragFloat("Lag Speed", &orbit->lagSpeed, 0.1f, 0.0f, 100.0f, "%.2f");
+    ImGui::DragFloat("Look Smoothing", &orbit->lookSmoothingSharpness, 0.1f, 0.0f, 100.0f, "%.2f");
+
+    orbit->distance = std::max(orbit->distance, 0.0f);
+
+    orbit->minPitch = std::clamp(orbit->minPitch, -89.0f, 89.0f);
+    orbit->maxPitch = std::clamp(orbit->maxPitch, orbit->minPitch, 89.0f);
+    orbit->pitch = std::clamp(orbit->pitch, orbit->minPitch, orbit->maxPitch);
+    orbit->lagSpeed = std::max(orbit->lagSpeed, 0.0f);
+    orbit->lookSmoothingSharpness = std::max(orbit->lookSmoothingSharpness, 0.0f);
+
+    ImGui::Text("Current Position: (%.2f, %.2f, %.2f)",
+                orbit->currentPosition.x,
+                orbit->currentPosition.y,
+                orbit->currentPosition.z);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##OrbitCamera"))
+    {
+        if (registry.HasComponent<Gameplay::OrbitCameraComponent>(entity))
+        {
+            registry.RemoveComponent<Gameplay::OrbitCameraComponent>(entity);
         }
         return;
     }

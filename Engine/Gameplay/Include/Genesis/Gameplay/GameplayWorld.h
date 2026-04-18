@@ -31,6 +31,7 @@ public:
     void SetInputActionMap(const InputActionMap* actionMap);
     void SetInputContext(StringId context);
     void SyncInput(const Platform::Input* input);
+    void SetMouseLookEnabled(bool enabled) { m_mouseLookEnabled = enabled; }
 
     void BeginPlay();
     void EndPlay();
@@ -54,6 +55,7 @@ public:
     [[nodiscard]] const GameplaySubsystemRegistry& Subsystems() const { return m_subsystems; }
 
     [[nodiscard]] const Platform::Input* GetLastInput() const { return m_lastInput; }
+    [[nodiscard]] bool IsMouseLookEnabled() const { return m_mouseLookEnabled; }
 
     [[nodiscard]] bool IsPlaying() const { return m_isPlaying; }
 
@@ -65,6 +67,7 @@ private:
     InputActionRuntime m_inputActions{};
     GameplaySubsystemRegistry m_subsystems{};
     const Platform::Input* m_lastInput = nullptr;
+    bool m_mouseLookEnabled = true;
     bool m_isPlaying = false;
 };
 

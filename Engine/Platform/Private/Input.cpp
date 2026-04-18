@@ -386,4 +386,16 @@ void Input::Update()
     return m_scrollDeltaY;
 }
 
+void Input::ResetMouseDelta()
+{
+    if (!m_isInitialized || m_window == nullptr)
+    {
+        return;
+    }
+
+    glfwGetCursorPos(m_window, &m_mouseX, &m_mouseY);
+    m_mousePrevX = m_mouseX;
+    m_mousePrevY = m_mouseY;
+}
+
 } // namespace Genesis::Platform

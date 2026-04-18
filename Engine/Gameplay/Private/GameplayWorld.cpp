@@ -38,6 +38,7 @@ void GameplayWorld::BeginPlay()
 {
     m_isPlaying = true;
     m_lastInput = nullptr;
+    m_mouseLookEnabled = true;
     m_events.BeginFrame();
     m_events.BeginFixedTick();
     m_subsystems.OnBeginPlay(*this);
@@ -52,6 +53,7 @@ void GameplayWorld::EndPlay()
 
     m_subsystems.OnEndPlay(*this);
     m_lastInput = nullptr;
+    m_mouseLookEnabled = true;
     m_isPlaying = false;
 }
 

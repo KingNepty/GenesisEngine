@@ -1,3 +1,274 @@
+# TODO - Orbit Camera Character Self-Collision Fix (2026-04-18)
+
+## Plan
+- [x] Reproduce and trace play-mode orbit collision behavior for attached camera rigs.
+- [x] Update orbit collision raycast handling so character/camera-rig self-hits are ignored while world obstacle hits still clamp camera distance.
+- [x] Validate diagnostics/build.
+
+## Review
+- Root cause: orbit collision raycast excluded only child camera (and optional `orbit.target`), so attached rigs could still hit character/root hierarchy colliders and clamp camera inside the character.
+- Updated `OrbitCameraSystem` collision resolution to:
+	- ignore hits on orbit root, child camera, target, and entities in their ancestor/descendant attachment chains,
+	- iteratively advance the ray origin past ignored self-hits (bounded attempts) until a valid external blocker is found.
+- Preserved orbit world-space collision/lag flow and parent-local conversion for final transform writes.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file.
+	- `Build_CMakeTools` succeeded and compiled updated `OrbitCameraSystem.cpp`.
+
+# TODO - Orbit Smoothing Authoring Controls (2026-04-18)
+
+## Plan
+- [x] Add orbit look-smoothing sharpness to `OrbitCameraComponent` so it is authored data, not runtime constant.
+- [x] Expose the new value in inspector UI with clamping.
+- [x] Persist the new value through scene serialization with backward-compatible load behavior.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added `lookSmoothingSharpness` to `OrbitCameraComponent` with a default value.
+- Orbit runtime now uses per-entity authored smoothing sharpness; zero/near-zero behaves as no smoothing and negative values are clamped.
+- Inspector `Orbit Camera` panel now exposes `Look Smoothing` and clamps it to non-negative values.
+- Scene serializer version bumped to `41`; OC payload now saves/loads look smoothing sharpness while keeping v40/v39 compatibility.
+- Verification: touched files are diagnostics-clean and `GenesisEditor` builds successfully.
+
+# TODO - Play Camera Mouse-Look Smoothing (2026-04-18)
+
+## Plan
+- [x] Add frame-rate-independent smoothing to orbit camera mouse-look input.
+- [x] Add frame-rate-independent smoothing to character-controller play camera mouse-look input.
+- [x] Ensure smoothing state resets cleanly when play mouse-look capture is disabled to avoid re-entry jumps.
+- [x] Validate diagnostics/build.
+
+## Review
+- Orbit camera look now filters raw mouse deltas using exponential smoothing before applying yaw/pitch updates.
+- Character-controller play mouse-look now filters mouse deltas with the same exponential smoothing pattern.
+- When play mouse-look is disabled, baseline mouse coordinates and smoothing accumulators are reset so re-capturing does not inject a large first-frame jump.
+- Verification: touched files are diagnostics-clean and `GenesisEditor` build succeeds.
+
+# TODO - Play Capture Focus + Panel Input Regression (2026-04-18)
+
+## Plan
+- [x] Gate gameplay camera mouse-look by an explicit play-capture state instead of consuming mouse deltas unconditionally.
+- [x] Apply play-mode capture state before gameplay simulation each frame so fixed/update ticks see the current gate.
+- [x] Disable ImGui mouse interaction while play capture is active so non-viewport panels cannot consume mouse input.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added gameplay-world mouse-look gate (`SetMouseLookEnabled` / `IsMouseLookEnabled`) and drove it from editor play capture mode.
+- Updated orbit and character-controller camera mouse-look paths to ignore mouse-look input when capture is not active.
+- Applied capture state at frame start (before gameplay ticks) and after viewport panel focus evaluation to keep simulation and UI transitions synchronized.
+- While capture is active in play mode, ImGui now runs with `ImGuiConfigFlags_NoMouse`, preventing interaction with other editor panels.
+- Verification: modified files are diagnostic-clean via `get_errors`; build verification performed with `build-genesiseditor`.
+
+# TODO - Play Mode Mouse Capture + ESC Exit (2026-04-18)
+
+## Plan
+- [x] Add platform window mouse capture mode support that hides cursor and enables relative, unbounded mouse movement.
+- [x] Wire play-mode lifecycle to enable mouse capture on Play and restore normal cursor on Stop/Shutdown.
+- [x] Add Escape shortcut behavior to exit play mode immediately.
+- [x] Build `GenesisEditor` and verify compile/link success.
+
+## Review
+- Added `Platform::Window::MouseCaptureMode` with GLFW-backed implementation:
+	- `Captured` uses `GLFW_CURSOR_DISABLED` (+ raw mouse motion when available).
+	- `Released` restores `GLFW_CURSOR_NORMAL` and disables raw mouse motion.
+- Added `Input::ResetMouseDelta()` and call it after capture-mode transitions to avoid one-frame camera jump on mode switch.
+- Editor play mode now owns mouse capture state:
+	- play mode captures/hides cursor only while viewport is focused,
+	- losing viewport focus (or window focus) releases capture automatically,
+	- exiting play mode restores normal cursor,
+	- editor shutdown force-releases capture for safety.
+- Added a global play-mode Esc shortcut path in `ProcessShortcuts()` that exits play mode even when text widgets are active.
+- Verification: `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Character Controller Input Regression (2026-04-17)
+
+## Plan
+- [x] Trace play-mode input and scene load paths for character controllers/colliders in v40 scenes.
+- [x] Fix loader parsing so optional suffix tokens (`OC`) do not break downstream `COL` and `AN` token parsing.
+- [x] Validate diagnostics/build.
+
+## Review
+- Root cause: scene v40 writes `OC` between `CC` and `COL`, but load logic still parsed `COL` from `slotValues + ccChars` (assuming immediate adjacency).
+- Effect: `COL` parsing failed on v40 lines with `OC`, so collider components were not restored; controller query requires capsule collider, which made controller input appear non-functional.
+- Fix in `Engine/Scene/Private/SceneSerializer.cpp`:
+	- switched collider suffix parse to token search (`" COL "`) instead of fixed offset from `CC`,
+	- switched animation suffix parse to token search (`" AN "`) instead of `ccChars + colChars` adjacency assumptions.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Orbit Distance Debug Line Visualization (2026-04-18)
+
+## Plan
+- [x] Add editor debug visualization for selected orbit-camera root showing applied root-to-child camera distance.
+- [x] Render arm line and endpoint markers using existing editor debug draw pipeline.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added `SubmitOrbitCameraDistanceVisualization(...)` in editor visualization pass.
+- When selected entity has `OrbitCameraComponent`, editor now draws:
+	- a line from orbit root pivot to resolved child camera position,
+	- a pivot marker at root,
+	- a marker at camera endpoint.
+- Child camera resolution follows parent-child camera relation and active-camera preference, consistent with orbit runtime ownership rules.
+- Verification:
+	- `get_errors` reports no diagnostics for touched editor files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Orbit Distance Direction Fix (2026-04-17)
+
+## Plan
+- [x] Fix spring-arm offset sign so increasing `distance` moves the child camera backward from the orbit root, not forward.
+- [x] Keep begin-play yaw reconstruction aligned with the same arm-offset basis.
+- [x] Validate diagnostics/build.
+
+## Review
+- Updated orbit desired-position arm basis to use local `+Z * distance` as the backward arm direction in this transform convention.
+- Updated begin-play yaw reconstruction to match the same basis so play-entry does not flip direction.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Orbit Root Pivot + Save Regression Fixes (2026-04-17)
+
+## Plan
+- [x] Fix orbit runtime so the `OrbitCameraComponent` entity is the authoritative pivot/root entity (no target-driven pivot reassignment).
+- [x] Ensure `distance` drives camera-child offset from orbit root in spring-arm style.
+- [x] Fix scene persistence regression where late serialized suffix tokens (including `OC`) can be dropped on very large entity lines.
+- [x] Validate diagnostics/build.
+
+## Review
+- Orbit runtime now treats the orbit-component entity as the true pivot:
+	- pivot position comes from the orbit root transform,
+	- root transform rotation is updated from orbit yaw/pitch,
+	- root is no longer snapped to `orbit.target` position.
+- Camera child distance now behaves like spring-arm target arm length:
+	- child desired position is `pivot + rotated(+Z * distance)`,
+	- `distance` directly controls root-to-camera separation,
+	- camera orientation follows orbit rotation.
+- Scene save robustness improved for large serialized entities:
+	- serializer line buffer increased (`8192` -> `32768`) so suffix tokens (including `OC`) are not truncated in long entity rows.
+- Verification:
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+	- `GetDiagnostics_CMakeTools` reports only pre-existing external glm deprecation warnings.
+
+# TODO - Orbit Single Distance Control (2026-04-16)
+
+## Plan
+- [x] Remove `minDistance` and `maxDistance` from `OrbitCameraComponent` and keep a single `distance` authoring value.
+- [x] Update `OrbitCameraSystem` and inspector UI so orbit distance behavior only uses `distance` (including zoom behavior).
+- [x] Update scene serialization for orbit camera distance-only format with backward-compatible load of older scene versions.
+- [x] Validate diagnostics/build.
+
+## Review
+- Orbit camera component now exposes only one authored distance value (`distance`) and no longer stores min/max distance fields.
+- Orbit runtime distance behavior now uses a single non-negative `distance` value:
+	- begin-play calibration sets distance from current child-camera separation,
+	- wheel zoom adjusts the same `distance` scalar,
+	- no min/max range clamping exists anymore.
+- Orbit inspector UI now shows only `Distance` for camera spacing controls.
+- Scene serializer updated to version `40` for distance-only orbit payloads.
+	- Save writes `OC` without min/max distance values.
+	- Load remains backward-compatible for v39 scenes by parsing legacy min/max distance tokens and folding them into the new single `distance` value.
+- Verification:
+	- `get_errors` reports no diagnostics on touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+	- `GetDiagnostics_CMakeTools` reports only pre-existing external glm deprecation warnings.
+
+# TODO - Hierarchy Entity Rename Support (2026-04-16)
+
+## Plan
+- [x] Add hierarchy panel rename state and input buffer handling for a selected entity.
+- [x] Add rename entry in hierarchy entity context menu and keyboard shortcut (`F2`) for selected entities.
+- [x] Add rename popup UI that commits through `AssignUniqueEntityName` to preserve naming uniqueness rules.
+- [x] Validate diagnostics/build.
+
+## Review
+- Implemented entity rename support in hierarchy panel:
+	- right-click entity context menu now contains `Rename` action,
+	- selected entity can be renamed via `F2` while Hierarchy is focused,
+	- double-clicking an entity row opens rename flow.
+- Added modal rename dialog (`Rename Entity`) with Enter/OK/Cancel flow.
+- Rename commit path uses existing `AssignUniqueEntityName(...)` helper to keep uniqueness behavior consistent with inspector naming.
+- Verification:
+	- `get_errors` reports no diagnostics for touched hierarchy panel files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Orbit Parent-Child Camera Hierarchy Tweak (2026-04-16)
+
+## Plan
+- [x] Refactor orbit camera runtime logic so `OrbitCameraComponent` lives on parent pivot entity while `CameraComponent` lives on a direct child entity.
+- [x] Ensure `distance` drives child camera offset from orbit parent entity instead of treating orbit component entity as camera entity.
+- [x] Stabilize per-frame transform writes by applying parent world pose first and computing child local pose against that authoritative parent orbit pose.
+- [x] Fix orbit target serialization so target references remap correctly across save/load entity remapping.
+- [x] Validate diagnostics/build.
+
+## Review
+- Updated `OrbitCameraSystem` parent-child contract:
+	- orbit entities now query/find child camera entities by transform parent relationship,
+	- mouse input applies to active child camera orbit pair,
+	- orbit parent transform is the pivot pose at target,
+	- child camera world position is resolved from orbit yaw/pitch + distance, collision, and lag.
+- `distance` now directly controls child-camera distance from orbit parent pivot; collision/lag can reduce effective current distance while keeping pivot-driven behavior.
+- Child transform update now computes local pose from the same-frame parent orbit world pose to avoid stale-parent jitter.
+- Orbit target scene persistence now saves target as serialized entity index and resolves to runtime entity handles after load remapping.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - ECS Orbit Camera Component + System (2026-04-16)
+
+## Plan
+- [x] Add `OrbitCameraComponent` with target/orbit limits/collision/lag state.
+- [x] Implement `OrbitCameraSystem` as a gameplay subsystem running every frame (`OnUpdate`) with mouse yaw/pitch, zoom, collision clamp, smoothing, and camera look-at application.
+- [x] Integrate orbit system/component into editor runtime lifecycle (play-session subsystem registration, duplication/clone/undo flows, inspector add/edit/remove UI).
+- [x] Add scene serialization support for orbit camera data with backward compatibility.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added `Gameplay::OrbitCameraComponent` in gameplay components with target entity, orbit distance limits, yaw/pitch limits, collision + lag toggles, lag speed, and smoothed `currentPosition` state.
+- Added `Physics::OrbitCameraSystem`:
+	- frame update uses mouse deltas to orbit yaw/pitch,
+	- scroll wheel zoom clamps to min/max distance,
+	- computes desired camera position around target,
+	- raycasts target->desired to avoid clipping and offsets from hit normal,
+	- applies lag smoothing via lerp,
+	- updates both transform pose and `CameraComponent` pose while keeping parent-relative transform correctness.
+- Registered orbit camera subsystem for runtime play sessions and added lifecycle ownership in `EditorApp`.
+- Integrated orbit component in entity copy/duplicate/undo restoration/editor viewport duplication flows.
+- Added inspector support:
+	- Add Component popup entry,
+	- full tuning UI for target + distances + angles + lag/collision,
+	- removal action and value clamping.
+- Added scene persistence for orbit component (`OC` token), bumped scene serializer version to `39`, and preserved backward compatibility for older scene versions.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Play Camera Mouse-Look Stability + Tuning (2026-04-16)
+
+## Plan
+- [x] Lower default mouse-look sensitivity and expose sensitivity/pitch-limit tuning on `CharacterControllerComponent`.
+- [x] Replace jitter-prone per-frame Euler re-derivation with persistent yaw/pitch camera look state in `CharacterControllerSystem`.
+- [x] Keep attached-camera behavior syncing character yaw with camera yaw while preserving detached fallback behavior.
+- [x] Persist new controller look settings through scene serializer save/load with backward compatibility.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added tunable look fields on `CharacterControllerComponent`:
+	- `lookSensitivity` (default `0.0005`)
+	- `lookPitchLimitDegrees` (default `85.0`)
+- Updated play-camera mouse-look integration in `CharacterControllerSystem`:
+	- introduced persistent per-camera mouse-look state (local yaw/pitch/roll + attached-character yaw),
+	- removed unstable per-frame quaternion->Euler->quaternion feedback for yaw,
+	- applied normalized yaw accumulation and pitch clamp using controller tunables,
+	- kept attached-camera yaw sync and detached fallback behavior.
+- Updated inspector UI to tweak look sensitivity/pitch limit on character controller components.
+- Updated scene serializer to version `38` and added backward-compatible persistence of look sensitivity + pitch limit in `CC` records.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Viewport Scaling Modes In Viewport Panel (2026-04-16)
 
 ## Plan
@@ -23,6 +294,23 @@
 - Verification:
 	- `get_errors` reports no diagnostics for touched files.
 	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+
+# TODO - Play Camera Mouse-Look + Character Facing Sync (2026-04-16)
+
+## Plan
+- [x] Add runtime mouse-axis look handling to rotate the active play camera.
+- [x] When active camera is attached to a character controller entity, rotate the character yaw to follow camera yaw while preserving camera pitch control.
+- [x] Keep existing input-direction fallback behavior unchanged when camera is not attached.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added mouse-look processing in `CharacterControllerSystem` using `GameplayWorld::GetLastInput()` mouse position deltas.
+- Active play camera now rotates from mouse axes with clamped pitch in play mode.
+- If active camera is attached under a `CharacterControllerComponent` ancestor, character yaw is updated to match camera yaw, and movement basis is updated accordingly.
+- Detached camera behavior keeps existing default world-direction movement fallback intact.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
 
 # TODO - Character Controller Camera-Attached Direction Input (2026-04-16)
 

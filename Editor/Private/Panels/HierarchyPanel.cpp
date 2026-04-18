@@ -385,6 +385,15 @@ void HierarchyPanel::Draw(EditorState& state,
         DrawEntityNode(g_hierarchyFrameCache.roots[i], state, registry, ctx);
     }
 
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
+        && state.HasSelection()
+        && registry.IsAlive(state.selectedEntity)
+        && state.selectedSubMeshIndex == EditorState::kInvalidSubMeshIndex
+        && ImGui::IsKeyPressed(ImGuiKey_F2, false))
+    {
+        BeginRenameEntity(state.selectedEntity, registry);
+    }
+
     // Click on empty space to deselect.
     if (ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered())
     {
@@ -398,6 +407,8 @@ void HierarchyPanel::Draw(EditorState& state,
         DrawContextMenu(state, ctx, undoRedo);
         ImGui::EndPopup();
     }
+
+    DrawRenamePopup(registry);
 
     // Process deferred delete.
     if (m_requestDelete)
@@ -465,11 +476,21 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
         state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
 
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        BeginRenameEntity(entity, registry);
+    }
+
     // Per-entity right-click popup.
     if (ImGui::BeginPopupContextItem())
     {
         state.selectedEntity = entity;
         state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        if (ImGui::MenuItem("Rename", "F2"))
+        {
+            BeginRenameEntity(entity, registry);
+        }
+        ImGui::Separator();
         if (ImGui::MenuItem("Create Prefab"))
         {
             m_requestCreatePrefab = true;
@@ -560,6 +581,79 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
 
         ImGui::TreePop();
     }
+}
+
+void HierarchyPanel::BeginRenameEntity(ECS::Entity entity, ECS::Registry& registry)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return;
+    }
+
+    m_renameEntity = entity;
+    BuildEntityDisplayName(entity, registry, m_renameBuffer, sizeof(m_renameBuffer));
+    m_openRenamePopup = true;
+}
+
+void HierarchyPanel::DrawRenamePopup(ECS::Registry& registry)
+{
+    if (m_openRenamePopup)
+    {
+        ImGui::OpenPopup("Rename Entity");
+        m_openRenamePopup = false;
+    }
+
+    if (!ImGui::BeginPopupModal("Rename Entity", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return;
+    }
+
+    if (!m_renameEntity.IsValid() || !registry.IsAlive(m_renameEntity))
+    {
+        ImGui::TextDisabled("Entity no longer exists.");
+        if (ImGui::Button("Close"))
+        {
+            m_renameEntity = ECS::Entity::Invalid();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return;
+    }
+
+    ImGui::TextUnformatted("New name:");
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::IsWindowAppearing())
+    {
+        ImGui::SetKeyboardFocusHere();
+    }
+
+    const bool submitWithEnter = ImGui::InputText(
+        "##RenameEntityInput",
+        m_renameBuffer,
+        sizeof(m_renameBuffer),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+
+    bool applyRename = submitWithEnter;
+    if (ImGui::Button("OK"))
+    {
+        applyRename = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+    {
+        m_renameEntity = ECS::Entity::Invalid();
+        ImGui::CloseCurrentPopup();
+    }
+
+    if (applyRename)
+    {
+        AssignUniqueEntityName(m_renameEntity, registry, m_renameBuffer);
+        BuildEntityDisplayName(m_renameEntity, registry, m_renameBuffer, sizeof(m_renameBuffer));
+        m_renameEntity = ECS::Entity::Invalid();
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
 }
 
 // ── HierarchyPanel::DrawContextMenu ─────────────────────────────────────────

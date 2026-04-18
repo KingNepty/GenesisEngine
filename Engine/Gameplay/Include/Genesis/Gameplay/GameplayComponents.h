@@ -6,6 +6,7 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/String/StringId.h>
 #include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/ECS/Entity.h>
 #include <Genesis/Gameplay/GameplayTag.h>
 
 #include <algorithm>
@@ -21,6 +22,8 @@ struct CharacterControllerComponent
     f32 moveSpeed = 5.0f;
     f32 jumpVelocity = 6.5f;
     f32 gravity = 24.0f;
+    f32 lookSensitivity = 0.0005f;
+    f32 lookPitchLimitDegrees = 85.0f;
 
     Vec3 velocity = Vec3::Zero();
     bool grounded = false;
@@ -36,6 +39,27 @@ struct CameraFollowComponent
     f32 followDistance = 4.5f;
     f32 followHeight = 2.0f;
     f32 followSharpness = 10.0f;
+};
+
+struct OrbitCameraComponent
+{
+    ECS::Entity target = ECS::Entity::Invalid();
+
+    f32 distance = 5.0f;
+
+    f32 yaw = 0.0f;
+    f32 pitch = 20.0f;
+
+    f32 minPitch = -80.0f;
+    f32 maxPitch = 80.0f;
+
+    bool enableCollision = true;
+    bool enableLag = true;
+
+    f32 lagSpeed = 10.0f;
+    f32 lookSmoothingSharpness = 18.0f;
+
+    Vec3 currentPosition = Vec3::Zero();
 };
 
 struct HealthComponent

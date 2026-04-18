@@ -1130,6 +1130,10 @@ static void ClearViewportMeshViewCache()
         {
             dst.AddComponent<Genesis::Gameplay::CameraFollowComponent>(dstEntity, *cameraFollow);
         }
+        if (const auto* orbitCamera = src.TryGetComponent<Genesis::Gameplay::OrbitCameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Genesis::Gameplay::OrbitCameraComponent>(dstEntity, *orbitCamera);
+        }
         if (const auto* health = src.TryGetComponent<Genesis::Gameplay::HealthComponent>(srcEntity))
         {
             dst.AddComponent<Genesis::Gameplay::HealthComponent>(dstEntity, *health);

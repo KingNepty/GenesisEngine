@@ -13,6 +13,7 @@ genesis_add_module(
         Private/PhysicsQueries.cpp
         Private/PhysicsSystem.cpp
         Private/CharacterControllerSystem.cpp
+        Private/OrbitCameraSystem.cpp
     HEADERS
         Include/Genesis/Physics/PhysicsComponents.h
         Include/Genesis/Physics/PhysicsBroadphase.h
@@ -20,6 +21,7 @@ genesis_add_module(
         Include/Genesis/Physics/PhysicsQueries.h
         Include/Genesis/Physics/PhysicsSystem.h
         Include/Genesis/Physics/CharacterControllerSystem.h
+        Include/Genesis/Physics/OrbitCameraSystem.h
     PUBLIC_DEPS
         Genesis::Core
         Genesis::ECS

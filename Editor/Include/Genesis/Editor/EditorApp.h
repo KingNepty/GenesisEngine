@@ -44,6 +44,7 @@ namespace Genesis::Platform { class FileWatcher; }
 namespace Genesis::Render { class Renderer; }
 namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
 namespace Genesis::Physics { class CharacterControllerSystem; }
+namespace Genesis::Physics { class OrbitCameraSystem; }
 namespace Genesis::Gameplay { class AbilitySystem; }
 namespace Genesis::Scene { class AnimationSystem; }
 
@@ -120,6 +121,9 @@ private:
     /// @brief Queues a single fixed simulation step while paused.
     void StepPlayMode();
 
+    /// @brief Applies play-mode mouse capture state (hidden, locked, relative when enabled).
+    void SetPlayModeMouseCapture(bool enabled);
+
     /// @brief Clones editor state into a dedicated runtime world and boots play pipeline.
     [[nodiscard]] bool BeginRuntimePlaySession();
 
@@ -184,6 +188,7 @@ private:
     void SubmitBoundsSelectionVisualization(Render::Renderer& renderer);
     void SubmitParticleShapeVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
+    void SubmitOrbitCameraDistanceVisualization(Render::Renderer& renderer);
     void SubmitCameraPlaneVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.
@@ -281,6 +286,7 @@ private:
     Asset::AssetImporter*    m_assetImporter = nullptr;
     Platform::FileWatcher*   m_fileWatcher   = nullptr;
     Physics::CharacterControllerSystem* m_characterControllerSystem = nullptr;
+    Physics::OrbitCameraSystem* m_orbitCameraSystem = nullptr;
     Gameplay::AbilitySystem* m_abilitySystem = nullptr;
     Runtime::LuaScriptSystem* m_luaScriptSystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;

@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Scene/Serialization - Suffix Token Adjacency Contract
+
+❌ WRONG:
+Parsing suffix payloads (for example `COL`, `AN`) by fixed offset from a previous token (`CC`) and assuming they are adjacent in the serialized line
+
+✅ CORRECT:
+Resolve optional suffix payloads by explicit token markers (for example `" COL "`, `" AN "`) so newly added optional tokens (such as `OC`) cannot shift parsing and silently drop components
+
+RULE:
+Scene line suffix parsing must be marker-based, not adjacency-based; adding a new optional suffix token must not invalidate existing suffix loads
+
+---
+
+### Editor/UI - Hierarchy Rename Naming Contract
+
+❌ WRONG:
+Assigning hierarchy rename text directly into `NameComponent` (or only changing display labels) without passing through engine naming helpers
+
+✅ CORRECT:
+Commit hierarchy rename through `AssignUniqueEntityName(...)` so empty names, uniqueness, and default fallback behavior stay consistent with inspector/editor naming rules
+
+RULE:
+All entity rename entry points (Hierarchy, Inspector, or shortcuts) must use shared entity naming helpers instead of ad-hoc name writes
+
+---
+
 ### Editor/UI - Viewport Scaling Image-Rect Mapping Contract
 
 ❌ WRONG:
@@ -14,6 +40,149 @@ When viewport scaling is not full stretch, anchor all interaction and projection
 
 RULE:
 Viewport scaling and viewport interaction must share the same image-space rectangle/size contract to keep picking, gizmos, and overlays spatially aligned
+
+---
+
+### Editor/Input - Play Mode Mouse Capture Contract
+
+❌ WRONG:
+Allowing gameplay camera systems to consume mouse deltas when play capture is inactive, or letting ImGui panels continue to receive mouse interactions while play capture is active
+
+✅ CORRECT:
+Switch play mode to captured relative mouse mode (hidden cursor + unbounded deltas) only while the viewport is focused, apply capture state before gameplay simulation, gate gameplay mouse-look consumption on active capture, release capture when focus is lost, restore normal cursor mode on play exit/shutdown, suppress editor-panel mouse interaction while captured, and handle Escape as a guaranteed play-exit action
+
+RULE:
+Play mode camera look must be capture-gated end-to-end: only captured viewport focus may drive gameplay mouse-look, focus loss/play exit must release capture, captured mode must block non-viewport panel mouse interaction, and Esc must always stop play mode
+
+---
+
+### Gameplay/Input - Mouse-Look Smoothing Contract
+
+❌ WRONG:
+Applying raw per-frame mouse deltas directly to play-camera yaw/pitch without frame-rate-independent filtering, keeping stale look-delta state across capture disable/enable transitions, or hardcoding orbit look-smoothing tuning in runtime code so designers cannot author/persist per-camera values
+
+✅ CORRECT:
+Use frame-rate-independent exponential smoothing for play-camera mouse-look deltas, clear/update smoothing baselines when look capture is disabled so re-entry cannot spike rotation, and source orbit look-smoothing sharpness from `OrbitCameraComponent` with scene serialization support
+
+RULE:
+Play-camera mouse-look must be smooth and deterministic across frame rates, capture transitions must not introduce first-frame look jumps, and orbit look-smoothing tuning must be component-authored persistent data rather than hardcoded constants
+
+---
+
+### Gameplay/Camera - Orbit Camera Stability Contract
+
+❌ WRONG:
+Updating orbit camera world pose without parent-relative transform conversion, or applying collision/lag directly on local coordinates, causing camera jitter, clipping regressions, and hierarchy-dependent drift
+
+✅ CORRECT:
+Compute orbit desired pose in world space from target world transform, resolve collision in world space, smooth world-space camera position, then convert back to local transform relative to parent before marking transform dirty
+
+RULE:
+Orbit-camera follow/collision/lag math must be world-space authoritative with explicit parent-local conversion at the final transform write step
+
+---
+
+### Gameplay/Camera - Orbit Self-Collision Exclusion Contract
+
+❌ WRONG:
+Allowing orbit collision raycasts to treat the followed character/camera rig hierarchy as blocking geometry, which can clamp the camera into the character on play entry
+
+✅ CORRECT:
+Ignore raycast hits belonging to orbit root/child camera/target and their transform-attachment hierarchy, and continue resolving until a non-self blocker is found (or no blocker exists)
+
+RULE:
+Orbit camera collision must never self-occlude against its own rig or followed-character hierarchy; only external geometry may clamp orbit distance
+
+---
+
+### Gameplay/Camera - Orbit Parent-Child Ownership Contract
+
+❌ WRONG:
+Treating the orbit component entity as the camera entity directly while also expecting a separate child camera transform, leading to distance behavior mismatch and hierarchy drift
+
+✅ CORRECT:
+Keep orbit/pivot state on parent entity (`OrbitCameraComponent`) and camera rendering state on child entity (`CameraComponent`), with distance controlling child offset from parent orbit pivot
+
+RULE:
+Orbit camera hierarchy must be parent pivot + child camera; distance semantics are parent-to-child, not target-to-component-owner
+
+---
+
+### Gameplay/Camera - Orbit Distance Single-Source Contract
+
+❌ WRONG:
+Keeping multiple authored orbit distance controls (`distance`, `minDistance`, `maxDistance`) when runtime behavior should be driven by one direct parent-to-child spacing value, causing hidden clamp side effects and inconsistent authoring expectations
+
+✅ CORRECT:
+Keep only `distance` in `OrbitCameraComponent`, and have inspector/runtime zoom update that single value directly (with only non-negative sanitization)
+
+RULE:
+Orbit camera child spacing must be controlled by one authoritative `distance` scalar in the component; do not reintroduce min/max distance fields
+
+---
+
+### Gameplay/Camera - Orbit Root-Pivot Authority Contract
+
+❌ WRONG:
+Deriving orbit pivot from target entity position and effectively applying orbit behavior on the target path instead of the entity that owns `OrbitCameraComponent`
+
+✅ CORRECT:
+Use the orbit-component entity transform as the authoritative pivot/root, and compute child-camera offset from that root using `distance` as spring-arm length
+
+RULE:
+Orbit runtime must never reassign pivot authority away from the entity that owns `OrbitCameraComponent`
+
+---
+
+### Gameplay/Camera - Orbit Distance Direction Sign Contract
+
+❌ WRONG:
+Applying spring-arm distance along the forward arm basis for this transform convention, causing positive `distance` to move the child camera forward instead of backward
+
+✅ CORRECT:
+Use the orbit arm basis that places the camera behind the orbit root for positive `distance` (and keep begin-play yaw reconstruction on the same basis)
+
+RULE:
+Increasing orbit `distance` must always push the child camera backward relative to the orbit root, never forward
+
+---
+
+### Gameplay/Camera - Orbit Debug Distance Visualization Contract
+
+❌ WRONG:
+Drawing orbit debug distance from authored values only (or from the wrong entity pair), producing a line that does not represent the camera distance actually applied at runtime
+
+✅ CORRECT:
+Draw orbit debug distance from orbit root pivot to resolved child camera world position so visualization matches effective applied arm length
+
+RULE:
+Orbit debug distance overlays must always represent actual root-to-child camera separation in world space
+
+---
+
+### Scene/Serialization - Long Entity Line Suffix Truncation Contract
+
+❌ WRONG:
+Serializing entity rows into an undersized fixed buffer so late component suffix tokens (for example `OC`) are silently truncated and lost on save
+
+✅ CORRECT:
+Keep scene-line serialization capacity large enough for worst-case entity rows so optional suffix component payloads remain intact
+
+RULE:
+Scene save serialization must preserve full suffix token chains (`CC`, `OC`, `COL`, etc.) without truncation
+
+---
+
+### Physics/Gameplay - Play Camera Mouse-Look Facing Sync Contract
+
+❌ WRONG:
+Applying mouse-axis rotation via per-frame quaternion->Euler recomputation (or world-forward re-derivation), causing yaw jitter/feedback drift and unstable facing sync
+
+✅ CORRECT:
+Keep persistent yaw/pitch look state, rebuild camera rotation from that state, and when camera is attached to a character-controller hierarchy update character yaw from the same yaw accumulator while clamping pitch
+
+RULE:
+Mouse-look must use stable accumulated yaw/pitch state (not per-frame angle re-extraction) so yaw stays deterministic, pitch stays clamped, and camera look remains gimbal-safe
 
 ---
 

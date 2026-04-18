@@ -88,6 +88,9 @@ struct DeleteEntitySnapshot
     bool hasCameraFollow = false;
     Gameplay::CameraFollowComponent cameraFollow{};
 
+    bool hasOrbitCamera = false;
+    Gameplay::OrbitCameraComponent orbitCamera{};
+
     bool hasHealth = false;
     Gameplay::HealthComponent health{};
 
@@ -238,6 +241,11 @@ static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,
         outSnapshot.hasCameraFollow = true;
         outSnapshot.cameraFollow = *comp;
     }
+    if (const auto* comp = registry.TryGetComponent<Gameplay::OrbitCameraComponent>(entity))
+    {
+        outSnapshot.hasOrbitCamera = true;
+        outSnapshot.orbitCamera = *comp;
+    }
     if (const auto* comp = registry.TryGetComponent<Gameplay::HealthComponent>(entity))
     {
         outSnapshot.hasHealth = true;
@@ -373,6 +381,10 @@ static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,
     if (snapshot.hasCameraFollow)
     {
         registry.AddComponent<Gameplay::CameraFollowComponent>(restored, snapshot.cameraFollow);
+    }
+    if (snapshot.hasOrbitCamera)
+    {
+        registry.AddComponent<Gameplay::OrbitCameraComponent>(restored, snapshot.orbitCamera);
     }
     if (snapshot.hasHealth)
     {

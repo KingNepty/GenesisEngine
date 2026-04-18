@@ -23,6 +23,7 @@
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Physics/CharacterControllerSystem.h>
+#include <Genesis/Physics/OrbitCameraSystem.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Assert.h>
@@ -1710,6 +1711,10 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Gameplay::CameraFollowComponent>(*dstEntity, *cameraFollow);
         }
+        if (const auto* orbitCamera = src.TryGetComponent<Gameplay::OrbitCameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::OrbitCameraComponent>(*dstEntity, *orbitCamera);
+        }
         if (const auto* health = src.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
         {
             dst.AddComponent<Gameplay::HealthComponent>(*dstEntity, *health);
@@ -1919,6 +1924,10 @@ void CopyEntitySubtreeToRegistry(
         {
             dst.AddComponent<Gameplay::CameraFollowComponent>(*dstEntity, *cameraFollow);
         }
+        if (const auto* orbitCamera = src.TryGetComponent<Gameplay::OrbitCameraComponent>(srcEntity))
+        {
+            dst.AddComponent<Gameplay::OrbitCameraComponent>(*dstEntity, *orbitCamera);
+        }
         if (const auto* health = src.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
         {
             dst.AddComponent<Gameplay::HealthComponent>(*dstEntity, *health);
@@ -2099,6 +2108,10 @@ void CopyEntitySubtreeToRegistry(
     {
         registry.AddComponent<Gameplay::CameraFollowComponent>(dstEntity, *cameraFollow);
     }
+    if (const auto* orbitCamera = registry.TryGetComponent<Gameplay::OrbitCameraComponent>(srcEntity))
+    {
+        registry.AddComponent<Gameplay::OrbitCameraComponent>(dstEntity, *orbitCamera);
+    }
     if (const auto* health = registry.TryGetComponent<Gameplay::HealthComponent>(srcEntity))
     {
         registry.AddComponent<Gameplay::HealthComponent>(dstEntity, *health);
@@ -2256,6 +2269,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_ctx->scheduler->Build();
 
     m_characterControllerSystem = new Physics::CharacterControllerSystem();
+    m_orbitCameraSystem = new Physics::OrbitCameraSystem();
     m_abilitySystem = new Gameplay::AbilitySystem();
     m_luaScriptSystem = new Runtime::LuaScriptSystem();
 
@@ -2467,12 +2481,19 @@ void EditorApp::Shutdown()
     SaveRecentScenes();
     SaveEditorSettings();
 
+    SetPlayModeMouseCapture(false);
+
     EndRuntimePlaySession();
 
     if (m_characterControllerSystem != nullptr)
     {
         delete m_characterControllerSystem;
         m_characterControllerSystem = nullptr;
+    }
+    if (m_orbitCameraSystem != nullptr)
+    {
+        delete m_orbitCameraSystem;
+        m_orbitCameraSystem = nullptr;
     }
     if (m_abilitySystem != nullptr)
     {
@@ -3042,6 +3063,15 @@ void EditorApp::RunFrame()
     // ── Delta time ──────────────────────────────────────────────────────
     const f64 dt  = platform.GetTimer().DeltaTime();
     const f32 dtF = static_cast<f32>(dt);
+
+    const bool shouldCapturePlayMouseBeforeSimulation =
+        (m_state.mode == EditorMode::Play)
+        && m_state.viewportFocused
+        && platform.GetWindow().IsFocused();
+    SetPlayModeMouseCapture(shouldCapturePlayMouseBeforeSimulation);
+    m_gameplayWorld.SetMouseLookEnabled(
+        (m_state.mode == EditorMode::Play)
+        && (platform.GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured));
 
     // ── Transform updates in edit mode ──────────────────────────────────
     // In edit mode, manually evaluate transform hierarchy so parented entities
@@ -4320,12 +4350,25 @@ void EditorApp::RunFrame()
     }
     SubmitParticleShapeVisualization(renderer);
     SubmitColliderVisualization(renderer);
+    SubmitOrbitCameraDistanceVisualization(renderer);
     SubmitCameraPlaneVisualization(renderer);
 
     {
         CPU_SCOPED_TIMER("Editor ImGui");
 
         renderer.ImGuiNewFrame();
+        ImGuiIO& uiIo = ImGui::GetIO();
+        const bool playMouseCaptured =
+            (m_state.mode == EditorMode::Play)
+            && (platform.GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured);
+        if (playMouseCaptured)
+        {
+            uiIo.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        }
+        else
+        {
+            uiIo.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+        }
         ImGuizmo::BeginFrame();
 
         // ── ImGui docking layout ────────────────────────────────────────────
@@ -4411,6 +4454,20 @@ void EditorApp::RunFrame()
                     m_undoRedo,
                     &m_showViewportPanel);
             }
+            else
+            {
+                m_state.viewportHovered = false;
+                m_state.viewportFocused = false;
+            }
+
+            const bool shouldCapturePlayMouse =
+                (m_state.mode == EditorMode::Play)
+                && m_state.viewportFocused
+                && platform.GetWindow().IsFocused();
+            SetPlayModeMouseCapture(shouldCapturePlayMouse);
+            m_gameplayWorld.SetMouseLookEnabled(
+                (m_state.mode == EditorMode::Play)
+                && (platform.GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured));
 
             DrawOverlay();
 
@@ -4778,6 +4835,110 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
         }
 
         renderer.SubmitEditorWireDraw(draw);
+    });
+}
+
+void EditorApp::SubmitOrbitCameraDistanceVisualization(Render::Renderer& renderer)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.HasSelection())
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity orbitEntity = m_state.selectedEntity;
+    if (!registry.IsAlive(orbitEntity))
+    {
+        return;
+    }
+
+    const auto* orbit = registry.TryGetComponent<Gameplay::OrbitCameraComponent>(orbitEntity);
+    const auto* orbitTransform = registry.TryGetComponent<Scene::TransformComponent>(orbitEntity);
+    if (orbit == nullptr || orbitTransform == nullptr)
+    {
+        return;
+    }
+
+    ECS::Entity childCameraEntity = ECS::Entity::Invalid();
+    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Read<Scene::CameraComponent>> cameraQuery(registry);
+    cameraQuery.ForEachWithEntity([&](ECS::Entity entity,
+                                      const Scene::TransformComponent& transform,
+                                      const Scene::CameraComponent& camera)
+    {
+        if (transform.parent != orbitEntity)
+        {
+            return;
+        }
+
+        if (!childCameraEntity.IsValid())
+        {
+            childCameraEntity = entity;
+            return;
+        }
+
+        const auto* existingCamera = registry.TryGetComponent<Scene::CameraComponent>(childCameraEntity);
+        if (existingCamera == nullptr || (!existingCamera->isActive && camera.isActive))
+        {
+            childCameraEntity = entity;
+        }
+    });
+
+    const Vec3 pivotPosition = orbitTransform->worldMatrix.GetTranslation();
+
+    Vec3 cameraPosition = orbit->currentPosition;
+    if (childCameraEntity.IsValid())
+    {
+        if (const auto* childTransform = registry.TryGetComponent<Scene::TransformComponent>(childCameraEntity);
+            childTransform != nullptr)
+        {
+            cameraPosition = childTransform->worldMatrix.GetTranslation();
+        }
+    }
+    else
+    {
+        const Quat orbitRotation = Quat::FromEuler(DegToRad(orbit->pitch), DegToRad(orbit->yaw), 0.0f);
+        cameraPosition = pivotPosition + orbitRotation.RotateVector(Vec3(0.0f, 0.0f, orbit->distance));
+    }
+
+    const Vec3 armVector = cameraPosition - pivotPosition;
+    const f32 armLength = armVector.Length();
+    if (armLength <= kEpsilon)
+    {
+        return;
+    }
+
+    const Vec3 armDirection = Vec3(armVector / armLength).NormalizedSafe();
+    const Vec3 upHint = (std::fabs(armDirection.Dot(Vec3::Up())) > 0.98f)
+        ? Vec3::Forward()
+        : Vec3::Up();
+
+    Scene::Camera lineCamera{};
+    lineCamera.position = Vec3::Zero();
+    lineCamera.orientation = Quat::Identity();
+    lineCamera.LookAt(armDirection, upHint);
+
+    const f32 lineThickness = std::clamp(armLength * 0.01f, 0.008f, 0.08f);
+    const f32 markerSize = std::clamp(lineThickness * 3.0f, 0.03f, 0.15f);
+    const Vec3 lineColor(1.0f, 0.45f, 0.15f);
+    const Vec3 pivotMarkerColor(0.25f, 0.95f, 0.45f);
+    const Vec3 cameraMarkerColor(0.95f, 0.85f, 0.25f);
+
+    renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+        .transform = Mat4x4::TRS(
+            Vec3((pivotPosition + cameraPosition) * 0.5f),
+            lineCamera.orientation,
+            Vec3(lineThickness, lineThickness, armLength)),
+        .color = lineColor,
+    });
+
+    renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+        .transform = Mat4x4::TRS(pivotPosition, Quat::Identity(), Vec3(markerSize)),
+        .color = pivotMarkerColor,
+    });
+
+    renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+        .transform = Mat4x4::TRS(cameraPosition, Quat::Identity(), Vec3(markerSize)),
+        .color = cameraMarkerColor,
     });
 }
 
@@ -5612,6 +5773,13 @@ void EditorApp::ProcessShortcuts()
 
     const Platform::Input& input = m_ctx->GetInput();
 
+    // In play mode, Esc always exits back to edit mode even if text widgets are focused.
+    if (m_state.mode == EditorMode::Play && input.IsPhysicalKeyPressed(Platform::Key::Escape))
+    {
+        ExitPlayMode();
+        return;
+    }
+
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput)
     {
@@ -6344,11 +6512,33 @@ void EditorApp::ExitPlayMode()
     }
 
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Exiting play mode");
+    SetPlayModeMouseCapture(false);
     EndRuntimePlaySession();
     m_state.mode = EditorMode::Edit;
     m_state.simClockState = SimulationClockState::Stopped;
     m_playFixedAccumulator = 0.0;
     m_pendingStepTicks = 0;
+}
+
+void EditorApp::SetPlayModeMouseCapture(bool enabled)
+{
+    if (m_ctx == nullptr || m_ctx->platform == nullptr)
+    {
+        return;
+    }
+
+    Platform::Window& window = m_ctx->platform->GetWindow();
+    const Platform::Window::MouseCaptureMode targetMode = enabled
+        ? Platform::Window::MouseCaptureMode::Captured
+        : Platform::Window::MouseCaptureMode::Released;
+
+    if (window.GetMouseCaptureMode() == targetMode)
+    {
+        return;
+    }
+
+    window.SetMouseCaptureMode(targetMode);
+    m_ctx->GetInput().ResetMouseDelta();
 }
 
 bool EditorApp::BeginRuntimePlaySession()
@@ -6430,6 +6620,10 @@ bool EditorApp::BeginRuntimePlaySession()
     if (m_characterControllerSystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_characterControllerSystem);
+    }
+    if (m_orbitCameraSystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_orbitCameraSystem);
     }
     if (m_abilitySystem != nullptr)
     {

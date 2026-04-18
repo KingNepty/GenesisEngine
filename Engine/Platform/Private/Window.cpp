@@ -60,6 +60,7 @@ Window::Window()
     , m_height(0)
     , m_framebufferWidth(0)
     , m_framebufferHeight(0)
+    , m_mouseCaptureMode(MouseCaptureMode::Released)
     , m_isInitialized(false)
 {
 }
@@ -154,6 +155,7 @@ Window::~Window()
 #endif
 
     m_isInitialized = true;
+    m_mouseCaptureMode = MouseCaptureMode::Released;
     ++s_glfwWindowCount;
 
     GEN_LOG_INFO(::Genesis::Core::Log::Category::Platform,
@@ -192,6 +194,7 @@ void Window::Shutdown()
     m_height = 0;
     m_framebufferWidth = 0;
     m_framebufferHeight = 0;
+    m_mouseCaptureMode = MouseCaptureMode::Released;
 
     GEN_LOG_DEBUG(::Genesis::Core::Log::Category::Platform,
         "Window destroyed");
@@ -271,6 +274,43 @@ void Window::RequestClose()
     {
         glfwSetWindowShouldClose(m_handle.glfwWindow, GLFW_TRUE);
     }
+}
+
+void Window::SetMouseCaptureMode(MouseCaptureMode mode)
+{
+    if (!m_isInitialized || m_handle.glfwWindow == nullptr)
+    {
+        return;
+    }
+
+    if (m_mouseCaptureMode == mode)
+    {
+        return;
+    }
+
+    if (mode == MouseCaptureMode::Captured)
+    {
+        glfwSetInputMode(m_handle.glfwWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        if (glfwRawMouseMotionSupported())
+        {
+            glfwSetInputMode(m_handle.glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+        }
+    }
+    else
+    {
+        if (glfwRawMouseMotionSupported())
+        {
+            glfwSetInputMode(m_handle.glfwWindow, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
+        }
+        glfwSetInputMode(m_handle.glfwWindow, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
+
+    m_mouseCaptureMode = mode;
+}
+
+[[nodiscard]] Window::MouseCaptureMode Window::GetMouseCaptureMode() const
+{
+    return m_mouseCaptureMode;
 }
 
 } // namespace Genesis::Platform

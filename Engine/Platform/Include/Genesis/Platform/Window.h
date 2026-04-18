@@ -45,6 +45,13 @@ struct WindowDesc
 class Window
 {
 public:
+    /// @brief Cursor capture mode.
+    enum class MouseCaptureMode : u8
+    {
+        Released, ///< Normal visible cursor, no relative lock.
+        Captured, ///< Hidden relative cursor locked to window (no screen bounds).
+    };
+
     /// @brief Constructs an uninitialized window.
     Window();
 
@@ -101,12 +108,20 @@ public:
     /// @brief Requests the window to close (sets the close flag).
     void RequestClose();
 
+    /// @brief Sets cursor capture/relative mouse mode for gameplay camera control.
+    /// @param mode Capture state to apply.
+    void SetMouseCaptureMode(MouseCaptureMode mode);
+
+    /// @brief Returns current cursor capture mode.
+    [[nodiscard]] MouseCaptureMode GetMouseCaptureMode() const;
+
 private:
     WindowHandle m_handle;
     u32          m_width           = 0;
     u32          m_height          = 0;
     u32          m_framebufferWidth  = 0;
     u32          m_framebufferHeight = 0;
+    MouseCaptureMode m_mouseCaptureMode = MouseCaptureMode::Released;
     bool         m_isInitialized   = false;
 
     /// @brief GLFW framebuffer resize callback (static, forwarded via user pointer).
