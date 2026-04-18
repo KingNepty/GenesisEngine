@@ -28,6 +28,7 @@
 #include <Genesis/ECS/SystemScheduler.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MaterialComponent.h>
@@ -964,7 +965,7 @@ void MainLoop::BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
         [this, &cameraFrustum, hasCameraFrustum, enableFrustumCulling]
         (ECS::Entity entity, const Scene::MeshComponent& mesh, const Scene::TransformComponent& transform)
         {
-            if (!mesh.visible)
+            if (!Scene::IsEntityActiveInHierarchy(entity, *m_ctx->registry) || !mesh.visible)
             {
                 return;
             }
@@ -1397,10 +1398,13 @@ void MainLoop::Run()
             {
                 bool foundCamera = false;
                 ECS::Query<ECS::Read<Scene::CameraComponent>, ECS::Read<Scene::TransformComponent>> cameraQuery(*m_ctx->registry);
-                cameraQuery.ForEach([&](const Scene::CameraComponent& camComponent,
-                                        const Scene::TransformComponent& tx)
+                cameraQuery.ForEachWithEntity([&](ECS::Entity entity,
+                                                  const Scene::CameraComponent& camComponent,
+                                                  const Scene::TransformComponent& tx)
                 {
-                    if (foundCamera || !camComponent.isActive)
+                    if (foundCamera
+                        || !camComponent.isActive
+                        || !Scene::IsEntityActiveInHierarchy(entity, *m_ctx->registry))
                     {
                         return;
                     }
@@ -1453,9 +1457,16 @@ void MainLoop::Run()
             bool hasDirectionalLight = false;
             ECS::Query<ECS::Read<Scene::DirectionalLightComponent>> lightQuery(
                 *m_ctx->registry);
-            lightQuery.ForEach(
-                [&renderer, &hasDirectionalLight](const Scene::DirectionalLightComponent& light)
+            lightQuery.ForEachWithEntity(
+                [&renderer, &hasDirectionalLight, registry = m_ctx->registry](
+                    ECS::Entity entity,
+                    const Scene::DirectionalLightComponent& light)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                    {
+                        return;
+                    }
+
                     hasDirectionalLight = true;
                     renderer.SetDirectionalLight(
                         light.direction,
@@ -1489,9 +1500,16 @@ void MainLoop::Run()
             Vec3 skyboxAmbientColor = Vec3(0.70f, 0.78f, 0.90f);
             f32 skyboxAmbientIntensity = 0.18f;
             ECS::Query<ECS::Read<Scene::SkyboxComponent>> skyboxQuery(*m_ctx->registry);
-            skyboxQuery.ForEach(
-                [&renderer, &hasSkybox, &skyboxAmbientColor, &skyboxAmbientIntensity](const Scene::SkyboxComponent& skybox)
+            skyboxQuery.ForEachWithEntity(
+                [&renderer, &hasSkybox, &skyboxAmbientColor, &skyboxAmbientIntensity, registry = m_ctx->registry](
+                    ECS::Entity entity,
+                    const Scene::SkyboxComponent& skybox)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                    {
+                        return;
+                    }
+
                     hasSkybox = true;
                     Render::SkyboxData data{};
                     data.enabled = true;
@@ -1522,9 +1540,16 @@ void MainLoop::Run()
 
             bool hasSkylight = false;
             ECS::Query<ECS::Read<Scene::SkylightComponent>> skylightQuery(*m_ctx->registry);
-            skylightQuery.ForEach(
-                [&renderer, &hasSkylight](const Scene::SkylightComponent& skylight)
+            skylightQuery.ForEachWithEntity(
+                [&renderer, &hasSkylight, registry = m_ctx->registry](
+                    ECS::Entity entity,
+                    const Scene::SkylightComponent& skylight)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                    {
+                        return;
+                    }
+
                     hasSkylight = true;
                     Render::SkylightData data{};
                     data.sourceType = static_cast<Render::SkylightSourceType>(static_cast<u32>(skylight.sourceType));
@@ -1630,6 +1655,11 @@ void MainLoop::Run()
                 [&insertTopPoint, &cameraPos, registry = m_ctx->registry](ECS::Entity entity,
                                                                            const Scene::PointLightComponent& light)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                    {
+                        return;
+                    }
+
                     if (light.intensity <= 0.0f || light.radius <= 0.0f)
                     {
                         return;
@@ -1660,6 +1690,11 @@ void MainLoop::Run()
                 [&insertTopSpot, &cameraPos, registry = m_ctx->registry](ECS::Entity entity,
                                                                           const Scene::SpotLightComponent& light)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                    {
+                        return;
+                    }
+
                     if (light.intensity <= 0.0f || light.range <= 0.0f)
                     {
                         return;
@@ -1872,6 +1907,11 @@ void MainLoop::Run()
                         const Scene::ParticleSystemComponent& particleSystem,
                         const Scene::TransformComponent& transform)
                 {
+                    if (!Scene::IsEntityActiveInHierarchy(entity, *m_ctx->registry))
+                    {
+                        return;
+                    }
+
                     const u64 emitterKey = BuildParticleEmitterRuntimeKey(entity);
                     activeParticleEmitterKeys.insert(emitterKey);
 

@@ -18,6 +18,7 @@ genesis_add_module(
         Private/SceneSerializer.cpp
         Private/SceneManager.cpp
     HEADERS
+        Include/Genesis/Scene/ActiveComponent.h
         Include/Genesis/Scene/AnimationSystem.h
         Include/Genesis/Scene/Camera.h
         Include/Genesis/Scene/CameraComponent.h

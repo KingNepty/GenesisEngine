@@ -48,6 +48,7 @@
 #include <Genesis/Platform/FileWatcher.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/AnimationSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
@@ -1635,6 +1636,10 @@ void CopyRegistryToRegistry(ECS::Registry& src,
             out.dirty  = true;
             dst.AddComponent<Scene::TransformComponent>(*dstEntity, out);
         }
+        if (const auto* active = src.TryGetComponent<Scene::ActiveComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::ActiveComponent>(*dstEntity, *active);
+        }
         if (const auto* mesh = src.TryGetComponent<Scene::MeshComponent>(srcEntity))
         {
             dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
@@ -1848,6 +1853,10 @@ void CopyEntitySubtreeToRegistry(
             out.dirty  = true;
             dst.AddComponent<Scene::TransformComponent>(*dstEntity, out);
         }
+        if (const auto* active = src.TryGetComponent<Scene::ActiveComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::ActiveComponent>(*dstEntity, *active);
+        }
         if (const auto* mesh = src.TryGetComponent<Scene::MeshComponent>(srcEntity))
         {
             dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
@@ -2011,6 +2020,7 @@ void CopyEntitySubtreeToRegistry(
 {
     ECS::Entity e = registry.CreateEntity();
     registry.AddComponent<Scene::TransformComponent>(e);
+    registry.AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     auto& mesh = registry.AddComponent<Scene::MeshComponent>(e);
     mesh.geometryType = type;
     registry.AddComponent<Physics::ColliderComponent>(e, BuildDefaultPrimitiveCollider(type));
@@ -2038,6 +2048,11 @@ void CopyEntitySubtreeToRegistry(
     else
     {
         registry.AddComponent<Scene::TransformComponent>(dstEntity);
+    }
+
+    if (const auto* active = registry.TryGetComponent<Scene::ActiveComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::ActiveComponent>(dstEntity, *active);
     }
 
     if (const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(srcEntity))
@@ -3279,10 +3294,13 @@ void EditorApp::RunFrame()
         {
             bool foundActiveRuntimeCamera = false;
             ECS::Query<ECS::Read<Scene::CameraComponent>, ECS::Read<Scene::TransformComponent>> cameraQuery(*ctx.registry);
-            cameraQuery.ForEach([&](const Scene::CameraComponent& camComponent,
-                                    const Scene::TransformComponent& tx)
+            cameraQuery.ForEachWithEntity([&](ECS::Entity entity,
+                                              const Scene::CameraComponent& camComponent,
+                                              const Scene::TransformComponent& tx)
             {
-                if (foundActiveRuntimeCamera || !camComponent.isActive)
+                if (foundActiveRuntimeCamera
+                    || !camComponent.isActive
+                    || !Scene::IsEntityActiveInHierarchy(entity, *ctx.registry))
                 {
                     return;
                 }
@@ -3319,9 +3337,16 @@ void EditorApp::RunFrame()
     {
         bool hasDirectionalLight = false;
         ECS::Query<ECS::Read<Scene::DirectionalLightComponent>> lightQuery(*ctx.registry);
-        lightQuery.ForEach(
-            [&renderer, &hasDirectionalLight](const Scene::DirectionalLightComponent& light)
+        lightQuery.ForEachWithEntity(
+            [&renderer, &hasDirectionalLight, registry = ctx.registry](
+                ECS::Entity entity,
+                const Scene::DirectionalLightComponent& light)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                {
+                    return;
+                }
+
                 hasDirectionalLight = true;
                 renderer.SetDirectionalLight(
                     light.direction,
@@ -3355,9 +3380,16 @@ void EditorApp::RunFrame()
         Vec3 skyboxAmbientColor = Vec3(0.70f, 0.78f, 0.90f);
         f32 skyboxAmbientIntensity = 0.18f;
         ECS::Query<ECS::Read<Scene::SkyboxComponent>> skyboxQuery(*ctx.registry);
-        skyboxQuery.ForEach(
-            [&renderer, &hasSkybox, &skyboxAmbientColor, &skyboxAmbientIntensity](const Scene::SkyboxComponent& skybox)
+        skyboxQuery.ForEachWithEntity(
+            [&renderer, &hasSkybox, &skyboxAmbientColor, &skyboxAmbientIntensity, registry = ctx.registry](
+                ECS::Entity entity,
+                const Scene::SkyboxComponent& skybox)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                {
+                    return;
+                }
+
                 hasSkybox = true;
                 Render::SkyboxData data{};
                 data.enabled = true;
@@ -3388,9 +3420,16 @@ void EditorApp::RunFrame()
 
         bool hasSkylight = false;
         ECS::Query<ECS::Read<Scene::SkylightComponent>> skylightQuery(*ctx.registry);
-        skylightQuery.ForEach(
-            [&renderer, &hasSkylight](const Scene::SkylightComponent& skylight)
+        skylightQuery.ForEachWithEntity(
+            [&renderer, &hasSkylight, registry = ctx.registry](
+                ECS::Entity entity,
+                const Scene::SkylightComponent& skylight)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                {
+                    return;
+                }
+
                 hasSkylight = true;
                 Render::SkylightData data{};
                 data.sourceType = static_cast<Render::SkylightSourceType>(static_cast<u32>(skylight.sourceType));
@@ -3493,6 +3532,11 @@ void EditorApp::RunFrame()
             [&insertTopPoint, &cameraPos, registry = ctx.registry](ECS::Entity entity,
                                                                     const Scene::PointLightComponent& light)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                {
+                    return;
+                }
+
                 if (light.intensity <= 0.0f || light.radius <= 0.0f)
                 {
                     return;
@@ -3523,6 +3567,11 @@ void EditorApp::RunFrame()
             [&insertTopSpot, &cameraPos, registry = ctx.registry](ECS::Entity entity,
                                                                    const Scene::SpotLightComponent& light)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *registry))
+                {
+                    return;
+                }
+
                 if (light.intensity <= 0.0f || light.range <= 0.0f)
                 {
                     return;
@@ -3748,7 +3797,7 @@ void EditorApp::RunFrame()
                 const Scene::MeshComponent& mesh,
                 const Scene::TransformComponent& transform)
             {
-                if (!mesh.visible)
+                if (!Scene::IsEntityActiveInHierarchy(entity, *m_ctx->registry) || !mesh.visible)
                 {
                     return;
                 }
@@ -4206,6 +4255,11 @@ void EditorApp::RunFrame()
                       const Scene::ParticleSystemComponent& particleSystem,
                       const Scene::TransformComponent& transform)
         {
+            if (!Scene::IsEntityActiveInHierarchy(entity, *ctx.registry))
+            {
+                return;
+            }
+
             const u64 emitterKey = BuildParticleEmitterRuntimeKey(entity);
             activeParticleEmitterKeys.insert(emitterKey);
 
@@ -4865,6 +4919,11 @@ void EditorApp::SubmitOrbitCameraDistanceVisualization(Render::Renderer& rendere
                                       const Scene::TransformComponent& transform,
                                       const Scene::CameraComponent& camera)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         if (transform.parent != orbitEntity)
         {
             return;
@@ -6243,6 +6302,7 @@ void EditorApp::CreateDirectionalLightEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::DirectionalLightComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Directional Light");
     m_state.selectedEntity = e;
@@ -6257,6 +6317,7 @@ void EditorApp::CreatePointLightEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::PointLightComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Point Light");
     m_state.selectedEntity = e;
@@ -6271,6 +6332,7 @@ void EditorApp::CreateSpotLightEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::SpotLightComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Spot Light");
     m_state.selectedEntity = e;
@@ -6291,6 +6353,7 @@ void EditorApp::CreateCameraEntity()
     transform.localRotation = m_camera.GetCamera().orientation;
     transform.dirty = true;
     registry.AddComponent<Scene::TransformComponent>(e, transform);
+    registry.AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
 
     Scene::CameraComponent cameraComponent{};
     cameraComponent.camera = m_camera.GetCamera();
@@ -6316,6 +6379,7 @@ void EditorApp::CreateSkylightEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::SkylightComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Skylight");
     m_state.selectedEntity = e;
@@ -6330,6 +6394,7 @@ void EditorApp::CreateSkyboxEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::SkyboxComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Skybox");
     m_state.selectedEntity = e;
@@ -6344,6 +6409,7 @@ void EditorApp::CreateParticleSystemEntity()
 
     ECS::Entity e = m_ctx->registry->CreateEntity();
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
+    m_ctx->registry->AddComponent<Scene::ActiveComponent>(e, Scene::ActiveComponent{});
     m_ctx->registry->AddComponent<Scene::ParticleSystemComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Particle System");
     m_state.selectedEntity = e;
@@ -6571,6 +6637,11 @@ bool EditorApp::BeginRuntimePlaySession()
         cameraQuery.ForEachWithEntity(
             [&](ECS::Entity entity, Scene::CameraComponent& camera)
             {
+                if (!Scene::IsEntityActiveInHierarchy(entity, *m_runtimeRegistry))
+                {
+                    return;
+                }
+
                 if (!firstRuntimeCamera.IsValid())
                 {
                     firstRuntimeCamera = entity;

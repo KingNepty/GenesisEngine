@@ -53,6 +53,18 @@ void EndQueryBroadphaseContext();
     const PhysicsQueryFilter& filter,
     RaycastHit& outHit);
 
+[[nodiscard]] inline bool Raycast(
+    ECS::Registry& registry,
+    const Ray& ray,
+    f32 maxDistance,
+    u32 mask,
+    RaycastHit& outHit)
+{
+    PhysicsQueryFilter filter{};
+    filter.mask = mask;
+    return Raycast(registry, ray, maxDistance, filter, outHit);
+}
+
 [[nodiscard]] bool OverlapSphere(
     ECS::Registry& registry,
     Vec3 center,

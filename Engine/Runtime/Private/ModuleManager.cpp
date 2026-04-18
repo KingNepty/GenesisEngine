@@ -32,6 +32,7 @@
 #include <Genesis/Scene/World.h>
 #include <Genesis/Scene/SceneSerializer.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
@@ -408,6 +409,12 @@ bool LoadStartupSceneToRegistry(
         (void)ensureMapped(e);
     });
     ECS::Query<ECS::Read<Scene::MeshComponent>> srcMeshes(src);
+    ECS::Query<ECS::Read<Scene::ActiveComponent>> srcActive(src);
+    srcActive.ForEachWithEntity([&](ECS::Entity e, const Scene::ActiveComponent&)
+    {
+        (void)ensureMapped(e);
+    });
+
     srcMeshes.ForEachWithEntity([&](ECS::Entity e, const Scene::MeshComponent&)
     {
         (void)ensureMapped(e);
@@ -458,6 +465,10 @@ bool LoadStartupSceneToRegistry(
             Scene::TransformComponent out = *tx;
             out.parent = ECS::Entity::Invalid();
             registry.AddComponent<Scene::TransformComponent>(dstEntity, out);
+        }
+        if (const Scene::ActiveComponent* active = src.TryGetComponent<Scene::ActiveComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::ActiveComponent>(dstEntity, *active);
         }
         if (const Scene::CameraComponent* cam = src.TryGetComponent<Scene::CameraComponent>(srcEntity))
         {

@@ -2,6 +2,7 @@
 
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -116,6 +117,11 @@ static void ForEachPotentialCollider(ECS::Registry& registry, const AABB* broadp
                 continue;
             }
 
+            if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+            {
+                continue;
+            }
+
             func(entity, *tx, *collider);
         }
         return;
@@ -126,6 +132,11 @@ static void ForEachPotentialCollider(ECS::Registry& registry, const AABB* broadp
                                 const Scene::TransformComponent& tx,
                                 PhysicsColliderComponent& collider)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         func(entity, tx, collider);
     });
 }
@@ -157,7 +168,7 @@ static void ForEachPotentialCollider(ECS::Registry& registry, const AABB* broadp
     {
         return false;
     }
-    if ((filter.mask & collider.layerMask) == 0u)
+    if ((filter.mask & NormalizeLayerBit(collider.layers.layer)) == 0u)
     {
         return false;
     }
@@ -1171,7 +1182,12 @@ bool SweepCapsule(
             tempCollider.type = ColliderType::Capsule;
             tempCollider.radius = capsuleRadius;
             tempCollider.height = (capsuleHalfHeight + capsuleRadius) * 2.0f;
-            tempCollider.layerMask = 0xFFFFFFFFu;
+            tempCollider.layers.layer = FirstLayerBitFromMask(collider.layers.mask);
+            if (tempCollider.layers.layer == 0u)
+            {
+                return false;
+            }
+            tempCollider.layers.mask = 0xFFFFFFFFu;
             SyncColliderWorldData(tempTx, tempCollider);
 
             ContactManifold manifold{};

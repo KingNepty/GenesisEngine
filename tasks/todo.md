@@ -1,3 +1,110 @@
+# TODO - Inspector Tag Collapsible Tree Follow-up (2026-04-18)
+
+## Plan
+- [x] Add a dedicated `Tag` collapsible tree in the `Tags and Layers` tab.
+- [x] Keep tag editing content under the new collapsible while preserving current tag editor behavior.
+- [x] Add clear fallback UI when `GameplayTagSetComponent` is missing.
+- [x] Validate diagnostics/build.
+
+## Review
+- `Tags and Layers` now has an explicit `Tag` collapsible tree.
+- Tag editor content is rendered inside that tree.
+- If `GameplayTagSetComponent` is missing, the tab now shows a contextual message and `Add Gameplay Tag Set` button.
+- Verification:
+	- `get_errors` reports no diagnostics for touched inspector/task files.
+	- Build verification executed via CMake tools (result noted in session output).
+
+# TODO - Entity-Level Active Component Integration (2026-04-18)
+
+## Plan
+- [x] Add a true scene-level `ActiveComponent` and expose hierarchy-aware active evaluation helpers.
+- [x] Replace inspector `Active` proxy behavior with entity-level active component authoring.
+- [x] Gate runtime/editor rendering, camera selection, and physics/query loops by effective active hierarchy state.
+- [x] Persist active state in scene serialization with backward-compatible load behavior.
+- [x] Copy active state through editor duplicate/copy/subtree paths and runtime startup-scene transfer.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added `Scene::ActiveComponent` and helper functions:
+	- `IsEntitySelfActive(...)`
+	- `IsEntityActiveInHierarchy(...)`
+- Inspector now reads/writes entity-level active state instead of mapping `Active` to mesh/camera fields.
+- Runtime/editor/physics now skip inactive entities (self + parent chain) for:
+	- active camera resolution,
+	- mesh/light/particle submission,
+	- broadphase, physics integration, and physics queries.
+- Scene serializer bumped to version `45` and now writes/loads `AC <hasActive> <active>` suffix token.
+	- Older scene versions remain valid; missing `AC` defaults to active behavior.
+- Active component propagation added to startup-scene transfer and editor copy/duplicate flows; newly created editor entities now receive `ActiveComponent{ active = true }`.
+- Verification:
+	- `get_errors` reports no diagnostics on touched files.
+	- `Build_CMakeTools` failed in this environment due external disk-space/configure failure (`MSB6003` / insufficient disk space in FetchContent step), so full compile validation is currently blocked.
+
+# TODO - Inspector Tabs and Tag Visibility Follow-up (2026-04-18)
+
+## Plan
+- [x] Replace section headers with side-by-side inspector tabs for `Components` and `Tags and Layers`.
+- [x] Remove extra tag collapsible wrapper so tag editing is always visible in `Tags and Layers`.
+- [x] Keep `Layers` as the only collapsible subsection in the tab.
+- [x] Validate diagnostics/build.
+
+## Review
+- Inspector section navigation now uses an ImGui tab bar (`Components`, `Tags and Layers`) instead of top-level collapsing headers.
+- `Gameplay Tag Set` drawer now supports a headerless mode and is rendered headerless in the `Tags and Layers` tab.
+- `Layers` remains a collapsible subsection under `Tags and Layers`.
+- Verification:
+	- `get_errors` reports no diagnostics for touched inspector files.
+	- `Build_CMakeTools` succeeded (`result code: 0`) including `GenesisEditor`.
+
+# TODO - Inspector Tags/Layers Information Architecture (2026-04-18)
+
+## Plan
+- [x] Reorganize Inspector layout so entity identity/state controls are at the top.
+- [x] Group standard component editors under a dedicated `Components` subpanel.
+- [x] Move tag/layer authoring into a dedicated `Tags and Layers` subpanel without changing underlying ECS/runtime contracts.
+- [x] Validate diagnostics/build.
+
+## Review
+- Updated inspector top section to keep `Name` and an `Active` toggle together for quick per-entity authoring.
+	- Current `Active` binding intentionally maps to existing authored component state (`MeshComponent.visible` and `CameraComponent.isActive`) to avoid introducing new engine-level lifetime/state behavior in this UI refactor.
+- Added two top-level inspector subpanels:
+	- `Components`: existing component editors and add-component flow.
+	- `Tags and Layers`: gameplay tag authoring + collider layer/mask authoring.
+- Refactored collider layer UI into shared helper logic and rendered it inside `Tags and Layers`.
+	- Collider component inspector keeps collider-shape/body settings while layer/mask controls are no longer buried there.
+- Kept runtime/data model unchanged (no gameplay-tag storage refactor and no new global entity active component introduced).
+- Verification:
+	- `get_errors` and build verification run after patch application.
+
+# TODO - Physics Layer/Mask Filtering System (2026-04-18)
+
+## Plan
+- [x] Introduce explicit physics layers and ECS-friendly layer/mask filtering data on colliders.
+- [x] Integrate layer filtering into physics contact generation and query/raycast paths.
+- [x] Replace inspector raw mask editing with layer dropdown + mask checkboxes.
+- [x] Keep scene save/load backward compatible while persisting new layer + mask fields.
+- [x] Validate diagnostics/build.
+
+## Review
+- Added `Physics::Layer` bit definitions (`Default`, `World`, `Character`, `Dynamic`, `Trigger`) and `Physics::LayerComponent { layer, mask }`.
+- Updated `ColliderComponent` to store `layers` and moved collision checks to two-way filtering (`CanCollide(a, b)` checks `a.mask` vs `b.layer` and `b.mask` vs `a.layer`).
+- Added early candidate rejection in `PhysicsSystem` before narrowphase contact computation.
+- Updated query filtering:
+	- `PhysicsQueries::PassesFilter(...)` now checks query mask against collider layer bit.
+	- Added a mask-overload convenience `Raycast(..., u32 mask, ...)`.
+	- Sweep temporary-collider setup now derives a valid layer bit from candidate masks to preserve expected sweep behavior.
+- Updated inspector collider UI:
+	- single-choice layer dropdown,
+	- bitmask checkbox UI for interaction mask,
+	- existing "Enable Collisions" toggle now controls `layers.mask` zero/non-zero.
+- Updated scene serialization to version `44`:
+	- `COL` payload now writes both `layer` and `mask`.
+	- Load path remains backward-compatible with older single-mask scene payloads.
+- Added Lua world raycast optional mask argument (4th arg) to drive query-layer filtering from scripts.
+- Verification:
+	- `get_errors` reports no diagnostics on touched files.
+	- `Build_CMakeTools` completed successfully (`result code: 0`), with only pre-existing third-party warnings.
+
 # TODO - Gameplay Tag Scene Persistence Fix (2026-04-18)
 
 ## Plan

@@ -19,6 +19,7 @@
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/MaterialSource.h>
 #include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Platform/FileSystem.h>
@@ -57,6 +58,34 @@ static const char* kGeometryNames[] =
     "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Grid", "Capsule"
 };
 static constexpr u32 kGeometryCount = static_cast<u32>(sizeof(kGeometryNames) / sizeof(kGeometryNames[0]));
+
+struct LayerUiEntry
+{
+    u32 bit = Physics::Layer_Default;
+    const char* name = "Default";
+};
+
+static constexpr std::array<LayerUiEntry, 5> kLayerUiEntries = {{
+    { Physics::Layer_Default, "Default" },
+    { Physics::Layer_World, "World" },
+    { Physics::Layer_Character, "Character" },
+    { Physics::Layer_Dynamic, "Dynamic" },
+    { Physics::Layer_Trigger, "Trigger" },
+}};
+
+[[nodiscard]] i32 FindLayerUiIndex(u32 layer)
+{
+    const u32 normalized = Physics::NormalizeLayerBit(layer);
+    for (i32 i = 0; i < static_cast<i32>(kLayerUiEntries.size()); ++i)
+    {
+        if (kLayerUiEntries[static_cast<usize>(i)].bit == normalized)
+        {
+            return i;
+        }
+    }
+
+    return 0;
+}
 
 struct ImportedMaterialSlot
 {
@@ -288,6 +317,100 @@ struct RegisteredGameplayTagOption
 
         ImGui::EndCombo();
     }
+
+    return changed;
+}
+
+struct EntityActiveBinding
+{
+    bool supported = false;
+    bool active = true;
+};
+
+[[nodiscard]] EntityActiveBinding ResolveEntityActiveBinding(ECS::Entity entity, ECS::Registry& registry)
+{
+    EntityActiveBinding out{};
+
+    out.supported = registry.IsAlive(entity);
+    out.active = true;
+    if (const auto* active = registry.TryGetComponent<Scene::ActiveComponent>(entity))
+    {
+        out.active = active->active;
+    }
+
+    return out;
+}
+
+void ApplyEntityActiveBinding(ECS::Entity entity, ECS::Registry& registry, bool active)
+{
+    if (auto* activeComponent = registry.TryGetComponent<Scene::ActiveComponent>(entity))
+    {
+        activeComponent->active = active;
+        return;
+    }
+
+    if (!active)
+    {
+        Scene::ActiveComponent component{};
+        component.active = false;
+        registry.AddComponent<Scene::ActiveComponent>(entity, component);
+    }
+}
+
+[[nodiscard]] bool DrawColliderLayerControls(Physics::ColliderComponent& collider)
+{
+    bool changed = false;
+
+    const u32 normalizedLayer = Physics::NormalizeLayerBit(collider.layers.layer);
+    if (normalizedLayer != collider.layers.layer)
+    {
+        collider.layers.layer = normalizedLayer;
+        changed = true;
+    }
+
+    const i32 selectedLayerIndex = FindLayerUiIndex(collider.layers.layer);
+    const char* selectedLayerName = kLayerUiEntries[static_cast<usize>(selectedLayerIndex)].name;
+    if (ImGui::BeginCombo("Layer", selectedLayerName))
+    {
+        for (i32 i = 0; i < static_cast<i32>(kLayerUiEntries.size()); ++i)
+        {
+            const LayerUiEntry& entry = kLayerUiEntries[static_cast<usize>(i)];
+            const bool isSelected = (entry.bit == collider.layers.layer);
+            if (ImGui::Selectable(entry.name, isSelected))
+            {
+                collider.layers.layer = entry.bit;
+                changed = true;
+            }
+            if (isSelected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::TextUnformatted("Collision Mask");
+    ImGui::Indent();
+    for (usize i = 0; i < kLayerUiEntries.size(); ++i)
+    {
+        const LayerUiEntry& entry = kLayerUiEntries[i];
+        bool enabled = (collider.layers.mask & entry.bit) != 0u;
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::Checkbox(entry.name, &enabled))
+        {
+            if (enabled)
+            {
+                collider.layers.mask |= entry.bit;
+            }
+            else
+            {
+                collider.layers.mask &= ~entry.bit;
+            }
+            changed = true;
+        }
+        ImGui::PopID();
+    }
+    ImGui::Unindent();
 
     return changed;
 }
@@ -996,10 +1119,6 @@ void InspectorPanel::Draw(EditorState& state,
 
     ECS::Entity entity = state.selectedEntity;
 
-    char header[128] = {};
-    BuildEntityDisplayName(entity, registry, header, sizeof(header));
-    ImGui::Text("%s  (id %u, gen %u)", header, entity.index, entity.generation);
-
     static ECS::Entity s_nameEditEntity = ECS::Entity::Invalid();
     static char s_nameEditBuffer[Scene::NameComponent::kMaxNameLength + 1] = {};
 
@@ -1017,31 +1136,92 @@ void InspectorPanel::Draw(EditorState& state,
         BuildEntityDisplayName(entity, registry, s_nameEditBuffer, sizeof(s_nameEditBuffer));
     }
 
+    ImGui::SameLine();
+    const EntityActiveBinding activeBinding = ResolveEntityActiveBinding(entity, registry);
+    bool entityActive = activeBinding.active;
+    if (ImGui::Checkbox("Active", &entityActive) && activeBinding.supported)
+    {
+        ApplyEntityActiveBinding(entity, registry, entityActive);
+    }
+
+    char header[128] = {};
+    BuildEntityDisplayName(entity, registry, header, sizeof(header));
+    ImGui::TextDisabled("Entity: %s  (id %u, gen %u)", header, entity.index, entity.generation);
+
     ImGui::Separator();
 
-    DrawAddComponentUI(entity, registry, undoRedo);
-    ImGui::Spacing();
+    if (ImGui::BeginTabBar("InspectorSections"))
+    {
+        if (ImGui::BeginTabItem("Components"))
+        {
+            DrawAddComponentUI(entity, registry, undoRedo);
+            ImGui::Spacing();
 
-    DrawTransformComponent(entity, registry, undoRedo);
-    DrawMeshComponent(entity,
-                      state,
-                      registry,
-                      undoRedo,
-                      assetDatabase,
-                      projectRoot,
-                      pMaterialEditorPanel,
-                      pShowMaterialEditor);
-    DrawLightComponent(entity, registry, undoRedo);
-    DrawCameraComponent(entity, registry, undoRedo);
-    DrawAnimationPlayerComponent(entity, registry, undoRedo);
-    DrawCharacterControllerComponent(entity, registry, undoRedo);
-    DrawOrbitCameraComponent(entity, registry, undoRedo);
-    DrawPhysicsBodyComponent(entity, registry, undoRedo);
-    DrawGameplayTagSetComponent(entity, registry, undoRedo);
-    DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
-    DrawAbilityComponent(entity, registry, undoRedo);
-    DrawParticleSystemComponent(entity, registry, undoRedo, assetDatabase);
-    DrawColliderComponent(entity, registry, undoRedo);
+            DrawTransformComponent(entity, registry, undoRedo);
+            DrawMeshComponent(entity,
+                              state,
+                              registry,
+                              undoRedo,
+                              assetDatabase,
+                              projectRoot,
+                              pMaterialEditorPanel,
+                              pShowMaterialEditor);
+            DrawLightComponent(entity, registry, undoRedo);
+            DrawCameraComponent(entity, registry, undoRedo);
+            DrawAnimationPlayerComponent(entity, registry, undoRedo);
+            DrawCharacterControllerComponent(entity, registry, undoRedo);
+            DrawOrbitCameraComponent(entity, registry, undoRedo);
+            DrawPhysicsBodyComponent(entity, registry, undoRedo);
+            DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
+            DrawAbilityComponent(entity, registry, undoRedo);
+            DrawParticleSystemComponent(entity, registry, undoRedo, assetDatabase);
+            DrawColliderComponent(entity, registry, undoRedo, false);
+
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Tags and Layers"))
+        {
+            if (ImGui::CollapsingHeader("Tag", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                if (registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity))
+                {
+                    DrawGameplayTagSetComponent(entity, registry, undoRedo, false);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Tag editing requires a Gameplay Tag Set component.");
+                    if (ImGui::Button("Add Gameplay Tag Set##TagsAndLayers"))
+                    {
+                        registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity);
+                    }
+                }
+            }
+
+            if (auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
+            {
+                if (ImGui::CollapsingHeader("Layers", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    if (DrawColliderLayerControls(*collider))
+                    {
+                        collider->dirty = true;
+                    }
+                }
+            }
+            else
+            {
+                ImGui::TextDisabled("Layers require a Collider component.");
+                if (ImGui::Button("Add Collider##TagsAndLayers"))
+                {
+                    registry.AddComponent<Physics::ColliderComponent>(entity);
+                }
+            }
+
+            ImGui::EndTabItem();
+        }
+
+        ImGui::EndTabBar();
+    }
 
     ImGui::End();
 }
@@ -1399,7 +1579,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     bool collisionsEnabled = false;
     if (const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
     {
-        collisionsEnabled = (collider->layerMask != 0u);
+        collisionsEnabled = (collider->layers.mask != 0u);
     }
 
     if (ImGui::Checkbox("Enable Collisions", &collisionsEnabled))
@@ -1450,15 +1630,15 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
                 }
             }
 
-            if (collider != nullptr && collider->layerMask == 0u)
+            if (collider != nullptr && collider->layers.mask == 0u)
             {
-                collider->layerMask = 0xFFFFFFFFu;
+                collider->layers.mask = 0xFFFFFFFFu;
                 collider->dirty = true;
             }
         }
         else if (collider != nullptr)
         {
-            collider->layerMask = 0u;
+            collider->layers.mask = 0u;
             collider->dirty = true;
         }
     }
@@ -2655,7 +2835,8 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
 
 void InspectorPanel::DrawGameplayTagSetComponent(ECS::Entity entity,
                                                  ECS::Registry& registry,
-                                                 UndoRedoSystem& undoRedo)
+                                                 UndoRedoSystem& undoRedo,
+                                                 bool includeHeader)
 {
     (void)undoRedo;
 
@@ -2665,9 +2846,14 @@ void InspectorPanel::DrawGameplayTagSetComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Gameplay Tag Set", ImGuiTreeNodeFlags_DefaultOpen))
+    if (includeHeader && !ImGui::CollapsingHeader("Gameplay Tag Set", ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
+    }
+
+    if (!includeHeader)
+    {
+        ImGui::TextUnformatted("Tags");
     }
 
     Gameplay::GameplayTagRegistry& tagRegistry = Gameplay::GameplayTagRegistry::Get();
@@ -3217,7 +3403,8 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
 
 void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
                                            ECS::Registry& registry,
-                                           UndoRedoSystem& undoRedo)
+                                           UndoRedoSystem& undoRedo,
+                                           bool includeLayerControls)
 {
     (void)undoRedo;
 
@@ -3247,7 +3434,12 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
     }
 
     colliderChanged |= ImGui::Checkbox("Is Trigger", &collider->isTrigger);
-    colliderChanged |= ImGui::InputScalar("Layer Mask", ImGuiDataType_U32, &collider->layerMask);
+
+    if (includeLayerControls)
+    {
+        colliderChanged |= DrawColliderLayerControls(*collider);
+    }
+
     colliderChanged |= ImGui::DragFloat3("Center Offset", &collider->centerOffset.x, 0.01f);
 
     switch (collider->type)

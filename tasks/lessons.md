@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Scene/Runtime - Entity Active Hierarchy Contract
+
+❌ WRONG:
+Treating inspector `Active` as a proxy for unrelated component fields (`MeshComponent.visible`, `CameraComponent.isActive`) or evaluating active state as entity-local only while ignoring parent-chain disable state
+
+✅ CORRECT:
+Use a dedicated scene `ActiveComponent` for entity-level activation authoring, evaluate effective activity through hierarchy-aware checks, and gate runtime/editor/physics/query iteration on effective active state
+
+RULE:
+Entity active state must be component-authored and hierarchy-aware; systems must not infer global active behavior from per-component visibility toggles
+
+---
+
+### Physics/Queries - Layer Ownership vs Interaction Mask Contract
+
+❌ WRONG:
+Treating collider filtering as a single shared mask (`A.mask & B.mask`) or querying against collider interaction masks instead of collider owned layer bits
+
+✅ CORRECT:
+Store one owned layer bit per collider plus an interaction mask, gate collision pairs with two-way checks (`A.mask` contains `B.layer` and `B.mask` contains `A.layer`), and gate query masks against collider owned layer bits
+
+RULE:
+Collision/query filtering must remain layer-owner + interaction-mask based; do not collapse back to symmetric mask-only filtering
+
+---
+
 ### Gameplay/Authoring - Tag Name vs Runtime ID Contract
 
 ❌ WRONG:
@@ -53,6 +79,19 @@ Commit hierarchy rename through `AssignUniqueEntityName(...)` so empty names, un
 
 RULE:
 All entity rename entry points (Hierarchy, Inspector, or shortcuts) must use shared entity naming helpers instead of ad-hoc name writes
+
+---
+
+### Editor/UI - Inspector Information Architecture Contract
+
+❌ WRONG:
+Hiding high-frequency classification controls behind deep nested trees, or using non-tabbed sectioning that makes `Components` and `Tags and Layers` harder to switch between quickly
+
+✅ CORRECT:
+Keep entity-level identity/state controls (`Name`, `Active`) at the inspector top, expose `Components` and `Tags and Layers` as side-by-side tabs, and provide dedicated collapsible sections for `Tag` and `Layers` inside the `Tags and Layers` tab
+
+RULE:
+Inspector layout must prioritize identity/state first, use fast tab switching between core sections, and keep `Tag`/`Layers` discoverable through one-level collapsible sections inside `Tags and Layers`
 
 ---
 

@@ -5,6 +5,7 @@
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 
@@ -158,8 +159,17 @@ void PhysicsSystem::Update(
 
     // Integrate only entities that have both a body and a collider.
     ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>, ECS::Read<ColliderComponent>> integrationQuery(registry);
-    integrationQuery.ForEach([deltaTime](Scene::TransformComponent& tx, PhysicsBodyComponent& body, [[maybe_unused]] const ColliderComponent& collider)
+    integrationQuery.ForEachWithEntity(
+        [&registry, deltaTime](ECS::Entity entity,
+                               Scene::TransformComponent& tx,
+                               PhysicsBodyComponent& body,
+                               [[maybe_unused]] const ColliderComponent& collider)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         UpdateInverseMass(body);
         if (!IsDynamicBody(body))
         {
@@ -221,6 +231,17 @@ void PhysicsSystem::Update(
             continue;
         }
 
+        if (!Scene::IsEntityActiveInHierarchy(candidate.a, registry)
+            || !Scene::IsEntityActiveInHierarchy(candidate.b, registry))
+        {
+            continue;
+        }
+
+        if (!CanCollide(colA->layers, colB->layers))
+        {
+            continue;
+        }
+
         SyncColliderWorldData(*txA, *colA);
         SyncColliderWorldData(*txB, *colB);
 
@@ -235,8 +256,13 @@ void PhysicsSystem::Update(
 
     // Anti-jitter: clamp tiny residual velocities after contact resolution.
     ECS::Query<ECS::Write<PhysicsBodyComponent>> restClampQuery(registry);
-    restClampQuery.ForEach([](PhysicsBodyComponent& body)
+    restClampQuery.ForEachWithEntity([&registry](ECS::Entity entity, PhysicsBodyComponent& body)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         if (!IsDynamicBody(body))
         {
             return;
@@ -464,6 +490,11 @@ void PhysicsSystem::UpdateSleepStates(f32 deltaTime, ECS::Registry& registry)
     ECS::Query<ECS::Write<PhysicsBodyComponent>> sleepQuery(registry);
     sleepQuery.ForEachWithEntity([&](ECS::Entity entity, PhysicsBodyComponent& body)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         UpdateInverseMass(body);
         if (!IsDynamicBody(body))
         {

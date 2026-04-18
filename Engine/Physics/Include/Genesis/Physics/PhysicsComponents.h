@@ -30,6 +30,60 @@ enum class BodyType : u8
     Kinematic = 2,
 };
 
+enum Layer : u32
+{
+    Layer_Default   = 1u << 0u,
+    Layer_World     = 1u << 1u,
+    Layer_Character = 1u << 2u,
+    Layer_Dynamic   = 1u << 3u,
+    Layer_Trigger   = 1u << 4u,
+};
+
+struct LayerComponent
+{
+    u32 layer = Layer_Default;
+    u32 mask = 0xFFFFFFFFu;
+};
+
+[[nodiscard]] inline bool IsSingleLayerBit(u32 layer)
+{
+    return layer != 0u && (layer & (layer - 1u)) == 0u;
+}
+
+[[nodiscard]] inline u32 FirstLayerBitFromMask(u32 mask)
+{
+    if (mask == 0u)
+    {
+        return 0u;
+    }
+
+    return mask & (~mask + 1u);
+}
+
+[[nodiscard]] inline u32 NormalizeLayerBit(u32 layer)
+{
+    if (layer == 0u)
+    {
+        return Layer_Default;
+    }
+
+    if (IsSingleLayerBit(layer))
+    {
+        return layer;
+    }
+
+    const u32 firstSetBit = FirstLayerBitFromMask(layer);
+    return firstSetBit != 0u ? firstSetBit : Layer_Default;
+}
+
+[[nodiscard]] inline bool CanCollide(const LayerComponent& a, const LayerComponent& b)
+{
+    const u32 layerA = NormalizeLayerBit(a.layer);
+    const u32 layerB = NormalizeLayerBit(b.layer);
+    return (a.mask & layerB) != 0u
+        && (b.mask & layerA) != 0u;
+}
+
 struct PhysicsBodyComponent
 {
     f32 mass = 1.0f;
@@ -57,7 +111,7 @@ struct ColliderComponent
 
     // Common.
     bool isTrigger = false;
-    u32 layerMask = 0xFFFFFFFFu;
+    LayerComponent layers{};
 
     // Plane support: half extents on local XZ (y is thickness).
     Vec3 planeExtents = Vec3(0.5f, 0.05f, 0.5f);
@@ -90,7 +144,7 @@ struct ContactPairComponent
 
 [[nodiscard]] inline bool LayersCanCollide(const ColliderComponent& a, const ColliderComponent& b)
 {
-    return (a.layerMask & b.layerMask) != 0u;
+    return CanCollide(a.layers, b.layers);
 }
 
 [[nodiscard]] inline bool IsStaticBody(const PhysicsBodyComponent& body)

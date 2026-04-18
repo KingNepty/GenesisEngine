@@ -86,7 +86,8 @@ private:
 
     void DrawGameplayTagSetComponent(ECS::Entity entity,
                                      ECS::Registry& registry,
-                                     UndoRedoSystem& undoRedo);
+                                     UndoRedoSystem& undoRedo,
+                                     bool includeHeader = true);
 
     void DrawAbilityComponent(ECS::Entity entity,
                               ECS::Registry& registry,
@@ -105,7 +106,8 @@ private:
 
     void DrawColliderComponent(ECS::Entity entity,
                                ECS::Registry& registry,
-                               UndoRedoSystem& undoRedo);
+                               UndoRedoSystem& undoRedo,
+                               bool includeLayerControls = true);
 };
 
 } // namespace Genesis::Editor

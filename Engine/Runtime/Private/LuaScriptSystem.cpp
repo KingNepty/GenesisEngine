@@ -1752,6 +1752,10 @@ int LuaScriptSystem::Lua_WorldRaycast(lua_State* L)
     }
 
     const f32 maxDistance = static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 3), 1000.0));
+    const lua_Integer maskArg = luaL_optinteger(
+        L,
+        ResolveArgIndex(L, 4),
+        static_cast<lua_Integer>(0xFFFFFFFFu));
 
     ECS::Registry* registry = self->m_world->GetRegistry();
     if (registry == nullptr)
@@ -1761,6 +1765,7 @@ int LuaScriptSystem::Lua_WorldRaycast(lua_State* L)
     }
 
     Physics::PhysicsQueryFilter filter{};
+    filter.mask = static_cast<u32>(maskArg);
     Physics::RaycastHit hit{};
     const bool hasHit = Physics::Raycast(
         *registry,

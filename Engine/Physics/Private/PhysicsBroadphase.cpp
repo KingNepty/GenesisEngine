@@ -2,6 +2,7 @@
 
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
@@ -166,7 +167,9 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
 
     for (const auto& [entity, state] : m_entityStates)
     {
-        if (!registry.IsAlive(entity) || !registry.HasComponent<PhysicsColliderComponent>(entity))
+        if (!registry.IsAlive(entity)
+            || !registry.HasComponent<PhysicsColliderComponent>(entity)
+            || !Scene::IsEntityActiveInHierarchy(entity, registry))
         {
             if (!state.isGlobal)
             {
@@ -181,10 +184,24 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
     }
 
     ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
-    query.ForEachWithEntity([this](ECS::Entity entity,
-                                   const Scene::TransformComponent& tx,
-                                   PhysicsColliderComponent& collider)
+    query.ForEachWithEntity([this, &registry](ECS::Entity entity,
+                                              const Scene::TransformComponent& tx,
+                                              PhysicsColliderComponent& collider)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            auto existing = m_entityStates.find(entity);
+            if (existing != m_entityStates.end())
+            {
+                if (!existing->second.isGlobal)
+                {
+                    RemoveEntityFromRange(entity, existing->second.range);
+                }
+                m_entityStates.erase(existing);
+            }
+            return;
+        }
+
         SyncColliderWorldData(tx, collider);
         const AABB bounds = ComputeWorldAABB(tx, collider);
         const CellRange newRange{

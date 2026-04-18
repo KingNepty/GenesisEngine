@@ -10,6 +10,7 @@
 #include <Genesis/ECS/Query.h>
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/ActiveComponent.h>
 
 namespace Genesis::Runtime
 {
@@ -47,13 +48,20 @@ void RenderPrepSystem::Update(
     m_hasActiveCamera = false;
 
     ECS::Query<ECS::Read<Scene::CameraComponent>> query(registry);
-    query.ForEach([this](const Scene::CameraComponent& cam)
+    query.ForEachWithEntity([this, &registry](ECS::Entity entity, const Scene::CameraComponent& cam)
     {
-        if (cam.isActive && !m_hasActiveCamera)
+        if (m_hasActiveCamera)
         {
-            m_cachedViewProjection = cam.camera.GetViewProjectionMatrix();
-            m_hasActiveCamera = true;
+            return;
         }
+
+        if (!cam.isActive || !Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
+        m_cachedViewProjection = cam.camera.GetViewProjectionMatrix();
+        m_hasActiveCamera = true;
     });
 }
 

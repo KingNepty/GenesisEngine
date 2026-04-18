@@ -3,6 +3,7 @@
 
 #include <Genesis/Scene/CameraSystem.h>
 #include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/ActiveComponent.h>
 
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/ECS/Registry.h>
@@ -49,13 +50,20 @@ void CameraSystem::Update(
     // Query all entities with CameraComponent.
     // Use Write<> access to get non-const references (we need mutable pointer).
     ECS::Query<ECS::Write<CameraComponent>> query(registry);
-    query.ForEach([this](CameraComponent& cam)
+    query.ForEachWithEntity([this, &registry](ECS::Entity entity, CameraComponent& cam)
     {
-        if (cam.isActive && m_activeCamera == nullptr)
+        if (m_activeCamera != nullptr)
         {
-            m_activeCamera    = &cam.camera;
-            m_activeCameraMut = &cam.camera;
+            return;
         }
+
+        if (!cam.isActive || !IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
+        m_activeCamera    = &cam.camera;
+        m_activeCameraMut = &cam.camera;
     });
 }
 

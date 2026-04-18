@@ -45,6 +45,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 ## Physics
 
 - **Bodies & colliders**: ECS components; editor authoring, defaults on primitives, scene save/load.
+- **Filtering**: 32-bit layer ownership + interaction masks for collision/query filtering; symmetric pair checks in simulation and mask-based query filtering in raycast/overlap/sweep.
 - **Simulation**: Uniform-grid broadphase, narrowphase for box/sphere/capsule/plane-style contacts, fixed-step solver.
 - **Queries**: Raycast, overlap sphere, sweep capsule.
 - **Gameplay bridge**: Character controller system; vertical-slice hooks (interact, damage, zones, camera follow, auto-player bootstrap).

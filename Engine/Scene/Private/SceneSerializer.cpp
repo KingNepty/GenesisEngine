@@ -12,6 +12,7 @@
 #include <Genesis/ECS/Query.h>
 #include <Genesis/Scene/World.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
@@ -36,7 +37,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 43u;
+static constexpr unsigned int kCurrentSceneVersion = 45u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -94,6 +95,9 @@ struct LegacyPrimitiveData
 
 struct SerializedEntity
 {
+    bool            hasActive = false;
+    ActiveComponent active{};
+
     bool               hasTransform = false;
     TransformComponent transform{};
     i32                parentSerializedIndex = -1;
@@ -178,6 +182,27 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         SerializedEntity rec{};
         rec.hasTransform = true;
         rec.transform = transform;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<ActiveComponent>> activeQuery(registry);
+    activeQuery.ForEachWithEntity([&](ECS::Entity entity, const ActiveComponent& active)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasActive = true;
+            records[*existing].active = active;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasActive = true;
+        rec.active = active;
 
         const u32 idx = static_cast<u32>(records.Size());
         records.PushBack(rec);
@@ -706,6 +731,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const SerializedEntity& rec = records[i];
 
         const TransformComponent t = rec.hasTransform ? rec.transform : TransformComponent{};
+        const ActiveComponent active = rec.hasActive ? rec.active : ActiveComponent{};
         const CameraComponent c = rec.hasCamera ? rec.camera : CameraComponent{};
         const MeshComponent mesh = rec.hasMesh ? rec.mesh : MeshComponent{};
         LegacyPrimitiveData p = rec.hasPrimitive ? rec.primitive : LegacyPrimitiveData{};
@@ -753,6 +779,8 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const char* meshRuntimePathToken = (col.meshRuntimePath[0] != '\0')
             ? col.meshRuntimePath
             : "-";
+        const u32 serializedColliderLayer = Physics::NormalizeLayerBit(col.layers.layer);
+        const u32 serializedColliderMask = col.layers.mask;
         const AnimationPlayerComponent ap = rec.hasAnimationPlayer
             ? rec.animationPlayer
             : AnimationPlayerComponent{};
@@ -1097,11 +1125,12 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + colStart,
             sizeof(line) - colStart,
-            " COL %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %s",
+            " COL %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %s",
             rec.hasCollider ? 1u : 0u,
             static_cast<u32>(col.type),
             col.isTrigger ? 1u : 0u,
-            col.layerMask,
+            serializedColliderLayer,
+            serializedColliderMask,
             col.useMeshBounds ? 1u : 0u,
             col.halfExtents.x,
             col.halfExtents.y,
@@ -1341,6 +1370,14 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             static_cast<unsigned long long>(ps.spriteMaterialAssetId.high),
             static_cast<unsigned long long>(ps.spriteMaterialAssetId.low));
 
+        const usize activeStart = std::strlen(line);
+        std::snprintf(
+            line + activeStart,
+            sizeof(line) - activeStart,
+            " AC %u %u",
+            rec.hasActive ? 1u : 0u,
+            active.active ? 1u : 0u);
+
         AppendLine(output, line);
     }
 
@@ -1475,6 +1512,8 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         SerializedEntity rec{};
 
         unsigned int hasTransform = 0;
+        unsigned int hasActiveComponent = 0;
+        unsigned int activeComponentEnabled = 1;
         unsigned int hasCamera = 0;
         unsigned int hasPrimitive = 0;
         unsigned int hasMesh = 0;
@@ -2518,14 +2557,44 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                 unsigned int hasCollider = 0;
                                 unsigned int colliderType = 0;
                                 unsigned int isTrigger = 0;
-                                unsigned int layerMask = 0xFFFFFFFFu;
+                                unsigned int layer = Physics::Layer_Default;
+                                unsigned int mask = 0xFFFFFFFFu;
                                 unsigned int useMeshBounds = 0;
                                 unsigned int hasMeshRuntimePath = 0;
                                 char meshRuntimePath[512] = {};
                                 int colChars = 0;
                                 int colParsed = 0;
                                 const char* colliderSuffix = std::strstr(slotValues, " COL ");
-                                if (colliderSuffix != nullptr && sceneVersion >= 26u)
+                                if (colliderSuffix != nullptr && sceneVersion >= 44u)
+                                {
+                                    colParsed = std::sscanf(
+                                        colliderSuffix,
+                                        " COL %u %u %u %u %u %u %f %f %f %f %f %f %f %f %f %f %f %f %f %f %u %511s%n",
+                                        &hasCollider,
+                                        &colliderType,
+                                        &isTrigger,
+                                        &layer,
+                                        &mask,
+                                        &useMeshBounds,
+                                        &rec.collider.halfExtents.x,
+                                        &rec.collider.halfExtents.y,
+                                        &rec.collider.halfExtents.z,
+                                        &rec.collider.radius,
+                                        &rec.collider.height,
+                                        &rec.collider.centerOffset.x,
+                                        &rec.collider.centerOffset.y,
+                                        &rec.collider.centerOffset.z,
+                                        &rec.collider.planeExtents.x,
+                                        &rec.collider.planeExtents.y,
+                                        &rec.collider.planeExtents.z,
+                                        &rec.collider.meshBoundsHalfExtents.x,
+                                        &rec.collider.meshBoundsHalfExtents.y,
+                                        &rec.collider.meshBoundsHalfExtents.z,
+                                        &hasMeshRuntimePath,
+                                        meshRuntimePath,
+                                        &colChars);
+                                }
+                                else if (colliderSuffix != nullptr && sceneVersion >= 26u)
                                 {
                                     colParsed = std::sscanf(
                                         colliderSuffix,
@@ -2533,7 +2602,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         &hasCollider,
                                         &colliderType,
                                         &isTrigger,
-                                        &layerMask,
+                                        &mask,
                                         &useMeshBounds,
                                         &rec.collider.halfExtents.x,
                                         &rec.collider.halfExtents.y,
@@ -2561,7 +2630,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         &hasCollider,
                                         &colliderType,
                                         &isTrigger,
-                                        &layerMask,
+                                        &mask,
                                         &useMeshBounds,
                                         &rec.collider.halfExtents.x,
                                         &rec.collider.halfExtents.y,
@@ -2580,16 +2649,31 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         &colChars);
                                 }
 
-                                const bool colParsedOk = (sceneVersion >= 26u)
-                                    ? (colParsed == 21)
-                                    : (colParsed == 19);
+                                const bool colParsedOk = (sceneVersion >= 44u)
+                                    ? (colParsed == 22)
+                                    : ((sceneVersion >= 26u)
+                                        ? (colParsed == 21)
+                                        : (colParsed == 19));
                                 if (colParsedOk)
                                 {
                                     rec.hasCollider = (hasCollider != 0u);
                                     const u32 typeValue = std::min(colliderType, 4u);
                                     rec.collider.type = static_cast<Physics::ColliderType>(typeValue);
                                     rec.collider.isTrigger = (isTrigger != 0u);
-                                    rec.collider.layerMask = layerMask;
+                                    if (sceneVersion >= 44u)
+                                    {
+                                        rec.collider.layers.layer = Physics::NormalizeLayerBit(static_cast<u32>(layer));
+                                        rec.collider.layers.mask = static_cast<u32>(mask);
+                                    }
+                                    else
+                                    {
+                                        const u32 legacyMask = static_cast<u32>(mask);
+                                        const u32 legacyLayer = Physics::FirstLayerBitFromMask(legacyMask);
+                                        rec.collider.layers.layer = (legacyLayer != 0u)
+                                            ? legacyLayer
+                                            : static_cast<u32>(Physics::Layer_Default);
+                                        rec.collider.layers.mask = legacyMask;
+                                    }
                                     rec.collider.useMeshBounds = (useMeshBounds != 0u);
                                     rec.collider.meshRuntimePath[0] = '\0';
                                     if (sceneVersion >= 26u && hasMeshRuntimePath != 0u
@@ -3305,6 +3389,20 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
         }
 
+        const char* activeSuffix = nullptr;
+        for (const char* cursor = std::strstr(line, " AC "); cursor != nullptr; cursor = std::strstr(cursor + 1, " AC "))
+        {
+            activeSuffix = cursor;
+        }
+        if (activeSuffix != nullptr)
+        {
+            if (std::sscanf(activeSuffix, " AC %u %u", &hasActiveComponent, &activeComponentEnabled) == 2)
+            {
+                rec.hasActive = (hasActiveComponent != 0u);
+                rec.active.active = (activeComponentEnabled != 0u);
+            }
+        }
+
         rec.hasTransform = (hasTransform != 0);
         rec.hasCamera = (hasCamera != 0);
         rec.hasPrimitive = (hasPrimitive != 0);
@@ -3891,6 +3989,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             TransformComponent transform = rec.transform;
             transform.parent = ECS::Entity::Invalid();
             registry.AddComponent<TransformComponent>(entity, transform);
+        }
+
+        if (rec.hasActive)
+        {
+            registry.AddComponent<ActiveComponent>(entity, rec.active);
         }
 
         if (rec.hasCamera)
