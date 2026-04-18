@@ -648,7 +648,6 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
     static std::unordered_map<u64, f32> s_jumpImpulseRemaining;
 #if defined(_DEBUG)
-    static std::unordered_map<u64, f32> s_lastLoggedCharacterYaw;
     static std::unordered_map<u64, f32> s_lastLoggedCameraYaw;
 #endif
     s_groundedClock += fixedDt;
@@ -761,39 +760,6 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 SmoothYawTowards(currentWorldYaw, targetWorldYaw, kCharacterFacingRotationSharpness, fixedDt);
             tx.localRotation = Quat::FromEuler(0.0f, NormalizeYawRadians(nextWorldYaw - parentYaw), 0.0f);
             tx.dirty = true;
-
-#if defined(_DEBUG)
-            const f32 cameraBasisYaw = ComputeYawFromPlanarForward(activePlayCameraInputBasis.planarForward);
-            const u64 characterKey = GroundMemoryKey(entity);
-            const auto prevIt = s_lastLoggedCharacterYaw.find(characterKey);
-            const f32 prevLoggedYaw = (prevIt != s_lastLoggedCharacterYaw.end()) ? prevIt->second : currentWorldYaw;
-            const bool logCharacterRotation = std::fabs(NormalizeYawRadians(nextWorldYaw - prevLoggedYaw)) >= kRotationDebugLogYawThreshold;
-            if (logCharacterRotation || std::fabs(inputForward) > kEpsilon || std::fabs(inputRight) > kEpsilon)
-            {
-                GEN_LOG_INFO(
-                    kLogCategory,
-                    "[RotationTrace][CharacterFacing] char=%u:%u input=(%.3f,%.3f) useCamRelative=%d moveInput=(%.3f,%.3f,%.3f) yaw(current=%.6f target=%.6f next=%.6f parent=%.6f camBasis=%.6f)",
-                    entity.index,
-                    entity.generation,
-                    inputForward,
-                    inputRight,
-                    useCameraRelativeInput ? 1 : 0,
-                    moveInput.x,
-                    moveInput.y,
-                    moveInput.z,
-                    currentWorldYaw,
-                    targetWorldYaw,
-                    nextWorldYaw,
-                    parentYaw,
-                    cameraBasisYaw);
-                GEN_LOG_INFO(
-                    kLogCategory,
-                    "CameraYaw: %.6f | CharacterYaw: %.6f",
-                    cameraBasisYaw,
-                    nextWorldYaw);
-                s_lastLoggedCharacterYaw[characterKey] = nextWorldYaw;
-            }
-#endif
 
             if (activePlayCameraInputBasis.entity.IsValid()
                 && !activePlayCameraInputBasis.orbitControlled

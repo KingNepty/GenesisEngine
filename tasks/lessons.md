@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Controller Debug Trace Lifecycle Contract
+
+❌ WRONG:
+Leaving temporary high-frequency character-controller rotation diagnostics enabled after the fix is validated, or keeping debug-only state that no longer serves runtime behavior.
+
+✅ CORRECT:
+Remove temporary controller-facing/yaw traces and any log-only tracking state once the issue is confirmed resolved.
+
+RULE:
+High-frequency gameplay debug instrumentation is temporary; once validation is complete, remove the logs and their dedicated bookkeeping.
+
+---
+
+### Physics/Gameplay - Orbit Input Direction and Debug Trace Lifecycle Contract
+
+❌ WRONG:
+Keeping temporary high-frequency orbit debug traces enabled after validation, or silently changing camera input direction without a single explicit integration sign convention.
+
+✅ CORRECT:
+Remove temporary orbit rotation traces once the bug is verified fixed, and keep orbit yaw/pitch integration direction explicit and intentional in one place.
+
+RULE:
+Orbit camera input direction must be deliberate and centralized; debug trace instrumentation is temporary and must be removed when no longer needed.
+
+---
+
 ### Physics/Gameplay - Same-Tick Hierarchy Pose Source Contract
 
 ❌ WRONG:

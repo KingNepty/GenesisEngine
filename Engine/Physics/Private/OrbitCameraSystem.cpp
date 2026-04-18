@@ -9,7 +9,6 @@
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Physics/PhysicsQueries.h>
 #include <Genesis/Core/Math/MathCommon.h>
-#include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
 #include <array>
@@ -21,12 +20,10 @@ namespace Genesis::Physics
 
 namespace
 {
-static constexpr auto kLogCategory = Core::Log::Category::Physics;
 static constexpr f32 kOrbitLookSensitivity = 0.15f;
 static constexpr f32 kOrbitCollisionOffset = 0.1f;
 static constexpr f32 kOrbitZoomStep = 0.75f;
 static constexpr i32 kOrbitCollisionMaxIgnoredHits = 8;
-static constexpr f32 kRotationDebugLogYawThreshold = 0.01f;
 
 struct OrbitLookSmoothingState
 {
@@ -407,8 +404,6 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
 
         if (input != nullptr && childCamera->isActive && world.IsMouseLookEnabled())
         {
-            const f32 previousYaw = orbit.yaw;
-            const f32 previousPitch = orbit.pitch;
             const f32 rawLookDeltaX = static_cast<f32>(input->MouseDeltaX());
             const f32 rawLookDeltaY = static_cast<f32>(input->MouseDeltaY());
             const bool hasRawLookInput = (std::fabs(rawLookDeltaX) > kEpsilon)
@@ -436,38 +431,10 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
                         (rawLookDeltaY - lookSmoothing.smoothedLookDeltaY) * smoothingAlpha;
                 }
 
-                orbit.yaw += lookSmoothing.smoothedLookDeltaX * kOrbitLookSensitivity;
-                orbit.pitch += lookSmoothing.smoothedLookDeltaY * kOrbitLookSensitivity;
+                orbit.yaw -= lookSmoothing.smoothedLookDeltaX * kOrbitLookSensitivity;
+                orbit.pitch -= lookSmoothing.smoothedLookDeltaY * kOrbitLookSensitivity;
                 orbit.pitch = std::clamp(orbit.pitch, orbit.minPitch, orbit.maxPitch);
             }
-
-#if defined(_DEBUG)
-            const f32 yawDelta = orbit.yaw - previousYaw;
-            const f32 pitchDelta = orbit.pitch - previousPitch;
-            if (std::fabs(yawDelta) >= kRotationDebugLogYawThreshold
-                || std::fabs(pitchDelta) >= kRotationDebugLogYawThreshold
-                || std::fabs(rawLookDeltaX) > kEpsilon
-                || std::fabs(rawLookDeltaY) > kEpsilon)
-            {
-                GEN_LOG_INFO(
-                    kLogCategory,
-                    "[RotationTrace][OrbitCamera] orbit=%u:%u camera=%u:%u rawDelta=(%.4f,%.4f) smoothDelta=(%.4f,%.4f) yaw(prev=%.6f curr=%.6f d=%.6f) pitch(prev=%.6f curr=%.6f d=%.6f)",
-                    orbitEntity.index,
-                    orbitEntity.generation,
-                    childCameraEntity.index,
-                    childCameraEntity.generation,
-                    rawLookDeltaX,
-                    rawLookDeltaY,
-                    lookSmoothing.smoothedLookDeltaX,
-                    lookSmoothing.smoothedLookDeltaY,
-                    previousYaw,
-                    orbit.yaw,
-                    yawDelta,
-                    previousPitch,
-                    orbit.pitch,
-                    pitchDelta);
-            }
-#endif
 
             orbit.distance -= static_cast<f32>(input->ScrollDeltaY()) * kOrbitZoomStep;
             orbit.distance = std::max(orbit.distance, 0.0f);

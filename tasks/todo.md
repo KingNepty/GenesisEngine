@@ -1,3 +1,33 @@
+# TODO - Character Controller Debug Trace Cleanup (2026-04-19)
+
+## Plan
+- [x] Remove the remaining temporary `CharacterControllerSystem` facing/yaw debug logs now that validation is complete.
+- [x] Drop any now-unused tracking state tied only to those logs.
+- [x] Rebuild and verify no diagnostics/regressions.
+
+## Review
+- Removed temporary `[RotationTrace][CharacterFacing]` and `CameraYaw | CharacterYaw` logs from `CharacterControllerSystem.cpp`.
+- Removed the now-unused `s_lastLoggedCharacterYaw` debug bookkeeping.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file,
+	- `Build_CMakeTools` succeeded for `GenesisEditor` pipeline.
+
+# TODO - Orbit Camera Input Direction + Debug Trace Cleanup (2026-04-19)
+
+## Plan
+- [x] Disable temporary orbit rotation trace logs now that camera/character stability issue is resolved.
+- [x] Invert orbit mouse rotation axes for preferred camera control direction.
+- [x] Rebuild and verify no diagnostics/regressions.
+
+## Review
+- Removed temporary `[RotationTrace][OrbitCamera]` logging path from `OrbitCameraSystem.cpp`.
+- Inverted orbit camera mouse look integration direction:
+	- `yaw` now subtracts horizontal smoothed delta,
+	- `pitch` now subtracts vertical smoothed delta.
+- Verification:
+	- `get_errors` reports no diagnostics for touched file,
+	- `Build_CMakeTools` succeeded for `GenesisEditor` pipeline.
+
 # TODO - Orbit Camera Same-Tick Parent Rotation Decoupling (2026-04-19)
 
 ## Plan
