@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Gameplay/Authoring - Tag Name vs Runtime ID Contract
+
+❌ WRONG:
+Persisting or editing gameplay tags as opaque hashes/IDs only, forcing authoring/debug paths to manipulate raw numeric values directly
+
+✅ CORRECT:
+Define/register gameplay tags by human-readable names, resolve once through a registry to compact numeric IDs, and keep all runtime tag checks/comparisons ID-based
+
+RULE:
+Gameplay tag authoring/debug interfaces must show names while ECS/runtime logic stores and compares only numeric tag IDs
+
+---
+
+### Scene/Gameplay - Stable Tag Serialization Contract
+
+❌ WRONG:
+Serializing gameplay tags as runtime-local numeric IDs without persisting a stable scene identity mapping
+
+✅ CORRECT:
+Serialize gameplay tags using stable names in scene data, then register/resolve those names into runtime numeric IDs during load
+
+RULE:
+Gameplay tag scene persistence must use stable name identity; runtime IDs are transient execution details and must not be the sole persisted form
+
+---
+
 ### Scene/Serialization - Suffix Token Adjacency Contract
 
 ❌ WRONG:

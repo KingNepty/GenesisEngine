@@ -11,6 +11,8 @@ void GameplayWorld::Configure(ECS::Registry* registry, ECS::SystemScheduler* sch
 {
     m_registry = registry;
     m_scheduler = scheduler;
+
+    GameplayTagRegistry::Get().InitializeDefaults();
 }
 
 void GameplayWorld::SetInputActionMap(const InputActionMap* actionMap)

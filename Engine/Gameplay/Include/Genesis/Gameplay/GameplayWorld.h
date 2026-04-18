@@ -45,8 +45,8 @@ public:
     [[nodiscard]] EventQueue& Events() { return m_events; }
     [[nodiscard]] const EventQueue& Events() const { return m_events; }
 
-    [[nodiscard]] GameplayTagRegistry& Tags() { return m_tagRegistry; }
-    [[nodiscard]] const GameplayTagRegistry& Tags() const { return m_tagRegistry; }
+    [[nodiscard]] GameplayTagRegistry& Tags() { return GameplayTagRegistry::Get(); }
+    [[nodiscard]] const GameplayTagRegistry& Tags() const { return GameplayTagRegistry::Get(); }
 
     [[nodiscard]] InputActionRuntime& InputActions() { return m_inputActions; }
     [[nodiscard]] const InputActionRuntime& InputActions() const { return m_inputActions; }
@@ -63,7 +63,6 @@ private:
     ECS::Registry* m_registry = nullptr;
     ECS::SystemScheduler* m_scheduler = nullptr;
     EventQueue m_events{};
-    GameplayTagRegistry m_tagRegistry{};
     InputActionRuntime m_inputActions{};
     GameplaySubsystemRegistry m_subsystems{};
     const Platform::Input* m_lastInput = nullptr;

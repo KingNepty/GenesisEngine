@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -129,6 +130,14 @@ struct GameplayTagSetComponent
         return false;
     }
 
+    [[nodiscard]] bool HasTag(const GameplayTagRegistry& registry,
+                              std::string_view name,
+                              bool includeParents = true) const
+    {
+        const GameplayTag tag = registry.Get(name);
+        return HasTag(registry, tag, includeParents);
+    }
+
     [[nodiscard]] bool AddTag(GameplayTag tag)
     {
         if (!tag.IsValid())
@@ -153,6 +162,11 @@ struct GameplayTagSetComponent
         return true;
     }
 
+    [[nodiscard]] bool AddTag(GameplayTagRegistry& registry, std::string_view name)
+    {
+        return AddTag(registry.Register(name));
+    }
+
     [[nodiscard]] bool RemoveTag(GameplayTag tag)
     {
         for (u32 i = 0; i < tagCount; ++i)
@@ -170,6 +184,11 @@ struct GameplayTagSetComponent
         }
 
         return false;
+    }
+
+    [[nodiscard]] bool RemoveTag(const GameplayTagRegistry& registry, std::string_view name)
+    {
+        return RemoveTag(registry.Get(name));
     }
 };
 

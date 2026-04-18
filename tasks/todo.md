@@ -1,3 +1,51 @@
+# TODO - Gameplay Tag Scene Persistence Fix (2026-04-18)
+
+## Plan
+- [x] Diagnose why gameplay tags disappear after save/load despite runtime registry refactor.
+- [x] Update scene serialization so gameplay tags persist as stable, human-readable names while runtime storage remains numeric IDs.
+- [x] Keep backward-compatible load support for v42 ID payloads and older hash payloads.
+- [x] Validate diagnostics/build.
+
+## Review
+- Root cause: scene version `42` persisted raw gameplay tag IDs, but those IDs are registry-instance-local and not stable scene data across editor sessions.
+- Updated scene serializer to version `43`:
+	- `GT` payload now saves tag names (`-` sentinel for invalid tags, `#id:<value>` fallback for valid but currently unregistered tags).
+	- Ability slot tag fields (`requiredTag`, `blockedTag`, `grantTagWhileActive`) now save tag names.
+	- Load path registers names back into `GameplayTagRegistry` to rebuild runtime IDs deterministically per run.
+	- Backward compatibility preserved:
+		- `v42` still loads numeric IDs.
+		- `< v42` still loads legacy hash payloads through `RegisterLegacyHash(...)` remap.
+- Result: scene files now carry stable tag identity, and runtime still compares compact numeric IDs only.
+
+# TODO - Gameplay Tags Human-Readable Registry Refactor (2026-04-18)
+
+## Plan
+- [x] Replace gameplay-tag core storage with compact numeric IDs while introducing registry string<->id lookup.
+- [x] Keep ECS gameplay tag container runtime checks ID-based and add string-driven helper APIs for authoring/runtime calls.
+- [x] Update scene serialization to persist gameplay tag IDs and keep backward compatibility for legacy hash-based scenes.
+- [x] Update inspector gameplay-tag and ability-tag UI to show/edit names (not raw IDs/hashes) with registry-backed dropdowns.
+- [x] Validate diagnostics/build.
+
+## Review
+- `GameplayTag` now stores `u32 id` only; comparisons remain O(1) integer checks.
+- Added singleton `GameplayTagRegistry` with:
+	- `Register(name)` for string-defined tags,
+	- `Get(name)` / `Find(name)` for fast name->id lookup,
+	- `ToString(tag)` and `GetIdToNameMap()` for id->name debug/editor rendering,
+	- parent-chain registration and `IsChildOf(...)` support,
+	- `RegisterLegacyHash(...)` for loading older scenes that persisted hash-only tags.
+- Added ECS helpers (`HasTag`, `AddTag`, `RemoveTag`) with string and id overloads that resolve names once and compare IDs at runtime.
+- Updated scene serializer to version `42`:
+	- `GT` payload now saves `u32` tag IDs.
+	- Ability slot tag fields (`requiredTag`, `blockedTag`, `grantTagWhileActive`) now save/load as `u32` IDs.
+	- Load path keeps compatibility with `< v42` scenes by remapping legacy hash values through registry fallback tags.
+- Updated inspector:
+	- Gameplay Tag Set now uses human-readable tag dropdowns and a `Register + Add` name input.
+	- Ability tag-gating fields now use human-readable dropdown selection.
+- Verification:
+	- `get_errors` reports no diagnostics for all touched files.
+	- `Build_CMakeTools` succeeded, including `GenesisGameplay`, `GenesisScene`, and `GenesisEditor` targets.
+
 # TODO - Orbit Camera Character Self-Collision Fix (2026-04-18)
 
 ## Plan

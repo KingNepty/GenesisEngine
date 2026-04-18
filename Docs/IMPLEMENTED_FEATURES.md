@@ -54,7 +54,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **World layer**: `GameplayWorld`, subsystem registry, `GameplaySystem` interface.
 - **Input**: Action maps and runtime evaluation (pressed/held/released, axes, contexts, dead zones).
 - **Events**: Double-buffered gameplay event queue (frame/fixed/deferred).
-- **Tags & abilities**: Gameplay tags/registry; tag sets on entities; **ability system** (activate/tick/end, events); sample components (character controller bridge, camera follow, health, team, interactable, damage-on-contact, lifetime).
+- **Tags & abilities**: Gameplay tags authored by human-readable names with registry-backed numeric IDs (fast runtime ID comparisons, name<->id lookup for debug/editor), stable scene persistence via tag-name serialization, tag sets on entities, and an **ability system** (activate/tick/end, events) with tag-gated activation; sample components (character controller bridge, camera follow, health, team, interactable, damage-on-contact, lifetime).
 
 ## Runtime
 

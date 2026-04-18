@@ -215,6 +215,83 @@ struct ImportedMaterialSlot
     return a.high == b.high && a.low == b.low;
 }
 
+struct RegisteredGameplayTagOption
+{
+    u32 id = 0;
+    const std::string* name = nullptr;
+};
+
+[[nodiscard]] std::vector<RegisteredGameplayTagOption> BuildRegisteredGameplayTagOptions()
+{
+    const auto& idToName = Gameplay::GameplayTagRegistry::Get().GetIdToNameMap();
+
+    std::vector<RegisteredGameplayTagOption> options;
+    options.reserve(idToName.size());
+    for (const auto& [id, name] : idToName)
+    {
+        options.push_back(RegisteredGameplayTagOption{id, &name});
+    }
+
+    std::sort(options.begin(), options.end(), [](const RegisteredGameplayTagOption& a,
+                                                 const RegisteredGameplayTagOption& b)
+    {
+        if (a.name == nullptr || b.name == nullptr)
+        {
+            return a.id < b.id;
+        }
+        return *a.name < *b.name;
+    });
+
+    return options;
+}
+
+[[nodiscard]] bool DrawGameplayTagSelector(const char* label, Gameplay::GameplayTag& ioTag)
+{
+    const Gameplay::GameplayTagRegistry& registry = Gameplay::GameplayTagRegistry::Get();
+    const char* preview = ioTag.IsValid()
+        ? registry.ToString(ioTag).c_str()
+        : "<None>";
+
+    bool changed = false;
+    if (ImGui::BeginCombo(label, preview))
+    {
+        const bool isNoneSelected = !ioTag.IsValid();
+        if (ImGui::Selectable("<None>", isNoneSelected))
+        {
+            ioTag = Gameplay::GameplayTag{};
+            changed = true;
+        }
+        if (isNoneSelected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+
+        const std::vector<RegisteredGameplayTagOption> options = BuildRegisteredGameplayTagOptions();
+        for (const RegisteredGameplayTagOption& option : options)
+        {
+            if (option.name == nullptr)
+            {
+                continue;
+            }
+
+            const bool selected = (ioTag.id == option.id);
+            if (ImGui::Selectable(option.name->c_str(), selected))
+            {
+                ioTag = Gameplay::GameplayTag{option.id};
+                changed = true;
+            }
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+
+        ImGui::EndCombo();
+    }
+
+    return changed;
+}
+
 [[nodiscard]] bool DrawAssetPickerDialogButton(const char* buttonLabel,
                                                const char* popupId,
                                                const Asset::AssetDatabase* assetDatabase,
@@ -2593,15 +2670,27 @@ void InspectorPanel::DrawGameplayTagSetComponent(ECS::Entity entity,
         return;
     }
 
+    Gameplay::GameplayTagRegistry& tagRegistry = Gameplay::GameplayTagRegistry::Get();
+    static char newTagName[128] = {};
+
+    ImGui::InputTextWithHint("New Tag Name", "Character.Player", newTagName, sizeof(newTagName));
+    ImGui::SameLine();
+    if (ImGui::Button("Register + Add"))
+    {
+        const Gameplay::GameplayTag newTag = tagRegistry.Register(newTagName);
+        if (newTag.IsValid())
+        {
+            static_cast<void>(tagSet->AddTag(newTag));
+            newTagName[0] = '\0';
+        }
+    }
+
     u32 tagCount = std::min(tagSet->tagCount, Gameplay::GameplayTagSetComponent::kMaxTags);
     for (u32 i = 0; i < tagCount; ++i)
     {
         ImGui::PushID(static_cast<int>(i));
-        u64 tagHash = tagSet->tags[i].id.GetHash();
-        if (ImGui::InputScalar("Tag Hash", ImGuiDataType_U64, &tagHash))
-        {
-            tagSet->tags[i].id = StringId::FromHash(tagHash);
-        }
+
+        static_cast<void>(DrawGameplayTagSelector("Tag", tagSet->tags[i]));
         ImGui::SameLine();
         if (ImGui::Button("Remove"))
         {
@@ -2685,23 +2774,9 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
             ImGui::Checkbox("End On Release", &slot.endOnRelease);
             ImGui::Checkbox("Auto Activate On BeginPlay", &slot.autoActivateOnBeginPlay);
 
-            u64 requiredTagHash = slot.requiredTag.id.GetHash();
-            if (ImGui::InputScalar("Required Tag Hash", ImGuiDataType_U64, &requiredTagHash))
-            {
-                slot.requiredTag.id = StringId::FromHash(requiredTagHash);
-            }
-
-            u64 blockedTagHash = slot.blockedTag.id.GetHash();
-            if (ImGui::InputScalar("Blocked Tag Hash", ImGuiDataType_U64, &blockedTagHash))
-            {
-                slot.blockedTag.id = StringId::FromHash(blockedTagHash);
-            }
-
-            u64 grantTagHash = slot.grantTagWhileActive.id.GetHash();
-            if (ImGui::InputScalar("Grant Tag While Active Hash", ImGuiDataType_U64, &grantTagHash))
-            {
-                slot.grantTagWhileActive.id = StringId::FromHash(grantTagHash);
-            }
+            static_cast<void>(DrawGameplayTagSelector("Required Tag", slot.requiredTag));
+            static_cast<void>(DrawGameplayTagSelector("Blocked Tag", slot.blockedTag));
+            static_cast<void>(DrawGameplayTagSelector("Grant Tag While Active", slot.grantTagWhileActive));
 
             ImGui::Text("Runtime Active: %s", runtime.active ? "yes" : "no");
             ImGui::Text("Runtime Elapsed: %.2f", runtime.activeElapsed);

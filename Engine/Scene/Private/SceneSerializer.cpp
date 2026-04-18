@@ -36,7 +36,54 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 41u;
+static constexpr unsigned int kCurrentSceneVersion = 43u;
+
+void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
+                           Gameplay::GameplayTag tag,
+                           char* outToken,
+                           usize outTokenSize)
+{
+    if (outToken == nullptr || outTokenSize == 0)
+    {
+        return;
+    }
+
+    if (!tag.IsValid())
+    {
+        std::snprintf(outToken, outTokenSize, "-");
+        return;
+    }
+
+    if (registry.IsRegistered(tag))
+    {
+        std::snprintf(outToken, outTokenSize, "%s", registry.ToString(tag).c_str());
+        return;
+    }
+
+    // Preserve valid-but-unregistered IDs without forcing name resolution.
+    std::snprintf(outToken, outTokenSize, "#id:%u", tag.id);
+}
+
+[[nodiscard]] Gameplay::GameplayTag ParseGameplayTagToken(const char* token,
+                                                          Gameplay::GameplayTagRegistry& registry)
+{
+    if (token == nullptr || token[0] == '\0' || std::strcmp(token, "-") == 0)
+    {
+        return Gameplay::GameplayTag{};
+    }
+
+    if (std::strncmp(token, "#id:", 4) == 0)
+    {
+        unsigned int rawId = 0;
+        if (std::sscanf(token + 4, "%u", &rawId) == 1)
+        {
+            return Gameplay::GameplayTag{static_cast<u32>(rawId)};
+        }
+        return Gameplay::GameplayTag{};
+    }
+
+    return registry.Register(token);
+}
 
 struct LegacyPrimitiveData
 {
@@ -1087,6 +1134,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             ap.currentTime);
 
         const u32 tagCount = std::min(gt.tagCount, Gameplay::GameplayTagSetComponent::kMaxTags);
+        const Gameplay::GameplayTagRegistry& tagRegistry = Gameplay::GameplayTagRegistry::Get();
         const usize tagStart = std::strlen(line);
         std::snprintf(
             line + tagStart,
@@ -1096,12 +1144,15 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             tagCount);
         for (u32 tagIndex = 0; tagIndex < tagCount; ++tagIndex)
         {
+            char tagToken[256] = {};
+            BuildGameplayTagToken(tagRegistry, gt.tags[tagIndex], tagToken, sizeof(tagToken));
+
             const usize tagValueStart = std::strlen(line);
             std::snprintf(
                 line + tagValueStart,
                 sizeof(line) - tagValueStart,
-                " %llu",
-                static_cast<unsigned long long>(gt.tags[tagIndex].id.GetHash()));
+                " %s",
+                tagToken);
         }
 
         const u32 abilitySlotCount = std::min(ability.slotCount, Gameplay::AbilityComponent::kMaxAbilities);
@@ -1116,11 +1167,18 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         for (u32 slotIndex = 0; slotIndex < abilitySlotCount; ++slotIndex)
         {
             const Gameplay::AbilitySlot& slot = ability.slots[slotIndex];
+            char requiredToken[256] = {};
+            char blockedToken[256] = {};
+            char grantToken[256] = {};
+            BuildGameplayTagToken(tagRegistry, slot.requiredTag, requiredToken, sizeof(requiredToken));
+            BuildGameplayTagToken(tagRegistry, slot.blockedTag, blockedToken, sizeof(blockedToken));
+            BuildGameplayTagToken(tagRegistry, slot.grantTagWhileActive, grantToken, sizeof(grantToken));
+
             const usize slotStart = std::strlen(line);
             std::snprintf(
                 line + slotStart,
                 sizeof(line) - slotStart,
-                " %llu %llu %.9g %.9g %u %u %u %u %llu %llu %llu",
+                " %llu %llu %.9g %.9g %u %u %u %u %s %s %s",
                 static_cast<unsigned long long>(slot.abilityTag.GetHash()),
                 static_cast<unsigned long long>(slot.inputAction.GetHash()),
                 slot.cooldownSeconds,
@@ -1129,9 +1187,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 slot.activateOnHeld ? 1u : 0u,
                 slot.endOnRelease ? 1u : 0u,
                 slot.autoActivateOnBeginPlay ? 1u : 0u,
-                static_cast<unsigned long long>(slot.requiredTag.id.GetHash()),
-                static_cast<unsigned long long>(slot.blockedTag.id.GetHash()),
-                static_cast<unsigned long long>(slot.grantTagWhileActive.id.GetHash()));
+                requiredToken,
+                blockedToken,
+                grantToken);
         }
 
         const u32 scriptCount = rec.hasScript
@@ -2617,18 +2675,50 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                     const u32 maxTagCount = std::min(
                                                         static_cast<u32>(gameplayTagCount),
                                                         Gameplay::GameplayTagSetComponent::kMaxTags);
+                                                    Gameplay::GameplayTagRegistry& tagRegistry = Gameplay::GameplayTagRegistry::Get();
                                                     const char* tagValues = extraSuffix + static_cast<usize>(gtChars);
                                                     for (u32 tagIndex = 0; tagIndex < maxTagCount; ++tagIndex)
                                                     {
-                                                        unsigned long long tagHash = 0;
                                                         int tagValueChars = 0;
-                                                        if (std::sscanf(tagValues, " %llu%n", &tagHash, &tagValueChars) != 1)
+                                                        if (sceneVersion >= 43u)
                                                         {
-                                                            break;
-                                                        }
+                                                            char tagName[256] = {};
+                                                            if (std::sscanf(tagValues, " %255s%n", tagName, &tagValueChars) != 1)
+                                                            {
+                                                                break;
+                                                            }
 
-                                                        rec.gameplayTagSet.tags[rec.gameplayTagSet.tagCount++].id =
-                                                            StringId::FromHash(static_cast<u64>(tagHash));
+                                                            const Gameplay::GameplayTag parsedTag = ParseGameplayTagToken(
+                                                                tagName,
+                                                                tagRegistry);
+                                                            if (parsedTag.IsValid())
+                                                            {
+                                                                rec.gameplayTagSet.tags[rec.gameplayTagSet.tagCount++] = parsedTag;
+                                                            }
+                                                        }
+                                                        else if (sceneVersion >= 42u)
+                                                        {
+                                                            unsigned int tagId = 0;
+                                                            if (std::sscanf(tagValues, " %u%n", &tagId, &tagValueChars) != 1)
+                                                            {
+                                                                break;
+                                                            }
+
+                                                            rec.gameplayTagSet.tags[rec.gameplayTagSet.tagCount++] =
+                                                                Gameplay::GameplayTag{static_cast<u32>(tagId)};
+                                                        }
+                                                        else
+                                                        {
+                                                            unsigned long long tagHash = 0;
+                                                            if (std::sscanf(tagValues, " %llu%n", &tagHash, &tagValueChars) != 1)
+                                                            {
+                                                                break;
+                                                            }
+
+                                                            rec.gameplayTagSet.tags[rec.gameplayTagSet.tagCount++] =
+                                                                Gameplay::GameplayTagRegistry::Get().RegisterLegacyHash(
+                                                                    static_cast<u64>(tagHash));
+                                                        }
                                                         tagValues += static_cast<usize>(tagValueChars);
                                                     }
 
@@ -2661,26 +2751,74 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                             unsigned int activateOnHeld = 0;
                                                             unsigned int endOnRelease = 0;
                                                             unsigned int autoActivate = 0;
+                                                            int slotChars = 0;
+
+                                                            u32 requiredTagId = 0;
+                                                            u32 blockedTagId = 0;
+                                                            u32 grantTagId = 0;
+                                                            char requiredTagName[256] = {};
+                                                            char blockedTagName[256] = {};
+                                                            char grantTagName[256] = {};
                                                             unsigned long long requiredTagHash = 0;
                                                             unsigned long long blockedTagHash = 0;
                                                             unsigned long long grantTagHash = 0;
-                                                            int slotChars = 0;
 
-                                                            const int slotParsed = std::sscanf(
-                                                                abilityValues,
-                                                                " %llu %llu %f %f %u %u %u %u %llu %llu %llu%n",
-                                                                &abilityTagHash,
-                                                                &inputActionHash,
-                                                                &rec.ability.slots[slotIndex].cooldownSeconds,
-                                                                &rec.ability.slots[slotIndex].durationSeconds,
-                                                                &activateOnPressed,
-                                                                &activateOnHeld,
-                                                                &endOnRelease,
-                                                                &autoActivate,
-                                                                &requiredTagHash,
-                                                                &blockedTagHash,
-                                                                &grantTagHash,
-                                                                &slotChars);
+                                                            int slotParsed = 0;
+                                                            if (sceneVersion >= 43u)
+                                                            {
+                                                                slotParsed = std::sscanf(
+                                                                    abilityValues,
+                                                                    " %llu %llu %f %f %u %u %u %u %255s %255s %255s%n",
+                                                                    &abilityTagHash,
+                                                                    &inputActionHash,
+                                                                    &rec.ability.slots[slotIndex].cooldownSeconds,
+                                                                    &rec.ability.slots[slotIndex].durationSeconds,
+                                                                    &activateOnPressed,
+                                                                    &activateOnHeld,
+                                                                    &endOnRelease,
+                                                                    &autoActivate,
+                                                                    requiredTagName,
+                                                                    blockedTagName,
+                                                                    grantTagName,
+                                                                    &slotChars);
+                                                            }
+                                                            else if (sceneVersion >= 42u)
+                                                            {
+                                                                slotParsed = std::sscanf(
+                                                                    abilityValues,
+                                                                    " %llu %llu %f %f %u %u %u %u %u %u %u%n",
+                                                                    &abilityTagHash,
+                                                                    &inputActionHash,
+                                                                    &rec.ability.slots[slotIndex].cooldownSeconds,
+                                                                    &rec.ability.slots[slotIndex].durationSeconds,
+                                                                    &activateOnPressed,
+                                                                    &activateOnHeld,
+                                                                    &endOnRelease,
+                                                                    &autoActivate,
+                                                                    &requiredTagId,
+                                                                    &blockedTagId,
+                                                                    &grantTagId,
+                                                                    &slotChars);
+                                                            }
+                                                            else
+                                                            {
+                                                                slotParsed = std::sscanf(
+                                                                    abilityValues,
+                                                                    " %llu %llu %f %f %u %u %u %u %llu %llu %llu%n",
+                                                                    &abilityTagHash,
+                                                                    &inputActionHash,
+                                                                    &rec.ability.slots[slotIndex].cooldownSeconds,
+                                                                    &rec.ability.slots[slotIndex].durationSeconds,
+                                                                    &activateOnPressed,
+                                                                    &activateOnHeld,
+                                                                    &endOnRelease,
+                                                                    &autoActivate,
+                                                                    &requiredTagHash,
+                                                                    &blockedTagHash,
+                                                                    &grantTagHash,
+                                                                    &slotChars);
+                                                            }
+
                                                             if (slotParsed != 11)
                                                             {
                                                                 break;
@@ -2693,9 +2831,27 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                             slot.activateOnHeld = (activateOnHeld != 0u);
                                                             slot.endOnRelease = (endOnRelease != 0u);
                                                             slot.autoActivateOnBeginPlay = (autoActivate != 0u);
-                                                            slot.requiredTag.id = StringId::FromHash(static_cast<u64>(requiredTagHash));
-                                                            slot.blockedTag.id = StringId::FromHash(static_cast<u64>(blockedTagHash));
-                                                            slot.grantTagWhileActive.id = StringId::FromHash(static_cast<u64>(grantTagHash));
+                                                            if (sceneVersion >= 43u)
+                                                            {
+                                                                slot.requiredTag = ParseGameplayTagToken(requiredTagName, tagRegistry);
+                                                                slot.blockedTag = ParseGameplayTagToken(blockedTagName, tagRegistry);
+                                                                slot.grantTagWhileActive = ParseGameplayTagToken(grantTagName, tagRegistry);
+                                                            }
+                                                            else if (sceneVersion >= 42u)
+                                                            {
+                                                                slot.requiredTag.id = requiredTagId;
+                                                                slot.blockedTag.id = blockedTagId;
+                                                                slot.grantTagWhileActive.id = grantTagId;
+                                                            }
+                                                            else
+                                                            {
+                                                                slot.requiredTag = Gameplay::GameplayTagRegistry::Get().RegisterLegacyHash(
+                                                                    static_cast<u64>(requiredTagHash));
+                                                                slot.blockedTag = Gameplay::GameplayTagRegistry::Get().RegisterLegacyHash(
+                                                                    static_cast<u64>(blockedTagHash));
+                                                                slot.grantTagWhileActive = Gameplay::GameplayTagRegistry::Get().RegisterLegacyHash(
+                                                                    static_cast<u64>(grantTagHash));
+                                                            }
 
                                                             ++rec.ability.slotCount;
                                                             abilityValues += static_cast<usize>(slotChars);
