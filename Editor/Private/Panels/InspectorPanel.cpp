@@ -4,6 +4,7 @@
 #include <Genesis/Editor/Panels/InspectorPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
 #include <Genesis/Editor/AssetDragDropPayload.h>
+#include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EntityNaming.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
@@ -1152,8 +1153,9 @@ void InspectorPanel::Draw(EditorState& state,
 
     if (ImGui::BeginTabBar("InspectorSections"))
     {
-        if (ImGui::BeginTabItem("Components"))
+        if (ImGui::BeginTabItem(ICON_TEXT(ICON_FA_CUBE, "Components")))
         {
+            ImGui::SeparatorText(ICON_TEXT(ICON_FA_CUBE, "Components"));
             DrawAddComponentUI(entity, registry, undoRedo);
             ImGui::Spacing();
 
@@ -1180,9 +1182,11 @@ void InspectorPanel::Draw(EditorState& state,
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Tags and Layers"))
+        if (ImGui::BeginTabItem(ICON_TEXT(ICON_FA_LAYER_GROUP, "Tags and Layers")))
         {
-            if (ImGui::CollapsingHeader("Tag", ImGuiTreeNodeFlags_DefaultOpen))
+            ImGui::SeparatorText(ICON_TEXT(ICON_FA_TAG, "Tags & Layers"));
+
+            if (ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_TAG, "Tag"), ImGuiTreeNodeFlags_DefaultOpen))
             {
                 if (registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity))
                 {
@@ -1200,7 +1204,7 @@ void InspectorPanel::Draw(EditorState& state,
 
             if (auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
             {
-                if (ImGui::CollapsingHeader("Layers", ImGuiTreeNodeFlags_DefaultOpen))
+                if (ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LAYER_GROUP, "Layers"), ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     if (DrawColliderLayerControls(*collider))
                     {
@@ -1429,7 +1433,7 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CUBE, "Transform"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
     }
@@ -1536,7 +1540,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         return mesh != nullptr;
     };
 
-    if (!ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CUBE, "Mesh"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
     }
@@ -2297,7 +2301,7 @@ void InspectorPanel::DrawLightComponent(ECS::Entity entity,
         return;
     }
 
-    if (directional != nullptr && ImGui::CollapsingHeader("Directional Light", ImGuiTreeNodeFlags_DefaultOpen))
+    if (directional != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Directional Light"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         if (ImGui::DragFloat3("Direction", &directional->direction.x, 0.01f, -1.0f, 1.0f))
         {
@@ -2336,7 +2340,7 @@ void InspectorPanel::DrawLightComponent(ECS::Entity entity,
         }
     }
 
-    if (point != nullptr && ImGui::CollapsingHeader("Point Light", ImGuiTreeNodeFlags_DefaultOpen))
+    if (point != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Point Light"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::ColorEdit3("Point Color", &point->color.x);
         ImGui::DragFloat("Point Intensity", &point->intensity, 0.05f, 0.0f, 200.0f);
@@ -2359,7 +2363,7 @@ void InspectorPanel::DrawLightComponent(ECS::Entity entity,
         }
     }
 
-    if (spot != nullptr && ImGui::CollapsingHeader("Spot Light", ImGuiTreeNodeFlags_DefaultOpen))
+    if (spot != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Spot Light"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         if (ImGui::DragFloat3("Spot Direction", &spot->direction.x, 0.01f, -1.0f, 1.0f))
         {
@@ -2410,7 +2414,7 @@ void InspectorPanel::DrawLightComponent(ECS::Entity entity,
         }
     }
 
-    if (skylight != nullptr && ImGui::CollapsingHeader("Skylight", ImGuiTreeNodeFlags_DefaultOpen))
+    if (skylight != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Skylight"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         const char* sourceItems[] = { "Capture Scene", "Specified Cubemap" };
         i32 sourceMode = static_cast<i32>(static_cast<u32>(skylight->sourceType));
@@ -2514,7 +2518,7 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CAMERA, "Camera"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
     }
@@ -2602,7 +2606,7 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Character Controller", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_USER, "Character Controller"), ImGuiTreeNodeFlags_DefaultOpen))
     {
         return;
     }

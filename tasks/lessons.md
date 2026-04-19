@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/UI - Icon Font Merge and Reuse Contract
+
+❌ WRONG:
+Hardcoding icon glyph literals across panels, or using icon strings without merging the icon font into the ImGui atlas first.
+
+✅ CORRECT:
+Keep icon glyphs centralized in a shared header, merge Font Awesome into the base ImGui font during renderer ImGui initialization, and use shared icon helpers/macros in hierarchy/inspector/toolbar UI.
+
+RULE:
+Font-based editor icons must be atlas-merged at startup and referenced through shared icon definitions, never ad-hoc literals.
+
+---
+
+### Editor/UI - Icon-Only Control Discoverability Contract
+
+❌ WRONG:
+Switching high-frequency controls to icon-only buttons without preserving affordance/discoverability, making intent ambiguous.
+
+✅ CORRECT:
+When using icon-only controls (for example play/pause/step), provide clear hover tooltips and keep icon mapping centralized in shared icon definitions.
+
+RULE:
+Icon-only editor controls must remain self-explanatory via tooltip affordances and shared icon semantics.
+
+---
+
 ### Physics/Gameplay - Controller Debug Trace Lifecycle Contract
 
 ❌ WRONG:

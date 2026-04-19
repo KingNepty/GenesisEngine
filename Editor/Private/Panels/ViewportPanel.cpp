@@ -5,6 +5,7 @@
 #include <Genesis/Editor/AssetDragDropPayload.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
 #include <Genesis/Editor/EditorState.h>
+#include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorCamera.h>
 #include <Genesis/Editor/EditorPreferences.h>
 #include <Genesis/Editor/Gizmos.h>
@@ -1282,18 +1283,20 @@ void ViewportPanel::Draw(EditorState& state,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
 
-    const char* pivotLabel = (state.gizmoPivotMode == GizmoPivotMode::Pivot) ? "Pivot v" : "Center v";
+    const char* pivotLabel = (state.gizmoPivotMode == GizmoPivotMode::Pivot)
+        ? ICON_TEXT(ICON_FA_BULLSEYE, "Pivot") " " ICON_FA_CHEVRON_DOWN
+        : ICON_TEXT(ICON_FA_CIRCLE, "Center") " " ICON_FA_CHEVRON_DOWN;
     if (drawToolbarButton(pivotLabel, false, ImVec2(85.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportPivotPopup");
     }
     if (ImGui::BeginPopup("##ViewportPivotPopup"))
     {
-        if (ImGui::Selectable("Pivot", state.gizmoPivotMode == GizmoPivotMode::Pivot))
+        if (ImGui::Selectable(ICON_TEXT(ICON_FA_BULLSEYE, "Pivot"), state.gizmoPivotMode == GizmoPivotMode::Pivot))
         {
             state.gizmoPivotMode = GizmoPivotMode::Pivot;
         }
-        if (ImGui::Selectable("Center", state.gizmoPivotMode == GizmoPivotMode::Center))
+        if (ImGui::Selectable(ICON_TEXT(ICON_FA_CIRCLE, "Center"), state.gizmoPivotMode == GizmoPivotMode::Center))
         {
             state.gizmoPivotMode = GizmoPivotMode::Center;
         }
@@ -1302,18 +1305,20 @@ void ViewportPanel::Draw(EditorState& state,
 
     ImGui::SameLine();
 
-    const char* spaceLabel = (state.gizmoSpace == GizmoSpace::World) ? "Global v" : "Local v";
+    const char* spaceLabel = (state.gizmoSpace == GizmoSpace::World)
+        ? ICON_TEXT(ICON_FA_GLOBE, "Global") " " ICON_FA_CHEVRON_DOWN
+        : ICON_TEXT(ICON_FA_CROSSHAIRS, "Local") " " ICON_FA_CHEVRON_DOWN;
     if (drawToolbarButton(spaceLabel, false, ImVec2(90.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportSpacePopup");
     }
     if (ImGui::BeginPopup("##ViewportSpacePopup"))
     {
-        if (ImGui::Selectable("Global", state.gizmoSpace == GizmoSpace::World))
+        if (ImGui::Selectable(ICON_TEXT(ICON_FA_GLOBE, "Global"), state.gizmoSpace == GizmoSpace::World))
         {
             state.gizmoSpace = GizmoSpace::World;
         }
-        if (ImGui::Selectable("Local", state.gizmoSpace == GizmoSpace::Local))
+        if (ImGui::Selectable(ICON_TEXT(ICON_FA_CROSSHAIRS, "Local"), state.gizmoSpace == GizmoSpace::Local))
         {
             state.gizmoSpace = GizmoSpace::Local;
         }
@@ -1324,17 +1329,17 @@ void ViewportPanel::Draw(EditorState& state,
     ImGui::TextDisabled("|");
     ImGui::SameLine();
 
-    if (drawToolbarButton("Move", state.gizmoOp == GizmoOperation::Translate, ImVec2(58.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_ARROWS, "Move"), state.gizmoOp == GizmoOperation::Translate, ImVec2(58.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Translate;
     }
     ImGui::SameLine();
-    if (drawToolbarButton("Rotate", state.gizmoOp == GizmoOperation::Rotate, ImVec2(62.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_ROTATE_RIGHT, "Rotate"), state.gizmoOp == GizmoOperation::Rotate, ImVec2(62.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Rotate;
     }
     ImGui::SameLine();
-    if (drawToolbarButton("Scale", state.gizmoOp == GizmoOperation::Scale, ImVec2(58.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_EXPAND, "Scale"), state.gizmoOp == GizmoOperation::Scale, ImVec2(58.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Scale;
     }
@@ -1343,17 +1348,17 @@ void ViewportPanel::Draw(EditorState& state,
     ImGui::TextDisabled("|");
     ImGui::SameLine();
 
-    if (drawToolbarButton("Grid", preferences.showGrid, ImVec2(55.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_GRID, "Grid"), preferences.showGrid, ImVec2(55.0f, 0.0f)))
     {
         preferences.showGrid = !preferences.showGrid;
     }
     ImGui::SameLine();
-    if (drawToolbarButton("Snap", state.gizmoSnapEnabled, ImVec2(55.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_MAGNET, "Snap"), state.gizmoSnapEnabled, ImVec2(55.0f, 0.0f)))
     {
         state.gizmoSnapEnabled = !state.gizmoSnapEnabled;
     }
     ImGui::SameLine();
-    if (drawToolbarButton("Step v", false, ImVec2(64.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_FORWARD_STEP, "Step") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(64.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportSnapPopup");
     }
@@ -1384,13 +1389,13 @@ void ViewportPanel::Draw(EditorState& state,
     }
 
     ImGui::SameLine();
-    if (drawToolbarButton("Settings v", false, ImVec2(88.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_GEAR, "Settings") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(88.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportSettingsPopup");
     }
     if (ImGui::BeginPopup("##ViewportSettingsPopup"))
     {
-        if (ImGui::CollapsingHeader("Viewport Scaling", ImGuiTreeNodeFlags_DefaultOpen))
+        if (ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_GEAR, "Viewport Scaling"), ImGuiTreeNodeFlags_DefaultOpen))
         {
             if (ImGui::Selectable("Stretch to Fit", m_scalingMode == ViewportScalingMode::StretchToFit))
             {

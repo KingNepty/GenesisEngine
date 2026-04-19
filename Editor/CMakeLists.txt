@@ -93,6 +93,12 @@ add_custom_command(TARGET GenesisEditor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/Include/Genesis/Editor/Assets/Fonts"
         "$<TARGET_FILE_DIR:GenesisEditor>/Fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/assets/fonts/fa-solid-900.ttf"
+        "${CMAKE_SOURCE_DIR}/Fonts/fa-solid-900.ttf"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/assets/fonts/fa-solid-900.ttf"
+        "$<TARGET_FILE_DIR:GenesisEditor>/Fonts/fa-solid-900.ttf"
     COMMENT "Copying editor fonts to project Fonts/ and executable Fonts/ directories"
     VERBATIM
 )

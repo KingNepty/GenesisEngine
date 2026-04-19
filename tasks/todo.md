@@ -1,3 +1,44 @@
+# TODO - Icon-Only Play Controls + Viewport Toolbar Iconization (2026-04-19)
+
+## Plan
+- [x] Convert play/pause/step controls to icon-only labels while preserving existing behavior.
+- [x] Add icon constants needed for viewport transform toolbar and subpanel labels.
+- [x] Apply icon labels across viewport transform toolbar controls and related popups.
+- [x] Build and verify no diagnostics/regressions.
+
+## Review
+- `EditorApp` play toolbar now uses icon-only controls for play/stop, pause/resume, and step.
+- Added hover tooltips for icon-only controls to keep actions discoverable.
+- Added viewport toolbar icon usage for pivot/center, global/local, move/rotate/scale, grid/snap, snap settings dropdown, and settings dropdown.
+- Added iconized `Viewport Scaling` subpanel header in viewport settings popup.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `build-genesiseditor` succeeded and rebuilt `GenesisEditor.exe`.
+
+# TODO - ImGui Font Awesome Icon Integration (2026-04-19)
+
+## Plan
+- [x] Add Font Awesome solid TTF under `assets/fonts` and keep runtime fallback paths stable.
+- [x] Merge Font Awesome glyph range into ImGui font atlas during renderer ImGui initialization.
+- [x] Introduce reusable icon macros/header and apply icons in hierarchy, inspector, and play toolbar.
+- [x] Build and verify no diagnostics/regressions in touched files.
+
+## Review
+- Added `assets/fonts/fa-solid-900.ttf`.
+- Added reusable icon definitions in `Editor/Include/Genesis/Editor/FontAwesomeIcons.h`.
+- Updated ImGui font initialization in `Engine/Renderer/Private/Vulkan/Renderer.cpp`:
+	- resolves font paths robustly from current working directory,
+	- loads base UI font,
+	- merges Font Awesome glyph range (`0xf000` to `0xf3ff`) with `MergeMode`.
+- Updated `Editor/CMakeLists.txt` post-build font copy to also copy `fa-solid-900.ttf` into project/exe `Fonts/` directories.
+- Applied icon usage:
+	- hierarchy entity labels now prepend a mapped icon by component type,
+	- inspector tabs/section headers and key component headers now use icon text,
+	- play toolbar buttons now show play/pause/stop icons.
+- Verification:
+	- `get_errors` reported no diagnostics in touched files.
+	- `build-genesiseditor` task succeeded and rebuilt `GenesisEditor.exe`.
+
 # TODO - Character Controller Debug Trace Cleanup (2026-04-19)
 
 ## Plan

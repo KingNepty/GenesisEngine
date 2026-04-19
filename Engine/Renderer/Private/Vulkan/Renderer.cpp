@@ -44,6 +44,8 @@
 #include <cstring>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -9760,16 +9762,84 @@ bool Renderer::InitializeImGui()
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
+    const auto resolveFontPath = [](const char* relativePath) -> std::string
+    {
+        if (relativePath == nullptr || relativePath[0] == '\0')
+        {
+            return {};
+        }
+
+        std::filesystem::path relative(relativePath);
+        if (std::filesystem::exists(relative))
+        {
+            return relative.string();
+        }
+
+        std::filesystem::path probe = std::filesystem::current_path();
+        for (u32 i = 0; i < 10; ++i)
+        {
+            const std::filesystem::path candidate = probe / relative;
+            if (std::filesystem::exists(candidate))
+            {
+                return candidate.string();
+            }
+
+            if (!probe.has_parent_path())
+            {
+                break;
+            }
+            probe = probe.parent_path();
+        }
+
+        return relative.string();
+    };
+
     // Load Roboto Regular (falls back to built-in font if file is missing)
-    ImFont* roboto = io.Fonts->AddFontFromFileTTF("Fonts/Roboto-Regular.ttf", 15.0f);
+    const std::string baseFontPath = resolveFontPath("Fonts/Roboto-Regular.ttf");
+    ImFont* roboto = io.Fonts->AddFontFromFileTTF(baseFontPath.c_str(), 15.0f);
     if (roboto)
     {
         io.FontDefault = roboto;
-        GEN_LOG_INFO(Core::Log::Category::Renderer, "[ImGui] Loaded Fonts/Roboto-Regular.ttf");
+        GEN_LOG_INFO(Core::Log::Category::Renderer,
+            "[ImGui] Loaded base font: %s",
+            baseFontPath.c_str());
     }
     else
     {
         GEN_LOG_WARN(Core::Log::Category::Renderer, "[ImGui] Fonts/Roboto-Regular.ttf not found — using built-in font");
+    }
+
+    static const ImWchar iconRanges[] = { 0xf000, 0xf3ff, 0 };
+    ImFontConfig iconFontConfig{};
+    iconFontConfig.MergeMode = true;
+    iconFontConfig.PixelSnapH = true;
+
+    std::string iconFontPath = resolveFontPath("assets/fonts/fa-solid-900.ttf");
+    if (!std::filesystem::exists(iconFontPath))
+    {
+        iconFontPath = resolveFontPath("Fonts/fa-solid-900.ttf");
+    }
+
+    ImFont* iconFont = nullptr;
+    if (!iconFontPath.empty() && std::filesystem::exists(iconFontPath))
+    {
+        iconFont = io.Fonts->AddFontFromFileTTF(
+            iconFontPath.c_str(),
+            15.0f,
+            &iconFontConfig,
+            iconRanges);
+    }
+
+    if (iconFont != nullptr)
+    {
+        GEN_LOG_INFO(Core::Log::Category::Renderer,
+            "[ImGui] Merged icon font: %s",
+            iconFontPath.c_str());
+    }
+    else
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+            "[ImGui] Font Awesome icon font not found at assets/fonts/fa-solid-900.ttf or Fonts/fa-solid-900.ttf");
     }
 
     // Setup GLFW backend

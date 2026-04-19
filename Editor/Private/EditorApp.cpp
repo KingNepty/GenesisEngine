@@ -7,6 +7,7 @@
 #include <Genesis/Editor/EditorApp.h>
 #include <Genesis/Editor/EntityNaming.h>
 #include <Genesis/Editor/EditorAssets.h>
+#include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
 #include <Genesis/Runtime/ModuleManager.h>
 #include <Genesis/Runtime/EngineContext.h>
@@ -5775,8 +5776,9 @@ void EditorApp::DrawPlayModeToolbar()
     const bool canStep = isPlaying
         && (isPaused || m_state.simClockState == SimulationClockState::Stepping);
 
-    const char* playLabel = isPlaying ? "Stop" : "Play";
-    const char* pauseLabel = isPaused ? "Resume" : "Pause";
+    const char* playLabel = isPlaying ? ICON_FA_STOP : ICON_FA_PLAY;
+    const char* pauseLabel = isPaused ? ICON_FA_PLAY : ICON_FA_PAUSE;
+    const char* stepLabel = ICON_FA_FORWARD_STEP;
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float compactButtonHeight = std::max(16.0f, ImGui::GetTextLineHeight() + 3.0f);
@@ -5786,7 +5788,7 @@ void EditorApp::DrawPlayModeToolbar()
 
     const float playButtonWidth = ImGui::CalcTextSize(playLabel).x + framePaddingWidth + 14.0f;
     const float pauseButtonWidth = ImGui::CalcTextSize(pauseLabel).x + framePaddingWidth + 14.0f;
-    const float stepButtonWidth = ImGui::CalcTextSize("Step").x + framePaddingWidth + 14.0f;
+    const float stepButtonWidth = ImGui::CalcTextSize(stepLabel).x + framePaddingWidth + 14.0f;
     const float controlsWidth = playButtonWidth + pauseButtonWidth + stepButtonWidth + (spacing * 2.0f);
 
     const float horizontalSpace = ImGui::GetContentRegionAvail().x;
@@ -5807,6 +5809,10 @@ void EditorApp::DrawPlayModeToolbar()
             EnterPlayMode();
         }
     }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("%s", isPlaying ? "Stop" : "Play");
+    }
 
     ImGui::SameLine(0.0f, spacing);
     ImGui::BeginDisabled(!isPlaying);
@@ -5821,13 +5827,21 @@ void EditorApp::DrawPlayModeToolbar()
             PausePlayMode();
         }
     }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("%s", isPaused ? "Resume" : "Pause");
+    }
     ImGui::EndDisabled();
 
     ImGui::SameLine(0.0f, spacing);
     ImGui::BeginDisabled(!canStep);
-    if (ImGui::Button("Step", ImVec2(stepButtonWidth, compactButtonHeight)))
+    if (ImGui::Button(stepLabel, ImVec2(stepButtonWidth, compactButtonHeight)))
     {
         StepPlayMode();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Step");
     }
     ImGui::EndDisabled();
     ImGui::PopStyleVar(2);

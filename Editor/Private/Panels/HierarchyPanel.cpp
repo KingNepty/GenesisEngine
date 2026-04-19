@@ -2,6 +2,7 @@
 /// @brief Scene hierarchy tree panel -- entity tree, create/delete/reparent.
 
 #include <Genesis/Editor/Panels/HierarchyPanel.h>
+#include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/EntityNaming.h>
@@ -18,6 +19,7 @@
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/String/StringId.h>
 #include <imgui.h>
@@ -47,10 +49,42 @@ static void BuildBaseEntityLabel(char* buffer, usize bufferSize,
     BuildEntityDisplayName(entity, registry, buffer, bufferSize);
 }
 
+[[nodiscard]] static const char* GetEntityIcon(ECS::Entity entity, ECS::Registry& registry)
+{
+    if (registry.TryGetComponent<Scene::CameraComponent>(entity) != nullptr)
+    {
+        return ICON_FA_CAMERA;
+    }
+
+    if (registry.TryGetComponent<Scene::DirectionalLightComponent>(entity) != nullptr
+        || registry.TryGetComponent<Scene::PointLightComponent>(entity) != nullptr
+        || registry.TryGetComponent<Scene::SpotLightComponent>(entity) != nullptr
+        || registry.TryGetComponent<Scene::SkylightComponent>(entity) != nullptr)
+    {
+        return ICON_FA_LIGHTBULB;
+    }
+
+    if (registry.TryGetComponent<Gameplay::CharacterControllerComponent>(entity) != nullptr)
+    {
+        return ICON_FA_USER;
+    }
+
+    if (registry.TryGetComponent<Scene::MeshComponent>(entity) != nullptr)
+    {
+        return ICON_FA_CUBE;
+    }
+
+    return ICON_FA_CUBE;
+}
+
 static void BuildEntityLabel(char* buffer, usize bufferSize,
                              ECS::Entity entity, ECS::Registry& registry)
 {
-    BuildBaseEntityLabel(buffer, bufferSize, entity, registry);
+    char baseLabel[128]{};
+    BuildBaseEntityLabel(baseLabel, sizeof(baseLabel), entity, registry);
+
+    const char* icon = GetEntityIcon(entity, registry);
+    std::snprintf(buffer, bufferSize, "%s %s", icon, baseLabel);
 }
 
 struct ResolvedSubMeshHierarchy
