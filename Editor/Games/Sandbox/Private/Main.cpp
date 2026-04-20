@@ -63,6 +63,7 @@
 #include <Genesis/Scene/CameraSystem.h>
 #include <Genesis/Scene/World.h>
 #include <Genesis/Scene/TransformSystem.h>
+#include <Genesis/Scene/AnimatorSystem.h>
 #include <Genesis/Scene/AnimationSystem.h>
 #include <Genesis/Scene/Prefab.h>
 #include <Genesis/Scene/SceneSerializer.h>
@@ -2448,6 +2449,9 @@ static void RunInteractiveSandbox(int argc, char* argv[])
     Genesis::Scene::TransformSystem transformSystem;
     transformSystem.Initialize();
 
+    Genesis::Scene::AnimatorSystem animatorSystem;
+    animatorSystem.Initialize();
+
     Genesis::Scene::AnimationSystem animationSystem;
     animationSystem.Initialize();
 
@@ -2455,6 +2459,7 @@ static void RunInteractiveSandbox(int argc, char* argv[])
     renderPrepSystem.Initialize();
     ctx.renderPrepSystem = &renderPrepSystem;
     ctx.scheduler->RegisterSystem(&transformSystem);
+    ctx.scheduler->RegisterSystem(&animatorSystem);
     ctx.scheduler->RegisterSystem(&animationSystem);
     ctx.scheduler->RegisterSystem(&renderPrepSystem);
     ctx.scheduler->RegisterSystem(ctx.cameraSystem);
@@ -2488,6 +2493,7 @@ static void RunInteractiveSandbox(int argc, char* argv[])
 
     // 6. Clean shutdown in reverse order
     renderPrepSystem.Shutdown();
+    animatorSystem.Shutdown();
     animationSystem.Shutdown();
     transformSystem.Shutdown();
     modules.Shutdown();

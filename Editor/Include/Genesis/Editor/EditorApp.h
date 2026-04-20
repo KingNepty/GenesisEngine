@@ -18,6 +18,8 @@
 #include <Genesis/Editor/Panels/ConsolePanel.h>
 #include <Genesis/Editor/Panels/AssetBrowserPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
+#include <Genesis/Editor/Panels/AnimatorStateMachinePanel.h>
+#include <Genesis/Editor/Panels/AnimatorBlendTreePanel.h>
 #include <Genesis/Editor/Panels/ImportSettingsPanel.h>
 #include <Genesis/Editor/Panels/RenderSettingsPanel.h>
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
@@ -47,6 +49,7 @@ namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
 namespace Genesis::Physics { class CharacterControllerSystem; }
 namespace Genesis::Physics { class OrbitCameraSystem; }
 namespace Genesis::Gameplay { class AbilitySystem; }
+namespace Genesis::Scene { class AnimatorSystem; }
 namespace Genesis::Scene { class AnimationSystem; }
 
 namespace Genesis::Editor
@@ -243,6 +246,8 @@ private:
     ConsolePanel        m_consolePanel;
     AssetBrowserPanel   m_assetBrowserPanel;
     MaterialEditorPanel m_materialEditorPanel;
+    AnimatorStateMachinePanel m_animatorStateMachinePanel;
+    AnimatorBlendTreePanel m_animatorBlendTreePanel;
     RenderSettingsPanel m_renderSettingsPanel;
     PostProcessSettingsPanel m_postProcessSettingsPanel;
     ImportSettingsPanel  m_importSettingsPanel;
@@ -255,6 +260,8 @@ private:
     bool m_showConsolePanel = true;
     bool m_showAssetBrowserPanel = true;
     bool m_showMaterialEditorPanel = true;
+    bool m_showAnimatorStateMachinePanel = true;
+    bool m_showAnimatorBlendTreePanel = true;
     bool m_showRenderSettingsPanel = true;
     bool m_showPostProcessSettingsPanel = true;
     bool m_showImportSettingsPanel = true;
@@ -291,6 +298,7 @@ private:
     Physics::OrbitCameraSystem* m_orbitCameraSystem = nullptr;
     Gameplay::AbilitySystem* m_abilitySystem = nullptr;
     Runtime::LuaScriptSystem* m_luaScriptSystem = nullptr;
+    Scene::AnimatorSystem* m_animatorSystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;
 
     std::filesystem::path m_ProjectRoot;

@@ -1,3 +1,62 @@
+# TODO - Animator Panel Rename Typing Focus Fix (2026-04-21)
+
+## Plan
+- [x] Reproduce and isolate why animator rename fields lose focus after one character.
+- [x] Patch animator state-machine panel tree node IDs to be stable while keeping dynamic display labels.
+- [x] Rebuild `GenesisEditor` and verify no diagnostics in touched files.
+
+## Review
+- Root cause: ImGui tree nodes used mutable labels (state/parameter/transition names) as IDs, so IDs changed while typing and input focus was dropped each frame.
+- Fix: swapped dynamic `TreeNode(...)` calls to `TreeNodeEx("##StableId", ..., "%s", displayLabel)` for parameter/state/transition trees in animator state-machine panel.
+- Verification:
+	- `get_errors` reports no diagnostics in `AnimatorStateMachinePanel.cpp`.
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+
+# TODO - Animator Authoring Panels (2026-04-20)
+
+## Plan
+- [x] Add dedicated editor panels for animator state-machine authoring and blend-tree authoring.
+- [x] Integrate new panels into `GenesisEditor` build, `EditorApp` draw flow, View menu, and panel layout persistence.
+- [x] Validate compile/link with CMake build and clear panel-specific diagnostics/warnings.
+- [x] Update feature documentation to include new animator authoring UI locations.
+
+## Review
+- Added `AnimatorStateMachinePanel` and `AnimatorBlendTreePanel`:
+	- state-machine panel edits animator parameters, states, transitions, and condition rules on selected entities,
+	- blend-tree panel edits direct/1D/2D blend tree data for selected states and shows runtime clip preview from `AnimationPlayerComponent`.
+- Wired panels into editor lifecycle:
+	- new sources/headers added to `Editor/CMakeLists.txt`,
+	- `EditorApp` now owns panel instances and visibility flags,
+	- `View` menu exposes both panels,
+	- `.editor_panels.cfg` load/save now persists `AnimatorStateMachine` and `AnimatorBlendTree` toggles.
+- Verification:
+	- `Build_CMakeTools` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+	- Addressed initial `[[nodiscard]]` warnings from ignored helper returns by explicit `static_cast<void>(...)` where intentional.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator State Machine + Blend Tree Runtime (2026-04-20)
+
+## Plan
+- [x] Add animator runtime component/state machine/blend-tree data structures in scene animation components.
+- [x] Implement `AnimatorSystem` that evaluates transitions and blend trees before skeletal sampling.
+- [x] Integrate `AnimatorSystem` into editor/runtime scheduler ordering (before `AnimationSystem`) and edit-mode manual update path.
+- [x] Extend scene serialization with animator presence persistence (scene version bump, backward compatible load path).
+- [x] Validate with `Build_CMakeTools` (`GenesisEditor` target) and check touched-file diagnostics.
+
+## Review
+- Added animator runtime data (`AnimatorParameter`, conditions, transitions, state machine, 1D/2D blend trees, `AnimatorComponent`) and a manual blend mode seam in `AnimationPlayerComponent`.
+- Implemented `AnimatorSystem` (`Engine/Scene/Private/AnimatorSystem.cpp`) with:
+	- deterministic transition evaluation and exit-time checks,
+	- trigger parameter consumption after successful transitions,
+	- direct/1D/2D blend-tree evaluation,
+	- write-through to `AnimationPlayerComponent` for both transition cross-fades and steady-state blend tree sampling.
+- Updated `AnimationSystem` to honor manual blend alpha mode without auto-advancing blend completion, enabling stable blend-tree-driven weights.
+- Registered `AnimatorSystem` ahead of `AnimationSystem` in `EditorApp` and sandbox runtime startup path; edit mode now runs animator+animation sequentially for live preview parity.
+- Scene serializer now persists animator component presence via `AN` token extension in scene version `46` and restores `AnimatorComponent` on load.
+- Verification:
+	- `Build_CMakeTools` with target `GenesisEditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+	- `get_errors` reports no issues in touched files except a stale analyzer diagnostic in `AnimatorSystem.cpp` that does not reproduce in CMake/MSVC build output.
+
 # TODO - Asset Browser Scene Open + Settings Persist + Explorer Path (2026-04-20)
 
 ## Plan

@@ -239,8 +239,12 @@ This document maps every major engine feature to its source files. All paths are
 | Imported Mesh Slot Material Fallback (importer-extracted `{meshStem}_matN.gmat` recovery for per-slot mesh materials) | `Engine/Scene/Include/Genesis/Scene/MaterialSource.h` / `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/MaterialSource.cpp` / `Tools/GenesisImporter/Main.cpp` |
 | Mesh Component | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | — |
 | Skeletal Animation Data + Components (`Skeleton`, `SkeletalMesh`, `AnimationClip`, `AnimationPlayerComponent`, `SkeletalPoseComponent`) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
-| Animation System (clip sampling, interpolation, final bone matrices) | `Engine/Scene/Include/Genesis/Scene/AnimationSystem.h` | `Engine/Scene/Private/AnimationSystem.cpp` |
+| Animator State Machine + Blend Tree Data (`AnimatorComponent`, states, transitions, parameters, 1D/2D blend tree nodes) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
+| Animator System (state transition evaluation, trigger consumption, blend tree clip resolution) | `Engine/Scene/Include/Genesis/Scene/AnimatorSystem.h` | `Engine/Scene/Private/AnimatorSystem.cpp` |
+| Animation System (clip sampling, interpolation, final bone matrices, manual blend-tree alpha mode) | `Engine/Scene/Include/Genesis/Scene/AnimationSystem.h` | `Engine/Scene/Private/AnimationSystem.cpp` |
 | Animation Player Inspector Controls (play/pause, speed, selected clip index, runtime clip status) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/EditorApp.cpp` |
+| Animator State Machine Authoring UI (parameters, states, transitions) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimatorStateMachinePanel.cpp` / `Editor/Private/EditorApp.cpp` |
+| Animator Blend Tree Authoring UI (direct clip, 1D points, 2D points, runtime preview) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimatorBlendTreePanel.cpp` / `Editor/Private/EditorApp.cpp` |
 | Mesh Material Slots (per-slot AssetIDs) | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render Settings Component | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` | — |
 | Post Process Settings Component | `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | — |
@@ -306,6 +310,8 @@ This document maps every major engine feature to its source files. All paths are
 | Import Settings | `Editor/Include/Genesis/Editor/Panels/ImportSettingsPanel.h` | `Editor/Private/Panels/ImportSettingsPanel.cpp` |
 | Import Settings Mesh Extraction + Collision Generation Toggles | `Editor/Include/Genesis/Editor/Panels/ImportSettingsPanel.h` | `Editor/Private/Panels/ImportSettingsPanel.cpp` |
 | Inspector | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
+| Animator State Machine | `Editor/Include/Genesis/Editor/Panels/AnimatorStateMachinePanel.h` | `Editor/Private/Panels/AnimatorStateMachinePanel.cpp` |
+| Animator Blend Tree | `Editor/Include/Genesis/Editor/Panels/AnimatorBlendTreePanel.h` | `Editor/Private/Panels/AnimatorBlendTreePanel.cpp` |
 | Inspector Built-in Asset Picker Dialog (Mesh/Material) | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Mesh Materials Slot Tree | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
 | Inspector Per-Slot Material Assignment | `Editor/Include/Genesis/Editor/Panels/InspectorPanel.h` | `Editor/Private/Panels/InspectorPanel.cpp` |

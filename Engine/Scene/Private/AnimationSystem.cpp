@@ -184,14 +184,21 @@ void AnimationSystem::Update(
 
             if (player.IsBlending())
             {
-                player.blendTime += deltaTime;
-                if (player.blendTime >= player.blendDuration)
+                if (!player.manualBlend)
                 {
-                    player.currentClip = player.nextClip;
-                    player.nextClip = nullptr;
-                    player.currentTime = 0.0f;
-                    player.blendTime = 0.0f;
-                    player.blendDuration = 0.0f;
+                    player.blendTime += deltaTime;
+                    if (player.blendTime >= player.blendDuration)
+                    {
+                        player.currentClip = player.nextClip;
+                        player.nextClip = nullptr;
+                        player.currentTime = 0.0f;
+                        player.blendTime = 0.0f;
+                        player.blendDuration = 0.0f;
+                    }
+                }
+                else
+                {
+                    player.blendTime = std::clamp(player.blendTime, 0.0f, std::max(player.blendDuration, 0.0f));
                 }
             }
         }

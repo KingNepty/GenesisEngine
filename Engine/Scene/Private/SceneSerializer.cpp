@@ -37,7 +37,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 45u;
+static constexpr unsigned int kCurrentSceneVersion = 46u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -128,6 +128,7 @@ struct SerializedEntity
     SkyboxComponent            skybox{};
     bool                       hasSkeletalMesh = false;
     bool                       hasSkeletalPose = false;
+    bool                       hasAnimator = false;
     bool                       hasAnimationPlayer = false;
     AnimationPlayerComponent   animationPlayer{};
     bool                                   hasCharacterController = false;
@@ -455,6 +456,25 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
 
         SerializedEntity rec{};
         rec.hasSkeletalPose = true;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<AnimatorComponent>> animatorQuery(registry);
+    animatorQuery.ForEachWithEntity([&](ECS::Entity entity, const AnimatorComponent&)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasAnimator = true;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasAnimator = true;
 
         const u32 idx = static_cast<u32>(records.Size());
         records.PushBack(rec);
@@ -1153,9 +1173,10 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + animStart,
             sizeof(line) - animStart,
-            " AN %u %u %u %u %.9g %d %.9g",
+            " AN %u %u %u %u %u %.9g %d %.9g",
             rec.hasSkeletalMesh ? 1u : 0u,
             rec.hasSkeletalPose ? 1u : 0u,
+            rec.hasAnimator ? 1u : 0u,
             rec.hasAnimationPlayer ? 1u : 0u,
             ap.playing ? 1u : 0u,
             ap.speed,
@@ -1560,6 +1581,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int spotCastShadows = 0;
         unsigned int hasSkeletalMesh = 0;
         unsigned int hasSkeletalPose = 0;
+        unsigned int hasAnimator = 0;
         unsigned int hasAnimationPlayer = 0;
         unsigned int hasPhysicsBody = 0;
         unsigned int physicsBodyType = static_cast<unsigned int>(Physics::BodyType::Dynamic);
@@ -2697,7 +2719,20 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         }
 
                                         int animChars = 0;
-                                        const int animParsed = (sceneVersion >= 25u)
+                                        const int animParsed = (sceneVersion >= 46u)
+                                            ? std::sscanf(
+                                                animSuffix,
+                                                "AN %u %u %u %u %u %f %d %f%n",
+                                                &hasSkeletalMesh,
+                                                &hasSkeletalPose,
+                                                &hasAnimator,
+                                                &hasAnimationPlayer,
+                                                &animationPlaying,
+                                                &animationSpeed,
+                                                &animationClipIndex,
+                                                &animationCurrentTime,
+                                                &animChars)
+                                            : ((sceneVersion >= 25u)
                                             ? std::sscanf(
                                                 animSuffix,
                                                 "AN %u %u %u %u %f %d %f%n",
@@ -2718,11 +2753,15 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                 &animationPlaying,
                                                 &animationSpeed,
                                                 &animationClipIndex,
-                                                &animationCurrentTime);
-                                        if (animParsed == 7)
+                                                &animationCurrentTime));
+                                        const bool animParsedOk = (sceneVersion >= 46u)
+                                            ? (animParsed == 8)
+                                            : (animParsed == 7);
+                                        if (animParsedOk)
                                         {
                                             rec.hasSkeletalMesh = (hasSkeletalMesh != 0u);
                                             rec.hasSkeletalPose = (hasSkeletalPose != 0u);
+                                            rec.hasAnimator = (sceneVersion >= 46u) && (hasAnimator != 0u);
                                             rec.hasAnimationPlayer = (hasAnimationPlayer != 0u);
                                             rec.animationPlayer.playing = (animationPlaying != 0u);
                                             rec.animationPlayer.speed = animationSpeed;
@@ -4014,6 +4053,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasSkeletalPose)
         {
             registry.AddComponent<SkeletalPoseComponent>(entity);
+        }
+
+        if (rec.hasAnimator)
+        {
+            registry.AddComponent<AnimatorComponent>(entity);
         }
 
         if (rec.hasAnimationPlayer)

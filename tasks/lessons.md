@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/UI - ImGui Dynamic Label ID Stability Contract
+
+❌ WRONG:
+Using mutable display text (for example state/parameter names) directly as ImGui tree node IDs while the same data is being edited, causing focus loss after each typed character.
+
+✅ CORRECT:
+Use stable hidden IDs (`##StableId`) for tree nodes/widgets and keep mutable text only for display.
+
+RULE:
+Any editor rename workflow must use stable ImGui IDs independent of the value being typed.
+
+---
+
+### Editor/UI - NODISCARD Helper Return Consumption Contract
+
+❌ WRONG:
+Marking local panel helper functions as `[[nodiscard]]` and then calling them for side effects while silently discarding return values, producing repeated C4834 warnings in editor builds.
+
+✅ CORRECT:
+When ignoring a `[[nodiscard]]` helper result intentionally, make the intent explicit with `static_cast<void>(helperCall(...))`, or consume the returned value.
+
+RULE:
+Editor panel helper calls must not introduce avoidable `[[nodiscard]]` build warnings; intentional discards must be explicit.
+
+---
+
+### Scene/Animation - Blend Tree Manual-Alpha Ownership Contract
+
+❌ WRONG:
+Driving continuous blend-tree weights through `AnimationPlayerComponent` while leaving clip-crossfade auto-advance enabled, causing weights to drift and eventually collapse to one clip.
+
+✅ CORRECT:
+When blend trees author per-frame blend alpha, keep `AnimationSystem` in explicit manual-blend mode for that player so blending uses supplied alpha without auto-advancing/committing clips.
+
+RULE:
+Blend-tree-controlled clip pairs must use explicit manual alpha ownership; automatic crossfade progression is only for transition blends.
+
+---
+
 ### Editor/Inspector - SubMesh Material Mapping + Bounds Parse Budget Contract
 
 ❌ WRONG:

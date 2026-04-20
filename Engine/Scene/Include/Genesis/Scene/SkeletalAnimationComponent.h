@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Genesis::Scene
@@ -111,6 +112,7 @@ struct AnimationPlayerComponent
 
     f32  blendDuration = 0.0f;
     f32  blendTime = 0.0f;
+    bool manualBlend = false;
 
     [[nodiscard]] bool IsBlending() const
     {
@@ -126,6 +128,120 @@ struct AnimationPlayerComponent
 
         return std::clamp(blendTime / blendDuration, 0.0f, 1.0f);
     }
+};
+
+enum class AnimatorParameterType : u8
+{
+    Float = 0,
+    Int,
+    Bool,
+    Trigger,
+};
+
+struct AnimatorParameter
+{
+    std::string          name{};
+    AnimatorParameterType type = AnimatorParameterType::Float;
+    f32                  floatValue = 0.0f;
+    i32                  intValue = 0;
+    bool                 boolValue = false;
+    bool                 triggerArmed = false;
+};
+
+enum class AnimatorConditionOp : u8
+{
+    Greater = 0,
+    Less,
+    Equal,
+    NotEqual,
+    True,
+    False,
+};
+
+struct AnimatorCondition
+{
+    std::string        parameter{};
+    AnimatorConditionOp op = AnimatorConditionOp::Equal;
+    f32                floatValue = 0.0f;
+    i32                intValue = 0;
+    bool               boolValue = false;
+};
+
+enum class AnimatorBlendTreeType : u8
+{
+    DirectClip = 0,
+    Blend1D,
+    Blend2D,
+};
+
+struct AnimatorBlendTree1DPoint
+{
+    f32 threshold = 0.0f;
+    i32 clipIndex = -1;
+};
+
+struct AnimatorBlendTree2DPoint
+{
+    Vec2 position = Vec2::Zero();
+    i32  clipIndex = -1;
+};
+
+struct AnimatorBlendTree
+{
+    AnimatorBlendTreeType type = AnimatorBlendTreeType::DirectClip;
+
+    i32         clipIndex = -1;
+    std::string parameterX{};
+    std::string parameterY{};
+
+    std::vector<AnimatorBlendTree1DPoint> points1D{};
+    std::vector<AnimatorBlendTree2DPoint> points2D{};
+};
+
+struct AnimatorState
+{
+    std::string      name{};
+    AnimatorBlendTree blendTree{};
+    f32              speedMultiplier = 1.0f;
+    bool             loop = true;
+};
+
+struct AnimatorTransition
+{
+    i32 fromStateIndex = -1;
+    i32 toStateIndex = -1;
+
+    f32  duration = 0.15f;
+    bool hasExitTime = false;
+    f32  exitTime = 0.0f;
+    bool canInterrupt = false;
+
+    std::vector<AnimatorCondition> conditions{};
+};
+
+struct AnimatorStateMachine
+{
+    std::vector<AnimatorState>      states{};
+    std::vector<AnimatorTransition> transitions{};
+    i32                             defaultStateIndex = 0;
+};
+
+struct AnimatorComponent
+{
+    AnimatorStateMachine stateMachine{};
+    std::vector<AnimatorParameter> parameters{};
+
+    // Clip pointers are authored by mesh/asset integration code each frame.
+    std::vector<const AnimationClip*> clipLibrary{};
+
+    i32  currentStateIndex = -1;
+    i32  sourceStateIndex = -1;
+    i32  targetStateIndex = -1;
+    f32  stateTime = 0.0f;
+    f32  transitionTime = 0.0f;
+    f32  transitionDuration = 0.0f;
+    bool transitioning = false;
+    bool initialized = false;
 };
 
 } // namespace Genesis::Scene

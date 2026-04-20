@@ -50,6 +50,7 @@
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/ActiveComponent.h>
+#include <Genesis/Scene/AnimatorSystem.h>
 #include <Genesis/Scene/AnimationSystem.h>
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
@@ -113,6 +114,8 @@ static constexpr const char* kViewportWindowName     = "Viewport";
 static constexpr const char* kConsoleWindowName      = "Console";
 static constexpr const char* kAssetBrowserWindowName = "Asset Browser";
 static constexpr const char* kMaterialEditorWindowName = "Material Editor";
+static constexpr const char* kAnimatorStateMachineWindowName = "Animator State Machine";
+static constexpr const char* kAnimatorBlendTreeWindowName = "Animator Blend Tree";
 static constexpr const char* kRenderSettingsWindowName = "Render Settings";
 static constexpr const char* kPostProcessSettingsWindowName = "Post Process Settings";
 static constexpr const char* kImportSettingsWindowName = "Import Settings";
@@ -2385,6 +2388,10 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     Scene::TransformSystem* transformSystem = new Scene::TransformSystem();
     transformSystem->Initialize();
 
+    Scene::AnimatorSystem* animatorSystem = new Scene::AnimatorSystem();
+    animatorSystem->Initialize();
+    m_animatorSystem = animatorSystem;
+
     Scene::AnimationSystem* animationSystem = new Scene::AnimationSystem();
     animationSystem->Initialize();
     m_animationSystem = animationSystem;
@@ -2395,6 +2402,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
 
     m_ctx->scheduler->RegisterSystem(physicsSystem);
     m_ctx->scheduler->RegisterSystem(transformSystem);
+    m_ctx->scheduler->RegisterSystem(animatorSystem);
     m_ctx->scheduler->RegisterSystem(animationSystem);
     m_ctx->scheduler->RegisterSystem(renderPrepSystem);
     m_ctx->scheduler->RegisterSystem(m_ctx->cameraSystem);
@@ -2642,6 +2650,7 @@ void EditorApp::Shutdown()
         delete m_luaScriptSystem;
         m_luaScriptSystem = nullptr;
     }
+    m_animatorSystem = nullptr;
     m_animationSystem = nullptr;
 
     // ── Clean up asset hot-reload systems ────────────────────────────────
@@ -2737,6 +2746,8 @@ void EditorApp::LoadPanelLayoutPreferences()
         else if (std::strcmp(key, "Console") == 0)              { m_showConsolePanel = enabled; }
         else if (std::strcmp(key, "AssetBrowser") == 0)         { m_showAssetBrowserPanel = enabled; }
         else if (std::strcmp(key, "MaterialEditor") == 0)       { m_showMaterialEditorPanel = enabled; }
+        else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimatorStateMachinePanel = enabled; }
+        else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimatorBlendTreePanel = enabled; }
         else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
         else if (std::strcmp(key, "PostProcessSettings") == 0)  { m_showPostProcessSettingsPanel = enabled; }
         else if (std::strcmp(key, "ImportSettings") == 0)       { m_showImportSettingsPanel = enabled; }
@@ -2762,6 +2773,8 @@ void EditorApp::SavePanelLayoutPreferences() const
     std::fprintf(file, "Console=%d\n", m_showConsolePanel ? 1 : 0);
     std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
     std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
+    std::fprintf(file, "AnimatorStateMachine=%d\n", m_showAnimatorStateMachinePanel ? 1 : 0);
+    std::fprintf(file, "AnimatorBlendTree=%d\n", m_showAnimatorBlendTreePanel ? 1 : 0);
     std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
     std::fprintf(file, "PostProcessSettings=%d\n", m_showPostProcessSettingsPanel ? 1 : 0);
     std::fprintf(file, "ImportSettings=%d\n", m_showImportSettingsPanel ? 1 : 0);
@@ -3226,6 +3239,10 @@ void EditorApp::RunFrame()
         if (m_animationSystem != nullptr && ctx.systemAllocator != nullptr)
         {
             ECS::CommandBuffer commandBuffer(ctx.systemAllocator, 1024);
+            if (m_animatorSystem != nullptr)
+            {
+                m_animatorSystem->Update(dtF, *ctx.registry, commandBuffer);
+            }
             m_animationSystem->Update(dtF, *ctx.registry, commandBuffer);
             if (!commandBuffer.IsEmpty())
             {
@@ -3958,12 +3975,23 @@ void EditorApp::RunFrame()
                     m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
                 const Scene::SkeletalPoseComponent* skeletalPoseComp =
                     m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+                Scene::AnimatorComponent* animatorComp =
+                    m_ctx->registry->TryGetComponent<Scene::AnimatorComponent>(entity);
                 Scene::AnimationPlayerComponent* animationPlayerComp =
                     m_ctx->registry->TryGetComponent<Scene::AnimationPlayerComponent>(entity);
 
                 if (cachedSkeletalAsset != nullptr && skeletalMeshComp != nullptr)
                 {
                     skeletalMeshComp->skeleton = &cachedSkeletalAsset->skeleton;
+                    if (animatorComp != nullptr)
+                    {
+                        animatorComp->clipLibrary.clear();
+                        animatorComp->clipLibrary.reserve(cachedSkeletalAsset->clips.size());
+                        for (const Scene::AnimationClip& clip : cachedSkeletalAsset->clips)
+                        {
+                            animatorComp->clipLibrary.push_back(&clip);
+                        }
+                    }
                     if (animationPlayerComp != nullptr && !cachedSkeletalAsset->clips.empty())
                     {
                         i32 currentClipIndex = -1;
@@ -4502,6 +4530,20 @@ void EditorApp::RunFrame()
                             m_materialResolver.PrimeMaterialAsset(savedMaterialAssetId, savedMaterial);
                         }
                     }
+                }
+                if (m_showAnimatorStateMachinePanel)
+                {
+                    m_animatorStateMachinePanel.Draw(
+                        m_state,
+                        *ctx.registry,
+                        &m_showAnimatorStateMachinePanel);
+                }
+                if (m_showAnimatorBlendTreePanel)
+                {
+                    m_animatorBlendTreePanel.Draw(
+                        m_state,
+                        *ctx.registry,
+                        &m_showAnimatorBlendTreePanel);
                 }
                 if (m_showRenderSettingsPanel)
                 {
@@ -5729,6 +5771,8 @@ void EditorApp::DrawMenuBar()
         ImGui::MenuItem(kConsoleWindowName, nullptr, &m_showConsolePanel);
         ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
         ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
+        ImGui::MenuItem(kAnimatorStateMachineWindowName, nullptr, &m_showAnimatorStateMachinePanel);
+        ImGui::MenuItem(kAnimatorBlendTreeWindowName, nullptr, &m_showAnimatorBlendTreePanel);
         ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
         ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &m_showPostProcessSettingsPanel);
         ImGui::MenuItem(kImportSettingsWindowName, nullptr, &m_showImportSettingsPanel);
