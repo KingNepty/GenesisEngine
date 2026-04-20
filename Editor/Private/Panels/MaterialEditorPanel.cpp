@@ -248,133 +248,7 @@ void NormalizePathForCompare(std::string& path)
 void DrawMaterialFields(Scene::MaterialComponent& material,
                         const Asset::AssetDatabase* assetDatabase)
 {
-    constexpr ImGuiTreeNodeFlags kSectionFlags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
-
-    if (ImGui::TreeNodeEx("UV Settings", kSectionFlags))
-    {
-        i32 uvType = static_cast<i32>(material.uvType);
-        if (ImGui::Combo("UV Type", &uvType, kUVTypeNames, 2))
-        {
-            material.uvType = static_cast<Scene::UVType>(uvType);
-        }
-
-        ImGui::DragFloat2("Tiling", &material.uvTiling.x, 0.01f, -64.0f, 64.0f, "%.3f");
-        ImGui::DragFloat2("Offset", &material.uvOffset.x, 0.01f, -64.0f, 64.0f, "%.3f");
-        ImGui::DragFloat2("Scroll Speed", &material.uvScrollSpeed.x, 0.001f, -16.0f, 16.0f, "%.4f");
-        ImGui::DragFloat("Rotation Speed", &material.uvRotationSpeed, 0.001f, -16.0f, 16.0f, "%.4f");
-
-        ImGui::TreePop();
-    }
-
-    if (ImGui::TreeNodeEx("Surface", kSectionFlags))
-    {
-        i32 materialType = static_cast<i32>(material.materialType);
-        if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 3))
-        {
-            material.materialType = static_cast<Scene::MaterialType>(materialType);
-        }
-
-        const bool isTranslucent = material.materialType == Scene::MaterialType::Translucent;
-        if (isTranslucent)
-        {
-            f32 refractionIor = DecodeRefractionIor(material.specular);
-            if (ImGui::DragFloat("Refraction IOR", &refractionIor, 0.01f, kRefractionIorMin, kRefractionIorMax, "%.3f"))
-            {
-                material.specular = EncodeRefractionIor(refractionIor);
-            }
-
-            f32 refractionThickness = DecodeRefractionThickness(material.roughness);
-            if (ImGui::DragFloat("Refraction Thickness", &refractionThickness, 0.005f, kRefractionThicknessMin, kRefractionThicknessMax, "%.3f"))
-            {
-                material.roughness = EncodeRefractionThickness(refractionThickness);
-            }
-
-            ImGui::TextDisabled("Translucent refraction uses IOR/Thickness controls above.");
-        }
-        else
-        {
-            ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
-            ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
-            ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
-        }
-
-        i32 alphaType = static_cast<i32>(material.alphaType);
-        if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
-        {
-            material.alphaType = static_cast<Scene::AlphaType>(alphaType);
-        }
-
-        if (material.alphaType == Scene::AlphaType::Masked)
-        {
-            ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
-        }
-
-        const bool useOpacity =
-            material.materialType == Scene::MaterialType::Translucent
-            || material.alphaType == Scene::AlphaType::Transparent;
-        if (useOpacity)
-        {
-            ImGui::ColorEdit3("Base Color", &material.baseColor.x);
-            ImGui::DragFloat("Opacity", &material.baseColor.w, 0.01f, 0.0f, 1.0f);
-        }
-        else
-        {
-            ImGui::ColorEdit4("Base Color", &material.baseColor.x);
-        }
-
-        i32 textureIndex = static_cast<i32>(material.textureIndex);
-        if (ImGui::InputInt("Texture Index", &textureIndex))
-        {
-            if (textureIndex < 0)
-            {
-                textureIndex = 0;
-            }
-            material.textureIndex = static_cast<u32>(textureIndex);
-        }
-
-        ImGui::TreePop();
-    }
-
-    if (ImGui::TreeNodeEx("Emissive", kSectionFlags))
-    {
-        ImGui::ColorEdit3("Emissive Color", &material.emissiveColor.x);
-        ImGui::DragFloat("Emissive Intensity", &material.emissiveIntensity, 0.01f, 0.0f, 100.0f, "%.3f");
-
-        char emissiveLabel[256] = {};
-        if (!ResolveAssetDisplayName(assetDatabase, material.emissiveTextureAssetId, emissiveLabel, sizeof(emissiveLabel)))
-        {
-            std::snprintf(emissiveLabel, sizeof(emissiveLabel), "Select Emissive Texture");
-        }
-        ImGui::TextDisabled("Emissive Map");
-        ImGui::Button(emissiveLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
-        if (DrawTextureAssetPicker("Browse Emissive...", "PickEmissiveTextureAssetPopup", assetDatabase, material.emissiveTextureAssetId))
-        {
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear##EmissiveTexture"))
-        {
-            material.emissiveTextureAssetId = Asset::AssetID::Invalid();
-        }
-
-        ImGui::TreePop();
-    }
-
-    if (ImGui::TreeNodeEx("Wind", kSectionFlags))
-    {
-        ImGui::Checkbox("Enable Wind", &material.windEnabled);
-        i32 windDistributionType = static_cast<i32>(material.windDistributionType);
-        if (ImGui::Combo("Distribution", &windDistributionType, kWindDistributionTypeNames, 4))
-        {
-            material.windDistributionType = static_cast<Scene::WindDistributionType>(windDistributionType);
-        }
-        ImGui::SliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
-        ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
-        ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
-        ImGui::SliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
-        ImGui::TreePop();
-    }
-
-    if (ImGui::TreeNodeEx("Texture Maps", kSectionFlags))
+    auto drawTextureMapsSubpanel = [&material, assetDatabase]()
     {
         char albedoLabel[256] = {};
         if (!ResolveAssetDisplayName(assetDatabase, material.albedoTextureAssetId, albedoLabel, sizeof(albedoLabel)))
@@ -408,10 +282,166 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
             material.normalTextureAssetId = Asset::AssetID::Invalid();
         }
 
-        ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+        char emissiveLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, material.emissiveTextureAssetId, emissiveLabel, sizeof(emissiveLabel)))
+        {
+            std::snprintf(emissiveLabel, sizeof(emissiveLabel), "Select Emissive Texture");
+        }
+        ImGui::TextDisabled("Emissive Map");
+        ImGui::Button(emissiveLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
+        if (DrawTextureAssetPicker("Browse Emissive...", "PickEmissiveTextureAssetPopup", assetDatabase, material.emissiveTextureAssetId))
+        {
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##EmissiveTexture"))
+        {
+            material.emissiveTextureAssetId = Asset::AssetID::Invalid();
+        }
 
-        ImGui::TreePop();
+        ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+    };
+
+    auto drawSettingsSubpanel = [&material]()
+    {
+        constexpr ImGuiTreeNodeFlags kSectionFlags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+
+        if (ImGui::TreeNodeEx("UV Settings", kSectionFlags))
+        {
+            i32 uvType = static_cast<i32>(material.uvType);
+            if (ImGui::Combo("UV Type", &uvType, kUVTypeNames, 2))
+            {
+                material.uvType = static_cast<Scene::UVType>(uvType);
+            }
+
+            ImGui::DragFloat2("Tiling", &material.uvTiling.x, 0.01f, -64.0f, 64.0f, "%.3f");
+            ImGui::DragFloat2("Offset", &material.uvOffset.x, 0.01f, -64.0f, 64.0f, "%.3f");
+            ImGui::DragFloat2("Scroll Speed", &material.uvScrollSpeed.x, 0.001f, -16.0f, 16.0f, "%.4f");
+            ImGui::DragFloat("Rotation Speed", &material.uvRotationSpeed, 0.001f, -16.0f, 16.0f, "%.4f");
+
+            ImGui::TreePop();
+        }
+
+        if (ImGui::TreeNodeEx("Surface", kSectionFlags))
+        {
+            i32 materialType = static_cast<i32>(material.materialType);
+            if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 3))
+            {
+                material.materialType = static_cast<Scene::MaterialType>(materialType);
+            }
+
+            const bool isTranslucent = material.materialType == Scene::MaterialType::Translucent;
+            if (isTranslucent)
+            {
+                f32 refractionIor = DecodeRefractionIor(material.specular);
+                if (ImGui::DragFloat("Refraction IOR", &refractionIor, 0.01f, kRefractionIorMin, kRefractionIorMax, "%.3f"))
+                {
+                    material.specular = EncodeRefractionIor(refractionIor);
+                }
+
+                f32 refractionThickness = DecodeRefractionThickness(material.roughness);
+                if (ImGui::DragFloat("Refraction Thickness", &refractionThickness, 0.005f, kRefractionThicknessMin, kRefractionThicknessMax, "%.3f"))
+                {
+                    material.roughness = EncodeRefractionThickness(refractionThickness);
+                }
+
+                ImGui::TextDisabled("Translucent refraction uses IOR/Thickness controls above.");
+            }
+            else
+            {
+                ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
+                ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
+                ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
+            }
+
+            i32 alphaType = static_cast<i32>(material.alphaType);
+            if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
+            {
+                material.alphaType = static_cast<Scene::AlphaType>(alphaType);
+            }
+
+            if (material.alphaType == Scene::AlphaType::Masked)
+            {
+                ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
+            }
+
+            const bool useOpacity =
+                material.materialType == Scene::MaterialType::Translucent
+                || material.alphaType == Scene::AlphaType::Transparent;
+            if (useOpacity)
+            {
+                ImGui::ColorEdit3("Base Color", &material.baseColor.x);
+                ImGui::DragFloat("Opacity", &material.baseColor.w, 0.01f, 0.0f, 1.0f);
+            }
+            else
+            {
+                ImGui::ColorEdit4("Base Color", &material.baseColor.x);
+            }
+
+            i32 textureIndex = static_cast<i32>(material.textureIndex);
+            if (ImGui::InputInt("Texture Index", &textureIndex))
+            {
+                if (textureIndex < 0)
+                {
+                    textureIndex = 0;
+                }
+                material.textureIndex = static_cast<u32>(textureIndex);
+            }
+
+            ImGui::TreePop();
+        }
+
+        if (ImGui::TreeNodeEx("Emissive", kSectionFlags))
+        {
+            ImGui::ColorEdit3("Emissive Color", &material.emissiveColor.x);
+            ImGui::DragFloat("Emissive Intensity", &material.emissiveIntensity, 0.01f, 0.0f, 100.0f, "%.3f");
+            ImGui::TreePop();
+        }
+
+        if (ImGui::TreeNodeEx("Wind", kSectionFlags))
+        {
+            ImGui::Checkbox("Enable Wind", &material.windEnabled);
+            i32 windDistributionType = static_cast<i32>(material.windDistributionType);
+            if (ImGui::Combo("Distribution", &windDistributionType, kWindDistributionTypeNames, 4))
+            {
+                material.windDistributionType = static_cast<Scene::WindDistributionType>(windDistributionType);
+            }
+            ImGui::SliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
+            ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
+            ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
+            ImGui::SliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
+            ImGui::TreePop();
+        }
+    };
+
+    if (!ImGui::BeginTabBar("MaterialEditorSubPanels"))
+    {
+        return;
     }
+
+    if (ImGui::BeginTabItem("Texture Maps"))
+    {
+        drawTextureMapsSubpanel();
+        ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem("Settings"))
+    {
+        drawSettingsSubpanel();
+        ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem("Custom"))
+    {
+        ImGui::TextDisabled("Reserved for custom material workflows.");
+        ImGui::TextWrapped("Future custom materials (for example, blending/lerp between two textures) will be exposed in this subpanel.");
+        ImGui::SeparatorText("Coming Soon");
+        ImGui::BulletText("Custom shader/material variants");
+        ImGui::BulletText("Per-material custom parameter blocks");
+        ImGui::BulletText("Specialized texture blending controls");
+        ImGui::EndTabItem();
+    }
+
+    ImGui::EndTabBar();
 }
 
 } // anonymous namespace

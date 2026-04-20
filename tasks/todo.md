@@ -5070,6 +5070,27 @@
 	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
 	- `get_errors` reports no diagnostics in changed files.
 
+# TODO - Material Editor Top Subpanels (2026-04-20)
+
+## Plan
+- [x] Reorganize Material Editor UI into top subpanels in requested order: `Texture Maps`, `Settings`, `Custom`.
+- [x] Keep existing material behavior/fields intact while moving map pickers to `Texture Maps` and tweakables to `Settings`.
+- [x] Add a `Custom` placeholder area for future custom-material workflows.
+- [x] Update editor feature docs to reflect the new subpanel layout.
+- [x] Validate diagnostics for modified files.
+
+## Review
+- Material Editor now uses a top tab bar with subpanels in the requested order:
+	- `Texture Maps` (Albedo/Normal/Emissive map pickers + Normal Intensity)
+	- `Settings` (UV, Surface, Emissive color/intensity, Wind)
+	- `Custom` (future-facing placeholder content)
+- Existing material fields and save flow were preserved; this change is UI organization-focused.
+- Updated docs:
+	- `Docs/FEATURE_LOCATIONS.md`
+	- `Docs/IMPLEMENTED_FEATURES.md`
+- Verification:
+	- `get_errors` reports no diagnostics in modified files.
+
 # TODO - Gizmo Out-of-Range Camera-Follow Fix (2026-04-20)
 
 ## Plan
