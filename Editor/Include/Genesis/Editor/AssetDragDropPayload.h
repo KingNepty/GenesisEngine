@@ -16,6 +16,7 @@ struct AssetDragDropPayload
     Asset::AssetID       assetId = {};
     Asset::GenaAssetType assetType = Asset::GenaAssetType::Unknown;
     char                 runtimePath[512] = {};
+    char                 sourcePath[512] = {};
 };
 
 [[nodiscard]] inline bool IsSpawnableAssetType(Asset::GenaAssetType type)

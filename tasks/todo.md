@@ -1,3 +1,64 @@
+# TODO - Asset Browser Scene Open + Settings Persist + Explorer Path (2026-04-20)
+
+## Plan
+- [x] Keep drag/multi-drag move path stable and use it as baseline while adding the next Asset Browser interactions.
+- [x] Add scene-file double-click open request from Asset Browser (grid/list parity) and consume it in `EditorApp` via existing scene-open flow.
+- [x] Persist Asset Browser thumbnail size in `.editor_settings.cfg` through existing editor settings load/save path.
+- [x] Fix `Show in Explorer` to use normalized absolute filesystem paths.
+- [x] Validate diagnostics, rebuild `GenesisEditor`, and run startup smoke check.
+
+## Review
+- Added scene open request plumbing in `AssetBrowserPanel` and consumed it in `EditorApp` so double-clicking `.gscene` / `.genscene` entries now opens scenes directly from both grid and list branches.
+- Persisted thumbnail size by adding `AssetBrowserThumbnailSize` load/save integration to `EditorApp::LoadEditorSettings` / `SaveEditorSettings`, with panel-side clamping via `SetThumbnailSize`.
+- Hardened `Show in Explorer` to resolve and normalize absolute paths before invoking explorer selection, avoiding wrong-target launches from process working directory differences.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeds (Debug) and rebuilds `GenesisEditor`.
+	- Startup smoke probe confirms editor remains running over initial window (`RUNNING_AFTER_8S`).
+
+# TODO - Asset Browser Ctrl Multi-Selection Actions (2026-04-20)
+
+## Plan
+- [x] Add fixed-capacity multi-selection state and helper utilities in `AssetBrowserPanel` (toggle/add/remove/select-single) without per-frame heap allocations.
+- [x] Apply Ctrl-click multi-selection behavior in both grid and list paths with selection parity and deterministic primary selection.
+- [x] Implement selection-aware bulk actions (delete, duplicate, drag-move) while preserving existing single-item behavior and payload compatibility.
+- [x] Validate diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Added fixed-capacity selection storage (`kMaxEntries` per-entry selection flags + primary selected path) and selection helpers (single select, Ctrl-toggle, remove, remap, deleted-prefix pruning) in `AssetBrowserPanel` to avoid per-frame heap allocations.
+- Grid/list parity:
+	- Ctrl+click toggles selection membership in both modes.
+	- Non-Ctrl click selects one entry.
+	- Double-click folder navigation behavior is preserved.
+- Added selection-aware bulk actions via per-entry context menu:
+	- `Delete` deletes all selected entries in current directory.
+	- `Duplicate` duplicates all selected files in current directory and queues reimport for duplicated source assets.
+	- `Reimport` supports selected source assets.
+- Multi-drag move now expands from the dragged selected item to selected-set move sources (current-directory subset), prunes redundant nested descendants, and executes batched move with existing validation guards.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeds (Debug) and rebuilds `GenesisEditor`.
+
+# TODO - Asset Browser Drag Move System (2026-04-20)
+
+## Plan
+- [x] Add shared drag-move helpers for validating and moving files/folders into destination directories.
+- [x] Enable drag sources for asset-browser entries and attach source-path metadata needed for folder drop targets.
+- [x] Add folder drag-drop targets in both grid and list view paths (and keep state remap/reimport/refresh consistent).
+- [x] Validate touched-file diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Added shared move handling in `AssetBrowserPanel`:
+	- payload-aware folder drop target handling,
+	- move validation (in-root checks, same-directory no-op guard, destination-exists guard, folder-into-self guard),
+	- move execution via `std::filesystem::rename` plus path remap/reimport/refresh updates.
+- Unified entry drag payload generation so every browser entry can act as a move source while preserving logical-asset payload fields for existing viewport/inspector drop consumers.
+- Added folder drop targets in both list and grid entry paths and in directory tree nodes.
+- Extended shared drag payload with `sourcePath` so move targets resolve source file/folder paths deterministically.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeds (Debug) and rebuilds `GenesisEditor`.
+
 # TODO - scene.glb SubMesh Slot Mapping + Selection FPS Fix (2026-04-20)
 
 ## Plan

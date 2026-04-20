@@ -1109,6 +1109,71 @@ Asset Browser features must be implemented in both view branches to avoid mode-s
 
 ---
 
+### Editor/UI - Asset Browser Drag-Move Source Path Contract
+
+❌ WRONG:
+Using runtime-only drag payload fields as the source for filesystem move operations, which can resolve imported logical assets to runtime/library artifact paths instead of source paths.
+
+✅ CORRECT:
+Publish an explicit source path in the shared asset-browser drag payload and use that field for file/folder move targets, while preserving existing logical payload fields for viewport/inspector drops.
+
+RULE:
+Asset Browser filesystem drag-move operations must resolve source entries from a dedicated source-path payload field, not from runtime artifact paths.
+
+---
+
+### Editor/UI - Asset Browser Multi-Selection Action Contract
+
+❌ WRONG:
+Implementing Ctrl multi-selection only in one view mode or executing delete/duplicate/drag actions from a single active entry while ignoring the selected set.
+
+✅ CORRECT:
+Keep list/grid Ctrl-selection behavior in sync and route delete/duplicate/drag-move operations through one shared selected-entry collector (with current-directory scoping and nested-drag source pruning).
+
+RULE:
+Asset Browser multi-selection actions must use one shared selected-set path in both list and grid modes, with no per-frame dynamic allocation for selection tracking.
+
+---
+
+### Editor/UI - Asset Browser Selection State Footprint Contract
+
+❌ WRONG:
+Storing one full path buffer per potential entry (`kMaxEntries x 512`) inside `AssetBrowserPanel` selection state, inflating `EditorApp` object footprint and destabilizing startup in stack-allocated app flows.
+
+✅ CORRECT:
+Represent multi-selection with compact per-entry flags/count plus one primary selected path string, and derive selected entries from current directory cache when performing bulk actions.
+
+RULE:
+Editor panel selection state must remain compact; avoid large per-entry path-buffer arrays in panel members.
+
+---
+
+### Editor/UI - Asset Browser Scene Open + Settings Persistence Contract
+
+❌ WRONG:
+Handling scene-file double-click only as local panel selection state (no open request), and keeping thumbnail size purely in panel runtime state so it resets on next editor launch.
+
+✅ CORRECT:
+Emit an explicit scene-open request from Asset Browser double-click (list/grid parity) and consume it in `EditorApp` through the existing scene loading path; persist thumbnail size in `.editor_settings.cfg` with load/save integration.
+
+RULE:
+Asset Browser interactions that affect application state must bridge panel-to-app via explicit consume requests, and user-tuned panel settings must be serialized through editor settings.
+
+---
+
+### Editor/UI - Asset Browser Show in Explorer Path Canonicalization Contract
+
+❌ WRONG:
+Passing raw browser entry paths directly to `explorer /select` without canonicalization, relying on process working directory/path separator quirks.
+
+✅ CORRECT:
+Resolve entry path to absolute, normalize it, convert to OS-preferred separators, then invoke Explorer selection.
+
+RULE:
+All file-manager launch actions from editor UI must canonicalize paths before shell invocation.
+
+---
+
 ### Architecture – Material Source Ownership
 
 ❌ WRONG:

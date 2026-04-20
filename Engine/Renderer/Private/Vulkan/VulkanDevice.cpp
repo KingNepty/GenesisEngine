@@ -11,6 +11,7 @@
 
 #include <cstring>
 #include <algorithm>
+#include <vector>
 
 namespace Genesis::Render
 {
@@ -35,13 +36,35 @@ static constexpr u32 kOptionalRTExtensionCount = static_cast<u32>(
 /// @brief Checks whether all optional RT extensions are available on the device.
 static bool CheckRTExtensionSupport(VkPhysicalDevice device)
 {
-    u32 extCount = 0;
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    if (device == VK_NULL_HANDLE)
+    {
+        return false;
+    }
 
-    constexpr u32 kMaxExts = 512;
-    VkExtensionProperties available[kMaxExts];
-    if (extCount > kMaxExts) { extCount = kMaxExts; }
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available);
+    u32 extCount = 0;
+    VkResult result = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to enumerate optional RT device extensions (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
+
+    if (extCount == 0)
+    {
+        return false;
+    }
+
+    std::vector<VkExtensionProperties> available(extCount);
+    result = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to query optional RT device extension list (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
 
     for (const char* rtExt : kOptionalRTExtensions)
     {
@@ -120,11 +143,30 @@ static void DestroyDebugUtilsMessengerEXT(
 static bool CheckValidationLayerSupport()
 {
     u32 layerCount = 0;
-    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    VkResult result = vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to enumerate Vulkan instance layers (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
 
-    VkLayerProperties layers[128]; // Stack alloc — safe for typical counts
+    if (layerCount == 0)
+    {
+        return false;
+    }
+
+    VkLayerProperties layers[128] = {}; // Stack alloc — safe for typical counts
     if (layerCount > 128) { layerCount = 128; }
-    vkEnumerateInstanceLayerProperties(&layerCount, layers);
+    result = vkEnumerateInstanceLayerProperties(&layerCount, layers);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to query Vulkan instance layer list (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
 
     for (u32 i = 0; i < layerCount; ++i)
     {
@@ -216,6 +258,12 @@ bool VulkanDevice::CreateInstance()
     // Required extensions from GLFW
     u32 glfwExtCount = 0;
     const char** glfwExts = glfwGetRequiredInstanceExtensions(&glfwExtCount);
+    if (glfwExts == nullptr || glfwExtCount == 0)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                      "GLFW did not return required Vulkan instance extensions");
+        return false;
+    }
 
     // Build extension list
     constexpr u32 kMaxExts = 16;
@@ -312,23 +360,47 @@ bool VulkanDevice::CreateSurface(GLFWwindow* window)
 
 bool VulkanDevice::PickPhysicalDevice()
 {
+    if (m_instance == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                      "Cannot pick Vulkan physical device without a valid instance");
+        return false;
+    }
+
     u32 deviceCount = 0;
-    vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
+    VkResult result = vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                      "Failed to enumerate Vulkan physical devices (VkResult=%d)",
+                      static_cast<i32>(result));
+        return false;
+    }
 
     if (deviceCount == 0)
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "No Vulkan-capable GPUs found");
         return false;
     }
-
     constexpr u32 kMaxDevices = 8;
-    VkPhysicalDevice devices[kMaxDevices];
+    VkPhysicalDevice devices[kMaxDevices] = {};
     if (deviceCount > kMaxDevices) { deviceCount = kMaxDevices; }
-    vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices);
+    result = vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                      "Failed to query Vulkan physical device handles (VkResult=%d)",
+                      static_cast<i32>(result));
+        return false;
+    }
 
     i32 bestScore = -1;
     for (u32 i = 0; i < deviceCount; ++i)
     {
+        if (devices[i] == VK_NULL_HANDLE)
+        {
+            continue;
+        }
         if (IsDeviceSuitable(devices[i]))
         {
             i32 score = RateDevice(devices[i]);
@@ -354,6 +426,11 @@ bool VulkanDevice::PickPhysicalDevice()
 
 bool VulkanDevice::IsDeviceSuitable(VkPhysicalDevice device) const
 {
+    if (device == VK_NULL_HANDLE || m_surface == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
     // Check queue families
     QueueFamilyIndices indices = FindQueueFamilies(device);
     if (!indices.IsComplete())
@@ -363,12 +440,27 @@ bool VulkanDevice::IsDeviceSuitable(VkPhysicalDevice device) const
 
     // Check required extensions
     u32 extCount = 0;
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    VkResult result = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    if (result != VK_SUCCESS)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to enumerate required device extensions (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
 
-    constexpr u32 kMaxExts = 512;
-    VkExtensionProperties availableExtensions[kMaxExts];
-    if (extCount > kMaxExts) { extCount = kMaxExts; }
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExtensions);
+    std::vector<VkExtensionProperties> availableExtensions(extCount);
+    result = vkEnumerateDeviceExtensionProperties(device,
+                                                  nullptr,
+                                                  &extCount,
+                                                  availableExtensions.data());
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Failed to query required device extension list (VkResult=%d)",
+                     static_cast<i32>(result));
+        return false;
+    }
 
     for (const char* required : kRequiredDeviceExtensions)
     {
@@ -399,25 +491,40 @@ QueueFamilyIndices VulkanDevice::FindQueueFamilies(VkPhysicalDevice device) cons
 {
     QueueFamilyIndices indices;
 
+    if (device == VK_NULL_HANDLE || m_surface == VK_NULL_HANDLE)
+    {
+        return indices;
+    }
+
     u32 familyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &familyCount, nullptr);
+    if (familyCount == 0)
+    {
+        return indices;
+    }
 
     constexpr u32 kMaxFamilies = 16;
-    VkQueueFamilyProperties families[kMaxFamilies];
+    VkQueueFamilyProperties2 families[kMaxFamilies] = {};
     if (familyCount > kMaxFamilies) { familyCount = kMaxFamilies; }
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families);
+    for (u32 i = 0; i < familyCount; ++i)
+    {
+        families[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties2(device, &familyCount, families);
 
     for (u32 i = 0; i < familyCount; ++i)
     {
+        const VkQueueFlags queueFlags = families[i].queueFamilyProperties.queueFlags;
+
         // Graphics + compute
-        if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+        if (queueFlags & VK_QUEUE_GRAPHICS_BIT)
         {
             indices.graphicsFamily = i;
         }
 
         // Dedicated transfer (no graphics)
-        if ((families[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
-            !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+        if ((queueFlags & VK_QUEUE_TRANSFER_BIT) &&
+            !(queueFlags & VK_QUEUE_GRAPHICS_BIT))
         {
             indices.transferFamily = i;
         }
@@ -522,8 +629,57 @@ bool VulkanDevice::CreateLogicalDevice()
         queueCreateInfos[i].pQueuePriorities = &queuePriority;
     }
 
-    // ── Probe optional RT extension support ────────────────────────────────
-    bool rtAvailable = CheckRTExtensionSupport(m_physicalDevice);
+    // Query supported core/optional features before building the request chain.
+    VkPhysicalDeviceRayQueryFeaturesKHR supportedRayQuery{};
+    supportedRayQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR supportedAccel{};
+    supportedAccel.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    supportedAccel.pNext = &supportedRayQuery;
+
+    VkPhysicalDeviceVulkan13Features supported13{};
+    supported13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    supported13.pNext = &supportedAccel;
+
+    VkPhysicalDeviceVulkan12Features supported12{};
+    supported12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    supported12.pNext = &supported13;
+
+    VkPhysicalDeviceFeatures2 supportedFeatures{};
+    supportedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    supportedFeatures.pNext = &supported12;
+    vkGetPhysicalDeviceFeatures2(m_physicalDevice, &supportedFeatures);
+
+    const bool hasRequiredCoreFeatures =
+        supported13.dynamicRendering == VK_TRUE &&
+        supported13.synchronization2 == VK_TRUE &&
+        supported12.descriptorIndexing == VK_TRUE &&
+        supported12.runtimeDescriptorArray == VK_TRUE &&
+        supported12.descriptorBindingPartiallyBound == VK_TRUE &&
+        supported12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
+        supported12.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE &&
+        supported12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
+        supported12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE &&
+        supported12.bufferDeviceAddress == VK_TRUE &&
+        supported12.timelineSemaphore == VK_TRUE &&
+        supportedFeatures.features.fillModeNonSolid == VK_TRUE &&
+        supportedFeatures.features.wideLines == VK_TRUE &&
+        supportedFeatures.features.samplerAnisotropy == VK_TRUE &&
+        supportedFeatures.features.multiDrawIndirect == VK_TRUE;
+
+    if (!hasRequiredCoreFeatures)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer,
+                      "Physical device is missing required Vulkan core features for Genesis renderer");
+        return false;
+    }
+
+    // ── Probe optional RT extension/feature support ────────────────────────
+    const bool rtExtensionsAvailable = CheckRTExtensionSupport(m_physicalDevice);
+    const bool rtFeatureSupport =
+        supportedAccel.accelerationStructure == VK_TRUE &&
+        supportedRayQuery.rayQuery == VK_TRUE;
+    const bool rtAvailable = rtExtensionsAvailable && rtFeatureSupport;
 
     // Build combined extension list: required + optional RT
     constexpr u32 kMaxDeviceExts = 16;
@@ -559,32 +715,33 @@ bool VulkanDevice::CreateLogicalDevice()
     // Vulkan 1.3 features — dynamic rendering + synchronization2
     VkPhysicalDeviceVulkan13Features features13{};
     features13.sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    features13.dynamicRendering = VK_TRUE;
-    features13.synchronization2 = VK_TRUE;
+    features13.dynamicRendering = supported13.dynamicRendering;
+    features13.synchronization2 = supported13.synchronization2;
 
     // Vulkan 1.2 features — descriptor indexing for bindless
     VkPhysicalDeviceVulkan12Features features12{};
     features12.sType                                             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     features12.pNext                                             = &features13;
-    features12.descriptorIndexing                                = VK_TRUE;
-    features12.runtimeDescriptorArray                            = VK_TRUE;
-    features12.descriptorBindingPartiallyBound                   = VK_TRUE;
-    features12.descriptorBindingSampledImageUpdateAfterBind      = VK_TRUE;
-    features12.descriptorBindingStorageBufferUpdateAfterBind     = VK_TRUE;
-    features12.shaderSampledImageArrayNonUniformIndexing         = VK_TRUE;  // Required for nonuniformEXT() in shaders (Phase 8)
-    features12.shaderStorageBufferArrayNonUniformIndexing        = VK_TRUE;  // Required for SSBO non-uniform indexing
-    features12.bufferDeviceAddress                               = VK_TRUE;
-    features12.timelineSemaphore                                 = VK_TRUE;
+    features12.descriptorIndexing                                = supported12.descriptorIndexing;
+    features12.runtimeDescriptorArray                            = supported12.runtimeDescriptorArray;
+    features12.descriptorBindingPartiallyBound                   = supported12.descriptorBindingPartiallyBound;
+    features12.descriptorBindingSampledImageUpdateAfterBind      = supported12.descriptorBindingSampledImageUpdateAfterBind;
+    features12.descriptorBindingStorageBufferUpdateAfterBind     = supported12.descriptorBindingStorageBufferUpdateAfterBind;
+    features12.shaderSampledImageArrayNonUniformIndexing         = supported12.shaderSampledImageArrayNonUniformIndexing;
+    features12.shaderStorageBufferArrayNonUniformIndexing        = supported12.shaderStorageBufferArrayNonUniformIndexing;
+    features12.bufferDeviceAddress                               = supported12.bufferDeviceAddress;
+    features12.timelineSemaphore                                 = supported12.timelineSemaphore;
 
     // ── Optional RT features (chained only when extensions are available) ──
     VkPhysicalDeviceAccelerationStructureFeaturesKHR accelFeatures{};
     accelFeatures.sType                = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-    accelFeatures.accelerationStructure = VK_TRUE;
-    accelFeatures.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+    accelFeatures.accelerationStructure = supportedAccel.accelerationStructure;
+    accelFeatures.descriptorBindingAccelerationStructureUpdateAfterBind =
+        supportedAccel.descriptorBindingAccelerationStructureUpdateAfterBind;
 
     VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{};
     rayQueryFeatures.sType    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-    rayQueryFeatures.rayQuery = VK_TRUE;
+    rayQueryFeatures.rayQuery = supportedRayQuery.rayQuery;
 
     if (rtAvailable)
     {
@@ -595,10 +752,10 @@ bool VulkanDevice::CreateLogicalDevice()
     VkPhysicalDeviceFeatures2 deviceFeatures{};
     deviceFeatures.sType                             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     deviceFeatures.pNext                             = &features12;
-    deviceFeatures.features.fillModeNonSolid         = VK_TRUE;
-    deviceFeatures.features.wideLines                = VK_TRUE;
-    deviceFeatures.features.samplerAnisotropy        = VK_TRUE;
-    deviceFeatures.features.multiDrawIndirect        = VK_TRUE;
+    deviceFeatures.features.fillModeNonSolid         = supportedFeatures.features.fillModeNonSolid;
+    deviceFeatures.features.wideLines                = supportedFeatures.features.wideLines;
+    deviceFeatures.features.samplerAnisotropy        = supportedFeatures.features.samplerAnisotropy;
+    deviceFeatures.features.multiDrawIndirect        = supportedFeatures.features.multiDrawIndirect;
 
     VkDeviceCreateInfo createInfo{};
     createInfo.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -608,6 +765,7 @@ bool VulkanDevice::CreateLogicalDevice()
     createInfo.enabledExtensionCount   = enabledExtCount;
     createInfo.ppEnabledExtensionNames = enabledExtensions;
 
+    GEN_LOG_DEBUG(Core::Log::Category::Renderer, "Calling vkCreateDevice");
     VkResult result = vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device);
     if (result != VK_SUCCESS)
     {
@@ -615,6 +773,7 @@ bool VulkanDevice::CreateLogicalDevice()
             "Failed to create Vulkan logical device (VkResult=%d)", static_cast<i32>(result));
         return false;
     }
+    GEN_LOG_DEBUG(Core::Log::Category::Renderer, "vkCreateDevice succeeded");
 
     // Retrieve queue handles
     vkGetDeviceQueue(m_device, m_queueFamilies.graphicsFamily, 0, &m_graphicsQueue);

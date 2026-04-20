@@ -66,6 +66,9 @@ constexpr usize kMaxMessageLength = 1024;
 /// @brief Maximum length for the final output line (with prefix, file, etc.).
 constexpr usize kMaxOutputLength = 2048;
 
+/// @brief Thread-local recursion depth guard for log emission.
+thread_local u32 s_logDepth = 0;
+
 [[nodiscard]] FILE* GetOutputStream(Severity severity)
 {
     return (severity >= Severity::Warn) ? stderr : stdout;
@@ -182,15 +185,26 @@ void LogMessage(
     i32 line,
     const char* fmt, ...)
 {
+    // Re-entrant log calls can recurse indefinitely (for example when runtime
+    // internals emit logs while a log is already being formatted/emitted).
+    // Guard per-thread to prevent stack overflow.
+    if (s_logDepth > 0)
+    {
+        return;
+    }
+    ++s_logDepth;
+
     // Early-out: severity filter
     if (severity < s_minSeverity)
     {
+        --s_logDepth;
         return;
     }
 
     // Early-out: category filter
     if (!IsCategoryEnabled(category))
     {
+        --s_logDepth;
         return;
     }
 
@@ -246,8 +260,11 @@ void LogMessage(
     // Fatal: abort after logging
     if (severity == Severity::Fatal) [[unlikely]]
     {
+        --s_logDepth;
         std::abort();
     }
+
+    --s_logDepth;
 }
 
 } // namespace Genesis::Core::Log

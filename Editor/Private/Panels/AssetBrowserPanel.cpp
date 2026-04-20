@@ -202,15 +202,19 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
     return std::filesystem::path();
 }
 
-[[nodiscard]] bool DuplicatePrefabSourceAsset(const char* sourcePath)
+[[nodiscard]] bool DuplicateFileOnDisk(const char* sourcePath,
+                                       std::filesystem::path& outDuplicatedPath)
 {
+    outDuplicatedPath = std::filesystem::path();
+
     if (sourcePath == nullptr || sourcePath[0] == '\0')
     {
         return false;
     }
 
     const std::filesystem::path source(sourcePath);
-    if (!source.has_extension() || !IsPrefabExtension(source.extension().string().c_str()))
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(source, ec) || ec)
     {
         return false;
     }
@@ -221,9 +225,15 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
         return false;
     }
 
-    std::error_code ec;
+    ec.clear();
     std::filesystem::copy_file(source, destination, std::filesystem::copy_options::none, ec);
-    return !ec;
+    if (ec)
+    {
+        return false;
+    }
+
+    outDuplicatedPath = destination;
+    return true;
 }
 
 [[nodiscard]] std::filesystem::path BuildRuntimeAbsolutePath(const char* assetRoot,
@@ -300,31 +310,6 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
 
 [[nodiscard]] bool IsPathPrefix(const char* path, const char* prefix);
 
-void ClearSelectionForDeletedPath(const char* deletedPath,
-                                  char* selectedPath,
-                                  char* dragPath,
-                                  bool* isDragging)
-{
-    if (deletedPath == nullptr || deletedPath[0] == '\0')
-    {
-        return;
-    }
-
-    if (selectedPath != nullptr && IsPathPrefix(selectedPath, deletedPath))
-    {
-        selectedPath[0] = '\0';
-    }
-
-    if (dragPath != nullptr && IsPathPrefix(dragPath, deletedPath))
-    {
-        dragPath[0] = '\0';
-        if (isDragging != nullptr)
-        {
-            *isDragging = false;
-        }
-    }
-}
-
 void NormalizePathSlashes(char* path)
 {
     if (path == nullptr)
@@ -344,6 +329,53 @@ void NormalizePathSlashes(char* path)
 [[nodiscard]] bool IsGmatSourceEntry(const AssetBrowserEntry& entry)
 {
     return entry.isSourceAsset && EqualsIgnoreCase(entry.extension, ".gmat");
+}
+
+[[nodiscard]] bool IsSceneSourceEntry(const AssetBrowserEntry& entry)
+{
+    return !entry.isDirectory &&
+           (entry.assetType == Asset::GenaAssetType::Scene ||
+            EqualsIgnoreCase(entry.extension, ".gscene") ||
+            EqualsIgnoreCase(entry.extension, ".genscene"));
+}
+
+void ShowPathInExplorer(const char* path)
+{
+#ifdef _WIN32
+    if (path == nullptr || path[0] == '\0')
+    {
+        return;
+    }
+
+    std::error_code ec;
+    std::filesystem::path explorerPath = std::filesystem::absolute(std::filesystem::path(path), ec);
+    if (ec)
+    {
+        explorerPath = std::filesystem::path(path);
+    }
+
+    explorerPath = explorerPath.lexically_normal();
+    explorerPath.make_preferred();
+
+    std::string explorerPathStr = explorerPath.string();
+    if (explorerPathStr.empty())
+    {
+        return;
+    }
+
+    for (char& c : explorerPathStr)
+    {
+        if (c == '/')
+        {
+            c = '\\';
+        }
+    }
+
+    std::string command = "explorer /select,\"" + explorerPathStr + "\"";
+    static_cast<void>(::system(command.c_str()));
+#else
+    (void)path;
+#endif
 }
 
 [[nodiscard]] bool IsInternalArtifactExtension(const char* ext)
@@ -524,6 +556,75 @@ void BuildLogicalDisplayName(const AssetBrowserEntry& entry, char* outLabel, usi
                   static_cast<int>(stemLen),
                   entry.name,
                   typeLabel);
+}
+
+[[nodiscard]] bool CanPublishLogicalAssetPayload(const AssetBrowserEntry& entry)
+{
+    const bool canDragLuaScript =
+        !entry.isDirectory &&
+        entry.isSourceAsset &&
+        EqualsIgnoreCase(entry.extension, ".lua");
+
+    const bool canDragLogicalAsset =
+        !entry.isDirectory &&
+        entry.isSourceAsset &&
+        IsSpawnableAssetType(entry.assetType) &&
+        (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
+
+    return canDragLuaScript || canDragLogicalAsset;
+}
+
+void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
+                                    AssetDragDropPayload& outPayload)
+{
+    outPayload = {};
+    outPayload.assetId = entry.assetId;
+    outPayload.assetType = entry.assetType;
+    std::snprintf(outPayload.sourcePath,
+                  sizeof(outPayload.sourcePath),
+                  "%s",
+                  entry.relativePath);
+
+    if (entry.isDirectory)
+    {
+        std::snprintf(outPayload.runtimePath,
+                      sizeof(outPayload.runtimePath),
+                      "%s",
+                      entry.relativePath);
+        return;
+    }
+
+    if (entry.isSourceAsset && EqualsIgnoreCase(entry.extension, ".lua"))
+    {
+        std::snprintf(outPayload.runtimePath,
+                      sizeof(outPayload.runtimePath),
+                      "%s",
+                      entry.relativePath);
+        return;
+    }
+
+    if (IsPrefabExtension(entry.extension))
+    {
+        std::snprintf(outPayload.runtimePath,
+                      sizeof(outPayload.runtimePath),
+                      "%s",
+                      entry.relativePath);
+        return;
+    }
+
+    if (CanPublishLogicalAssetPayload(entry) && entry.runtimePath[0] != '\0')
+    {
+        std::snprintf(outPayload.runtimePath,
+                      sizeof(outPayload.runtimePath),
+                      "%s",
+                      entry.runtimePath);
+        return;
+    }
+
+    std::snprintf(outPayload.runtimePath,
+                  sizeof(outPayload.runtimePath),
+                  "%s",
+                  entry.relativePath);
 }
 
 [[nodiscard]] Asset::GenaAssetType DetectTypeFromSourceExt(const char* ext)
@@ -901,6 +1002,14 @@ void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* d
     NormalizePathSlashes(m_assetRoot);
     NormalizePathSlashes(m_currentDir);
 
+    m_selectedPath[0] = '\0';
+    std::memset(m_selectedEntries, 0, sizeof(m_selectedEntries));
+    m_selectedEntryCount = 0;
+    m_dragPath[0] = '\0';
+    m_isDragging = false;
+    m_requestOpenScene = false;
+    m_sceneOpenRequestPath[0] = '\0';
+
     m_assetDatabase = database;
     m_initialized   = true;
     m_needsRefresh  = true;
@@ -1000,7 +1109,7 @@ void AssetBrowserPanel::Draw(
 
     constexpr f32 kTreeWidth = 180.0f;
     ImGui::BeginChild("DirTree", ImVec2(kTreeWidth, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
-    DrawDirectoryTree(StringView(m_assetRoot));
+    DrawDirectoryTree(StringView(m_assetRoot), importer);
     ImGui::EndChild();
 
     ImGui::SameLine();
@@ -1024,6 +1133,13 @@ StringView AssetBrowserPanel::GetSelectedAssetPath() const
 {
     if (m_selectedPath[0] == '\0')
     {
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            if (m_selectedEntries[i])
+            {
+                return StringView(m_entries[i].relativePath);
+            }
+        }
         return StringView();
     }
 
@@ -1040,11 +1156,652 @@ StringView AssetBrowserPanel::GetDragPayloadPath() const
     return StringView(m_dragPath);
 }
 
+bool AssetBrowserPanel::IsPathSelected(const char* path) const
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (std::strcmp(m_entries[i].relativePath, path) == 0)
+        {
+            return m_selectedEntries[i];
+        }
+    }
+
+    return (m_selectedPath[0] != '\0' && std::strcmp(m_selectedPath, path) == 0);
+}
+
+void AssetBrowserPanel::SelectSinglePath(const char* path)
+{
+    std::memset(m_selectedEntries, 0, sizeof(m_selectedEntries));
+    m_selectedEntryCount = 0;
+    m_selectedPath[0] = '\0';
+
+    if (path == nullptr || path[0] == '\0')
+    {
+        return;
+    }
+
+    std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", path);
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (std::strcmp(m_entries[i].relativePath, path) == 0)
+        {
+            m_selectedEntries[i] = true;
+            m_selectedEntryCount = 1;
+            break;
+        }
+    }
+}
+
+void AssetBrowserPanel::AddSelectedPath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return;
+    }
+
+    std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", path);
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (std::strcmp(m_entries[i].relativePath, path) != 0)
+        {
+            continue;
+        }
+
+        if (!m_selectedEntries[i])
+        {
+            m_selectedEntries[i] = true;
+            ++m_selectedEntryCount;
+        }
+        return;
+    }
+}
+
+void AssetBrowserPanel::RemoveSelectedPath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return;
+    }
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (std::strcmp(m_entries[i].relativePath, path) == 0 && m_selectedEntries[i])
+        {
+            m_selectedEntries[i] = false;
+            if (m_selectedEntryCount > 0)
+            {
+                --m_selectedEntryCount;
+            }
+            break;
+        }
+    }
+
+    if (m_selectedPath[0] != '\0' && std::strcmp(m_selectedPath, path) == 0)
+    {
+        m_selectedPath[0] = '\0';
+    }
+
+    if (m_selectedPath[0] == '\0')
+    {
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            if (m_selectedEntries[i])
+            {
+                std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", m_entries[i].relativePath);
+                return;
+            }
+        }
+    }
+}
+
+void AssetBrowserPanel::ToggleSelectedPath(const char* path)
+{
+    if (IsPathSelected(path))
+    {
+        RemoveSelectedPath(path);
+        return;
+    }
+
+    AddSelectedPath(path);
+}
+
+void AssetBrowserPanel::RemoveSelectionForDeletedPath(const char* deletedPath)
+{
+    if (deletedPath == nullptr || deletedPath[0] == '\0')
+    {
+        return;
+    }
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (m_selectedEntries[i] && IsPathPrefix(m_entries[i].relativePath, deletedPath))
+        {
+            m_selectedEntries[i] = false;
+            if (m_selectedEntryCount > 0)
+            {
+                --m_selectedEntryCount;
+            }
+        }
+    }
+
+    if (m_selectedPath[0] != '\0' && IsPathPrefix(m_selectedPath, deletedPath))
+    {
+        m_selectedPath[0] = '\0';
+    }
+
+    if (m_selectedPath[0] == '\0')
+    {
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            if (m_selectedEntries[i])
+            {
+                std::snprintf(m_selectedPath, sizeof(m_selectedPath), "%s", m_entries[i].relativePath);
+                break;
+            }
+        }
+    }
+}
+
+void AssetBrowserPanel::RemapSelectionPathPrefix(const char* oldPrefix, const char* newPrefix)
+{
+    if (oldPrefix == nullptr || oldPrefix[0] == '\0' ||
+        newPrefix == nullptr || newPrefix[0] == '\0')
+    {
+        return;
+    }
+
+    RemapPathPrefix(m_selectedPath, sizeof(m_selectedPath), oldPrefix, newPrefix);
+
+    // Current directory cache still reflects pre-remap paths until refresh.
+    std::memset(m_selectedEntries, 0, sizeof(m_selectedEntries));
+    m_selectedEntryCount = 0;
+}
+
+u32 AssetBrowserPanel::CollectSelectedEntries(const AssetBrowserEntry& contextEntry,
+                                              AssetBrowserEntry* outEntries,
+                                              u32 outCapacity,
+                                              bool includeDirectories,
+                                              bool includeFiles) const
+{
+    if (outEntries == nullptr || outCapacity == 0)
+    {
+        return 0;
+    }
+
+    auto includeEntry = [includeDirectories, includeFiles](const AssetBrowserEntry& entry) -> bool
+    {
+        if (entry.isDirectory)
+        {
+            return includeDirectories;
+        }
+        return includeFiles;
+    };
+
+    u32 outCount = 0;
+    const bool hasSelectedInCurrentDirectory = (m_selectedEntryCount > 0);
+    for (u32 i = 0; i < m_entryCount && outCount < outCapacity; ++i)
+    {
+        const AssetBrowserEntry& entry = m_entries[i];
+        if (!m_selectedEntries[i])
+        {
+            continue;
+        }
+        if (!includeEntry(entry))
+        {
+            continue;
+        }
+
+        outEntries[outCount++] = entry;
+    }
+
+    if (outCount > 0)
+    {
+        return outCount;
+    }
+
+    if (hasSelectedInCurrentDirectory)
+    {
+        return 0;
+    }
+
+    if (includeEntry(contextEntry))
+    {
+        outEntries[0] = contextEntry;
+        return 1;
+    }
+
+    return 0;
+}
+
+bool AssetBrowserPanel::DeleteSelectionOrEntry(const AssetBrowserEntry& contextEntry)
+{
+    const bool hasSelection = (m_selectedEntryCount > 0);
+
+    bool deletedAny = false;
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        const AssetBrowserEntry& target = m_entries[i];
+        const bool isTarget = hasSelection
+            ? m_selectedEntries[i]
+            : (std::strcmp(target.relativePath, contextEntry.relativePath) == 0);
+        if (!isTarget)
+        {
+            continue;
+        }
+
+        if (!DeleteAssetBrowserEntryOnDisk(target, m_assetRoot))
+        {
+            if (!hasSelection)
+            {
+                break;
+            }
+            continue;
+        }
+
+        deletedAny = true;
+        RemoveSelectionForDeletedPath(target.relativePath);
+        if (IsPathPrefix(m_dragPath, target.relativePath))
+        {
+            m_dragPath[0] = '\0';
+            m_isDragging = false;
+        }
+
+        if (!hasSelection)
+        {
+            break;
+        }
+    }
+
+    if (deletedAny)
+    {
+        m_needsRefresh = true;
+    }
+
+    return deletedAny;
+}
+
+bool AssetBrowserPanel::DuplicateSelectionOrEntry(const AssetBrowserEntry& contextEntry,
+                                                  Asset::AssetImporter* importer)
+{
+    const bool hasSelection = (m_selectedEntryCount > 0);
+
+    bool duplicatedAny = false;
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        const AssetBrowserEntry& target = m_entries[i];
+        const bool isTarget = hasSelection
+            ? m_selectedEntries[i]
+            : (std::strcmp(target.relativePath, contextEntry.relativePath) == 0);
+        if (!isTarget)
+        {
+            continue;
+        }
+
+        if (target.isDirectory)
+        {
+            if (!hasSelection)
+            {
+                break;
+            }
+            continue;
+        }
+
+        std::filesystem::path duplicatedPath;
+        if (!DuplicateFileOnDisk(target.relativePath, duplicatedPath))
+        {
+            if (!hasSelection)
+            {
+                break;
+            }
+            continue;
+        }
+
+        duplicatedAny = true;
+        QueueReimportForRenamedPath(duplicatedPath, importer);
+
+        if (!hasSelection)
+        {
+            break;
+        }
+    }
+
+    if (duplicatedAny)
+    {
+        m_needsRefresh = true;
+    }
+
+    return duplicatedAny;
+}
+
+void AssetBrowserPanel::DrawEntryContextMenu(const AssetBrowserEntry& entry,
+                                             Asset::AssetImporter* importer)
+{
+    if (!ImGui::BeginPopupContextItem())
+    {
+        return;
+    }
+
+    if (!IsPathSelected(entry.relativePath))
+    {
+        SelectSinglePath(entry.relativePath);
+    }
+
+    const bool hasSelection = (m_selectedEntryCount > 0);
+
+    auto isContextTarget = [&](u32 index) -> bool
+    {
+        if (index >= m_entryCount)
+        {
+            return false;
+        }
+
+        if (hasSelection)
+        {
+            return m_selectedEntries[index];
+        }
+
+        return std::strcmp(m_entries[index].relativePath, entry.relativePath) == 0;
+    };
+
+    u32 activeCount = 0;
+    u32 duplicateCount = 0;
+    bool hasAnySourceAsset = false;
+    const AssetBrowserEntry* singleActive = nullptr;
+
+    for (u32 i = 0; i < m_entryCount; ++i)
+    {
+        if (!isContextTarget(i))
+        {
+            continue;
+        }
+
+        const AssetBrowserEntry& target = m_entries[i];
+        ++activeCount;
+        if (activeCount == 1)
+        {
+            singleActive = &target;
+        }
+
+        if (!target.isDirectory)
+        {
+            ++duplicateCount;
+        }
+        if (target.isSourceAsset)
+        {
+            hasAnySourceAsset = true;
+        }
+    }
+
+    if (activeCount == 0)
+    {
+        activeCount = 1;
+        singleActive = &entry;
+        if (!entry.isDirectory)
+        {
+            duplicateCount = 1;
+        }
+        hasAnySourceAsset = entry.isSourceAsset;
+    }
+
+    const bool canDuplicate = (duplicateCount > 0);
+    const bool canRename = (activeCount == 1);
+    const bool canDelete = (activeCount > 0);
+
+    if (!canDuplicate)
+    {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::MenuItem("Duplicate"))
+    {
+        static_cast<void>(DuplicateSelectionOrEntry(entry, importer));
+    }
+    if (!canDuplicate)
+    {
+        ImGui::EndDisabled();
+    }
+
+    if (!canRename)
+    {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::MenuItem("Rename"))
+    {
+        if (singleActive != nullptr)
+        {
+            std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", singleActive->relativePath);
+            std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", singleActive->name);
+        }
+        m_openRenamePopup = true;
+    }
+    if (!canRename)
+    {
+        ImGui::EndDisabled();
+    }
+
+    if (!canDelete)
+    {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::MenuItem("Delete"))
+    {
+        static_cast<void>(DeleteSelectionOrEntry(entry));
+    }
+    if (!canDelete)
+    {
+        ImGui::EndDisabled();
+    }
+
+    if (importer != nullptr)
+    {
+        if (!hasAnySourceAsset)
+        {
+            ImGui::BeginDisabled();
+        }
+        const char* reimportLabel = (activeCount > 1) ? "Reimport Selected" : "Reimport";
+        if (ImGui::MenuItem(reimportLabel))
+        {
+            if (hasSelection)
+            {
+                for (u32 i = 0; i < m_entryCount; ++i)
+                {
+                    if (!isContextTarget(i))
+                    {
+                        continue;
+                    }
+
+                    const AssetBrowserEntry& target = m_entries[i];
+                    if (!target.isSourceAsset)
+                    {
+                        continue;
+                    }
+
+                    static_cast<void>(importer->RequestReimport(
+                        StringView(target.relativePath),
+                        StringView(),
+                        Asset::GenaAssetType::Unknown));
+                }
+            }
+            else if (entry.isSourceAsset)
+            {
+                static_cast<void>(importer->RequestReimport(
+                    StringView(entry.relativePath),
+                    StringView(),
+                    Asset::GenaAssetType::Unknown));
+            }
+        }
+        if (!hasAnySourceAsset)
+        {
+            ImGui::EndDisabled();
+        }
+    }
+
+    if (activeCount != 1)
+    {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::MenuItem("Show in Explorer"))
+    {
+#ifdef _WIN32
+        if (singleActive != nullptr)
+        {
+            ShowPathInExplorer(singleActive->relativePath);
+        }
+#endif
+    }
+    if (activeCount != 1)
+    {
+        ImGui::EndDisabled();
+    }
+
+    ImGui::EndPopup();
+}
+
+void AssetBrowserPanel::HandleEntryPressed(const AssetBrowserEntry& entry, bool ctrlHeld)
+{
+    if (ctrlHeld)
+    {
+        ToggleSelectedPath(entry.relativePath);
+        return;
+    }
+
+    SelectSinglePath(entry.relativePath);
+}
+
+bool AssetBrowserPanel::TryMoveDraggedSelectionToDirectory(const char* draggedSourcePath,
+                                                           const char* destinationDirectory,
+                                                           Asset::AssetImporter* importer)
+{
+    if (draggedSourcePath == nullptr || draggedSourcePath[0] == '\0' ||
+        destinationDirectory == nullptr || destinationDirectory[0] == '\0')
+    {
+        return false;
+    }
+
+    if (!IsPathSelected(draggedSourcePath) || m_selectedEntryCount <= 1)
+    {
+        return TryMoveEntryToDirectory(draggedSourcePath, destinationDirectory, importer);
+    }
+
+    u32 selectedIndices[kMaxEntries] = {};
+    u32 selectedCount = 0;
+    for (u32 i = 0; i < m_entryCount && selectedCount < kMaxEntries; ++i)
+    {
+        if (!m_selectedEntries[i])
+        {
+            continue;
+        }
+
+        selectedIndices[selectedCount] = i;
+        ++selectedCount;
+    }
+
+    if (selectedCount == 0)
+    {
+        return TryMoveEntryToDirectory(draggedSourcePath, destinationDirectory, importer);
+    }
+
+    bool draggedPathIncluded = false;
+    for (u32 i = 0; i < selectedCount; ++i)
+    {
+        const u32 entryIndex = selectedIndices[i];
+        if (std::strcmp(m_entries[entryIndex].relativePath, draggedSourcePath) == 0)
+        {
+            draggedPathIncluded = true;
+            break;
+        }
+    }
+
+    if (!draggedPathIncluded)
+    {
+        return TryMoveEntryToDirectory(draggedSourcePath, destinationDirectory, importer);
+    }
+
+    bool keepRoots[kMaxEntries] = {};
+    for (u32 i = 0; i < selectedCount; ++i)
+    {
+        keepRoots[i] = true;
+    }
+
+    for (u32 i = 0; i < selectedCount; ++i)
+    {
+        const char* candidatePath = m_entries[selectedIndices[i]].relativePath;
+        const usize candidateLen = std::strlen(candidatePath);
+
+        for (u32 j = 0; j < selectedCount; ++j)
+        {
+            if (i == j)
+            {
+                continue;
+            }
+
+            const char* otherPath = m_entries[selectedIndices[j]].relativePath;
+            if (candidateLen > std::strlen(otherPath) && IsPathPrefix(candidatePath, otherPath))
+            {
+                keepRoots[i] = false;
+                break;
+            }
+        }
+    }
+
+    bool movedAny = false;
+    for (u32 i = 0; i < selectedCount; ++i)
+    {
+        if (!keepRoots[i])
+        {
+            continue;
+        }
+
+        const char* sourcePath = m_entries[selectedIndices[i]].relativePath;
+        movedAny = TryMoveEntryToDirectory(sourcePath, destinationDirectory, importer) || movedAny;
+    }
+
+    return movedAny;
+}
+
 bool AssetBrowserPanel::ConsumeOpenMaterialEditorRequest()
 {
     const bool requested = m_requestOpenMaterialEditor;
     m_requestOpenMaterialEditor = false;
     return requested;
+}
+
+bool AssetBrowserPanel::ConsumeOpenSceneRequest(char* outScenePath, usize outScenePathSize)
+{
+    if (!m_requestOpenScene)
+    {
+        return false;
+    }
+
+    m_requestOpenScene = false;
+    if (outScenePath != nullptr && outScenePathSize > 0)
+    {
+        const usize len = std::strlen(m_sceneOpenRequestPath);
+        const usize copyLen = (len < outScenePathSize - 1) ? len : (outScenePathSize - 1);
+        std::memcpy(outScenePath, m_sceneOpenRequestPath, copyLen);
+        outScenePath[copyLen] = '\0';
+    }
+
+    return true;
+}
+
+void AssetBrowserPanel::SetThumbnailSize(f32 size)
+{
+    if (size < 48.0f)
+    {
+        size = 48.0f;
+    }
+    else if (size > 128.0f)
+    {
+        size = 128.0f;
+    }
+
+    m_thumbnailSize = size;
 }
 
 bool AssetBrowserPanel::ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize)
@@ -1665,9 +2422,173 @@ void AssetBrowserPanel::ScanDirectory(StringView path)
             }
         }
     }
+
+    std::memset(m_selectedEntries, 0, sizeof(m_selectedEntries));
+    m_selectedEntryCount = 0;
+
+    if (m_selectedPath[0] != '\0')
+    {
+        for (u32 i = 0; i < m_entryCount; ++i)
+        {
+            if (std::strcmp(m_entries[i].relativePath, m_selectedPath) == 0)
+            {
+                m_selectedEntries[i] = true;
+                m_selectedEntryCount = 1;
+                break;
+            }
+        }
+
+        if (m_selectedEntryCount == 0)
+        {
+            m_selectedPath[0] = '\0';
+        }
+    }
 }
 
-void AssetBrowserPanel::DrawDirectoryTree(StringView rootPath)
+bool AssetBrowserPanel::HandleDirectoryDropTarget(const char* destinationDirectory,
+                                                  Asset::AssetImporter* importer)
+{
+    if (destinationDirectory == nullptr || destinationDirectory[0] == '\0')
+    {
+        return false;
+    }
+
+    bool moved = false;
+    if (!ImGui::BeginDragDropTarget())
+    {
+        return false;
+    }
+
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+            kAssetDragDropPayloadType,
+            ImGuiDragDropFlags_AcceptBeforeDelivery))
+    {
+        if (payload->DataSize == sizeof(AssetDragDropPayload))
+        {
+            const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+            const char* sourcePath = nullptr;
+            if (dropped->sourcePath[0] != '\0')
+            {
+                sourcePath = dropped->sourcePath;
+            }
+            else if (dropped->runtimePath[0] != '\0')
+            {
+                // Compatibility fallback for payloads authored before sourcePath existed.
+                sourcePath = dropped->runtimePath;
+            }
+
+            if (sourcePath != nullptr && payload->IsDelivery())
+            {
+                moved = TryMoveDraggedSelectionToDirectory(sourcePath, destinationDirectory, importer);
+            }
+        }
+    }
+
+    ImGui::EndDragDropTarget();
+    return moved;
+}
+
+bool AssetBrowserPanel::TryMoveEntryToDirectory(const char* sourcePath,
+                                                const char* destinationDirectory,
+                                                Asset::AssetImporter* importer)
+{
+    if (sourcePath == nullptr || sourcePath[0] == '\0' ||
+        destinationDirectory == nullptr || destinationDirectory[0] == '\0')
+    {
+        return false;
+    }
+
+    char sourcePathNorm[1024] = {};
+    char destinationDirNorm[1024] = {};
+    std::snprintf(sourcePathNorm, sizeof(sourcePathNorm), "%s", sourcePath);
+    std::snprintf(destinationDirNorm, sizeof(destinationDirNorm), "%s", destinationDirectory);
+    NormalizePathSlashes(sourcePathNorm);
+    NormalizePathSlashes(destinationDirNorm);
+
+    if (!IsPathPrefix(sourcePathNorm, m_assetRoot) ||
+        !IsPathPrefix(destinationDirNorm, m_assetRoot))
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path source(sourcePathNorm);
+    const std::filesystem::path destinationDir(destinationDirNorm);
+    if (!std::filesystem::exists(source, ec) || ec)
+    {
+        return false;
+    }
+
+    ec.clear();
+    if (!std::filesystem::is_directory(destinationDir, ec) || ec)
+    {
+        return false;
+    }
+
+    std::string sourceParent = source.parent_path().string();
+    NormalizeSlashes(sourceParent);
+    if (EqualsIgnoreCase(sourceParent.c_str(), destinationDirNorm))
+    {
+        return false;
+    }
+
+    std::string sourcePathString = source.string();
+    NormalizeSlashes(sourcePathString);
+
+    ec.clear();
+    if (std::filesystem::is_directory(source, ec) && !ec)
+    {
+        if (IsPathPrefix(destinationDirNorm, sourcePathString.c_str()))
+        {
+            return false;
+        }
+    }
+
+    std::filesystem::path destinationPath = destinationDir / source.filename();
+    std::string destinationPathString = destinationPath.string();
+    NormalizeSlashes(destinationPathString);
+
+    if (EqualsIgnoreCase(sourcePathString.c_str(), destinationPathString.c_str()))
+    {
+        return false;
+    }
+
+    ec.clear();
+    if (std::filesystem::exists(destinationPath, ec) && !ec)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[AssetBrowser] Move rejected: destination already exists '%s'",
+                     destinationPathString.c_str());
+        return false;
+    }
+
+    ec.clear();
+    std::filesystem::rename(source, destinationPath, ec);
+    if (ec)
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[AssetBrowser] Move failed: %s -> %s",
+                     sourcePathString.c_str(),
+                     destinationPathString.c_str());
+        return false;
+    }
+
+    RemapPathPrefix(m_currentDir, sizeof(m_currentDir), sourcePathString.c_str(), destinationPathString.c_str());
+    RemapSelectionPathPrefix(sourcePathString.c_str(), destinationPathString.c_str());
+    RemapPathPrefix(m_dragPath, sizeof(m_dragPath), sourcePathString.c_str(), destinationPathString.c_str());
+
+    m_isDragging = false;
+    QueueReimportForRenamedPath(destinationPath, importer);
+    m_needsRefresh = true;
+
+    GEN_LOG_INFO(kLogCategory,
+                 "[AssetBrowser] Moved: %s -> %s",
+                 sourcePathString.c_str(),
+                 destinationPathString.c_str());
+    return true;
+}
+
+void AssetBrowserPanel::DrawDirectoryTree(StringView rootPath, Asset::AssetImporter* importer)
 {
     if (rootPath.IsEmpty())
     {
@@ -1690,10 +2611,12 @@ void AssetBrowserPanel::DrawDirectoryTree(StringView rootPath)
         }
     }
 
-    DrawDirectoryTreeNode(rootPath, StringView(displayName));
+    DrawDirectoryTreeNode(rootPath, StringView(displayName), importer);
 }
 
-void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath, StringView displayName)
+void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath,
+                                              StringView displayName,
+                                              Asset::AssetImporter* importer)
 {
     char pathBuf[1024] = {};
     const usize pathLen = (dirPath.Length() < sizeof(pathBuf) - 1) ? dirPath.Length() : sizeof(pathBuf) - 1;
@@ -1752,6 +2675,8 @@ void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath, StringView dis
         m_needsRefresh = true;
     }
 
+    HandleDirectoryDropTarget(pathBuf, importer);
+
     if (nodeOpen)
     {
 #ifdef _WIN32
@@ -1768,7 +2693,7 @@ void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath, StringView dis
                 {
                     char childPath[1024] = {};
                     std::snprintf(childPath, sizeof(childPath), "%s/%s", pathBuf, findData.cFileName);
-                    DrawDirectoryTreeNode(StringView(childPath), StringView(findData.cFileName));
+                    DrawDirectoryTreeNode(StringView(childPath), StringView(findData.cFileName), importer);
                 }
             } while (::FindNextFileA(findHandle2, &findData));
             ::FindClose(findHandle2);
@@ -1834,7 +2759,7 @@ void AssetBrowserPanel::DrawContentArea(
             ImGui::BeginGroup();
 
             void* previewTexture = ResolveEntryPreviewTexture(entry, ctx);
-            bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
+            bool isSelected = IsPathSelected(entry.relativePath);
             if (isSelected)
             {
                 ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(200, 200, 255, 255));
@@ -1874,16 +2799,8 @@ void AssetBrowserPanel::DrawContentArea(
 
             if (pressed)
             {
-                if (entry.isDirectory)
-                {
-                    // Navigate into directory.
-                    std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
-                    m_needsRefresh = true;
-                }
-                else
-                {
-                    std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
-                }
+                const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
+                HandleEntryPressed(entry, ctrlHeld);
             }
 
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
@@ -1895,70 +2812,23 @@ void AssetBrowserPanel::DrawContentArea(
                 }
                 else
                 {
-                    std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                    SelectSinglePath(entry.relativePath);
                     if (IsGmatSourceEntry(entry))
                     {
                         m_requestOpenMaterialEditor = true;
                     }
+                    else if (IsSceneSourceEntry(entry))
+                    {
+                        std::snprintf(m_sceneOpenRequestPath,
+                                      sizeof(m_sceneOpenRequestPath),
+                                      "%s",
+                                      entry.relativePath);
+                        m_requestOpenScene = true;
+                    }
                 }
             }
 
-            // Context menu per item (grid view).
-            if (ImGui::BeginPopupContextItem())
-            {
-                if (!entry.isDirectory && IsPrefabExtension(entry.extension))
-                {
-                    if (ImGui::MenuItem("Duplicate"))
-                    {
-                        if (DuplicatePrefabSourceAsset(entry.relativePath))
-                        {
-                            m_needsRefresh = true;
-                        }
-                    }
-                    ImGui::Separator();
-                }
-
-                if (ImGui::MenuItem("Rename"))
-                {
-                    std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
-                    std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", entry.name);
-                    m_openRenamePopup = true;
-                }
-
-                if (ImGui::MenuItem("Delete"))
-                {
-                    if (DeleteAssetBrowserEntryOnDisk(entry, m_assetRoot))
-                    {
-                        ClearSelectionForDeletedPath(entry.relativePath,
-                                                     m_selectedPath,
-                                                     m_dragPath,
-                                                     &m_isDragging);
-                        m_needsRefresh = true;
-                    }
-                }
-
-                if (entry.isSourceAsset && importer != nullptr)
-                {
-                    if (ImGui::MenuItem("Reimport"))
-                    {
-                        (void)importer->RequestReimport(
-                            StringView(entry.relativePath),
-                            StringView(),
-                            Asset::GenaAssetType::Unknown);
-                    }
-                }
-
-                if (ImGui::MenuItem("Show in Explorer"))
-                {
-#ifdef _WIN32
-                    char cmd[1024] = {};
-                    std::snprintf(cmd, sizeof(cmd), "explorer /select,\"%s\"", entry.relativePath);
-                    static_cast<void>(::system(cmd));
-#endif
-                }
-
-                ImGui::EndPopup();
-            }
+            DrawEntryContextMenu(entry, importer);
 
             if (isSelected)
             {
@@ -1966,56 +2836,43 @@ void AssetBrowserPanel::DrawContentArea(
                 ImGui::PopStyleColor();
             }
 
-            // Drag source for spawnable logical assets + Lua script source assets.
-            const bool canDragLuaScript =
-                !entry.isDirectory &&
-                entry.isSourceAsset &&
-                EqualsIgnoreCase(entry.extension, ".lua");
-
-            const bool canDragLogicalAsset =
-                !entry.isDirectory &&
-                entry.isSourceAsset &&
-                IsSpawnableAssetType(entry.assetType) &&
-                (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
-            if (canDragLogicalAsset || canDragLuaScript)
+            // Drag source for asset browser internal move operations plus logical asset consumers.
+            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
             {
-                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+                if (!IsPathSelected(entry.relativePath))
                 {
-                    AssetDragDropPayload payload{};
-                    payload.assetId = entry.assetId;
-                    payload.assetType = entry.assetType;
-                    if (canDragLuaScript)
-                    {
-                        std::snprintf(payload.runtimePath,
-                                      sizeof(payload.runtimePath),
-                                      "%s",
-                                      entry.relativePath);
-                    }
-                    else if (IsPrefabExtension(entry.extension))
-                    {
-                        std::snprintf(payload.runtimePath,
-                                      sizeof(payload.runtimePath),
-                                      "%s",
-                                      entry.relativePath);
-                    }
-                    else
-                    {
-                        std::snprintf(payload.runtimePath,
-                                      sizeof(payload.runtimePath),
-                                      "%s",
-                                      entry.runtimePath);
-                    }
-
-                    ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
-                                              &payload,
-                                              sizeof(payload));
-                    ImGui::Text("%s", entry.name);
-                    ImGui::Text("Type: %s", GetLogicalAssetTypeLabel(entry.assetType));
-                    ImGui::EndDragDropSource();
-
-                    std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
-                    m_isDragging = true;
+                    SelectSinglePath(entry.relativePath);
                 }
+
+                AssetDragDropPayload payload{};
+                BuildAssetEntryDragDropPayload(entry, payload);
+
+                ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
+                                          &payload,
+                                          sizeof(payload));
+                ImGui::Text("%s", entry.name);
+                if (entry.isDirectory)
+                {
+                    ImGui::TextUnformatted("Type: Folder");
+                }
+                else if (CanPublishLogicalAssetPayload(entry))
+                {
+                    ImGui::Text("Type: %s", GetLogicalAssetTypeLabel(entry.assetType));
+                }
+                else
+                {
+                    ImGui::TextUnformatted("Type: File");
+                }
+
+                ImGui::EndDragDropSource();
+
+                std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+                m_isDragging = true;
+            }
+
+            if (entry.isDirectory)
+            {
+                HandleDirectoryDropTarget(entry.relativePath, importer);
             }
 
             // Tooltip on hover.
@@ -2086,7 +2943,7 @@ void AssetBrowserPanel::DrawAssetEntry(
     ImGui::PushID(entry.relativePath);
 
     // List view mode: icon/preview + single line label.
-    bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
+    bool isSelected = IsPathSelected(entry.relativePath);
 
     char displayName[256] = {};
     BuildLogicalDisplayName(entry, displayName, sizeof(displayName));
@@ -2114,15 +2971,8 @@ void AssetBrowserPanel::DrawAssetEntry(
                           isSelected,
                           ImGuiSelectableFlags_AllowDoubleClick))
     {
-        if (entry.isDirectory && ImGui::IsMouseDoubleClicked(0))
-        {
-            std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
-            m_needsRefresh = true;
-        }
-        else
-        {
-            std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
-        }
+        const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
+        HandleEntryPressed(entry, ctrlHeld);
     }
 
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
@@ -2134,120 +2984,62 @@ void AssetBrowserPanel::DrawAssetEntry(
         }
         else
         {
-            std::memcpy(m_selectedPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+            SelectSinglePath(entry.relativePath);
             if (IsGmatSourceEntry(entry))
             {
                 m_requestOpenMaterialEditor = true;
             }
+            else if (IsSceneSourceEntry(entry))
+            {
+                std::snprintf(m_sceneOpenRequestPath,
+                              sizeof(m_sceneOpenRequestPath),
+                              "%s",
+                              entry.relativePath);
+                m_requestOpenScene = true;
+            }
         }
     }
 
-    // Drag source for spawnable logical assets.
-    const bool canDragLuaScript =
-        !entry.isDirectory &&
-        entry.isSourceAsset &&
-        EqualsIgnoreCase(entry.extension, ".lua");
-
-    const bool canDragLogicalAsset =
-        !entry.isDirectory &&
-        entry.isSourceAsset &&
-        IsSpawnableAssetType(entry.assetType) &&
-        (entry.assetId.IsValid() || IsPrefabExtension(entry.extension));
-    if (canDragLogicalAsset || canDragLuaScript)
+    // Drag source for asset browser internal move operations plus logical asset consumers.
+    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
     {
-        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+        if (!IsPathSelected(entry.relativePath))
         {
-            AssetDragDropPayload payload{};
-            payload.assetId = entry.assetId;
-            payload.assetType = entry.assetType;
-            if (canDragLuaScript)
-            {
-                std::snprintf(payload.runtimePath,
-                              sizeof(payload.runtimePath),
-                              "%s",
-                              entry.relativePath);
-            }
-            else if (IsPrefabExtension(entry.extension))
-            {
-                std::snprintf(payload.runtimePath,
-                              sizeof(payload.runtimePath),
-                              "%s",
-                              entry.relativePath);
-            }
-            else
-            {
-                std::snprintf(payload.runtimePath,
-                              sizeof(payload.runtimePath),
-                              "%s",
-                              entry.runtimePath);
-            }
+            SelectSinglePath(entry.relativePath);
+        }
 
-            ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
-                                      &payload,
-                                      sizeof(payload));
-            ImGui::Text("%s", entry.name);
+        AssetDragDropPayload payload{};
+        BuildAssetEntryDragDropPayload(entry, payload);
+
+        ImGui::SetDragDropPayload(kAssetDragDropPayloadType,
+                                  &payload,
+                                  sizeof(payload));
+        ImGui::Text("%s", entry.name);
+        if (entry.isDirectory)
+        {
+            ImGui::TextUnformatted("Type: Folder");
+        }
+        else if (CanPublishLogicalAssetPayload(entry))
+        {
             ImGui::Text("Type: %s", GetLogicalAssetTypeLabel(entry.assetType));
-            ImGui::EndDragDropSource();
-
-            std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
-            m_isDragging = true;
         }
+        else
+        {
+            ImGui::TextUnformatted("Type: File");
+        }
+
+        ImGui::EndDragDropSource();
+
+        std::memcpy(m_dragPath, entry.relativePath, std::strlen(entry.relativePath) + 1);
+        m_isDragging = true;
     }
 
-    // Context menu per item.
-    if (ImGui::BeginPopupContextItem())
+    if (entry.isDirectory)
     {
-        if (!entry.isDirectory && IsPrefabExtension(entry.extension))
-        {
-            if (ImGui::MenuItem("Duplicate"))
-            {
-                if (DuplicatePrefabSourceAsset(entry.relativePath))
-                {
-                    m_needsRefresh = true;
-                }
-            }
-            ImGui::Separator();
-        }
-
-        if (ImGui::MenuItem("Rename"))
-        {
-            std::snprintf(m_renameSourcePath, sizeof(m_renameSourcePath), "%s", entry.relativePath);
-            std::snprintf(m_renameNewName, sizeof(m_renameNewName), "%s", entry.name);
-            m_openRenamePopup = true;
-        }
-
-        if (ImGui::MenuItem("Delete"))
-        {
-            if (DeleteAssetBrowserEntryOnDisk(entry, m_assetRoot))
-            {
-                ClearSelectionForDeletedPath(entry.relativePath,
-                                             m_selectedPath,
-                                             m_dragPath,
-                                             &m_isDragging);
-                m_needsRefresh = true;
-            }
-        }
-
-        if (entry.isSourceAsset && importer != nullptr)
-        {
-            if (ImGui::MenuItem("Reimport"))
-            {
-                (void)importer->RequestReimport(
-                    StringView(entry.relativePath),
-                    StringView(), // Auto-derive output path.
-                    Asset::GenaAssetType::Unknown);
-            }
-        }
-        if (ImGui::MenuItem("Show in Explorer"))
-        {
-#ifdef _WIN32
-            char cmd[1024] = {};
-            std::snprintf(cmd, sizeof(cmd), "explorer /select,\"%s\"", entry.relativePath);
-            static_cast<void>(::system(cmd));
-#endif
-        }
-        ImGui::EndPopup();
+        HandleDirectoryDropTarget(entry.relativePath, importer);
     }
+
+    DrawEntryContextMenu(entry, importer);
 
     ImGui::PopID();
 }
@@ -2436,7 +3228,7 @@ void AssetBrowserPanel::DrawRenamePopup(Asset::AssetImporter* importer)
             NormalizeSlashes(newNorm);
 
             RemapPathPrefix(m_currentDir, sizeof(m_currentDir), oldNorm.c_str(), newNorm.c_str());
-            RemapPathPrefix(m_selectedPath, sizeof(m_selectedPath), oldNorm.c_str(), newNorm.c_str());
+            RemapSelectionPathPrefix(oldNorm.c_str(), newNorm.c_str());
             RemapPathPrefix(m_dragPath, sizeof(m_dragPath), oldNorm.c_str(), newNorm.c_str());
 
             QueueReimportForRenamedPath(newPath, importer);

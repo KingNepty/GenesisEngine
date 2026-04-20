@@ -88,10 +88,21 @@ public:
     /// @brief Consumes pending request to open the Material Editor panel.
     [[nodiscard]] bool ConsumeOpenMaterialEditorRequest();
 
+    /// @brief Consumes pending request to open a scene file by absolute/relative path.
+    [[nodiscard]] bool ConsumeOpenSceneRequest(char* outScenePath, usize outScenePathSize);
+
     /// @brief Consumes deferred "create prefab from selected entity" request.
     [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
 
+    /// @brief Returns current thumbnail size used by grid mode.
+    [[nodiscard]] f32 GetThumbnailSize() const { return m_thumbnailSize; }
+
+    /// @brief Applies thumbnail size used by grid mode.
+    void SetThumbnailSize(f32 size);
+
 private:
+    static constexpr u32 kMaxEntries = 512;
+
     struct TextureThumbnailCacheEntry
     {
         void* textureId = nullptr;
@@ -119,10 +130,68 @@ private:
     [[nodiscard]] static EditorIconKind ResolveIconKind(const AssetBrowserEntry& entry);
 
     /// @brief Draws the directory tree in the left pane.
-    void DrawDirectoryTree(StringView rootPath);
+    void DrawDirectoryTree(StringView rootPath, Asset::AssetImporter* importer);
 
     /// @brief Recursively draws a directory tree node.
-    void DrawDirectoryTreeNode(StringView dirPath, StringView displayName);
+    void DrawDirectoryTreeNode(StringView dirPath,
+                               StringView displayName,
+                               Asset::AssetImporter* importer);
+
+    /// @brief Handles drop payload on a destination directory target.
+    bool HandleDirectoryDropTarget(const char* destinationDirectory,
+                                   Asset::AssetImporter* importer);
+
+    /// @brief Attempts to move one file/folder into a destination directory.
+    bool TryMoveEntryToDirectory(const char* sourcePath,
+                                 const char* destinationDirectory,
+                                 Asset::AssetImporter* importer);
+
+    /// @brief Returns true if one path is part of the active browser selection set.
+    [[nodiscard]] bool IsPathSelected(const char* path) const;
+
+    /// @brief Replaces current selection with one path and updates primary selection.
+    void SelectSinglePath(const char* path);
+
+    /// @brief Adds one path to selection if not already present.
+    void AddSelectedPath(const char* path);
+
+    /// @brief Toggles one path in selection and keeps primary selection coherent.
+    void ToggleSelectedPath(const char* path);
+
+    /// @brief Removes one exact path from selection.
+    void RemoveSelectedPath(const char* path);
+
+    /// @brief Removes selected entries that live under one deleted path prefix.
+    void RemoveSelectionForDeletedPath(const char* deletedPath);
+
+    /// @brief Remaps selected entries when a path prefix changes (move/rename).
+    void RemapSelectionPathPrefix(const char* oldPrefix, const char* newPrefix);
+
+    /// @brief Collects selected entries in current directory, or fallback context entry if none are selected.
+    [[nodiscard]] u32 CollectSelectedEntries(const AssetBrowserEntry& contextEntry,
+                                             AssetBrowserEntry* outEntries,
+                                             u32 outCapacity,
+                                             bool includeDirectories,
+                                             bool includeFiles) const;
+
+    /// @brief Handles delete action for one or many selected entries.
+    bool DeleteSelectionOrEntry(const AssetBrowserEntry& contextEntry);
+
+    /// @brief Handles duplicate action for one or many selected file entries.
+    bool DuplicateSelectionOrEntry(const AssetBrowserEntry& contextEntry,
+                                   Asset::AssetImporter* importer);
+
+    /// @brief Handles per-entry context actions with selection-aware semantics.
+    void DrawEntryContextMenu(const AssetBrowserEntry& entry,
+                              Asset::AssetImporter* importer);
+
+    /// @brief Handles click/selection interaction for one entry.
+    void HandleEntryPressed(const AssetBrowserEntry& entry, bool ctrlHeld);
+
+    /// @brief Moves one or many drag source paths to destination directory.
+    bool TryMoveDraggedSelectionToDirectory(const char* draggedSourcePath,
+                                            const char* destinationDirectory,
+                                            Asset::AssetImporter* importer);
 
     /// @brief Draws the content grid/list in the right pane.
     void DrawContentArea(EditorState& state,
@@ -154,17 +223,20 @@ private:
     char m_assetRoot[512]    = {};
     char m_currentDir[512]   = {};
     char m_selectedPath[512] = {};
+    bool m_selectedEntries[kMaxEntries] = {};
+    u32  m_selectedEntryCount = 0;
     char m_dragPath[512]     = {};
     bool m_isDragging        = false;
     bool m_needsRefresh      = true;
     bool m_initialized       = false;
     bool m_requestOpenMaterialEditor = false;
+    bool m_requestOpenScene  = false;
+    char m_sceneOpenRequestPath[512] = {};
     bool m_showListView      = false;   ///< false = grid, true = list.
     f32  m_thumbnailSize     = 80.0f;
     Asset::AssetDatabase* m_assetDatabase = nullptr;
 
     // ── Cached directory entries ─────────────────────────────────────────
-    static constexpr u32 kMaxEntries = 512;
     AssetBrowserEntry    m_entries[kMaxEntries] = {};
     u32                  m_entryCount = 0;
 

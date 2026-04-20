@@ -7,6 +7,7 @@
 #include <Genesis/Core/Log/Log.h>
 
 #include <cstring>
+#include <vector>
 
 namespace Genesis::Render
 {
@@ -253,10 +254,13 @@ bool VulkanRTCapability::CheckExtensionSupport(
     u32 extCount = 0;
     vkEnumerateDeviceExtensionProperties(physDevice, nullptr, &extCount, nullptr);
 
-    constexpr u32 kMaxExtProps = 512;
-    VkExtensionProperties extensions[kMaxExtProps];
-    if (extCount > kMaxExtProps) { extCount = kMaxExtProps; }
-    vkEnumerateDeviceExtensionProperties(physDevice, nullptr, &extCount, extensions);
+    if (extCount == 0)
+    {
+        return false;
+    }
+
+    std::vector<VkExtensionProperties> extensions(extCount);
+    vkEnumerateDeviceExtensionProperties(physDevice, nullptr, &extCount, extensions.data());
 
     for (u32 i = 0; i < extCount; ++i)
     {

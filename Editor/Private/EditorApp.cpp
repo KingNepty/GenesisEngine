@@ -2882,6 +2882,10 @@ void EditorApp::LoadEditorSettings()
             {
                 m_preferences.colliderOutlineColor.z = floatValue;
             }
+            else if (std::strcmp(key, "AssetBrowserThumbnailSize") == 0)
+            {
+                m_assetBrowserPanel.SetThumbnailSize(floatValue);
+            }
         }
     }
 
@@ -3126,6 +3130,7 @@ void EditorApp::SaveEditorSettings() const
     std::fprintf(file, "ColliderOutlineColorG=%.6f\n", m_preferences.colliderOutlineColor.y);
     std::fprintf(file, "ColliderOutlineColorB=%.6f\n", m_preferences.colliderOutlineColor.z);
     std::fprintf(file, "ShowCameraPlanes=%d\n", m_showCameraPlanes ? 1 : 0);
+    std::fprintf(file, "AssetBrowserThumbnailSize=%.6f\n", m_assetBrowserPanel.GetThumbnailSize());
 
     std::fclose(file);
 }
@@ -4581,6 +4586,30 @@ void EditorApp::RunFrame()
                         selectedMaterialPath.Data(),
                         m_cachedProjectRootStr.c_str()));
                     m_showMaterialEditorPanel = true;
+                }
+
+                char sceneToOpen[512] = {};
+                if (m_assetBrowserPanel.ConsumeOpenSceneRequest(sceneToOpen, sizeof(sceneToOpen)))
+                {
+                    std::filesystem::path scenePath(sceneToOpen);
+                    if (!scenePath.is_absolute())
+                    {
+                        scenePath = m_ProjectRoot / scenePath;
+                    }
+
+                    std::error_code ec;
+                    scenePath = std::filesystem::absolute(scenePath, ec);
+                    if (ec)
+                    {
+                        scenePath = scenePath.lexically_normal();
+                    }
+                    else
+                    {
+                        scenePath = scenePath.lexically_normal();
+                    }
+
+                    const std::string scenePathString = scenePath.string();
+                    static_cast<void>(OpenSceneFromPath(scenePathString.c_str()));
                 }
 
                 char prefabDestination[512] = {};

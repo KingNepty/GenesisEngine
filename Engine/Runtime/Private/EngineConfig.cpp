@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <vector>
+#include <string>
 
 namespace Genesis::Runtime
 {
@@ -50,23 +53,102 @@ bool MatchFlag(const char* arg, const char* flag)
     return std::strcmp(arg, flag) == 0;
 }
 
+void PushUniquePath(std::vector<std::filesystem::path>& candidates,
+                    const std::filesystem::path& candidate)
+{
+    const std::filesystem::path normalized = candidate.lexically_normal();
+    for (const std::filesystem::path& existing : candidates)
+    {
+        if (existing == normalized)
+        {
+            return;
+        }
+    }
+    candidates.push_back(normalized);
+}
+
+[[nodiscard]] std::vector<std::filesystem::path> BuildConfigSearchCandidates(const char* filePath)
+{
+    const char* configuredPath = (filePath != nullptr && filePath[0] != '\0')
+        ? filePath
+        : "engine.cfg";
+
+    const std::filesystem::path requested(configuredPath);
+    std::vector<std::filesystem::path> candidates;
+    candidates.reserve(16);
+
+    if (requested.is_absolute())
+    {
+        PushUniquePath(candidates, requested);
+        return candidates;
+    }
+
+    PushUniquePath(candidates, requested);
+
+    std::error_code ec;
+    std::filesystem::path probe = std::filesystem::current_path(ec);
+    if (ec || probe.empty())
+    {
+        return candidates;
+    }
+
+    while (!probe.empty())
+    {
+        PushUniquePath(candidates, probe / requested);
+
+        const std::filesystem::path parent = probe.parent_path();
+        if (parent == probe)
+        {
+            break;
+        }
+        probe = parent;
+    }
+
+    return candidates;
+}
+
 } // anonymous namespace
 
 [[nodiscard]] EngineConfig EngineConfig::LoadFromFile(const char* filePath)
 {
     EngineConfig config{};
 
+    const char* configuredPath = (filePath != nullptr && filePath[0] != '\0')
+        ? filePath
+        : "engine.cfg";
+    const std::filesystem::path requestedPath(configuredPath);
+    const bool explicitPathRequest = requestedPath.is_absolute() || requestedPath.has_parent_path();
+
     // Phase 11: Config file loading uses a simple key=value text format.
     // For now, attempt to open the file and parse basic settings.
     // Falls back to defaults if the file doesn't exist or can't be parsed.
-    FILE* file = std::fopen(filePath, "r");
+    FILE* file = nullptr;
+    std::filesystem::path resolvedPath;
+    const std::vector<std::filesystem::path> candidates = BuildConfigSearchCandidates(filePath);
+    for (const std::filesystem::path& candidate : candidates)
+    {
+        const std::string candidateUtf8 = candidate.string();
+        file = std::fopen(candidateUtf8.c_str(), "r");
+        if (file != nullptr)
+        {
+            resolvedPath = candidate;
+            break;
+        }
+    }
+
     if (!file)
     {
-        GEN_LOG_INFO(kLogCategory, "Config file '%s' not found - using defaults", filePath);
+        if (explicitPathRequest)
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "Config file '%s' not found - using defaults",
+                         configuredPath);
+        }
         return config;
     }
 
-    GEN_LOG_INFO(kLogCategory, "Loading config from '%s'", filePath);
+    const std::string resolvedPathUtf8 = resolvedPath.string();
+    GEN_LOG_INFO(kLogCategory, "Loading config from '%s'", resolvedPathUtf8.c_str());
 
     char line[256] = {};
     while (std::fgets(line, sizeof(line), file))
