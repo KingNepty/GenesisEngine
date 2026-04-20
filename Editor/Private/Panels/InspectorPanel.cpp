@@ -746,6 +746,12 @@ struct ImportedMeshWindInfo
     Asset::GenaWindDistribution distribution = Asset::GenaWindDistribution::None;
 };
 
+struct ImportedSubMeshMaterialMap
+{
+    bool valid = false;
+    std::vector<u32> subMeshToMaterialSlot{};
+};
+
 [[nodiscard]] bool TryResolveImportedMeshWindInfo(const Asset::AssetDatabase* assetDatabase,
                                                   const char* projectRoot,
                                                   Asset::AssetID meshAssetId,
@@ -794,6 +800,61 @@ struct ImportedMeshWindInfo
     outInfo.valid = true;
     outInfo.hasWindMask = meshView.hasWindMask;
     outInfo.distribution = meshView.windDistribution;
+    return true;
+}
+
+[[nodiscard]] bool TryResolveImportedSubMeshMaterialMap(const Asset::AssetDatabase* assetDatabase,
+                                                        const char* projectRoot,
+                                                        Asset::AssetID meshAssetId,
+                                                        ImportedSubMeshMaterialMap& outMap)
+{
+    outMap = ImportedSubMeshMaterialMap{};
+
+    std::filesystem::path runtimePath;
+    if (!TryResolveAbsoluteRuntimePath(assetDatabase, projectRoot, meshAssetId, runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    outMap.valid = true;
+    outMap.subMeshToMaterialSlot.assign(meshView.subMeshCount, 0u);
+    for (u32 i = 0; i < meshView.subMeshCount; ++i)
+    {
+        outMap.subMeshToMaterialSlot[i] = meshView.GetSubMesh(i).materialIndex;
+    }
+
     return true;
 }
 
@@ -1560,6 +1621,12 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     static std::string s_cachedWindInfoProjectRoot;
     static ImportedMeshWindInfo s_cachedWindInfo{};
     static bool s_windInfoCacheValid = false;
+    static ECS::Entity s_cachedSubMeshMaterialMapEntity = ECS::Entity::Invalid();
+    static Asset::AssetID s_cachedSubMeshMaterialMapMeshAssetId = Asset::AssetID::Invalid();
+    static const Asset::AssetDatabase* s_cachedSubMeshMaterialMapAssetDatabase = nullptr;
+    static std::string s_cachedSubMeshMaterialMapProjectRoot;
+    static ImportedSubMeshMaterialMap s_cachedSubMeshMaterialMap{};
+    static bool s_subMeshMaterialMapCacheValid = false;
 
     auto invalidateImportedSlotsCache = [&]()
     {
@@ -1569,6 +1636,11 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     auto invalidateWindInfoCache = [&]()
     {
         s_windInfoCacheValid = false;
+    };
+
+    auto invalidateSubMeshMaterialMapCache = [&]()
+    {
+        s_subMeshMaterialMapCacheValid = false;
     };
 
     i32 geometryType = static_cast<i32>(mesh->geometryType);
@@ -1665,6 +1737,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
         invalidateImportedSlotsCache();
         invalidateWindInfoCache();
+        invalidateSubMeshMaterialMapCache();
     };
 
     char meshSlotLabel[256] = {};
@@ -1742,6 +1815,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
             }
             invalidateImportedSlotsCache();
             invalidateWindInfoCache();
+            invalidateSubMeshMaterialMapCache();
         }
     }
 
@@ -1781,6 +1855,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
                 ApplyGeneratedColliderForMeshAsset(registry, entity, assetDatabase, projectRoot, mesh->meshAssetId);
                 invalidateWindInfoCache();
+                invalidateSubMeshMaterialMapCache();
             }
         }
         GEN_LOG_INFO(Core::Log::Category::Editor,
@@ -1804,6 +1879,27 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         s_cachedWindInfoAssetDatabase = assetDatabase;
         s_cachedWindInfoProjectRoot = windProjectRootKey;
         s_windInfoCacheValid = true;
+    }
+
+    const bool shouldRefreshSubMeshMaterialMap =
+        !s_subMeshMaterialMapCacheValid
+        || (s_cachedSubMeshMaterialMapEntity != entity)
+        || (s_cachedSubMeshMaterialMapMeshAssetId != mesh->meshAssetId)
+        || (s_cachedSubMeshMaterialMapAssetDatabase != assetDatabase)
+        || (s_cachedSubMeshMaterialMapProjectRoot != windProjectRootKey);
+    if (shouldRefreshSubMeshMaterialMap)
+    {
+        ImportedSubMeshMaterialMap map{};
+        static_cast<void>(TryResolveImportedSubMeshMaterialMap(assetDatabase,
+                                                               projectRoot,
+                                                               mesh->meshAssetId,
+                                                               map));
+        s_cachedSubMeshMaterialMap = static_cast<ImportedSubMeshMaterialMap&&>(map);
+        s_cachedSubMeshMaterialMapEntity = entity;
+        s_cachedSubMeshMaterialMapMeshAssetId = mesh->meshAssetId;
+        s_cachedSubMeshMaterialMapAssetDatabase = assetDatabase;
+        s_cachedSubMeshMaterialMapProjectRoot = windProjectRootKey;
+        s_subMeshMaterialMapCacheValid = true;
     }
 
     if (mesh->meshAssetId.IsValid())
@@ -2025,10 +2121,22 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         (state.selectedSubMeshIndex != EditorState::kInvalidSubMeshIndex);
     const u32 selectedSubMeshIndex = hasSelectedSubMesh ? state.selectedSubMeshIndex : 0u;
     const bool showSubMeshContextOnly = hasSelectedSubMesh && !s_showAllMaterialSlots;
-    const u32 focusedSlotIndex =
-        (slotCountToShow > 0)
-            ? ((selectedSubMeshIndex < slotCountToShow) ? selectedSubMeshIndex : (slotCountToShow - 1))
-            : 0u;
+    u32 focusedSlotIndex = 0u;
+    if (slotCountToShow > 0)
+    {
+        focusedSlotIndex = slotCountToShow - 1u;
+        if (hasSelectedSubMesh
+            && s_cachedSubMeshMaterialMap.valid
+            && selectedSubMeshIndex < s_cachedSubMeshMaterialMap.subMeshToMaterialSlot.size())
+        {
+            const u32 resolvedSlot = s_cachedSubMeshMaterialMap.subMeshToMaterialSlot[selectedSubMeshIndex];
+            focusedSlotIndex = (resolvedSlot < slotCountToShow) ? resolvedSlot : (slotCountToShow - 1u);
+        }
+        else if (selectedSubMeshIndex < slotCountToShow)
+        {
+            focusedSlotIndex = selectedSubMeshIndex;
+        }
+    }
     static ECS::Entity s_lastFocusedEntity = ECS::Entity::Invalid();
     static u32 s_lastFocusedSubMesh = EditorState::kInvalidSubMeshIndex;
     const bool focusChanged =
@@ -2045,6 +2153,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         if (ImGui::SmallButton("Refresh Imported Slots"))
         {
             invalidateImportedSlotsCache();
+            invalidateSubMeshMaterialMapCache();
         }
 
         if (hasSelectedSubMesh)

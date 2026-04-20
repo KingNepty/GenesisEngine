@@ -1,3 +1,23 @@
+# TODO - scene.glb SubMesh Slot Mapping + Selection FPS Fix (2026-04-20)
+
+## Plan
+- [x] Verify whether `scene.glb` imported slot artifacts exceed 24 and inspect current inspector submesh-slot mapping behavior.
+- [x] Fix inspector submesh-context slot resolution to use mesh metadata `materialIndex` instead of selected submesh ordinal.
+- [x] Remove per-frame mesh reparsing from selected-submesh gizmo bounds resolution by caching submesh bounds per mesh asset/import timestamp.
+- [x] Validate touched-file diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Diagnosis:
+	- `ProjectAssets/Maps/Sponza/scene_extracted` contains `scene_mat0` through `scene_mat24` (`25` slots), so this was not a `.glb` extension hard cap.
+	- Inspector filtered-mode mapped `selectedSubMeshIndex` directly to slot index and clamped to the last slot when submesh index exceeded slot count.
+	- `TryResolveSubMeshLocalBounds(...)` reparsed mesh data on selected-submesh frames, causing avoidable frame-time spikes on dense meshes.
+- Fixes:
+	- `InspectorPanel` now caches submesh-to-material-slot mapping from mesh metadata and resolves focused slot via `GenaMeshSubMesh.materialIndex`.
+	- `SubMeshProxy` now caches per-mesh submesh bounds keyed by mesh `AssetID` + `lastImportTime`, and no longer copies registry mesh bytes every selected-submesh frame.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded and rebuilt `GenesisEditor` (Debug).
+
 # TODO - Imported Mesh Folder Open Crash (ImGui Descriptor Exhaustion) (2026-04-20)
 
 ## Plan

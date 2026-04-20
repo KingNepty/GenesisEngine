@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Inspector - SubMesh Material Mapping + Bounds Parse Budget Contract
+
+❌ WRONG:
+Using selected submesh ordinal as inspector material slot index, and reparsing full mesh metadata every frame for selected-submesh gizmo bounds.
+
+✅ CORRECT:
+Resolve selected submesh material slot from mesh metadata (`GenaMeshSubMesh.materialIndex`) and cache parsed submesh bounds/metadata per mesh asset revision.
+
+RULE:
+Submesh-aware editor workflows must use explicit submesh->material mapping and avoid per-frame mesh file/byte parsing in steady-state UI/gizmo paths.
+
+---
+
 ### Renderer/UI - ImGui Descriptor Pool vs Preview Burst Capacity Contract
 
 ❌ WRONG:

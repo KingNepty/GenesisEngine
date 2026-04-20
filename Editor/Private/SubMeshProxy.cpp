@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 #include <vector>
 
 namespace Genesis::Editor
@@ -23,6 +24,17 @@ namespace Genesis::Editor
 
 namespace
 {
+[[nodiscard]] u64 BuildAssetKey(Asset::AssetID assetId)
+{
+    return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
+}
+
+struct CachedSubMeshBoundsEntry
+{
+    i64 lastImportTime = 0;
+    std::vector<AABB> bounds{};
+};
+
 [[nodiscard]] std::filesystem::path ResolveRuntimePath(const char* runtimePathStr)
 {
     std::filesystem::path runtimePath(runtimePathStr != nullptr ? runtimePathStr : "");
@@ -187,14 +199,43 @@ bool TryResolveSubMeshLocalBounds(const Scene::MeshComponent& mesh,
         return false;
     }
 
-    auto resolveFromView = [&](const Asset::GenaMeshView& view) -> bool
+    const u64 cacheKey = BuildAssetKey(desc->assetId);
+    static std::unordered_map<u64, CachedSubMeshBoundsEntry> s_subMeshBoundsCache;
+
+    const auto cached = s_subMeshBoundsCache.find(cacheKey);
+    if (cached != s_subMeshBoundsCache.end() && cached->second.lastImportTime == desc->lastImportTime)
     {
-        if (subMeshIndex >= view.subMeshCount || !view.HasSubMeshBounds())
+        if (subMeshIndex >= cached->second.bounds.size())
         {
             return false;
         }
 
-        outBounds = view.GetSubMeshBounds(subMeshIndex);
+        outBounds = cached->second.bounds[subMeshIndex];
+        return outBounds.IsValid();
+    }
+
+    auto cacheFromView = [&](const Asset::GenaMeshView& view) -> bool
+    {
+        CachedSubMeshBoundsEntry entry{};
+        entry.lastImportTime = desc->lastImportTime;
+
+        if (view.subMeshCount > 0 && view.HasSubMeshBounds())
+        {
+            entry.bounds.assign(view.subMeshCount, AABB{});
+            for (u32 i = 0; i < view.subMeshCount; ++i)
+            {
+                entry.bounds[i] = view.GetSubMeshBounds(i);
+            }
+        }
+
+        s_subMeshBoundsCache[cacheKey] = static_cast<CachedSubMeshBoundsEntry&&>(entry);
+        const auto fresh = s_subMeshBoundsCache.find(cacheKey);
+        if (fresh == s_subMeshBoundsCache.end() || subMeshIndex >= fresh->second.bounds.size())
+        {
+            return false;
+        }
+
+        outBounds = fresh->second.bounds[subMeshIndex];
         return outBounds.IsValid();
     };
 
@@ -214,12 +255,11 @@ bool TryResolveSubMeshLocalBounds(const Scene::MeshComponent& mesh,
                     const Span<const u8> data = dataResult.Value();
                     if (data.Data() != nullptr && data.Size() > 0)
                     {
-                        std::vector<u8> bytes(data.Data(), data.Data() + data.Size());
-                        const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+                        const auto docResult = Asset::ParseGenaDocument(data);
                         if (docResult.IsOk())
                         {
                             const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
-                            if (meshResult.IsOk() && resolveFromView(meshResult.Value()))
+                            if (meshResult.IsOk() && cacheFromView(meshResult.Value()))
                             {
                                 return true;
                             }
@@ -257,7 +297,7 @@ bool TryResolveSubMeshLocalBounds(const Scene::MeshComponent& mesh,
     }
 
     const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
-    return meshResult.IsOk() && resolveFromView(meshResult.Value());
+    return meshResult.IsOk() && cacheFromView(meshResult.Value());
 }
 
 } // namespace Genesis::Editor
