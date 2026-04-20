@@ -288,6 +288,8 @@ This document maps every major engine feature to its source files. All paths are
 | Overlay Presented FPS + Uncapped FPS + Real Draw Calls + Batch Metrics | `Editor/Include/Genesis/Editor/EditorApp.h` | `Editor/Private/EditorApp.cpp` |
 | Editor Scene Frustum Culling (settings-driven conservative per-submesh test) | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` / `Engine/Core/Include/Genesis/Core/Math/Frustum.h` | `Editor/Private/EditorApp.cpp` |
 | Entry Point | — | `Editor/Private/Main.cpp` |
+| Editor Icon Manager (asset/browser fallback icons) | `Editor/Include/Genesis/Editor/EditorIconManager.h` | `Editor/Private/EditorIconManager.cpp` |
+| Editor Preview Renderer (cached material sphere previews) | `Editor/Include/Genesis/Editor/PreviewRenderer.h` | `Editor/Private/PreviewRenderer.cpp` |
 
 ### Editor Panels
 | Panel | Header | Source |
@@ -328,6 +330,7 @@ This document maps every major engine feature to its source files. All paths are
 | View Menu Debug Views Tree (collapsible buffer previews for scene/depth/GBuffer/SSAO/selection buffers) | `Editor/Include/Genesis/Editor/EditorApp.h` / `Engine/Renderer/Include/Genesis/Renderer/Renderer.h` | `Editor/Private/EditorApp.cpp` / `Editor/Private/Panels/ViewportPanel.cpp` / `Engine/Renderer/Private/Vulkan/Renderer.cpp` |
 | Viewport Camera Aspect Sync (panel-sized projection) | `Editor/Include/Genesis/Editor/Panels/ViewportPanel.h` | `Editor/Private/Panels/ViewportPanel.cpp` |
 | Asset Browser Native Import Action | `Editor/Include/Genesis/Editor/Panels/AssetBrowserPanel.h` | `Editor/Private/Panels/AssetBrowserPanel.cpp` |
+| Asset Browser Visual Previews (default icons + texture thumbnails + material previews) | `Editor/Include/Genesis/Editor/Panels/AssetBrowserPanel.h` | `Editor/Private/Panels/AssetBrowserPanel.cpp` / `Editor/Private/EditorIconManager.cpp` / `Editor/Private/PreviewRenderer.cpp` |
 
 ---
 

@@ -482,11 +482,37 @@ public:
     /// @param width      Texture width in pixels.
     /// @param height     Texture height in pixels.
     /// @param outTextureIndex Receives bindless texture slot on success.
+    /// @param useSrgbFormat True to create SRGB texture (default), false for UNORM.
     /// @return true if uploaded and registered, false otherwise.
     [[nodiscard]] bool RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
                                                    u32 width,
                                                    u32 height,
-                                                   u32& outTextureIndex);
+                                                   u32& outTextureIndex,
+                                                   bool useSrgbFormat = true);
+
+    /// @brief Registers an RGBA8 texture and creates an ImGui texture ID for overlay usage.
+    /// @details Requires initialized ImGui backend and editor viewport sampler.
+    /// @param rgbaPixels RGBA8 pixel data (width*height*4 bytes).
+    /// @param width      Texture width in pixels.
+    /// @param height     Texture height in pixels.
+    /// @param outTextureIndex Receives bindless texture slot on success.
+    /// @param outImGuiTextureId Receives ImGui texture ID suitable for ImGui::Image/AddImage.
+    /// @param useSrgbFormat True to create SRGB texture (default), false for UNORM.
+    /// @return true if uploaded and ImGui texture id created, false otherwise.
+    [[nodiscard]] bool RegisterRuntimeTextureRgba8ImGui(Span<const u8> rgbaPixels,
+                                                        u32 width,
+                                                        u32 height,
+                                                        u32& outTextureIndex,
+                                                        void*& outImGuiTextureId,
+                                                        bool useSrgbFormat = true);
+
+    /// @brief Returns (or lazily creates) an ImGui texture ID for a runtime bindless texture slot.
+    /// @details The slot must have been created through RegisterRuntimeTextureRgba8* APIs.
+    /// @param textureIndex Runtime bindless texture slot.
+    /// @param outImGuiTextureId Receives ImGui texture ID suitable for ImGui::Image/AddImage.
+    /// @return true if a matching runtime texture exists and an ImGui texture ID is available.
+    [[nodiscard]] bool TryGetRuntimeTextureImGuiId(u32 textureIndex,
+                                                   void*& outImGuiTextureId);
 
     // ── Camera Integration (Phase 11.5d) ────────────────────────────────────
 

@@ -13,10 +13,13 @@ add_executable(GenesisEditor
     Private/EditorSelectionSystem.cpp
     Private/EditorAssets.cpp
     Private/EditorCamera.cpp
+    Private/EditorIconManager.cpp
+    Private/PreviewRenderer.cpp
     Private/UndoRedo.cpp
     Private/Gizmos.cpp
     Private/SubMeshProxy.cpp
     Private/EditorPreferences.cpp
+    Private/GizmoRenderer.cpp
     Private/EntityNaming.cpp
     Private/MaterialFile.cpp
     Private/Panels/HierarchyPanel.cpp
@@ -34,10 +37,13 @@ add_executable(GenesisEditor
     Include/Genesis/Editor/EditorSelectionSystem.h
     Include/Genesis/Editor/EditorAssets.h
     Include/Genesis/Editor/EditorCamera.h
+    Include/Genesis/Editor/EditorIconManager.h
+    Include/Genesis/Editor/PreviewRenderer.h
     Include/Genesis/Editor/UndoRedo.h
     Include/Genesis/Editor/Gizmos.h
     Include/Genesis/Editor/SubMeshProxy.h
     Include/Genesis/Editor/EditorPreferences.h
+    Include/Genesis/Editor/GizmoRenderer.h
     Include/Genesis/Editor/EntityNaming.h
     Include/Genesis/Editor/AssetDragDropPayload.h
     Include/Genesis/Editor/MaterialFile.h

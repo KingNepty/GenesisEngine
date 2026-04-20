@@ -4,6 +4,7 @@
 /// @brief Editor viewport panel — displays offscreen render via ImGui::Image.
 
 #include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Mat4x4.h>
 
 namespace Genesis::Render { class Renderer; }
 namespace Genesis::Render { enum class EditorViewportDebugView : u8; }
@@ -17,6 +18,7 @@ struct EditorPreferences;
 struct EditorState;
 class EditorCamera;
 class Gizmos;
+class GizmoRenderer;
 class EditorSelectionSystem;
 class SubMeshProxyStore;
 class UndoRedoSystem;
@@ -48,6 +50,8 @@ public:
               Render::EditorViewportDebugView viewportDebugView,
               EditorSelectionSystem& selectionSystem,
               EditorPreferences& preferences,
+              GizmoRenderer& gizmoRenderer,
+              const Mat4x4& iconViewProjection,
               Gizmos& gizmos,
               SubMeshProxyStore& subMeshProxyStore,
               UndoRedoSystem& undoRedo,

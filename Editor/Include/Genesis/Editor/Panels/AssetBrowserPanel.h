@@ -10,6 +10,11 @@
 #include <Genesis/Core/String/StringView.h>
 #include <Genesis/Asset/GenaFormat.h>
 #include <Genesis/Asset/AssetID.h>
+#include <Genesis/Editor/EditorIconManager.h>
+#include <Genesis/Editor/PreviewRenderer.h>
+#include <Genesis/Runtime/MaterialResolver.h>
+
+#include <unordered_map>
 
 namespace Genesis::Runtime { struct EngineContext; }
 namespace Genesis::Asset { class AssetImporter; }
@@ -87,8 +92,31 @@ public:
     [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
 
 private:
+    struct TextureThumbnailCacheEntry
+    {
+        void* textureId = nullptr;
+        u32   textureIndex = 0;
+        bool  valid = false;
+    };
+
     /// @brief Scans the current directory and populates m_entries.
     void ScanDirectory(StringView path);
+
+    /// @brief Ensures material preview support systems are configured.
+    void EnsurePreviewSystems(Runtime::EngineContext& ctx);
+
+    /// @brief Clears cached thumbnail/preview state.
+    void InvalidatePreviewCaches();
+
+    /// @brief Resolves preview texture for one browser entry.
+    [[nodiscard]] void* ResolveEntryPreviewTexture(const AssetBrowserEntry& entry,
+                                                   Runtime::EngineContext& ctx);
+
+    /// @brief Resolves icon texture for entries without thumbnail previews.
+    [[nodiscard]] void* ResolveEntryIconTexture(const AssetBrowserEntry& entry) const;
+
+    /// @brief Maps one asset-browser entry to the icon manager kind.
+    [[nodiscard]] static EditorIconKind ResolveIconKind(const AssetBrowserEntry& entry);
 
     /// @brief Draws the directory tree in the left pane.
     void DrawDirectoryTree(StringView rootPath);
@@ -149,6 +177,14 @@ private:
     bool m_openRenamePopup = false;
     bool m_requestCreatePrefab = false;
     char m_prefabRequestDirectory[512] = {};
+
+    // ── Preview systems / caches ─────────────────────────────────────────
+    static constexpr u32 kMaxTextureThumbnailCacheEntries = 1024;
+    PreviewRenderer m_previewRenderer{};
+    EditorIconManager m_iconManager{};
+    Runtime::MaterialResolver m_thumbnailMaterialResolver{};
+    std::unordered_map<u64, TextureThumbnailCacheEntry> m_textureThumbnailCache{};
+    bool m_textureThumbnailCacheOverflowWarned = false;
 };
 
 } // namespace Genesis::Editor

@@ -4,6 +4,136 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Renderer/UI - ImGui Descriptor Pool vs Preview Burst Capacity Contract
+
+❌ WRONG:
+Keeping ImGui Vulkan descriptor pool limits (especially `maxSets` and `COMBINED_IMAGE_SAMPLER` count) below peak editor thumbnail/material preview demand, then continuing texture registration when cache growth is unbounded.
+
+✅ CORRECT:
+Size ImGui descriptor pool capacity comfortably above peak preview registration demand, and enforce thumbnail cache ceilings so browsing very dense imported folders cannot exhaust descriptors.
+
+RULE:
+Any editor feature that registers runtime preview/icon textures must validate ImGui descriptor pool capacity and apply bounded cache growth.
+
+---
+
+### Editor/UI - Asset Browser Preview Caching and View Parity
+
+❌ WRONG:
+Adding thumbnail/preview rendering only in one Asset Browser mode (grid or list), or regenerating preview textures every frame while entries are visible.
+
+✅ CORRECT:
+Route both grid and list entries through one shared preview-resolution path, cache preview textures by stable `AssetID`/path key, and invalidate caches only on refresh/import/mutation events.
+
+RULE:
+Asset Browser visual previews must keep grid/list parity and avoid per-frame preview texture generation.
+
+---
+
+### Editor/UI - Material Source (.gmat) Default Preview Fallback Contract
+
+❌ WRONG:
+Leaving `.gmat` source entries without a resolved material preview on generic file icon fallback.
+
+✅ CORRECT:
+When a `.gmat` source entry has no resolved material-asset preview, show a deterministic default material preview thumbnail (default material values) so material files remain visually identifiable as materials.
+
+RULE:
+`.gmat` entries should render a material-style preview even without a resolved material asset ID.
+
+---
+
+### Editor/UI - Thumbnail/Icon Color Space Contract
+
+❌ WRONG:
+Uploading editor UI thumbnails/icons with SRGB runtime texture format while displaying them through a non-SRGB UI presentation path, causing thumbnails/icons/previews to appear too dark.
+
+✅ CORRECT:
+Use UNORM upload for editor UI icon/thumbnail textures, and gamma-encode generated linear preview colors before byte packing.
+
+RULE:
+Editor UI texture uploads must preserve expected display brightness by matching upload format and preview pixel encoding to the UI presentation path.
+
+---
+
+### Editor/UI - Asset Browser Icon Filename + Texture Thumbnail Fallback Contract
+
+❌ WRONG:
+Hardcoding only one icon filename per asset kind (when the project icon pack uses different names), and relying exclusively on runtime texture-slot resolution for thumbnail display.
+
+✅ CORRECT:
+Try deterministic icon filename candidates per icon kind, then fallback procedurally; for texture thumbnails, keep runtime-slot resolution first and fallback to source-image decode/upload when runtime resolution is unavailable.
+
+RULE:
+Asset Browser icon/thumbnail rendering must tolerate icon-pack filename variants and must have a source-image thumbnail fallback path.
+
+---
+
+### Editor/UI - Material Preview Input Parity Contract
+
+❌ WRONG:
+Rendering material preview spheres from scalar color/spec values only while ignoring authored albedo/normal inputs.
+
+✅ CORRECT:
+Apply material albedo texture/color, roughness scalar, and normal-map perturbation in preview shading (with material UV transform/addressing) so the preview tracks authored material inputs.
+
+RULE:
+Material preview rendering must reflect authored albedo/roughness/normal inputs, not scalar-only approximations.
+
+---
+
+### Editor/UI - Asset Browser vs Viewport Icon Source Ownership Contract
+
+❌ WRONG:
+Keeping Asset Browser fallback icons locked to Font Awesome when the project explicitly provides imported browser icon textures (`folder`, `file`, `script`, `mesh`) in `assets/icons`.
+
+✅ CORRECT:
+Use project icon textures from `assets/icons` for Asset Browser fallback visuals when available, and keep Font Awesome only as a fallback path when icon textures are missing.
+
+RULE:
+Asset Browser fallback should prefer project `assets/icons` textures for folder/file/script/mesh; keep glyph fallback for resilience.
+
+---
+
+### Editor/UI - Viewport Gizmo Icon Overlay Mapping Contract
+
+❌ WRONG:
+Projecting world gizmo icons against full panel bounds or main-window coordinates instead of the rendered viewport image rectangle, causing drift/misalignment when viewport scaling mode introduces letterboxing/pillarboxing.
+
+✅ CORRECT:
+Project world gizmo icons into the same image-space rectangle used by viewport rendering/input (`EditorState.viewportScreenX/Y/Width/Height`), clip icon draw calls to that image rect, and keep icon size constant in screen pixels.
+
+RULE:
+Viewport gizmo icon overlays must use viewport image-space coordinates and clip rects, never raw panel bounds.
+
+---
+
+### Editor/UI - Viewport Overlay Vulkan Y-Flip Projection Contract
+
+❌ WRONG:
+Projecting world overlay points for ImGui draw-lists with the renderer's Vulkan Y-flipped projection matrix without compensating the flip, causing icons/overlays to drift relative to entities when moving the camera.
+
+✅ CORRECT:
+When converting world points to ImGui viewport image-space, compensate Vulkan projection Y-flip exactly once (for example via `ndcY = -ndc.y` or by unflipping projection before `viewProj` composition), matching ImGuizmo overlay behavior.
+
+RULE:
+Any ImGui/ImGuizmo world overlay projection using renderer camera matrices must apply Vulkan Y-flip compensation exactly once before screen mapping.
+
+---
+
+### Editor/UI - Viewport Icon Click Consumption Order Contract
+
+❌ WRONG:
+Running generic viewport pointer-drag / renderer-pick selection first and handling world-icon clicks afterward, which causes icon clicks to be overridden by scene picking.
+
+✅ CORRECT:
+Run world-icon hit testing in viewport image-space before beginning pointer drag, and consume left-click selection when an icon is clicked so generic pick flow is skipped for that click.
+
+RULE:
+Clickable viewport overlays must consume input before fallback scene-pick/drag logic in the same frame.
+
+---
+
 ### Editor/UI - Icon Font Merge and Reuse Contract
 
 ❌ WRONG:

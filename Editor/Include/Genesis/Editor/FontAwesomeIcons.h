@@ -22,5 +22,11 @@
 #define ICON_FA_CROSSHAIRS    "\xef\x81\x9b"
 #define ICON_FA_BULLSEYE      "\xef\x85\x80"
 #define ICON_FA_CIRCLE        "\xef\x84\x91"
+#define ICON_FA_FOLDER        "\xef\x81\xbb"
+#define ICON_FA_FILE          "\xef\x85\x9b"
+#define ICON_FA_FILE_LINES    "\xef\x85\x9c"
+#define ICON_FA_FILE_IMAGE    "\xef\x87\x85"
+#define ICON_FA_FILE_CODE     "\xef\x87\x89"
+#define ICON_FA_MUSIC         "\xef\x80\x81"
 
 #define ICON_TEXT(icon, text) icon " " text

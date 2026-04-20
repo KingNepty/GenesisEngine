@@ -594,6 +594,7 @@ struct Renderer::Impl
     {
         VulkanImage image{};
         u32         textureIndex = kInvalidIndex;
+        VkDescriptorSet imguiDesc = VK_NULL_HANDLE;
         bool        valid = false;
     };
 
@@ -3924,6 +3925,11 @@ void Renderer::TeardownBindlessDemo()
             continue;
         }
 
+        if (entry.imguiDesc != VK_NULL_HANDLE)
+        {
+            ImGui_ImplVulkan_RemoveTexture(entry.imguiDesc);
+            entry.imguiDesc = VK_NULL_HANDLE;
+        }
         if (entry.textureIndex != kInvalidIndex)
         {
             m_impl->bindless.UnregisterTexture(entry.textureIndex);
@@ -4067,7 +4073,8 @@ void Renderer::TeardownBindlessDemo()
 bool Renderer::RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
                                            u32 width,
                                            u32 height,
-                                           u32& outTextureIndex)
+                                           u32& outTextureIndex,
+                                           bool useSrgbFormat)
 {
     outTextureIndex = 0;
 
@@ -4113,11 +4120,13 @@ bool Renderer::RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
         return false;
     }
 
+    const VkFormat runtimeFormat = useSrgbFormat ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+
     VulkanImage image = m_impl->memory.CreateImageWithData(
         rgbaPixels.Data(),
         requiredBytes,
         { width, height, 1 },
-        VK_FORMAT_R8G8B8A8_SRGB,
+        runtimeFormat,
         0,
         uploadCmd);
 
@@ -4172,6 +4181,103 @@ bool Renderer::RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
 
     outTextureIndex = textureSlot;
     return true;
+}
+
+bool Renderer::RegisterRuntimeTextureRgba8ImGui(Span<const u8> rgbaPixels,
+                                                u32 width,
+                                                u32 height,
+                                                u32& outTextureIndex,
+                                                void*& outImGuiTextureId,
+                                                bool useSrgbFormat)
+{
+    outTextureIndex = 0;
+    outImGuiTextureId = nullptr;
+
+    if (m_impl == nullptr
+        || !m_impl->imguiInitialized
+        || m_impl->viewportSampler == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    if (!RegisterRuntimeTextureRgba8(rgbaPixels, width, height, outTextureIndex, useSrgbFormat))
+    {
+        return false;
+    }
+
+    Impl::RuntimeTextureEntry* entry = nullptr;
+    for (u32 i = 0; i < m_impl->runtimeTextureCount; ++i)
+    {
+        Impl::RuntimeTextureEntry& candidate = m_impl->runtimeTextures[i];
+        if (candidate.valid && candidate.textureIndex == outTextureIndex)
+        {
+            entry = &candidate;
+            break;
+        }
+    }
+
+    if (entry == nullptr || entry->image.view == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    entry->imguiDesc = ImGui_ImplVulkan_AddTexture(
+        m_impl->viewportSampler,
+        entry->image.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (entry->imguiDesc == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    outImGuiTextureId = static_cast<void*>(entry->imguiDesc);
+    return true;
+}
+
+bool Renderer::TryGetRuntimeTextureImGuiId(u32 textureIndex,
+                                           void*& outImGuiTextureId)
+{
+    outImGuiTextureId = nullptr;
+
+    if (m_impl == nullptr
+        || !m_impl->imguiInitialized
+        || m_impl->viewportSampler == VK_NULL_HANDLE
+        || textureIndex == kInvalidIndex)
+    {
+        return false;
+    }
+
+    for (u32 i = 0; i < m_impl->runtimeTextureCount; ++i)
+    {
+        Impl::RuntimeTextureEntry& candidate = m_impl->runtimeTextures[i];
+        if (!candidate.valid || candidate.textureIndex != textureIndex)
+        {
+            continue;
+        }
+
+        if (candidate.image.view == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+
+        if (candidate.imguiDesc == VK_NULL_HANDLE)
+        {
+            candidate.imguiDesc = ImGui_ImplVulkan_AddTexture(
+                m_impl->viewportSampler,
+                candidate.image.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+            if (candidate.imguiDesc == VK_NULL_HANDLE)
+            {
+                return false;
+            }
+        }
+
+        outImGuiTextureId = static_cast<void*>(candidate.imguiDesc);
+        return true;
+    }
+
+    return false;
 }
 
 // ── Shadow Mapping (Phase 15) ──────────────────────────────────────────────
@@ -9728,20 +9834,24 @@ bool Renderer::InitializeImGui()
     auto& device    = m_impl->device;
     auto& swapchain = m_impl->swapchain;
 
-    // Create a dedicated descriptor pool for ImGui
+    // Create a dedicated descriptor pool for ImGui.
+    // Asset thumbnails/material previews can register hundreds of runtime textures,
+    // so keep this comfortably above preview/cache ceilings.
+    constexpr u32 kImGuiCombinedImageSamplerCapacity = 4096;
+    constexpr u32 kImGuiAuxDescriptorCapacity = 512;
     VkDescriptorPoolSize poolSizes[] =
     {
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 100 },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          100 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          10 },
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         10 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         10 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kImGuiCombinedImageSamplerCapacity },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          kImGuiAuxDescriptorCapacity },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          kImGuiAuxDescriptorCapacity },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         kImGuiAuxDescriptorCapacity },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         kImGuiAuxDescriptorCapacity },
     };
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    poolInfo.maxSets       = 100;
+    poolInfo.maxSets       = kImGuiCombinedImageSamplerCapacity;
     poolInfo.poolSizeCount = static_cast<u32>(sizeof(poolSizes) / sizeof(poolSizes[0]));
     poolInfo.pPoolSizes    = poolSizes;
 

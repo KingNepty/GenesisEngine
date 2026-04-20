@@ -9,6 +9,7 @@
 #include <Genesis/Editor/EditorCamera.h>
 #include <Genesis/Editor/EditorPreferences.h>
 #include <Genesis/Editor/Gizmos.h>
+#include <Genesis/Editor/GizmoRenderer.h>
 #include <Genesis/Editor/SubMeshProxy.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Runtime/EngineContext.h>
@@ -1239,6 +1240,8 @@ void ViewportPanel::Draw(EditorState& state,
                          Render::EditorViewportDebugView viewportDebugView,
                          EditorSelectionSystem& selectionSystem,
                          EditorPreferences& preferences,
+                         GizmoRenderer& gizmoRenderer,
+                         const Mat4x4& iconViewProjection,
                          Gizmos& gizmos,
                          SubMeshProxyStore& subMeshProxyStore,
                          UndoRedoSystem& undoRedo,
@@ -1705,13 +1708,24 @@ void ViewportPanel::Draw(EditorState& state,
         drawList->AddRectFilled(imageMin, imageMax, IM_COL32(100, 180, 255, 30));
     }
 
+    const bool iconSelectionAllowed = !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+    bool iconClickConsumed = false;
+    if (registry != nullptr)
+    {
+        iconClickConsumed = gizmoRenderer.HandleViewportInput(
+            *registry,
+            iconViewProjection,
+            state,
+            iconSelectionAllowed);
+    }
+
     const bool viewportItemHovered = ImGui::IsItemHovered();
     if (viewportItemHovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
     {
         ImGui::SetWindowFocus();
         state.viewportFocused = true;
 
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !iconClickConsumed && iconSelectionAllowed)
         {
             const ImVec2 mousePos = ImGui::GetMousePos();
             const f32 localX = mousePos.x - imageMin.x;

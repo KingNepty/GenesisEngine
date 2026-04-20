@@ -6,16 +6,20 @@
 
 #include <Genesis/Editor/Panels/AssetBrowserPanel.h>
 #include <Genesis/Editor/AssetDragDropPayload.h>
+#include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Runtime/EngineContext.h>
 #include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Asset/AssetImporter.h>
 #include <Genesis/Asset/AssetRegistry.h>
+#include <Genesis/Renderer/Renderer.h>
 #include <Genesis/Platform/FileWatcher.h>
 #include <Genesis/Platform/FileSystem.h>
+#include <Genesis/Core/Containers/Span.h>
 #include <Genesis/Core/Log/Log.h>
 
 #include <imgui.h>
+#include <stb_image.h>
 
 #include <cstring>
 #include <cstdio>
@@ -377,6 +381,114 @@ void NormalizePathSlashes(char* path)
         case Asset::GenaAssetType::Scene:    return "Scene Asset";
         default:                             return "Asset";
     }
+}
+
+[[nodiscard]] u64 BuildAssetKey(Asset::AssetID assetId)
+{
+    return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
+}
+
+[[nodiscard]] bool IsAudioExtension(const char* ext)
+{
+    return EqualsIgnoreCase(ext, ".wav")
+        || EqualsIgnoreCase(ext, ".mp3")
+        || EqualsIgnoreCase(ext, ".ogg")
+        || EqualsIgnoreCase(ext, ".flac");
+}
+
+[[nodiscard]] const char* GetEntryFontAwesomeIcon(const AssetBrowserEntry& entry)
+{
+    if (entry.isDirectory)
+    {
+        return ICON_FA_FOLDER;
+    }
+
+    if (IsAudioExtension(entry.extension))
+    {
+        return ICON_FA_MUSIC;
+    }
+
+    if (EqualsIgnoreCase(entry.extension, ".lua"))
+    {
+        return ICON_FA_FILE_CODE;
+    }
+
+    switch (entry.assetType)
+    {
+        case Asset::GenaAssetType::Mesh:     return ICON_FA_CUBE;
+        case Asset::GenaAssetType::Texture:  return ICON_FA_FILE_IMAGE;
+        case Asset::GenaAssetType::Shader:   return ICON_FA_FILE_CODE;
+        case Asset::GenaAssetType::Material: return ICON_FA_LAYER_GROUP;
+        case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
+        default:                             return ICON_FA_FILE;
+    }
+}
+
+[[nodiscard]] bool IsRasterTextureExtension(const char* ext)
+{
+    return EqualsIgnoreCase(ext, ".png")
+        || EqualsIgnoreCase(ext, ".jpg")
+        || EqualsIgnoreCase(ext, ".jpeg")
+        || EqualsIgnoreCase(ext, ".tga")
+        || EqualsIgnoreCase(ext, ".bmp");
+}
+
+[[nodiscard]] u64 BuildPathKey(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return 0;
+    }
+
+    static constexpr u64 kFnvOffset = 1469598103934665603ull;
+    static constexpr u64 kFnvPrime  = 1099511628211ull;
+
+    u64 hash = kFnvOffset;
+    for (const char* p = path; *p != '\0'; ++p)
+    {
+        hash ^= static_cast<u8>(*p);
+        hash *= kFnvPrime;
+    }
+    return hash;
+}
+
+[[nodiscard]] bool TryUploadImageThumbnailFromSource(const AssetBrowserEntry& entry,
+                                                     Render::Renderer& renderer,
+                                                     void*& outTextureId,
+                                                     u32& outTextureIndex)
+{
+    outTextureId = nullptr;
+    outTextureIndex = 0;
+
+    if (entry.relativePath[0] == '\0' || !IsRasterTextureExtension(entry.extension))
+    {
+        return false;
+    }
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    stbi_uc* pixels = stbi_load(entry.relativePath, &width, &height, &channels, 4);
+    if (pixels == nullptr || width <= 0 || height <= 0)
+    {
+        if (pixels != nullptr)
+        {
+            stbi_image_free(pixels);
+        }
+        return false;
+    }
+
+    const usize pixelBytes = static_cast<usize>(width) * static_cast<usize>(height) * 4u;
+    const bool uploaded = renderer.RegisterRuntimeTextureRgba8ImGui(
+        Span<const u8>(reinterpret_cast<const u8*>(pixels), pixelBytes),
+        static_cast<u32>(width),
+        static_cast<u32>(height),
+        outTextureIndex,
+        outTextureId,
+        false);
+
+    stbi_image_free(pixels);
+    return uploaded && outTextureId != nullptr;
 }
 
 void BuildLogicalDisplayName(const AssetBrowserEntry& entry, char* outLabel, usize outLabelSize)
@@ -792,6 +904,7 @@ void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* d
     m_assetDatabase = database;
     m_initialized   = true;
     m_needsRefresh  = true;
+    InvalidatePreviewCaches();
 
     GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Initialized with root: %s", m_assetRoot);
 }
@@ -819,8 +932,11 @@ void AssetBrowserPanel::Draw(
         return;
     }
 
+    EnsurePreviewSystems(ctx);
+
     if (m_needsRefresh)
     {
+        InvalidatePreviewCaches();
         if (m_assetDatabase != nullptr)
         {
             m_assetDatabase->ScanDirectory(StringView(m_assetRoot));
@@ -901,6 +1017,7 @@ void AssetBrowserPanel::Draw(
 void AssetBrowserPanel::Refresh()
 {
     m_needsRefresh = true;
+    InvalidatePreviewCaches();
 }
 
 StringView AssetBrowserPanel::GetSelectedAssetPath() const
@@ -946,6 +1063,160 @@ bool AssetBrowserPanel::ConsumeCreatePrefabRequest(char* outDirectory, usize out
         outDirectory[copyLen] = '\0';
     }
     return true;
+}
+
+void AssetBrowserPanel::EnsurePreviewSystems(Runtime::EngineContext& ctx)
+{
+    if (ctx.renderer == nullptr)
+    {
+        return;
+    }
+
+    if (!m_iconManager.IsInitialized())
+    {
+        static_cast<void>(m_iconManager.Initialize(*ctx.renderer, ctx.projectRootPath));
+    }
+
+    m_previewRenderer.Configure(ctx.renderer, m_assetDatabase, ctx.projectRootPath);
+    m_thumbnailMaterialResolver.Configure(
+        m_assetDatabase,
+        ctx.assetRegistry,
+        ctx.assetLoader,
+        ctx.projectRootPath);
+}
+
+void AssetBrowserPanel::InvalidatePreviewCaches()
+{
+    m_textureThumbnailCache.clear();
+    m_textureThumbnailCacheOverflowWarned = false;
+    m_previewRenderer.InvalidateAll();
+    m_thumbnailMaterialResolver.Reset();
+}
+
+void* AssetBrowserPanel::ResolveEntryPreviewTexture(const AssetBrowserEntry& entry,
+                                                    Runtime::EngineContext& ctx)
+{
+    if (entry.isDirectory)
+    {
+        return nullptr;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Texture
+        && ctx.renderer != nullptr)
+    {
+        const u64 cacheKey = entry.assetId.IsValid()
+            ? BuildAssetKey(entry.assetId)
+            : BuildPathKey(entry.relativePath);
+
+        const auto cached = m_textureThumbnailCache.find(cacheKey);
+        if (cached != m_textureThumbnailCache.end())
+        {
+            if (cached->second.valid && cached->second.textureId != nullptr)
+            {
+                return cached->second.textureId;
+            }
+            return nullptr;
+        }
+
+        if (m_textureThumbnailCache.size() >= static_cast<usize>(kMaxTextureThumbnailCacheEntries))
+        {
+            if (!m_textureThumbnailCacheOverflowWarned)
+            {
+                GEN_LOG_WARN(kLogCategory,
+                    "Asset Browser texture thumbnail cache reached capacity (%u). "
+                    "Skipping additional thumbnail uploads to avoid ImGui descriptor exhaustion.",
+                    kMaxTextureThumbnailCacheEntries);
+                m_textureThumbnailCacheOverflowWarned = true;
+            }
+            return nullptr;
+        }
+
+        TextureThumbnailCacheEntry cacheEntry{};
+
+        static_cast<void>(TryUploadImageThumbnailFromSource(
+            entry,
+            *ctx.renderer,
+            cacheEntry.textureId,
+            cacheEntry.textureIndex));
+        cacheEntry.valid = (cacheEntry.textureId != nullptr);
+
+        if (entry.assetId.IsValid())
+        {
+            u32 textureIndex = 0;
+            if (!cacheEntry.valid
+                && m_thumbnailMaterialResolver.TryResolveTextureIndex(entry.assetId, *ctx.renderer, textureIndex))
+            {
+                void* textureId = nullptr;
+                if (ctx.renderer->TryGetRuntimeTextureImGuiId(textureIndex, textureId) && textureId != nullptr)
+                {
+                    cacheEntry.textureId = textureId;
+                    cacheEntry.textureIndex = textureIndex;
+                    cacheEntry.valid = true;
+                }
+            }
+        }
+
+        m_textureThumbnailCache.emplace(cacheKey, cacheEntry);
+
+        if (cacheEntry.valid)
+        {
+            return cacheEntry.textureId;
+        }
+
+        return nullptr;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Material && entry.assetId.IsValid())
+    {
+        if (void* previewTexture = m_previewRenderer.GetMaterialPreviewTexture(entry.assetId))
+        {
+            return previewTexture;
+        }
+    }
+
+    if (IsGmatSourceEntry(entry))
+    {
+        return m_previewRenderer.GetDefaultMaterialPreviewTexture();
+    }
+
+    return nullptr;
+}
+
+void* AssetBrowserPanel::ResolveEntryIconTexture(const AssetBrowserEntry& entry) const
+{
+    if (!m_iconManager.IsInitialized())
+    {
+        return nullptr;
+    }
+
+    return m_iconManager.GetIconTextureId(ResolveIconKind(entry));
+}
+
+EditorIconKind AssetBrowserPanel::ResolveIconKind(const AssetBrowserEntry& entry)
+{
+    if (entry.isDirectory)
+    {
+        return EditorIconKind::Folder;
+    }
+
+    if (EqualsIgnoreCase(entry.extension, ".lua"))
+    {
+        return EditorIconKind::Script;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Mesh)
+    {
+        return EditorIconKind::Mesh;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Scene
+        || EqualsIgnoreCase(entry.extension, ".gscene")
+        || EqualsIgnoreCase(entry.extension, ".genscene"))
+    {
+        return EditorIconKind::Scene;
+    }
+
+    return EditorIconKind::File;
 }
 
 void AssetBrowserPanel::ScanDirectory(StringView path)
@@ -1562,14 +1833,7 @@ void AssetBrowserPanel::DrawContentArea(
 
             ImGui::BeginGroup();
 
-            // Icon/type color button.
-            const char* icon = entry.isDirectory ? "[D]" : GetAssetTypeIcon(entry.assetType);
-            u32 color = entry.isDirectory ? IM_COL32(255, 200, 60, 255) : GetAssetTypeColor(entry.assetType);
-
-            ImGui::PushStyleColor(ImGuiCol_Button, color);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, color);
-
+            void* previewTexture = ResolveEntryPreviewTexture(entry, ctx);
             bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
             if (isSelected)
             {
@@ -1577,7 +1841,38 @@ void AssetBrowserPanel::DrawContentArea(
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
             }
 
-            if (ImGui::Button(icon, ImVec2(m_thumbnailSize, m_thumbnailSize)))
+            bool pressed = false;
+            if (previewTexture != nullptr)
+            {
+                pressed = ImGui::ImageButton(
+                    "##Preview",
+                    reinterpret_cast<ImTextureID>(previewTexture),
+                    ImVec2(m_thumbnailSize, m_thumbnailSize));
+            }
+            else
+            {
+                void* iconTexture = ResolveEntryIconTexture(entry);
+                if (iconTexture != nullptr)
+                {
+                    pressed = ImGui::ImageButton(
+                        "##Icon",
+                        reinterpret_cast<ImTextureID>(iconTexture),
+                        ImVec2(m_thumbnailSize, m_thumbnailSize));
+                }
+                else
+                {
+                    const char* icon = GetEntryFontAwesomeIcon(entry);
+                    u32 color = entry.isDirectory ? IM_COL32(255, 200, 60, 255) : GetAssetTypeColor(entry.assetType);
+
+                    ImGui::PushStyleColor(ImGuiCol_Button, color);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, color);
+                    pressed = ImGui::Button(icon, ImVec2(m_thumbnailSize, m_thumbnailSize));
+                    ImGui::PopStyleColor(3);
+                }
+            }
+
+            if (pressed)
             {
                 if (entry.isDirectory)
                 {
@@ -1670,8 +1965,6 @@ void AssetBrowserPanel::DrawContentArea(
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
             }
-
-            ImGui::PopStyleColor(3);
 
             // Drag source for spawnable logical assets + Lua script source assets.
             const bool canDragLuaScript =
@@ -1787,20 +2080,39 @@ void AssetBrowserPanel::DrawContentArea(
 void AssetBrowserPanel::DrawAssetEntry(
     const AssetBrowserEntry& entry,
     EditorState& /*state*/,
-    Runtime::EngineContext& /*ctx*/,
+    Runtime::EngineContext& ctx,
     Asset::AssetImporter* importer)
 {
-    // List view mode: single line per entry.
-    const char* icon = entry.isDirectory ? "[D] " : GetAssetTypeIcon(entry.assetType);
+    ImGui::PushID(entry.relativePath);
+
+    // List view mode: icon/preview + single line label.
     bool isSelected = (std::strcmp(entry.relativePath, m_selectedPath) == 0);
 
     char displayName[256] = {};
     BuildLogicalDisplayName(entry, displayName, sizeof(displayName));
 
-    char label[640] = {};
-    std::snprintf(label, sizeof(label), "%s  %s", icon, displayName);
+    void* previewTexture = ResolveEntryPreviewTexture(entry, ctx);
+    if (previewTexture != nullptr)
+    {
+        ImGui::Image(reinterpret_cast<ImTextureID>(previewTexture), ImVec2(18.0f, 18.0f));
+    }
+    else
+    {
+        void* iconTexture = ResolveEntryIconTexture(entry);
+        if (iconTexture != nullptr)
+        {
+            ImGui::Image(reinterpret_cast<ImTextureID>(iconTexture), ImVec2(18.0f, 18.0f));
+        }
+        else
+        {
+            ImGui::TextUnformatted(GetEntryFontAwesomeIcon(entry));
+        }
+    }
+    ImGui::SameLine();
 
-    if (ImGui::Selectable(label, isSelected, ImGuiSelectableFlags_AllowDoubleClick))
+    if (ImGui::Selectable(displayName,
+                          isSelected,
+                          ImGuiSelectableFlags_AllowDoubleClick))
     {
         if (entry.isDirectory && ImGui::IsMouseDoubleClicked(0))
         {
@@ -1936,6 +2248,8 @@ void AssetBrowserPanel::DrawAssetEntry(
         }
         ImGui::EndPopup();
     }
+
+    ImGui::PopID();
 }
 
 void AssetBrowserPanel::DrawBreadcrumbs()
@@ -2149,12 +2463,12 @@ const char* AssetBrowserPanel::GetAssetTypeIcon(Asset::GenaAssetType type)
 {
     switch (type)
     {
-        case Asset::GenaAssetType::Mesh:     return "[M]";
-        case Asset::GenaAssetType::Texture:  return "[T]";
-        case Asset::GenaAssetType::Shader:   return "[S]";
-        case Asset::GenaAssetType::Material: return "[Mt]";
-        case Asset::GenaAssetType::Scene:    return "[Sc]";
-        default:                             return "[?]";
+        case Asset::GenaAssetType::Mesh:     return ICON_FA_CUBE;
+        case Asset::GenaAssetType::Texture:  return ICON_FA_FILE_IMAGE;
+        case Asset::GenaAssetType::Shader:   return ICON_FA_FILE_CODE;
+        case Asset::GenaAssetType::Material: return ICON_FA_LAYER_GROUP;
+        case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
+        default:                             return ICON_FA_FILE;
     }
 }
 

@@ -9,6 +9,7 @@
 #include <Genesis/Editor/EditorCamera.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/Gizmos.h>
+#include <Genesis/Editor/GizmoRenderer.h>
 #include <Genesis/Editor/SubMeshProxy.h>
 #include <Genesis/Editor/EditorPreferences.h>
 #include <Genesis/Editor/Panels/HierarchyPanel.h>
@@ -231,6 +232,7 @@ private:
     EditorCamera      m_camera;
     UndoRedoSystem    m_undoRedo;
     Gizmos            m_gizmos;
+    GizmoRenderer     m_gizmoRenderer;
     SubMeshProxyStore m_subMeshProxyStore;
     EditorPreferences m_preferences;
 

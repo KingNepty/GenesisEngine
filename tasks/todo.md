@@ -1,3 +1,191 @@
+# TODO - Imported Mesh Folder Open Crash (ImGui Descriptor Exhaustion) (2026-04-20)
+
+## Plan
+- [x] Identify the crash path reported when opening folders extracted from imported meshes.
+- [x] Harden ImGui descriptor capacity for thumbnail/material preview registration bursts.
+- [x] Add a texture-thumbnail cache growth guard to prevent unbounded descriptor consumption.
+- [x] Validate touched-file diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Root cause matched the stack trace: editor preview texture registration can exceed ImGui descriptor pool limits (`maxSets = 100`) and enter backend failure paths.
+- Increased ImGui descriptor pool capacity in renderer initialization to safely cover preview-heavy browsing scenarios.
+- Added a hard cap for Asset Browser texture thumbnail cache entries and a one-time warning when cap is hit, preventing unbounded runtime descriptor growth.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` compiles touched code and fails only at link step with `LNK1168` because `build/bin/Debug/GenesisEditor.exe` is currently running.
+
+# TODO - .gmat Default Preview + Thumbnail Brightness Correction (2026-04-20)
+
+## Plan
+- [x] Ensure `.gmat` source entries without resolved material preview use a default material preview thumbnail instead of file icon fallback.
+- [x] Correct Asset Browser/UI icon and preview brightness by using the proper UI upload color format and preview color encoding path.
+- [x] Keep texture/material preview behavior stable while adjusting thumbnail resolution order for display correctness.
+- [x] Validate touched-file diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Added default material preview support in `PreviewRenderer` and wired Asset Browser `.gmat` source entries to use it when no asset-id material preview is available.
+- Corrected dark UI icon/thumbnail rendering by adding SRGB/UNORM control to runtime texture upload APIs and using UNORM for editor UI thumbnail/icon uploads.
+- Updated generated material preview output to gamma-encode linear lighting result before byte packing so preview luminance matches expected display brightness.
+- Updated texture thumbnail resolution path to prefer source thumbnail upload (display-correct path) before runtime texture-id fallback.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeds (Debug target).
+
+# TODO - Asset Browser Uses Imported Folder/File/Script/Mesh Icons (2026-04-20)
+
+## Plan
+- [x] Re-enable Asset Browser icon-texture fallback path via `EditorIconManager` while preserving texture/material thumbnail previews.
+- [x] Map Asset Browser fallback kinds to imported icon set (`folder`, `file`, `script`, `mesh`) and keep deterministic fallback behavior.
+- [x] Validate touched files diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Reintroduced `EditorIconManager` usage in `AssetBrowserPanel` fallback rendering path for entries without preview textures.
+- Added icon-kind mapping so fallback icons prefer imported `assets/icons` textures for:
+	- directories -> folder icon,
+	- Lua scripts -> script icon,
+	- mesh assets -> mesh icon,
+	- other non-preview files -> file icon.
+- Kept texture/material preview resolution unchanged (preview still wins; icon is only fallback).
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeds for Debug target.
+
+# TODO - Asset Browser Font Awesome Icons + Preview Retention (2026-04-19)
+
+## Plan
+- [x] Replace Asset Browser non-preview icon rendering with Font Awesome glyph icons (folders/files/types) instead of `assets/icons` textures.
+- [x] Preserve texture/material preview behavior (texture thumbnails + material sphere previews) and use Font Awesome fallback only when preview is unavailable.
+- [x] Remove Asset Browser dependency on `EditorIconManager` so `assets/icons` remains viewport-icon-only.
+- [x] Build `GenesisEditor` and resolve diagnostics in touched files.
+
+## Review
+- Updated Asset Browser fallback icon path to Font Awesome glyphs by adding file/folder-related constants in `Editor/FontAwesomeIcons.h` and using glyph mapping in panel rendering.
+- Removed Asset Browser dependency on `EditorIconManager` so `assets/icons` is no longer consumed by Asset Browser code paths.
+- Kept preview behavior unchanged for materials and textures:
+	- material entries still resolve through `PreviewRenderer` sphere previews,
+	- texture entries still resolve runtime/source thumbnails and only fallback to Font Awesome icon glyph when thumbnail is unavailable.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeded after clearing a temporary linker file lock caused by a running `GenesisEditor.exe`.
+
+# TODO - Asset Browser Thumbnails/Icon Visibility + Material Preview Inputs (2026-04-19)
+
+## Plan
+- [x] Fix asset-browser icon visibility regression by supporting existing icon filename set in `assets/icons` and preserving deterministic fallback behavior.
+- [x] Fix texture thumbnail resolution to fallback to source-image upload when runtime texture-slot resolution is unavailable.
+- [x] Keep thumbnail caching lazy and deterministic (cache failures too, invalidate on refresh).
+- [x] Extend material preview shading to apply albedo texture/color, roughness scalar, and normal-map perturbation.
+- [x] Build `GenesisEditor` and resolve diagnostics in touched files.
+
+## Review
+- Root causes:
+	- Asset Browser icon loader expected `folder.png/mesh.png/material.png/texture.png`, but workspace only had `camera.png/light.png/particle.png/spawnPoint.png/audio.png`, so non-audio icons always fell back.
+	- Texture thumbnail path depended only on runtime texture-slot resolution; when that path was unavailable for an entry, UI stayed on icon fallback.
+- Fixes applied:
+	- `EditorIconManager` now tries multiple deterministic icon filename candidates per kind (including existing workspace icon names) before procedural fallback.
+	- `AssetBrowserPanel` texture preview path now:
+		- keeps runtime-slot -> ImGui-ID path when available,
+		- falls back to source image decode/upload (`stb_image` + `RegisterRuntimeTextureRgba8ImGui`) when runtime resolution is unavailable,
+		- caches success/failure entries to avoid repeated per-frame work.
+	- `PreviewRenderer` material sphere now applies:
+		- albedo map sampling (multiplied by base color),
+		- roughness-aware specular shaping,
+		- normal-map perturbation using tangent-space decode and material normal intensity.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeded (Debug, target `GenesisEditor`).
+
+# TODO - Asset Browser Icons + Texture/Material Previews (2026-04-19)
+
+## Plan
+- [x] Add editor-side icon and preview support systems (`EditorIconManager`, `PreviewRenderer`) with cached ImGui texture handles.
+- [x] Add renderer API to fetch/create ImGui texture IDs for already-uploaded runtime bindless textures (no display-time CPU copy).
+- [x] Integrate asset browser thumbnail selection logic:
+- [x] Texture assets render real thumbnails.
+- [x] Material assets render cached sphere previews.
+- [x] Other assets render default fallback icons.
+- [x] Preserve list/grid behavior parity (selection, drag/drop, context actions) while replacing visual thumbnail widgets.
+- [x] Invalidate preview caches on refresh/asset mutations and keep generation lazy for visible entries only.
+- [x] Build `GenesisEditor` and resolve any diagnostics in touched files.
+
+## Review
+- Added `EditorIconManager` (`Editor/Include/Genesis/Editor/EditorIconManager.h`, `Editor/Private/EditorIconManager.cpp`) to provide editor-owned fallback icons for folder/mesh/material/texture/audio, loading PNGs from `assets/icons` when present and generating procedural fallback textures when missing.
+- Added `PreviewRenderer` (`Editor/Include/Genesis/Editor/PreviewRenderer.h`, `Editor/Private/PreviewRenderer.cpp`) with cached material preview generation. Material previews are generated once per material asset ID as shaded sphere thumbnails and reused.
+- Extended renderer API with `Renderer::TryGetRuntimeTextureImGuiId(...)` to expose ImGui texture handles for already-registered runtime texture slots without re-uploading/copying pixel data.
+- Updated `AssetBrowserPanel` to:
+	- configure preview systems from `EngineContext` once drawing begins,
+	- resolve per-entry preview textures lazily (visible assets only),
+	- show texture thumbnails via runtime GPU texture slots,
+	- show material sphere previews via cached preview textures,
+	- fall back to icon textures for other assets,
+	- keep list/grid interaction parity (selection, drag/drop, double-click, context menu).
+- Updated build wiring in `Editor/CMakeLists.txt` for new editor systems.
+- Updated source-of-truth docs:
+	- `Docs/FEATURE_LOCATIONS.md`
+	- `Docs/IMPLEMENTED_FEATURES.md`
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Viewport Icon Hover Highlight and Click Selection (2026-04-19)
+
+## Plan
+- [x] Add icon hit-testing support in gizmo icon renderer using viewport image-space projection.
+- [x] Integrate icon click-consume path into viewport mouse input before pointer-drag/pick selection.
+- [x] Render visible hover/selection highlight for world icons and preserve existing viewport/gizmo behavior.
+- [x] Build GenesisEditor and verify no diagnostics on touched editor files.
+
+## Review
+- Added icon hit-test traversal in `GizmoRenderer` and introduced `HandleViewportInput(...)` so hovered icon entity is tracked each frame in viewport image-space.
+- Wired viewport input so icon clicks are consumed before pointer-drag/pick selection, preventing icon clicks from being overwritten by generic scene pick flow.
+- Added visual feedback in icon draw pass:
+	- hovered icon scales up slightly and gets highlighted tint + outline,
+	- selected icon gets a distinct selection tint.
+- Updated viewport panel API to pass active render-camera `viewProjection` into icon interaction for consistent hit testing with icon rendering.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+	- Launched `build/bin/Debug/GenesisEditor.exe` for runtime sanity check; no immediate startup fault in the updated viewport/icon path.
+
+# TODO - Fix Viewport Gizmo Icon Camera-Relative Drift (2026-04-19)
+
+## Plan
+- [x] Compare gizmo overlay projection path against viewport icon projection path.
+- [x] Align icon world-to-screen mapping with gizmo overlay projection convention.
+- [x] Rebuild and verify diagnostics/regression checks.
+
+## Review
+- Root cause: viewport icon projection consumed the Vulkan Y-flipped camera projection directly in ImGui overlay-space, while gizmo overlays compensate that flip.
+- Fix: in `Editor/Private/GizmoRenderer.cpp`, world-point projection now compensates Vulkan Y-flip (`overlayNdcY = -ndc.y`) before image-space mapping.
+- Result: icons remain anchored to entity world positions while moving/orbiting the camera, matching gizmo stability behavior.
+- Verification:
+	- `Build_CMakeTools` target `GenesisEditor` succeeded.
+	- `get_errors` reports no diagnostics for touched file.
+
+# TODO - Viewport GizmoRenderer World Icons (2026-04-19)
+
+## Plan
+- [x] Add a dedicated editor GizmoRenderer system that can draw world-projected viewport icons.
+- [x] Extend renderer runtime texture registration with ImGui texture-id output for icon PNG usage.
+- [x] Load icon PNGs from assets/icons and map icon usage to camera, light, particle, spawn-point, and audio entity categories.
+- [x] Draw icons in viewport image-space using active camera projection and constant on-screen size.
+- [x] Integrate rendering call in editor viewport frame flow and keep clipping aligned with viewport image rect.
+- [x] Build and verify diagnostics/regression checks.
+
+## Review
+- Added `GizmoRenderer` editor system (`Editor/Private/GizmoRenderer.cpp` + `Editor/Include/Genesis/Editor/GizmoRenderer.h`) and integrated it into `EditorApp` lifecycle/frame flow.
+- Icon textures now load from `assets/icons` (`camera.png`, `light.png`, `particle.png`, `spawnPoint.png`, `audio.png`) and render through ImGui foreground overlay in viewport clip-space.
+- Added renderer API `RegisterRuntimeTextureRgba8ImGui(...)` to produce valid ImGui texture IDs for runtime-uploaded RGBA8 textures.
+- Icon assignment behavior:
+	- Camera icon for entities with `Scene::CameraComponent`.
+	- Light icon for entities with directional/point/spot/skylight components.
+	- Particle icon for entities with `Scene::ParticleSystemComponent`.
+	- Spawn/audio icon fallback via `NameComponent` token matching (`spawn`, `audio`, `sound`) because dedicated spawn/audio ECS components are not present in current engine modules.
+- Projection uses active render camera view-projection matrix with behind-camera culling and constant pixel size so icons remain readable at all distances.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
 # TODO - Icon-Only Play Controls + Viewport Toolbar Iconization (2026-04-19)
 
 ## Plan

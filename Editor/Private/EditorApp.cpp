@@ -2498,6 +2498,11 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Project root: %s", projectRootPath.c_str());
     GEN_LOG_INFO(kLogCategory, "[EditorApp] Project assets root: %s", projectAssetsRootPath.c_str());
 
+    if (m_ctx != nullptr && m_ctx->renderer != nullptr)
+    {
+        static_cast<void>(m_gizmoRenderer.Initialize(*m_ctx->renderer, m_ProjectRoot));
+    }
+
     // Ensure dedicated project asset folder exists.
     std::error_code createEc;
     static_cast<void>(std::filesystem::create_directories(m_ProjectAssetsRoot, createEc));
@@ -2697,6 +2702,7 @@ void EditorApp::Shutdown()
     m_ctx = nullptr;
 
     m_materialResolver.Reset();
+    m_gizmoRenderer.Shutdown();
     s_meshViewCache.clear();
     ViewportPanel::ClearMeshViewCache();
 
@@ -4519,10 +4525,17 @@ void EditorApp::RunFrame()
                     m_viewportDebugView,
                     m_selectionSystem,
                     m_preferences,
+                    m_gizmoRenderer,
+                    activeRenderCameraViewProjection,
                     m_gizmos,
                     m_subMeshProxyStore,
                     m_undoRedo,
                     &m_showViewportPanel);
+
+                if (ctx.registry != nullptr)
+                {
+                    m_gizmoRenderer.Draw(*ctx.registry, activeRenderCameraViewProjection, m_state);
+                }
             }
             else
             {
