@@ -5049,7 +5049,40 @@
 - Verification:
 	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
 	- `get_errors` reports no diagnostics in changed files.
-	- Remaining CMake diagnostics are pre-existing external `glm` deprecation warnings.
+
+# TODO - Gizmo Out-of-Range Camera-Follow Fix (2026-04-20)
+
+## Plan
+- [x] Validate whether off-frustum/off-range selection still drives ImGuizmo each frame.
+- [x] Add a minimal visibility gate so transform gizmo only renders/manipulates when the selected pivot is within camera clip range.
+- [x] Build `GenesisEditor` and run diagnostics for touched files.
+- [x] Document anti-regression rules in `tasks/lessons.md`.
+
+## Review
+- Root cause: `Gizmos::Draw` always called `ImGuizmo::Manipulate(...)` for the selected entity regardless of whether the selected pivot was still in camera clip range. When the target moved out-of-frustum/out-of-range, ImGuizmo still evaluated interaction state and produced a camera-relative/incorrect gizmo behavior.
+- Fixes:
+	- Added `IsGizmoPivotVisible(...)` in `Editor/Private/Gizmos.cpp` to project the selected pivot into clip space and require valid `w` plus bounded NDC before allowing gizmo interaction.
+	- Gated pre-drag capture and `ImGuizmo::Manipulate(...)` behind that visibility check.
+	- When the pivot is not visible, gizmo usage state is cleared so the editor does not keep stale manipulator behavior.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
+
+# TODO - Selected Entity Duplicate Gizmo Marker Fix (2026-04-20)
+
+## Plan
+- [x] Trace transform gizmo and viewport icon overlay draw paths for duplicate marker source.
+- [x] Apply a minimal fix that preserves existing transform gizmo behavior and editor interaction contracts.
+- [x] Validate diagnostics for touched files.
+- [x] Record anti-regression notes in `tasks/lessons.md`.
+
+## Review
+- Root cause: when an entity was selected in edit mode, transform gizmo rendering and selected-entity world-icon overlay could both present as edit handles, producing a confusing second marker in the viewport.
+- Fixes:
+	- In `GizmoRenderer::Draw`, selected-entity icon rendering is suppressed while in edit mode so the transform gizmo remains the single authoritative manipulation marker.
+	- In `GizmoRenderer::HandleViewportInput`, selected-entity icon hit-testing is also suppressed in edit mode to keep click interaction aligned with visual state.
+- Verification:
+	- `get_errors` reports no diagnostics in changed file (`Editor/Private/GizmoRenderer.cpp`).
 
 # TODO - Mesh Collision Toggle + Synthetic SubMesh Hierarchy Cleanup (2026-04-16)
 

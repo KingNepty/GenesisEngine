@@ -334,6 +334,16 @@ bool GizmoRenderer::HandleViewportInput(ECS::Registry& registry,
 
     m_hoveredEntity = FindHoveredIconEntity(registry, viewProjection, state, icons, mousePos);
 
+    // Avoid consuming clicks for the selected entity icon while the transform
+    // gizmo is active in edit mode. The transform gizmo is the authoritative
+    // interaction target for the selected entity.
+    if (state.mode == EditorMode::Edit
+        && state.selectedEntity.IsValid()
+        && m_hoveredEntity == state.selectedEntity)
+    {
+        m_hoveredEntity = ECS::Entity::Invalid();
+    }
+
     if (!allowLeftClickSelection
         || !m_hoveredEntity.IsValid()
         || !ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -389,6 +399,13 @@ void GizmoRenderer::Draw(ECS::Registry& registry,
         icons,
         [&](ECS::Entity entity, void* textureId, const ImVec2& point)
         {
+            if (state.mode == EditorMode::Edit
+                && state.selectedEntity.IsValid()
+                && entity == state.selectedEntity)
+            {
+                return;
+            }
+
             const bool isHovered = hoveredEntity.IsValid() && hoveredEntity == entity;
             const bool isSelected = state.selectedEntity.IsValid() && state.selectedEntity == entity;
             const f32 halfSize = GetIconHalfSizePixels(isHovered);

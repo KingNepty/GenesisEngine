@@ -64,6 +64,30 @@ namespace
     return true;
 }
 
+[[nodiscard]] static bool IsGizmoPivotVisible(const Genesis::Mat4x4& view,
+                                              const Genesis::Mat4x4& proj,
+                                              Genesis::Vec3 worldPoint)
+{
+    const glm::mat4 viewProj = static_cast<glm::mat4>(proj) * static_cast<glm::mat4>(view);
+    const glm::vec4 clip = viewProj * glm::vec4(worldPoint.Glm(), 1.0f);
+    if (clip.w <= Genesis::kEpsilon)
+    {
+        return false;
+    }
+
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    constexpr Genesis::f32 kNdcSlack = 0.25f;
+
+    if (ndc.x < (-1.0f - kNdcSlack) || ndc.x > (1.0f + kNdcSlack)
+        || ndc.y < (-1.0f - kNdcSlack) || ndc.y > (1.0f + kNdcSlack)
+        || ndc.z < -kNdcSlack || ndc.z > (1.0f + kNdcSlack))
+    {
+        return false;
+    }
+
+    return true;
+}
+
 } // namespace
 
 namespace Genesis::Editor
@@ -146,6 +170,8 @@ void Gizmos::Draw(EditorState& state,
         }
     }
 
+    const bool gizmoPivotVisible = IsGizmoPivotVisible(view, proj, gizmoMatrix.GetTranslation());
+
     const Mat4x4 gizmoStartMatrix = gizmoMatrix;
     glm::mat4 modelMat = static_cast<glm::mat4>(gizmoMatrix);
 
@@ -207,7 +233,7 @@ void Gizmos::Draw(EditorState& state,
 
     bool wasUsingLastFrame = m_wasUsing;
 
-    if (!wasUsingLastFrame && ImGuizmo::IsOver())
+    if (gizmoPivotVisible && !wasUsingLastFrame && ImGuizmo::IsOver())
     {
         if (hasSubMeshSelection)
         {
@@ -225,17 +251,26 @@ void Gizmos::Draw(EditorState& state,
 
     // ── Manipulate ────────────────────────────────────────────────────────
 
-    bool changed = ImGuizmo::Manipulate(
-        glm::value_ptr(viewMat),
-        glm::value_ptr(projMat),
-        op,
-        mode,
-        glm::value_ptr(modelMat),
-        nullptr,
-        snapPtr);
+    bool changed = false;
+    if (gizmoPivotVisible)
+    {
+        changed = ImGuizmo::Manipulate(
+            glm::value_ptr(viewMat),
+            glm::value_ptr(projMat),
+            op,
+            mode,
+            glm::value_ptr(modelMat),
+            nullptr,
+            snapPtr);
 
-    m_isUsing  = ImGuizmo::IsUsing();
-    m_wasUsing = m_isUsing;
+        m_isUsing  = ImGuizmo::IsUsing();
+        m_wasUsing = m_isUsing;
+    }
+    else
+    {
+        m_isUsing  = false;
+        m_wasUsing = false;
+    }
 
     // ── Apply result ──────────────────────────────────────────────────────
 

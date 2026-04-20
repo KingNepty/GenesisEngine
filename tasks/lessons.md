@@ -1772,3 +1772,29 @@ Implement per-item context-menu actions, including delete, in both grid and list
 
 RULE:
 Any Asset Browser per-entry action must be added with list/grid parity and must clear stale selection/drag paths after destructive operations
+
+---
+
+### Editor/UI - Selected Entity Icon vs Transform Gizmo Contract
+
+WRONG:
+Drawing and hit-testing the selected entity world icon while edit-mode transform gizmo is active, creating a second marker that conflicts with gizmo interaction expectations
+
+CORRECT:
+Suppress selected-entity icon draw and icon hit-testing in edit mode so the transform gizmo is the only active manipulation marker for the current selection
+
+RULE:
+When transform gizmos are active for a selected entity, viewport world-icon overlays must not compete visually or interactively with that selected entity
+
+---
+
+### Editor/Gizmos - Off-Frustum Manipulation Visibility Contract
+
+WRONG:
+Running `ImGuizmo::Manipulate(...)` for a selected entity even when the gizmo pivot is outside camera clip range (or behind camera), which can produce camera-following/incorrect gizmo motion
+
+CORRECT:
+Project the selected gizmo pivot to clip space first and only allow gizmo pre-drag/manipulation when the pivot has valid clip visibility
+
+RULE:
+Transform gizmo interaction must be visibility-gated; off-frustum selected pivots must not drive active gizmo manipulation state
