@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <string_view>
 
 namespace Genesis::Scene
 {
@@ -29,6 +31,12 @@ struct EvaluatedState
     bool                 loop = true;
 };
 
+struct TransitionCandidate
+{
+    const AnimatorCompiledTransition* transition = nullptr;
+    i32                               toStateIndex = -1;
+};
+
 [[nodiscard]] static i32 ClampStateIndex(i32 index, i32 count)
 {
     if (count <= 0)
@@ -38,78 +46,425 @@ struct EvaluatedState
     return std::clamp(index, 0, count - 1);
 }
 
-[[nodiscard]] static const AnimatorParameter* FindParameter(const AnimatorComponent& animator, const std::string& name)
+[[nodiscard]] static u64 HashBytesFNV1a(const u8* bytes, usize byteCount)
 {
+    constexpr u64 kOffset = 14695981039346656037ull;
+    constexpr u64 kPrime = 1099511628211ull;
+
+    u64 hash = kOffset;
+    for (usize i = 0; i < byteCount; ++i)
+    {
+        hash ^= static_cast<u64>(bytes[i]);
+        hash *= kPrime;
+    }
+
+    return hash;
+}
+
+[[nodiscard]] static u64 HashStringFNV1a(std::string_view value)
+{
+    return HashBytesFNV1a(
+        reinterpret_cast<const u8*>(value.data()),
+        value.size());
+}
+
+[[nodiscard]] static u64 HashCombine(u64 seed, u64 value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6u) + (seed >> 2u));
+}
+
+[[nodiscard]] static u64 HashFloatBits(f32 value)
+{
+    u32 bits = 0u;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return static_cast<u64>(bits);
+}
+
+[[nodiscard]] static u64 ComputeParameterLayoutHash(const AnimatorComponent& animator)
+{
+    u64 hash = HashCombine(0x6a09e667f3bcc909ull, static_cast<u64>(animator.parameters.size()));
+
     for (const AnimatorParameter& parameter : animator.parameters)
     {
-        if (parameter.name == name)
-        {
-            return &parameter;
-        }
+        hash = HashCombine(hash, HashStringFNV1a(parameter.name));
+        hash = HashCombine(hash, static_cast<u64>(parameter.type));
     }
-    return nullptr;
+
+    return hash;
 }
 
-[[nodiscard]] static AnimatorParameter* FindParameter(AnimatorComponent& animator, const std::string& name)
+[[nodiscard]] static u64 ComputeAnimatorGraphLayoutHash(const AnimatorComponent& animator)
 {
-    for (AnimatorParameter& parameter : animator.parameters)
+    u64 hash = HashCombine(0x510e527fade682d1ull, ComputeParameterLayoutHash(animator));
+    hash = HashCombine(hash, animator.controllerAssetId.high);
+    hash = HashCombine(hash, animator.controllerAssetId.low);
+
+    hash = HashCombine(hash, static_cast<u64>(animator.stateMachine.defaultStateIndex));
+    hash = HashCombine(hash, static_cast<u64>(animator.stateMachine.states.size()));
+    for (const AnimatorState& state : animator.stateMachine.states)
     {
-        if (parameter.name == name)
+        hash = HashCombine(hash, HashFloatBits(state.speedMultiplier));
+        hash = HashCombine(hash, state.loop ? 1ull : 0ull);
+
+        const AnimatorBlendTree& tree = state.blendTree;
+        hash = HashCombine(hash, static_cast<u64>(tree.type));
+        hash = HashCombine(hash, static_cast<u64>(tree.clipIndex));
+        hash = HashCombine(hash, HashStringFNV1a(tree.parameterX));
+        hash = HashCombine(hash, HashStringFNV1a(tree.parameterY));
+
+        hash = HashCombine(hash, static_cast<u64>(tree.points1D.size()));
+        for (const AnimatorBlendTree1DPoint& point : tree.points1D)
         {
-            return &parameter;
+            hash = HashCombine(hash, HashFloatBits(point.threshold));
+            hash = HashCombine(hash, static_cast<u64>(point.clipIndex));
+        }
+
+        hash = HashCombine(hash, static_cast<u64>(tree.points2D.size()));
+        for (const AnimatorBlendTree2DPoint& point : tree.points2D)
+        {
+            hash = HashCombine(hash, HashFloatBits(point.position.x));
+            hash = HashCombine(hash, HashFloatBits(point.position.y));
+            hash = HashCombine(hash, static_cast<u64>(point.clipIndex));
         }
     }
-    return nullptr;
-}
 
-[[nodiscard]] static f32 ResolveNumericParameter(const AnimatorComponent& animator, const std::string& name)
-{
-    const AnimatorParameter* parameter = FindParameter(animator, name);
-    if (parameter == nullptr)
+    hash = HashCombine(hash, static_cast<u64>(animator.stateMachine.transitions.size()));
+    for (const AnimatorTransition& transition : animator.stateMachine.transitions)
     {
-        return 0.0f;
+        hash = HashCombine(hash, static_cast<u64>(transition.fromStateIndex));
+        hash = HashCombine(hash, static_cast<u64>(transition.toStateIndex));
+        hash = HashCombine(hash, HashFloatBits(transition.duration));
+        hash = HashCombine(hash, transition.hasExitTime ? 1ull : 0ull);
+        hash = HashCombine(hash, HashFloatBits(transition.exitTime));
+        hash = HashCombine(hash, transition.canInterrupt ? 1ull : 0ull);
+
+        hash = HashCombine(hash, static_cast<u64>(transition.conditions.size()));
+        for (const AnimatorCondition& condition : transition.conditions)
+        {
+            hash = HashCombine(hash, HashStringFNV1a(condition.parameter));
+            hash = HashCombine(hash, static_cast<u64>(condition.op));
+            hash = HashCombine(hash, HashFloatBits(condition.floatValue));
+            hash = HashCombine(hash, static_cast<u64>(condition.intValue));
+            hash = HashCombine(hash, condition.boolValue ? 1ull : 0ull);
+        }
     }
 
-    switch (parameter->type)
+    hash = HashCombine(hash, static_cast<u64>(animator.layers.size()));
+    for (const AnimatorLayer& layer : animator.layers)
+    {
+        hash = HashCombine(hash, HashStringFNV1a(layer.name));
+        hash = HashCombine(hash, static_cast<u64>(layer.clipIndex));
+        hash = HashCombine(hash, HashFloatBits(layer.weight));
+        hash = HashCombine(hash, layer.additive ? 1ull : 0ull);
+        hash = HashCombine(hash, layer.enabled ? 1ull : 0ull);
+        hash = HashCombine(hash, static_cast<u64>(layer.boneMaskBoneIndices.size()));
+        for (i32 boneIndex : layer.boneMaskBoneIndices)
+        {
+            hash = HashCombine(hash, static_cast<u64>(boneIndex));
+        }
+    }
+
+    return hash;
+}
+
+static void EnsureParameterLookupCache(const AnimatorComponent& animator)
+{
+    const u64 layoutHash = ComputeParameterLayoutHash(animator);
+    if (animator.parameterLookupLayoutHash == layoutHash
+        && animator.parameterLookup.size() == animator.parameters.size())
+    {
+        return;
+    }
+
+    animator.parameterLookup.clear();
+    animator.parameterLookup.reserve(animator.parameters.size());
+
+    for (i32 i = 0; i < static_cast<i32>(animator.parameters.size()); ++i)
+    {
+        const AnimatorParameter& parameter = animator.parameters[static_cast<usize>(i)];
+
+        AnimatorParameterLookupEntry entry{};
+        entry.nameHash = HashStringFNV1a(parameter.name);
+        entry.parameterIndex = i;
+        animator.parameterLookup.push_back(entry);
+    }
+
+    std::sort(
+        animator.parameterLookup.begin(),
+        animator.parameterLookup.end(),
+        [](const AnimatorParameterLookupEntry& a, const AnimatorParameterLookupEntry& b)
+        {
+            if (a.nameHash != b.nameHash)
+            {
+                return a.nameHash < b.nameHash;
+            }
+            return a.parameterIndex < b.parameterIndex;
+        });
+
+    animator.parameterLookupLayoutHash = layoutHash;
+}
+
+[[nodiscard]] static i32 ResolveParameterIndex(const AnimatorComponent& animator, const std::string& name)
+{
+    if (animator.parameters.empty())
+    {
+        return -1;
+    }
+
+    EnsureParameterLookupCache(animator);
+    if (animator.parameterLookup.empty())
+    {
+        return -1;
+    }
+
+    const u64 nameHash = HashStringFNV1a(name);
+    const auto lower = std::lower_bound(
+        animator.parameterLookup.begin(),
+        animator.parameterLookup.end(),
+        nameHash,
+        [](const AnimatorParameterLookupEntry& entry, u64 hash)
+        {
+            return entry.nameHash < hash;
+        });
+
+    for (auto it = lower; it != animator.parameterLookup.end() && it->nameHash == nameHash; ++it)
+    {
+        const i32 index = it->parameterIndex;
+        if (index < 0 || static_cast<usize>(index) >= animator.parameters.size())
+        {
+            continue;
+        }
+
+        if (animator.parameters[static_cast<usize>(index)].name == name)
+        {
+            return index;
+        }
+    }
+
+    return -1;
+}
+
+static void BuildCompiledBlendTree2DCache(AnimatorCompiledBlendTree& tree)
+{
+    tree.pointToUniqueClip2D.clear();
+    tree.uniqueClipIndices2D.clear();
+    tree.uniqueClipWeights2DScratch.clear();
+
+    tree.pointToUniqueClip2D.reserve(tree.points2D.size());
+    tree.uniqueClipIndices2D.reserve(tree.points2D.size());
+
+    for (const AnimatorBlendTree2DPoint& point : tree.points2D)
+    {
+        i32 slot = -1;
+        if (point.clipIndex >= 0)
+        {
+            for (i32 i = 0; i < static_cast<i32>(tree.uniqueClipIndices2D.size()); ++i)
+            {
+                if (tree.uniqueClipIndices2D[static_cast<usize>(i)] == point.clipIndex)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+
+            if (slot < 0)
+            {
+                slot = static_cast<i32>(tree.uniqueClipIndices2D.size());
+                tree.uniqueClipIndices2D.push_back(point.clipIndex);
+            }
+        }
+
+        tree.pointToUniqueClip2D.push_back(slot);
+    }
+
+    if (!tree.uniqueClipIndices2D.empty())
+    {
+        tree.uniqueClipWeights2DScratch.resize(tree.uniqueClipIndices2D.size(), 0.0f);
+    }
+}
+
+static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
+{
+    const u64 layoutHash = ComputeAnimatorGraphLayoutHash(animator);
+    if (animator.compiledStateMachineLayoutHash == layoutHash
+        && animator.compiledStateMachine.states.size() == animator.stateMachine.states.size()
+        && animator.compiledStateMachine.transitions.size() == animator.stateMachine.transitions.size()
+        && animator.compiledLayers.size() == animator.layers.size())
+    {
+        return;
+    }
+
+    EnsureParameterLookupCache(animator);
+
+    AnimatorCompiledStateMachine compiled{};
+    std::vector<AnimatorCompiledLayer> compiledLayers{};
+    compiled.defaultStateIndex = animator.stateMachine.defaultStateIndex;
+    compiled.states.reserve(animator.stateMachine.states.size());
+    compiled.transitions.reserve(animator.stateMachine.transitions.size());
+    compiledLayers.reserve(animator.layers.size());
+
+    for (const AnimatorState& state : animator.stateMachine.states)
+    {
+        AnimatorCompiledState compiledState{};
+        compiledState.speedMultiplier = std::max(state.speedMultiplier, 0.0f);
+        compiledState.loop = state.loop;
+
+        const AnimatorBlendTree& tree = state.blendTree;
+        compiledState.blendTree.type = tree.type;
+        compiledState.blendTree.clipIndex = tree.clipIndex;
+        compiledState.blendTree.parameterXIndex = ResolveParameterIndex(animator, tree.parameterX);
+        compiledState.blendTree.parameterYIndex = ResolveParameterIndex(animator, tree.parameterY);
+        compiledState.blendTree.points1D = tree.points1D;
+        compiledState.blendTree.points2D = tree.points2D;
+        BuildCompiledBlendTree2DCache(compiledState.blendTree);
+
+        compiled.states.push_back(static_cast<AnimatorCompiledState&&>(compiledState));
+    }
+
+    for (const AnimatorTransition& transition : animator.stateMachine.transitions)
+    {
+        AnimatorCompiledTransition compiledTransition{};
+        compiledTransition.fromStateIndex = transition.fromStateIndex;
+        compiledTransition.toStateIndex = transition.toStateIndex;
+        compiledTransition.duration = std::max(transition.duration, 0.0f);
+        compiledTransition.hasExitTime = transition.hasExitTime;
+        compiledTransition.exitTime = std::clamp(transition.exitTime, 0.0f, 1.0f);
+        compiledTransition.canInterrupt = transition.canInterrupt;
+        compiledTransition.conditions.reserve(transition.conditions.size());
+
+        for (const AnimatorCondition& condition : transition.conditions)
+        {
+            AnimatorCompiledCondition compiledCondition{};
+            compiledCondition.parameterIndex = ResolveParameterIndex(animator, condition.parameter);
+            compiledCondition.op = condition.op;
+            compiledCondition.floatValue = condition.floatValue;
+            compiledCondition.intValue = condition.intValue;
+            compiledCondition.boolValue = condition.boolValue;
+            compiledTransition.conditions.push_back(static_cast<AnimatorCompiledCondition&&>(compiledCondition));
+        }
+
+        compiled.transitions.push_back(static_cast<AnimatorCompiledTransition&&>(compiledTransition));
+    }
+
+    for (const AnimatorLayer& layer : animator.layers)
+    {
+        AnimatorCompiledLayer compiledLayer{};
+        compiledLayer.enabled = layer.enabled;
+        compiledLayer.additive = layer.additive;
+        compiledLayer.weight = std::clamp(layer.weight, 0.0f, 1.0f);
+        compiledLayer.clipIndex = layer.enabled ? layer.clipIndex : -1;
+
+        for (i32 boneIndex : layer.boneMaskBoneIndices)
+        {
+            if (boneIndex >= 0)
+            {
+                compiledLayer.boneMaskBoneIndices.push_back(boneIndex);
+            }
+        }
+
+        std::sort(compiledLayer.boneMaskBoneIndices.begin(), compiledLayer.boneMaskBoneIndices.end());
+        compiledLayer.boneMaskBoneIndices.erase(
+            std::unique(compiledLayer.boneMaskBoneIndices.begin(), compiledLayer.boneMaskBoneIndices.end()),
+            compiledLayer.boneMaskBoneIndices.end());
+
+        compiledLayers.push_back(static_cast<AnimatorCompiledLayer&&>(compiledLayer));
+    }
+
+    if (compiled.states.empty())
+    {
+        compiled.defaultStateIndex = 0;
+    }
+    else
+    {
+        compiled.defaultStateIndex = std::clamp(
+            compiled.defaultStateIndex,
+            0,
+            static_cast<i32>(compiled.states.size()) - 1);
+    }
+
+    animator.compiledStateMachine = static_cast<AnimatorCompiledStateMachine&&>(compiled);
+    animator.compiledLayers = static_cast<std::vector<AnimatorCompiledLayer>&&>(compiledLayers);
+    animator.compiledStateMachineLayoutHash = layoutHash;
+}
+
+[[nodiscard]] static const AnimatorParameter* FindParameterByIndex(const AnimatorComponent& animator, i32 index)
+{
+    if (index < 0 || static_cast<usize>(index) >= animator.parameters.size())
+    {
+        return nullptr;
+    }
+
+    return &animator.parameters[static_cast<usize>(index)];
+}
+
+[[nodiscard]] static AnimatorParameter* FindParameterByIndex(AnimatorComponent& animator, i32 index)
+{
+    if (index < 0 || static_cast<usize>(index) >= animator.parameters.size())
+    {
+        return nullptr;
+    }
+
+    return &animator.parameters[static_cast<usize>(index)];
+}
+
+[[nodiscard]] static f32 ResolveNumericParameter(const AnimatorParameter& parameter)
+{
+    switch (parameter.type)
     {
         case AnimatorParameterType::Float:
-            return parameter->floatValue;
+            return parameter.floatValue;
         case AnimatorParameterType::Int:
-            return static_cast<f32>(parameter->intValue);
+            return static_cast<f32>(parameter.intValue);
         case AnimatorParameterType::Bool:
         case AnimatorParameterType::Trigger:
-            return parameter->boolValue ? 1.0f : 0.0f;
+            return parameter.boolValue ? 1.0f : 0.0f;
         default:
             return 0.0f;
     }
 }
 
-[[nodiscard]] static bool ResolveBoolParameter(const AnimatorComponent& animator, const std::string& name)
+[[nodiscard]] static bool ResolveBoolParameter(const AnimatorParameter& parameter)
 {
-    const AnimatorParameter* parameter = FindParameter(animator, name);
-    if (parameter == nullptr)
-    {
-        return false;
-    }
-
-    switch (parameter->type)
+    switch (parameter.type)
     {
         case AnimatorParameterType::Bool:
-            return parameter->boolValue;
+            return parameter.boolValue;
         case AnimatorParameterType::Trigger:
-            return parameter->triggerArmed;
+            return parameter.triggerArmed;
         case AnimatorParameterType::Float:
-            return std::abs(parameter->floatValue) > 1e-4f;
+            return std::abs(parameter.floatValue) > 1e-4f;
         case AnimatorParameterType::Int:
-            return parameter->intValue != 0;
+            return parameter.intValue != 0;
         default:
             return false;
     }
 }
 
-[[nodiscard]] static bool EvaluateCondition(const AnimatorComponent& animator, const AnimatorCondition& condition)
+[[nodiscard]] static f32 ResolveNumericParameter(const AnimatorComponent& animator, i32 parameterIndex)
 {
-    const AnimatorParameter* parameter = FindParameter(animator, condition.parameter);
+    const AnimatorParameter* parameter = FindParameterByIndex(animator, parameterIndex);
+    if (parameter == nullptr)
+    {
+        return 0.0f;
+    }
+
+    return ResolveNumericParameter(*parameter);
+}
+
+[[nodiscard]] static bool ResolveBoolParameter(const AnimatorComponent& animator, i32 parameterIndex)
+{
+    const AnimatorParameter* parameter = FindParameterByIndex(animator, parameterIndex);
+    if (parameter == nullptr)
+    {
+        return false;
+    }
+
+    return ResolveBoolParameter(*parameter);
+}
+
+[[nodiscard]] static bool EvaluateCondition(const AnimatorComponent& animator, const AnimatorCompiledCondition& condition)
+{
+    const AnimatorParameter* parameter = FindParameterByIndex(animator, condition.parameterIndex);
     if (parameter == nullptr)
     {
         return false;
@@ -118,9 +473,9 @@ struct EvaluatedState
     switch (condition.op)
     {
         case AnimatorConditionOp::Greater:
-            return ResolveNumericParameter(animator, condition.parameter) > condition.floatValue;
+            return ResolveNumericParameter(*parameter) > condition.floatValue;
         case AnimatorConditionOp::Less:
-            return ResolveNumericParameter(animator, condition.parameter) < condition.floatValue;
+            return ResolveNumericParameter(*parameter) < condition.floatValue;
         case AnimatorConditionOp::Equal:
             switch (parameter->type)
             {
@@ -130,7 +485,7 @@ struct EvaluatedState
                     return parameter->intValue == condition.intValue;
                 case AnimatorParameterType::Bool:
                 case AnimatorParameterType::Trigger:
-                    return ResolveBoolParameter(animator, condition.parameter) == condition.boolValue;
+                    return ResolveBoolParameter(animator, condition.parameterIndex) == condition.boolValue;
                 default:
                     return false;
             }
@@ -143,24 +498,24 @@ struct EvaluatedState
                     return parameter->intValue != condition.intValue;
                 case AnimatorParameterType::Bool:
                 case AnimatorParameterType::Trigger:
-                    return ResolveBoolParameter(animator, condition.parameter) != condition.boolValue;
+                    return ResolveBoolParameter(animator, condition.parameterIndex) != condition.boolValue;
                 default:
                     return false;
             }
         case AnimatorConditionOp::True:
-            return ResolveBoolParameter(animator, condition.parameter);
+            return ResolveBoolParameter(animator, condition.parameterIndex);
         case AnimatorConditionOp::False:
-            return !ResolveBoolParameter(animator, condition.parameter);
+            return !ResolveBoolParameter(animator, condition.parameterIndex);
         default:
             return false;
     }
 }
 
-static void ConsumeTriggerParameters(AnimatorComponent& animator, const AnimatorTransition& transition)
+static void ConsumeTriggerParameters(AnimatorComponent& animator, const AnimatorCompiledTransition& transition)
 {
-    for (const AnimatorCondition& condition : transition.conditions)
+    for (const AnimatorCompiledCondition& condition : transition.conditions)
     {
-        AnimatorParameter* parameter = FindParameter(animator, condition.parameter);
+        AnimatorParameter* parameter = FindParameterByIndex(animator, condition.parameterIndex);
         if (parameter != nullptr && parameter->type == AnimatorParameterType::Trigger)
         {
             parameter->triggerArmed = false;
@@ -176,6 +531,32 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
     }
 
     return animator.clipLibrary[static_cast<usize>(clipIndex)];
+}
+
+static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlayerComponent& player)
+{
+    if (animator.compiledLayers.empty())
+    {
+        player.layerSamples.clear();
+        return;
+    }
+
+    player.layerSamples.resize(animator.compiledLayers.size());
+
+    for (usize i = 0; i < animator.compiledLayers.size(); ++i)
+    {
+        const AnimatorCompiledLayer& layer = animator.compiledLayers[i];
+        AnimationLayerSample&        sample = player.layerSamples[i];
+
+        sample.clip = (layer.enabled && layer.weight > 0.0f)
+            ? ResolveClipByIndex(animator, layer.clipIndex)
+            : nullptr;
+        sample.weight = layer.weight;
+        sample.additive = layer.additive;
+        sample.boneMaskBoneIndices = layer.boneMaskBoneIndices.empty()
+            ? nullptr
+            : &layer.boneMaskBoneIndices;
+    }
 }
 
 [[nodiscard]] static i32 ResolveClipIndexByPointer(const AnimatorComponent& animator, const AnimationClip* clip)
@@ -209,10 +590,13 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
     return alpha >= 0.5f ? clipB : clipA;
 }
 
-[[nodiscard]] static EvaluatedState EvaluateState(const AnimatorComponent& animator, i32 stateIndex)
+[[nodiscard]] static EvaluatedState EvaluateState(
+    const AnimatorComponent& animator,
+    const AnimatorCompiledStateMachine& compiledStateMachine,
+    i32 stateIndex)
 {
     EvaluatedState result{};
-    const i32 stateCount = static_cast<i32>(animator.stateMachine.states.size());
+    const i32 stateCount = static_cast<i32>(compiledStateMachine.states.size());
     if (stateCount <= 0)
     {
         return result;
@@ -224,11 +608,11 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
         return result;
     }
 
-    const AnimatorState& state = animator.stateMachine.states[static_cast<usize>(clampedStateIndex)];
+    const AnimatorCompiledState& state = compiledStateMachine.states[static_cast<usize>(clampedStateIndex)];
     result.speedMultiplier = std::max(state.speedMultiplier, 0.0f);
     result.loop = state.loop;
 
-    const AnimatorBlendTree& tree = state.blendTree;
+    const AnimatorCompiledBlendTree& tree = state.blendTree;
     switch (tree.type)
     {
         case AnimatorBlendTreeType::DirectClip:
@@ -249,7 +633,7 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
                 return result;
             }
 
-            const f32 x = ResolveNumericParameter(animator, tree.parameterX);
+            const f32 x = ResolveNumericParameter(animator, tree.parameterXIndex);
             const AnimatorBlendTree1DPoint* lower = &tree.points1D.front();
             const AnimatorBlendTree1DPoint* upper = &tree.points1D.back();
 
@@ -302,47 +686,105 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
                 return result;
             }
 
-            const Vec2 sample(ResolveNumericParameter(animator, tree.parameterX),
-                              ResolveNumericParameter(animator, tree.parameterY));
+            const Vec2 sample(ResolveNumericParameter(animator, tree.parameterXIndex),
+                              ResolveNumericParameter(animator, tree.parameterYIndex));
 
-            usize nearestA = 0;
-            usize nearestB = 1;
-            f32 distA = std::numeric_limits<f32>::max();
-            f32 distB = std::numeric_limits<f32>::max();
-
-            for (usize i = 0; i < tree.points2D.size(); ++i)
+            // Snap to exact source point when very close to avoid numerical jitter.
+            static constexpr f32 kNearPointEpsilonSqr = 1e-8f;
+            for (const AnimatorBlendTree2DPoint& point : tree.points2D)
             {
-                const f32 d = sample.DistanceSquared(tree.points2D[i].position);
-                if (d < distA)
+                if (sample.DistanceSquared(point.position) <= kNearPointEpsilonSqr)
                 {
-                    distB = distA;
-                    nearestB = nearestA;
-                    distA = d;
-                    nearestA = i;
-                }
-                else if (d < distB)
-                {
-                    distB = d;
-                    nearestB = i;
+                    result.clipA = ResolveClipByIndex(animator, point.clipIndex);
+                    return result;
                 }
             }
 
-            const AnimatorBlendTree2DPoint& a = tree.points2D[nearestA];
-            const AnimatorBlendTree2DPoint& b = tree.points2D[nearestB];
-            result.clipA = ResolveClipByIndex(animator, a.clipIndex);
-            result.clipB = ResolveClipByIndex(animator, b.clipIndex);
+            if (tree.uniqueClipIndices2D.empty()
+                || tree.pointToUniqueClip2D.size() != tree.points2D.size())
+            {
+                result.clipA = ResolveClipByIndex(animator, tree.points2D.front().clipIndex);
+                return result;
+            }
 
-            const f32 dA = std::sqrt(std::max(distA, 0.0f));
-            const f32 dB = std::sqrt(std::max(distB, 0.0f));
-            const f32 denom = std::max(dA + dB, 1e-6f);
-            result.alpha = std::clamp(dA / denom, 0.0f, 1.0f);
+            if (tree.uniqueClipWeights2DScratch.size() != tree.uniqueClipIndices2D.size())
+            {
+                tree.uniqueClipWeights2DScratch.assign(tree.uniqueClipIndices2D.size(), 0.0f);
+            }
+            else
+            {
+                std::fill(
+                    tree.uniqueClipWeights2DScratch.begin(),
+                    tree.uniqueClipWeights2DScratch.end(),
+                    0.0f);
+            }
+
+            f32 totalWeight = 0.0f;
+            for (usize i = 0; i < tree.points2D.size(); ++i)
+            {
+                const i32 slot = tree.pointToUniqueClip2D[i];
+                if (slot < 0 || static_cast<usize>(slot) >= tree.uniqueClipWeights2DScratch.size())
+                {
+                    continue;
+                }
+
+                const f32 distSqr = std::max(sample.DistanceSquared(tree.points2D[i].position), 1e-8f);
+                const f32 weight = 1.0f / distSqr;
+                tree.uniqueClipWeights2DScratch[static_cast<usize>(slot)] += weight;
+                totalWeight += weight;
+            }
+
+            if (totalWeight <= 1e-8f)
+            {
+                result.clipA = ResolveClipByIndex(animator, tree.uniqueClipIndices2D.front());
+                return result;
+            }
+
+            i32 topA = -1;
+            i32 topB = -1;
+            for (i32 i = 0; i < static_cast<i32>(tree.uniqueClipWeights2DScratch.size()); ++i)
+            {
+                const f32 w = tree.uniqueClipWeights2DScratch[static_cast<usize>(i)];
+                if (w <= 0.0f)
+                {
+                    continue;
+                }
+
+                if (topA < 0 || w > tree.uniqueClipWeights2DScratch[static_cast<usize>(topA)])
+                {
+                    topB = topA;
+                    topA = i;
+                }
+                else if (topB < 0 || w > tree.uniqueClipWeights2DScratch[static_cast<usize>(topB)])
+                {
+                    topB = i;
+                }
+            }
+
+            if (topA < 0)
+            {
+                return result;
+            }
+
+            result.clipA = ResolveClipByIndex(animator, tree.uniqueClipIndices2D[static_cast<usize>(topA)]);
+            if (topB >= 0)
+            {
+                result.clipB = ResolveClipByIndex(animator, tree.uniqueClipIndices2D[static_cast<usize>(topB)]);
+            }
+
             result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr && result.clipA != result.clipB);
             if (!result.manualBlend)
             {
                 result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
                 result.clipB = nullptr;
                 result.alpha = 0.0f;
+                return result;
             }
+
+            const f32 wA = tree.uniqueClipWeights2DScratch[static_cast<usize>(topA)];
+            const f32 wB = tree.uniqueClipWeights2DScratch[static_cast<usize>(topB)];
+            const f32 denom = std::max(wA + wB, 1e-6f);
+            result.alpha = std::clamp(wB / denom, 0.0f, 1.0f);
             return result;
         }
         default:
@@ -370,6 +812,85 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator, const Animator
     }
 
     return std::clamp(std::max(player.currentTime, 0.0f) / duration, 0.0f, 1.0f);
+}
+
+[[nodiscard]] static TransitionCandidate SelectTransitionCandidate(
+    const AnimatorComponent& animator,
+    const AnimationPlayerComponent& player,
+    const EvaluatedState& activeState,
+    const AnimatorCompiledStateMachine& compiledStateMachine,
+    i32 stateCount,
+    bool isTransitioning)
+{
+    TransitionCandidate candidate{};
+
+    // Deterministic priority: evaluate state-local transitions first, then Any State.
+    for (i32 pass = 0; pass < 2; ++pass)
+    {
+        const bool evaluateAnyState = (pass == 1);
+
+        for (const AnimatorCompiledTransition& transition : compiledStateMachine.transitions)
+        {
+            const bool isAnyStateTransition = (transition.fromStateIndex == -1);
+            if (isAnyStateTransition != evaluateAnyState)
+            {
+                continue;
+            }
+
+            if (!isAnyStateTransition && transition.fromStateIndex != animator.currentStateIndex)
+            {
+                continue;
+            }
+
+            // While cross-fading, only transitions explicitly authored as interruptible can fire.
+            if (isTransitioning && !transition.canInterrupt)
+            {
+                continue;
+            }
+
+            const i32 toIndex = ClampStateIndex(transition.toStateIndex, stateCount);
+            if (toIndex < 0)
+            {
+                continue;
+            }
+
+            // Prevent identical interrupt transitions from resetting blend progress every frame.
+            if (isTransitioning && toIndex == animator.targetStateIndex)
+            {
+                continue;
+            }
+
+            if (transition.hasExitTime)
+            {
+                const f32 normalizedTime = ComputeExitNormalizedTime(player, activeState);
+                if (normalizedTime < std::clamp(transition.exitTime, 0.0f, 1.0f))
+                {
+                    continue;
+                }
+            }
+
+            bool conditionsPassed = true;
+            for (const AnimatorCompiledCondition& condition : transition.conditions)
+            {
+                if (!EvaluateCondition(animator, condition))
+                {
+                    conditionsPassed = false;
+                    break;
+                }
+            }
+
+            if (!conditionsPassed)
+            {
+                continue;
+            }
+
+            candidate.transition = &transition;
+            candidate.toStateIndex = toIndex;
+            return candidate;
+        }
+    }
+
+    return candidate;
 }
 
 } // namespace
@@ -406,14 +927,29 @@ void AnimatorSystem::Update(
         if (animator.stateMachine.states.empty())
         {
             animator.initialized = false;
+            animator.compiledStateMachine.states.clear();
+            animator.compiledStateMachine.transitions.clear();
+            animator.compiledStateMachine.defaultStateIndex = 0;
+            animator.compiledLayers.clear();
+            animator.compiledStateMachineLayoutHash = 0ull;
+            player.layerSamples.clear();
+            return;
+        }
+
+        EnsureCompiledStateMachine(animator);
+        const AnimatorCompiledStateMachine& compiledStateMachine = animator.compiledStateMachine;
+        if (compiledStateMachine.states.empty())
+        {
+            animator.initialized = false;
+            player.layerSamples.clear();
             return;
         }
 
         if (!animator.initialized)
         {
             animator.currentStateIndex = ClampStateIndex(
-                animator.stateMachine.defaultStateIndex,
-                static_cast<i32>(animator.stateMachine.states.size()));
+                compiledStateMachine.defaultStateIndex,
+                static_cast<i32>(compiledStateMachine.states.size()));
             if (animator.currentStateIndex < 0)
             {
                 animator.currentStateIndex = 0;
@@ -428,76 +964,48 @@ void AnimatorSystem::Update(
             animator.initialized = true;
         }
 
-        const i32 stateCount = static_cast<i32>(animator.stateMachine.states.size());
+        const i32 stateCount = static_cast<i32>(compiledStateMachine.states.size());
         animator.currentStateIndex = ClampStateIndex(animator.currentStateIndex, stateCount);
         if (animator.currentStateIndex < 0)
         {
+            player.layerSamples.clear();
             return;
         }
 
-        const EvaluatedState activeState = EvaluateState(animator, animator.currentStateIndex);
+        const EvaluatedState activeState = EvaluateState(animator, compiledStateMachine, animator.currentStateIndex);
 
-        if (!animator.transitioning)
+        const TransitionCandidate candidate = SelectTransitionCandidate(
+            animator,
+            player,
+            activeState,
+            compiledStateMachine,
+            stateCount,
+            animator.transitioning);
+        if (candidate.transition != nullptr)
         {
-            for (const AnimatorTransition& transition : animator.stateMachine.transitions)
+            const AnimatorCompiledTransition& transition = *candidate.transition;
+            const i32 toIndex = candidate.toStateIndex;
+
+            if (transition.duration <= 0.0f)
             {
-                if (transition.fromStateIndex != -1 && transition.fromStateIndex != animator.currentStateIndex)
-                {
-                    continue;
-                }
-
-                const i32 toIndex = ClampStateIndex(transition.toStateIndex, stateCount);
-                if (toIndex < 0)
-                {
-                    continue;
-                }
-
-                if (transition.hasExitTime)
-                {
-                    const f32 normalizedTime = ComputeExitNormalizedTime(player, activeState);
-                    if (normalizedTime < std::clamp(transition.exitTime, 0.0f, 1.0f))
-                    {
-                        continue;
-                    }
-                }
-
-                bool conditionsPassed = true;
-                for (const AnimatorCondition& condition : transition.conditions)
-                {
-                    if (!EvaluateCondition(animator, condition))
-                    {
-                        conditionsPassed = false;
-                        break;
-                    }
-                }
-
-                if (!conditionsPassed)
-                {
-                    continue;
-                }
-
-                if (transition.duration <= 0.0f)
-                {
-                    animator.currentStateIndex = toIndex;
-                    animator.stateTime = 0.0f;
-                    animator.transitioning = false;
-                    animator.transitionTime = 0.0f;
-                    animator.transitionDuration = 0.0f;
-                    animator.sourceStateIndex = animator.currentStateIndex;
-                    animator.targetStateIndex = animator.currentStateIndex;
-                }
-                else
-                {
-                    animator.sourceStateIndex = animator.currentStateIndex;
-                    animator.targetStateIndex = toIndex;
-                    animator.transitionDuration = transition.duration;
-                    animator.transitionTime = 0.0f;
-                    animator.transitioning = true;
-                }
-
-                ConsumeTriggerParameters(animator, transition);
-                break;
+                animator.currentStateIndex = toIndex;
+                animator.stateTime = 0.0f;
+                animator.transitioning = false;
+                animator.transitionTime = 0.0f;
+                animator.transitionDuration = 0.0f;
+                animator.sourceStateIndex = animator.currentStateIndex;
+                animator.targetStateIndex = animator.currentStateIndex;
             }
+            else
+            {
+                animator.sourceStateIndex = animator.currentStateIndex;
+                animator.targetStateIndex = toIndex;
+                animator.transitionDuration = transition.duration;
+                animator.transitionTime = 0.0f;
+                animator.transitioning = true;
+            }
+
+            ConsumeTriggerParameters(animator, transition);
         }
 
         const f32 speedMultiplier = std::max(activeState.speedMultiplier, 0.0f);
@@ -524,8 +1032,8 @@ void AnimatorSystem::Update(
 
         if (animator.transitioning)
         {
-            const EvaluatedState sourceState = EvaluateState(animator, animator.sourceStateIndex);
-            const EvaluatedState targetState = EvaluateState(animator, animator.targetStateIndex);
+            const EvaluatedState sourceState = EvaluateState(animator, compiledStateMachine, animator.sourceStateIndex);
+            const EvaluatedState targetState = EvaluateState(animator, compiledStateMachine, animator.targetStateIndex);
 
             const i32 sourcePrimary = DominantClipIndex(
                 ResolveClipIndexByPointer(animator, sourceState.clipA),
@@ -549,10 +1057,11 @@ void AnimatorSystem::Update(
             player.blendDuration = std::max(animator.transitionDuration, 1e-6f);
             player.blendTime = std::clamp(animator.transitionTime, 0.0f, player.blendDuration);
             player.selectedClipIndex = std::max(sourcePrimary, 0);
+            UpdateLayerSamples(animator, player);
             return;
         }
 
-        const EvaluatedState evaluated = EvaluateState(animator, animator.currentStateIndex);
+        const EvaluatedState evaluated = EvaluateState(animator, compiledStateMachine, animator.currentStateIndex);
         if (evaluated.clipA == nullptr)
         {
             player.currentClip = nullptr;
@@ -560,6 +1069,7 @@ void AnimatorSystem::Update(
             player.blendDuration = 0.0f;
             player.blendTime = 0.0f;
             player.manualBlend = false;
+            UpdateLayerSamples(animator, player);
             return;
         }
 
@@ -573,6 +1083,7 @@ void AnimatorSystem::Update(
             player.blendTime = std::clamp(evaluated.alpha, 0.0f, 1.0f);
             player.manualBlend = true;
             player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
+            UpdateLayerSamples(animator, player);
             return;
         }
 
@@ -582,6 +1093,7 @@ void AnimatorSystem::Update(
         player.blendTime = 0.0f;
         player.manualBlend = false;
         player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
+        UpdateLayerSamples(animator, player);
     });
 }
 

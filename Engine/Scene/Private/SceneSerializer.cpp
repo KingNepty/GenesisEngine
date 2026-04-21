@@ -28,6 +28,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <cctype>
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -37,7 +39,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 46u;
+static constexpr unsigned int kCurrentSceneVersion = 48u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -86,6 +88,582 @@ void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
     return registry.Register(token);
 }
 
+void PrepareAnimatorForSerialization(AnimatorComponent& animator)
+{
+    animator.parameterLookup.clear();
+    animator.parameterLookupLayoutHash = 0ull;
+    animator.compiledStateMachine.states.clear();
+    animator.compiledStateMachine.transitions.clear();
+    animator.compiledStateMachine.defaultStateIndex = 0;
+    animator.compiledLayers.clear();
+    animator.compiledStateMachineLayoutHash = 0ull;
+    animator.clipLibrary.clear();
+    animator.currentStateIndex = -1;
+    animator.sourceStateIndex = -1;
+    animator.targetStateIndex = -1;
+    animator.stateTime = 0.0f;
+    animator.transitionTime = 0.0f;
+    animator.transitionDuration = 0.0f;
+    animator.transitioning = false;
+    animator.initialized = false;
+}
+
+[[nodiscard]] u8 HexNibbleValue(char c)
+{
+    if (c >= '0' && c <= '9')
+    {
+        return static_cast<u8>(c - '0');
+    }
+    if (c >= 'a' && c <= 'f')
+    {
+        return static_cast<u8>(10 + (c - 'a'));
+    }
+    if (c >= 'A' && c <= 'F')
+    {
+        return static_cast<u8>(10 + (c - 'A'));
+    }
+    return 0xFFu;
+}
+
+void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize outTokenSize)
+{
+    if (outToken == nullptr || outTokenSize == 0)
+    {
+        return;
+    }
+
+    if (value.empty())
+    {
+        std::snprintf(outToken, outTokenSize, "-");
+        return;
+    }
+
+    const usize requiredSize = 2u + (value.size() * 2u);
+    if (requiredSize > outTokenSize)
+    {
+        std::snprintf(outToken, outTokenSize, "-");
+        return;
+    }
+
+    outToken[0] = 'h';
+    usize writeIndex = 1u;
+    static constexpr char kHexDigits[] = "0123456789ABCDEF";
+    for (const unsigned char byte : value)
+    {
+        outToken[writeIndex++] = kHexDigits[(byte >> 4u) & 0x0Fu];
+        outToken[writeIndex++] = kHexDigits[byte & 0x0Fu];
+    }
+    outToken[writeIndex] = '\0';
+}
+
+[[nodiscard]] std::string DecodeAnimatorStringToken(const char* token)
+{
+    if (token == nullptr || token[0] == '\0' || std::strcmp(token, "-") == 0)
+    {
+        return {};
+    }
+
+    if (token[0] != 'h')
+    {
+        return std::string(token);
+    }
+
+    const usize tokenLength = std::strlen(token);
+    if (tokenLength <= 1u || ((tokenLength - 1u) % 2u) != 0u)
+    {
+        return std::string(token);
+    }
+
+    std::string decoded{};
+    decoded.reserve((tokenLength - 1u) / 2u);
+    for (usize i = 1u; i + 1u < tokenLength; i += 2u)
+    {
+        const u8 high = HexNibbleValue(token[i]);
+        const u8 low = HexNibbleValue(token[i + 1u]);
+        if (high == 0xFFu || low == 0xFFu)
+        {
+            return std::string(token);
+        }
+
+        const char decodedChar = static_cast<char>((high << 4u) | low);
+        decoded.push_back(decodedChar);
+    }
+
+    return decoded;
+}
+
+[[nodiscard]] bool ParseNextToken(const char*& cursor, char* outToken, usize outTokenSize)
+{
+    if (cursor == nullptr || outToken == nullptr || outTokenSize == 0)
+    {
+        return false;
+    }
+
+    while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor)) != 0)
+    {
+        ++cursor;
+    }
+
+    if (*cursor == '\0')
+    {
+        return false;
+    }
+
+    usize tokenLength = 0u;
+    while (cursor[tokenLength] != '\0'
+           && std::isspace(static_cast<unsigned char>(cursor[tokenLength])) == 0)
+    {
+        ++tokenLength;
+    }
+
+    if (tokenLength + 1u > outTokenSize)
+    {
+        return false;
+    }
+
+    std::memcpy(outToken, cursor, tokenLength);
+    outToken[tokenLength] = '\0';
+    cursor += tokenLength;
+    return true;
+}
+
+[[nodiscard]] bool ParseNextUInt(const char*& cursor, unsigned int& outValue)
+{
+    int chars = 0;
+    if (std::sscanf(cursor, " %u%n", &outValue, &chars) != 1 || chars <= 0)
+    {
+        return false;
+    }
+
+    cursor += static_cast<usize>(chars);
+    return true;
+}
+
+[[nodiscard]] bool ParseNextInt(const char*& cursor, int& outValue)
+{
+    int chars = 0;
+    if (std::sscanf(cursor, " %d%n", &outValue, &chars) != 1 || chars <= 0)
+    {
+        return false;
+    }
+
+    cursor += static_cast<usize>(chars);
+    return true;
+}
+
+[[nodiscard]] bool ParseNextFloat(const char*& cursor, float& outValue)
+{
+    int chars = 0;
+    if (std::sscanf(cursor, " %f%n", &outValue, &chars) != 1 || chars <= 0)
+    {
+        return false;
+    }
+
+    cursor += static_cast<usize>(chars);
+    return true;
+}
+
+[[nodiscard]] bool ParseAnimatorGraphToken(const char* tokenStart,
+                                           AnimatorComponent& outAnimator,
+                                           int& outCharsConsumed)
+{
+    outCharsConsumed = 0;
+    if (tokenStart == nullptr)
+    {
+        return false;
+    }
+
+    int headerChars = 0;
+    int defaultStateIndex = 0;
+    unsigned int parameterCount = 0;
+    if (std::sscanf(tokenStart, "AG %d %u%n", &defaultStateIndex, &parameterCount, &headerChars) != 2
+        || headerChars <= 0)
+    {
+        return false;
+    }
+
+    const char* cursor = tokenStart + static_cast<usize>(headerChars);
+    AnimatorComponent parsed{};
+    parsed.stateMachine.defaultStateIndex = defaultStateIndex;
+
+    for (u32 parameterIndex = 0u; parameterIndex < static_cast<u32>(parameterCount); ++parameterIndex)
+    {
+        char nameToken[512] = {};
+        unsigned int typeRaw = 0u;
+        float floatValue = 0.0f;
+        int intValue = 0;
+        unsigned int boolValue = 0u;
+        unsigned int triggerArmed = 0u;
+
+        if (!ParseNextToken(cursor, nameToken, sizeof(nameToken))
+            || !ParseNextUInt(cursor, typeRaw)
+            || !ParseNextFloat(cursor, floatValue)
+            || !ParseNextInt(cursor, intValue)
+            || !ParseNextUInt(cursor, boolValue)
+            || !ParseNextUInt(cursor, triggerArmed))
+        {
+            return false;
+        }
+
+        AnimatorParameter parameter{};
+        parameter.name = DecodeAnimatorStringToken(nameToken);
+        parameter.type = static_cast<AnimatorParameterType>(std::min(typeRaw, static_cast<unsigned int>(AnimatorParameterType::Trigger)));
+        parameter.floatValue = floatValue;
+        parameter.intValue = intValue;
+        parameter.boolValue = (boolValue != 0u);
+        parameter.triggerArmed = (triggerArmed != 0u);
+        parsed.parameters.push_back(static_cast<AnimatorParameter&&>(parameter));
+    }
+
+    unsigned int stateCount = 0u;
+    if (!ParseNextUInt(cursor, stateCount))
+    {
+        return false;
+    }
+
+    for (u32 stateIndex = 0u; stateIndex < static_cast<u32>(stateCount); ++stateIndex)
+    {
+        char stateNameToken[512] = {};
+        float speedMultiplier = 1.0f;
+        unsigned int loop = 1u;
+        unsigned int treeTypeRaw = 0u;
+        int clipIndex = -1;
+        char parameterXToken[512] = {};
+        char parameterYToken[512] = {};
+        unsigned int points1DCount = 0u;
+
+        if (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+            || !ParseNextFloat(cursor, speedMultiplier)
+            || !ParseNextUInt(cursor, loop)
+            || !ParseNextUInt(cursor, treeTypeRaw)
+            || !ParseNextInt(cursor, clipIndex)
+            || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+            || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+            || !ParseNextUInt(cursor, points1DCount))
+        {
+            return false;
+        }
+
+        AnimatorState state{};
+        state.name = DecodeAnimatorStringToken(stateNameToken);
+        state.speedMultiplier = speedMultiplier;
+        state.loop = (loop != 0u);
+        state.blendTree.type = static_cast<AnimatorBlendTreeType>(
+            std::min(treeTypeRaw, static_cast<unsigned int>(AnimatorBlendTreeType::Blend2D)));
+        state.blendTree.clipIndex = clipIndex;
+        state.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
+        state.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
+
+        for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points1DCount); ++pointIndex)
+        {
+            AnimatorBlendTree1DPoint point{};
+            int pointClipIndex = -1;
+            if (!ParseNextFloat(cursor, point.threshold)
+                || !ParseNextInt(cursor, pointClipIndex))
+            {
+                return false;
+            }
+
+            point.clipIndex = pointClipIndex;
+            state.blendTree.points1D.push_back(point);
+        }
+
+        unsigned int points2DCount = 0u;
+        if (!ParseNextUInt(cursor, points2DCount))
+        {
+            return false;
+        }
+
+        for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points2DCount); ++pointIndex)
+        {
+            AnimatorBlendTree2DPoint point{};
+            int pointClipIndex = -1;
+            if (!ParseNextFloat(cursor, point.position.x)
+                || !ParseNextFloat(cursor, point.position.y)
+                || !ParseNextInt(cursor, pointClipIndex))
+            {
+                return false;
+            }
+
+            point.clipIndex = pointClipIndex;
+            state.blendTree.points2D.push_back(point);
+        }
+
+        parsed.stateMachine.states.push_back(static_cast<AnimatorState&&>(state));
+    }
+
+    unsigned int transitionCount = 0u;
+    if (!ParseNextUInt(cursor, transitionCount))
+    {
+        return false;
+    }
+
+    for (u32 transitionIndex = 0u; transitionIndex < static_cast<u32>(transitionCount); ++transitionIndex)
+    {
+        int fromStateIndex = -1;
+        int toStateIndex = -1;
+        float duration = 0.0f;
+        unsigned int hasExitTime = 0u;
+        float exitTime = 0.0f;
+        unsigned int canInterrupt = 0u;
+        unsigned int conditionCount = 0u;
+        if (!ParseNextInt(cursor, fromStateIndex)
+            || !ParseNextInt(cursor, toStateIndex)
+            || !ParseNextFloat(cursor, duration)
+            || !ParseNextUInt(cursor, hasExitTime)
+            || !ParseNextFloat(cursor, exitTime)
+            || !ParseNextUInt(cursor, canInterrupt)
+            || !ParseNextUInt(cursor, conditionCount))
+        {
+            return false;
+        }
+
+        AnimatorTransition transition{};
+        transition.fromStateIndex = fromStateIndex;
+        transition.toStateIndex = toStateIndex;
+        transition.duration = duration;
+        transition.hasExitTime = (hasExitTime != 0u);
+        transition.exitTime = exitTime;
+        transition.canInterrupt = (canInterrupt != 0u);
+
+        for (u32 conditionIndex = 0u; conditionIndex < static_cast<u32>(conditionCount); ++conditionIndex)
+        {
+            char conditionParameterToken[512] = {};
+            unsigned int opRaw = 0u;
+            float floatValue = 0.0f;
+            int intValue = 0;
+            unsigned int boolValue = 0u;
+            if (!ParseNextToken(cursor, conditionParameterToken, sizeof(conditionParameterToken))
+                || !ParseNextUInt(cursor, opRaw)
+                || !ParseNextFloat(cursor, floatValue)
+                || !ParseNextInt(cursor, intValue)
+                || !ParseNextUInt(cursor, boolValue))
+            {
+                return false;
+            }
+
+            AnimatorCondition condition{};
+            condition.parameter = DecodeAnimatorStringToken(conditionParameterToken);
+            condition.op = static_cast<AnimatorConditionOp>(
+                std::min(opRaw, static_cast<unsigned int>(AnimatorConditionOp::False)));
+            condition.floatValue = floatValue;
+            condition.intValue = intValue;
+            condition.boolValue = (boolValue != 0u);
+            transition.conditions.push_back(static_cast<AnimatorCondition&&>(condition));
+        }
+
+        parsed.stateMachine.transitions.push_back(static_cast<AnimatorTransition&&>(transition));
+    }
+
+    if (parsed.stateMachine.states.empty())
+    {
+        parsed.stateMachine.defaultStateIndex = 0;
+    }
+    else
+    {
+        parsed.stateMachine.defaultStateIndex = std::clamp(
+            parsed.stateMachine.defaultStateIndex,
+            0,
+            static_cast<int>(parsed.stateMachine.states.size()) - 1);
+    }
+
+    PrepareAnimatorForSerialization(parsed);
+
+    outAnimator = static_cast<AnimatorComponent&&>(parsed);
+    outCharsConsumed = static_cast<int>(cursor - tokenStart);
+    return true;
+}
+
+void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponent& animator)
+{
+    if (line == nullptr || lineSize == 0)
+    {
+        return;
+    }
+
+    const usize headerStart = std::strlen(line);
+    std::snprintf(
+        line + headerStart,
+        lineSize - headerStart,
+        " AG %d %u",
+        animator.stateMachine.defaultStateIndex,
+        static_cast<u32>(animator.parameters.size()));
+
+    for (const AnimatorParameter& parameter : animator.parameters)
+    {
+        char nameToken[512] = {};
+        EncodeAnimatorStringToken(parameter.name, nameToken, sizeof(nameToken));
+
+        const usize valueStart = std::strlen(line);
+        std::snprintf(
+            line + valueStart,
+            lineSize - valueStart,
+            " %s %u %.9g %d %u %u",
+            nameToken,
+            static_cast<u32>(parameter.type),
+            parameter.floatValue,
+            parameter.intValue,
+            parameter.boolValue ? 1u : 0u,
+            parameter.triggerArmed ? 1u : 0u);
+    }
+
+    const usize stateCountStart = std::strlen(line);
+    std::snprintf(
+        line + stateCountStart,
+        lineSize - stateCountStart,
+        " %u",
+        static_cast<u32>(animator.stateMachine.states.size()));
+
+    for (const AnimatorState& state : animator.stateMachine.states)
+    {
+        char stateNameToken[512] = {};
+        char parameterXToken[512] = {};
+        char parameterYToken[512] = {};
+        EncodeAnimatorStringToken(state.name, stateNameToken, sizeof(stateNameToken));
+        EncodeAnimatorStringToken(state.blendTree.parameterX, parameterXToken, sizeof(parameterXToken));
+        EncodeAnimatorStringToken(state.blendTree.parameterY, parameterYToken, sizeof(parameterYToken));
+
+        const usize stateStart = std::strlen(line);
+        std::snprintf(
+            line + stateStart,
+            lineSize - stateStart,
+            " %s %.9g %u %u %d %s %s %u",
+            stateNameToken,
+            state.speedMultiplier,
+            state.loop ? 1u : 0u,
+            static_cast<u32>(state.blendTree.type),
+            state.blendTree.clipIndex,
+            parameterXToken,
+            parameterYToken,
+            static_cast<u32>(state.blendTree.points1D.size()));
+
+        for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
+        {
+            const usize pointStart = std::strlen(line);
+            std::snprintf(
+                line + pointStart,
+                lineSize - pointStart,
+                " %.9g %d",
+                point.threshold,
+                point.clipIndex);
+        }
+
+        const usize points2Start = std::strlen(line);
+        std::snprintf(
+            line + points2Start,
+            lineSize - points2Start,
+            " %u",
+            static_cast<u32>(state.blendTree.points2D.size()));
+
+        for (const AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
+        {
+            const usize pointStart = std::strlen(line);
+            std::snprintf(
+                line + pointStart,
+                lineSize - pointStart,
+                " %.9g %.9g %d",
+                point.position.x,
+                point.position.y,
+                point.clipIndex);
+        }
+    }
+
+    const usize transitionCountStart = std::strlen(line);
+    std::snprintf(
+        line + transitionCountStart,
+        lineSize - transitionCountStart,
+        " %u",
+        static_cast<u32>(animator.stateMachine.transitions.size()));
+
+    for (const AnimatorTransition& transition : animator.stateMachine.transitions)
+    {
+        const usize transitionStart = std::strlen(line);
+        std::snprintf(
+            line + transitionStart,
+            lineSize - transitionStart,
+            " %d %d %.9g %u %.9g %u %u",
+            transition.fromStateIndex,
+            transition.toStateIndex,
+            transition.duration,
+            transition.hasExitTime ? 1u : 0u,
+            transition.exitTime,
+            transition.canInterrupt ? 1u : 0u,
+            static_cast<u32>(transition.conditions.size()));
+
+        for (const AnimatorCondition& condition : transition.conditions)
+        {
+            char parameterToken[512] = {};
+            EncodeAnimatorStringToken(condition.parameter, parameterToken, sizeof(parameterToken));
+
+            const usize conditionStart = std::strlen(line);
+            std::snprintf(
+                line + conditionStart,
+                lineSize - conditionStart,
+                " %s %u %.9g %d %u",
+                parameterToken,
+                static_cast<u32>(condition.op),
+                condition.floatValue,
+                condition.intValue,
+                condition.boolValue ? 1u : 0u);
+        }
+    }
+}
+
+void AppendAnimatorControllerToken(char* line, usize lineSize, const AnimatorComponent& animator)
+{
+    if (line == nullptr || lineSize == 0)
+    {
+        return;
+    }
+
+    const usize tokenStart = std::strlen(line);
+    std::snprintf(
+        line + tokenStart,
+        lineSize - tokenStart,
+        " AR %u %llu %llu",
+        animator.controllerAssetId.IsValid() ? 1u : 0u,
+        static_cast<unsigned long long>(animator.controllerAssetId.high),
+        static_cast<unsigned long long>(animator.controllerAssetId.low));
+}
+
+[[nodiscard]] bool ParseAnimatorControllerToken(const char* tokenStart,
+                                                Asset::AssetID& outControllerAssetId,
+                                                int& outCharsConsumed)
+{
+    outControllerAssetId = Asset::AssetID::Invalid();
+    outCharsConsumed = 0;
+    if (tokenStart == nullptr)
+    {
+        return false;
+    }
+
+    unsigned int hasControllerAsset = 0u;
+    unsigned long long controllerHigh = 0ull;
+    unsigned long long controllerLow = 0ull;
+    int chars = 0;
+    if (std::sscanf(
+            tokenStart,
+            "AR %u %llu %llu%n",
+            &hasControllerAsset,
+            &controllerHigh,
+            &controllerLow,
+            &chars) != 3
+        || chars <= 0)
+    {
+        return false;
+    }
+
+    if (hasControllerAsset != 0u)
+    {
+        outControllerAssetId = Asset::AssetID{
+            static_cast<u64>(controllerHigh),
+            static_cast<u64>(controllerLow)};
+    }
+
+    outCharsConsumed = chars;
+    return true;
+}
+
 struct LegacyPrimitiveData
 {
     u32            primitiveType = 0;
@@ -129,6 +707,7 @@ struct SerializedEntity
     bool                       hasSkeletalMesh = false;
     bool                       hasSkeletalPose = false;
     bool                       hasAnimator = false;
+    AnimatorComponent          animator{};
     bool                       hasAnimationPlayer = false;
     AnimationPlayerComponent   animationPlayer{};
     bool                                   hasCharacterController = false;
@@ -464,17 +1043,21 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
     });
 
     ECS::Query<ECS::Read<AnimatorComponent>> animatorQuery(registry);
-    animatorQuery.ForEachWithEntity([&](ECS::Entity entity, const AnimatorComponent&)
+    animatorQuery.ForEachWithEntity([&](ECS::Entity entity, const AnimatorComponent& animator)
     {
         const u32* existing = entityToRecord.Find(entity);
         if (existing != nullptr)
         {
             records[*existing].hasAnimator = true;
+            records[*existing].animator = animator;
+            PrepareAnimatorForSerialization(records[*existing].animator);
             return;
         }
 
         SerializedEntity rec{};
         rec.hasAnimator = true;
+        rec.animator = animator;
+        PrepareAnimatorForSerialization(rec.animator);
 
         const u32 idx = static_cast<u32>(records.Size());
         records.PushBack(rec);
@@ -1182,6 +1765,14 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             ap.speed,
             ap.selectedClipIndex,
             ap.currentTime);
+
+        if (rec.hasAnimator)
+        {
+            AnimatorComponent serializedAnimator = rec.animator;
+            PrepareAnimatorForSerialization(serializedAnimator);
+            AppendAnimatorGraphToken(line, sizeof(line), serializedAnimator);
+            AppendAnimatorControllerToken(line, sizeof(line), serializedAnimator);
+        }
 
         const u32 tagCount = std::min(gt.tagCount, Gameplay::GameplayTagSetComponent::kMaxTags);
         const Gameplay::GameplayTagRegistry& tagRegistry = Gameplay::GameplayTagRegistry::Get();
@@ -2771,6 +3362,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                             rec.animationPlayer.nextClip = nullptr;
                                             rec.animationPlayer.blendDuration = 0.0f;
                                             rec.animationPlayer.blendTime = 0.0f;
+                                            rec.animationPlayer.layerSamples.clear();
 
                                             if (sceneVersion >= 25u)
                                             {
@@ -2779,6 +3371,37 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                 while (*extraSuffix == ' ' || *extraSuffix == '\t')
                                                 {
                                                     ++extraSuffix;
+                                                }
+
+                                                if (sceneVersion >= 47u)
+                                                {
+                                                    AnimatorComponent parsedAnimator{};
+                                                    int agChars = 0;
+                                                    if (ParseAnimatorGraphToken(extraSuffix, parsedAnimator, agChars))
+                                                    {
+                                                        rec.hasAnimator = true;
+                                                        rec.animator = static_cast<AnimatorComponent&&>(parsedAnimator);
+                                                        extraSuffix += static_cast<usize>(agChars);
+                                                        while (*extraSuffix == ' ' || *extraSuffix == '\t')
+                                                        {
+                                                            ++extraSuffix;
+                                                        }
+                                                    }
+                                                }
+
+                                                if (sceneVersion >= 48u && rec.hasAnimator)
+                                                {
+                                                    Asset::AssetID controllerAssetId = Asset::AssetID::Invalid();
+                                                    int arChars = 0;
+                                                    if (ParseAnimatorControllerToken(extraSuffix, controllerAssetId, arChars))
+                                                    {
+                                                        rec.animator.controllerAssetId = controllerAssetId;
+                                                        extraSuffix += static_cast<usize>(arChars);
+                                                        while (*extraSuffix == ' ' || *extraSuffix == '\t')
+                                                        {
+                                                            ++extraSuffix;
+                                                        }
+                                                    }
                                                 }
 
                                                 unsigned int hasGameplayTagSet = 0;
@@ -4057,7 +4680,9 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
 
         if (rec.hasAnimator)
         {
-            registry.AddComponent<AnimatorComponent>(entity);
+            AnimatorComponent animator = rec.animator;
+            PrepareAnimatorForSerialization(animator);
+            registry.AddComponent<AnimatorComponent>(entity, animator);
         }
 
         if (rec.hasAnimationPlayer)
@@ -4067,6 +4692,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             animationPlayer.nextClip = nullptr;
             animationPlayer.selectedClipIndex = std::max(animationPlayer.selectedClipIndex, 0);
             animationPlayer.currentTime = std::max(animationPlayer.currentTime, 0.0f);
+            animationPlayer.layerSamples.clear();
             registry.AddComponent<AnimationPlayerComponent>(entity, animationPlayer);
         }
 

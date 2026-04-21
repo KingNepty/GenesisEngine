@@ -1231,6 +1231,7 @@ void InspectorPanel::Draw(EditorState& state,
                               pShowMaterialEditor);
             DrawLightComponent(entity, registry, undoRedo);
             DrawCameraComponent(entity, registry, undoRedo);
+            DrawAnimatorComponent(entity, registry, undoRedo);
             DrawAnimationPlayerComponent(entity, registry, undoRedo);
             DrawCharacterControllerComponent(entity, registry, undoRedo);
             DrawOrbitCameraComponent(entity, registry, undoRedo);
@@ -1323,6 +1324,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasScript = registry.HasComponent<Gameplay::ScriptComponent>(entity);
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
     const bool hasPhysicsBody = registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
+    const bool hasAnimator = registry.HasComponent<Scene::AnimatorComponent>(entity);
 
     if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
     {
@@ -1472,9 +1474,19 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasAnimator && ImGui::MenuItem("Animator"))
+    {
+        registry.AddComponent<Scene::AnimatorComponent>(entity);
+        if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+        {
+            registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+        }
+        ImGui::CloseCurrentPopup();
+    }
+
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
         && hasCamera && hasMaterial && hasCharacterController && hasOrbitCamera && hasGameplayTagSet && hasAbility
-        && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody)
+        && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody && hasAnimator)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -2699,6 +2711,199 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
     if (ImGui::Button("Remove Component##AnimationPlayer"))
     {
         registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
+        return;
+    }
+}
+
+void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
+                                           ECS::Registry& registry,
+                                           UndoRedoSystem& undoRedo)
+{
+    (void)undoRedo;
+
+    auto* animator = registry.TryGetComponent<Scene::AnimatorComponent>(entity);
+    if (animator == nullptr)
+    {
+        return;
+    }
+
+    if (!ImGui::CollapsingHeader("Animator", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+    {
+        ImGui::TextDisabled("Animator requires Animation Player output.");
+        if (ImGui::Button("Add Animation Player##Animator"))
+        {
+            registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+        }
+        ImGui::Separator();
+    }
+
+    const i32 stateCount = static_cast<i32>(animator->stateMachine.states.size());
+    const i32 transitionCount = static_cast<i32>(animator->stateMachine.transitions.size());
+    const i32 parameterCount = static_cast<i32>(animator->parameters.size());
+    ImGui::Text("States: %d  Transitions: %d  Parameters: %d", stateCount, transitionCount, parameterCount);
+    ImGui::Text("Current State Index: %d", animator->currentStateIndex);
+    ImGui::Text("Transitioning: %s", animator->transitioning ? "yes" : "no");
+
+    ImGui::SeparatorText("Controller Asset Reference");
+    u64 controllerHigh = animator->controllerAssetId.high;
+    u64 controllerLow = animator->controllerAssetId.low;
+    if (ImGui::InputScalar("Controller Asset High", ImGuiDataType_U64, &controllerHigh)
+        || ImGui::InputScalar("Controller Asset Low", ImGuiDataType_U64, &controllerLow))
+    {
+        animator->controllerAssetId = Asset::AssetID{controllerHigh, controllerLow};
+    }
+
+    if (ImGui::Button("Clear Controller Asset##Animator"))
+    {
+        animator->controllerAssetId = Asset::AssetID::Invalid();
+    }
+
+    i32 defaultStateIndex = animator->stateMachine.defaultStateIndex;
+    if (ImGui::InputInt("Default State Index", &defaultStateIndex))
+    {
+        if (stateCount <= 0)
+        {
+            animator->stateMachine.defaultStateIndex = 0;
+        }
+        else
+        {
+            animator->stateMachine.defaultStateIndex = std::clamp(defaultStateIndex, 0, stateCount - 1);
+        }
+    }
+
+    if (ImGui::Button("Reset Runtime State##Animator"))
+    {
+        animator->initialized = false;
+        animator->transitioning = false;
+        animator->stateTime = 0.0f;
+        animator->transitionTime = 0.0f;
+        animator->transitionDuration = 0.0f;
+        animator->currentStateIndex = -1;
+        animator->sourceStateIndex = -1;
+        animator->targetStateIndex = -1;
+    }
+
+    if (ImGui::CollapsingHeader("Parameters##AnimatorInspector", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        auto buildUniqueParameterName = [&]()
+        {
+            i32 suffix = static_cast<i32>(animator->parameters.size());
+            while (true)
+            {
+                char candidate[64]{};
+                std::snprintf(candidate, sizeof(candidate), "Param%d", suffix);
+                bool found = false;
+                for (const Scene::AnimatorParameter& parameter : animator->parameters)
+                {
+                    if (parameter.name == candidate)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    return std::string(candidate);
+                }
+                ++suffix;
+            }
+        };
+
+        i32 parameterToRemove = -1;
+        for (i32 i = 0; i < static_cast<i32>(animator->parameters.size()); ++i)
+        {
+            Scene::AnimatorParameter& parameter = animator->parameters[static_cast<usize>(i)];
+            ImGui::PushID(i);
+
+            const char* typeLabel = "Float";
+            switch (parameter.type)
+            {
+                case Scene::AnimatorParameterType::Float: typeLabel = "Float"; break;
+                case Scene::AnimatorParameterType::Int: typeLabel = "Int"; break;
+                case Scene::AnimatorParameterType::Bool: typeLabel = "Bool"; break;
+                case Scene::AnimatorParameterType::Trigger: typeLabel = "Trigger"; break;
+                default: break;
+            }
+
+            char headerLabel[160]{};
+            std::snprintf(headerLabel,
+                          sizeof(headerLabel),
+                          "%s (%s)",
+                          parameter.name.empty() ? "<unnamed>" : parameter.name.c_str(),
+                          typeLabel);
+
+            if (ImGui::TreeNodeEx("##AnimatorInspectorParameterNode", ImGuiTreeNodeFlags_None, "%s", headerLabel))
+            {
+                char nameBuffer[128]{};
+                std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
+                if (ImGui::InputText("Name", nameBuffer, sizeof(nameBuffer)))
+                {
+                    parameter.name = nameBuffer;
+                }
+
+                int type = static_cast<int>(parameter.type);
+                if (ImGui::Combo("Type", &type, "Float\0Int\0Bool\0Trigger\0"))
+                {
+                    parameter.type = static_cast<Scene::AnimatorParameterType>(std::clamp(type, 0, 3));
+                }
+
+                switch (parameter.type)
+                {
+                    case Scene::AnimatorParameterType::Float:
+                        ImGui::DragFloat("Float Value", &parameter.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                        break;
+                    case Scene::AnimatorParameterType::Int:
+                        ImGui::InputInt("Int Value", &parameter.intValue);
+                        break;
+                    case Scene::AnimatorParameterType::Bool:
+                        ImGui::Checkbox("Bool Value", &parameter.boolValue);
+                        break;
+                    case Scene::AnimatorParameterType::Trigger:
+                        ImGui::Checkbox("Armed", &parameter.triggerArmed);
+                        ImGui::SameLine();
+                        if (ImGui::Button("Fire"))
+                        {
+                            parameter.triggerArmed = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+
+                if (ImGui::Button("Remove Parameter##Animator"))
+                {
+                    parameterToRemove = i;
+                }
+
+                ImGui::TreePop();
+            }
+
+            ImGui::PopID();
+        }
+
+        if (parameterToRemove >= 0)
+        {
+            animator->parameters.erase(animator->parameters.begin() + parameterToRemove);
+        }
+
+        if (ImGui::Button("Add Parameter##Animator"))
+        {
+            Scene::AnimatorParameter parameter{};
+            parameter.name = buildUniqueParameterName();
+            parameter.type = Scene::AnimatorParameterType::Float;
+            animator->parameters.push_back(static_cast<Scene::AnimatorParameter&&>(parameter));
+        }
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Remove Component##Animator"))
+    {
+        registry.RemoveComponent<Scene::AnimatorComponent>(entity);
         return;
     }
 }

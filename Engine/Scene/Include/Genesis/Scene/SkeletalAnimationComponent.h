@@ -4,6 +4,7 @@
 /// @brief Skeletal animation data structures and ECS components.
 
 #include <Genesis/Core/Types.h>
+#include <Genesis/Asset/AssetID.h>
 #include <Genesis/Core/Math/Mat4x4.h>
 #include <Genesis/Core/Math/Quat.h>
 #include <Genesis/Core/Math/Vec2.h>
@@ -99,6 +100,14 @@ struct SkeletalPoseComponent
     bool                poseValid = false;
 };
 
+struct AnimationLayerSample
+{
+    const AnimationClip*         clip = nullptr;
+    f32                          weight = 1.0f;
+    bool                         additive = false;
+    const std::vector<i32>* boneMaskBoneIndices = nullptr;
+};
+
 struct AnimationPlayerComponent
 {
     const AnimationClip* currentClip = nullptr;
@@ -113,6 +122,9 @@ struct AnimationPlayerComponent
     f32  blendDuration = 0.0f;
     f32  blendTime = 0.0f;
     bool manualBlend = false;
+
+    // Optional runtime overlay layers applied after base clip blending.
+    std::vector<AnimationLayerSample> layerSamples{};
 
     [[nodiscard]] bool IsBlending() const
     {
@@ -226,10 +238,101 @@ struct AnimatorStateMachine
     i32                             defaultStateIndex = 0;
 };
 
+struct AnimatorParameterLookupEntry
+{
+    u64 nameHash = 0ull;
+    i32 parameterIndex = -1;
+};
+
+struct AnimatorLayer
+{
+    std::string      name{};
+    i32              clipIndex = -1;
+    f32              weight = 1.0f;
+    bool             additive = false;
+    bool             enabled = false;
+    std::vector<i32> boneMaskBoneIndices{};
+};
+
+struct AnimatorCompiledLayer
+{
+    i32              clipIndex = -1;
+    f32              weight = 1.0f;
+    bool             additive = false;
+    bool             enabled = false;
+    std::vector<i32> boneMaskBoneIndices{};
+};
+
+struct AnimatorCompiledCondition
+{
+    i32                parameterIndex = -1;
+    AnimatorConditionOp op = AnimatorConditionOp::Equal;
+    f32                floatValue = 0.0f;
+    i32                intValue = 0;
+    bool               boolValue = false;
+};
+
+struct AnimatorCompiledTransition
+{
+    i32 fromStateIndex = -1;
+    i32 toStateIndex = -1;
+
+    f32  duration = 0.15f;
+    bool hasExitTime = false;
+    f32  exitTime = 0.0f;
+    bool canInterrupt = false;
+
+    std::vector<AnimatorCompiledCondition> conditions{};
+};
+
+struct AnimatorCompiledBlendTree
+{
+    AnimatorBlendTreeType type = AnimatorBlendTreeType::DirectClip;
+
+    i32 clipIndex = -1;
+    i32 parameterXIndex = -1;
+    i32 parameterYIndex = -1;
+
+    std::vector<AnimatorBlendTree1DPoint> points1D{};
+    std::vector<AnimatorBlendTree2DPoint> points2D{};
+
+    // 2D runtime cache: per-point clip slot mapping and unique clip list.
+    std::vector<i32> pointToUniqueClip2D{};
+    std::vector<i32> uniqueClipIndices2D{};
+    mutable std::vector<f32> uniqueClipWeights2DScratch{};
+};
+
+struct AnimatorCompiledState
+{
+    AnimatorCompiledBlendTree blendTree{};
+    f32                       speedMultiplier = 1.0f;
+    bool                      loop = true;
+};
+
+struct AnimatorCompiledStateMachine
+{
+    std::vector<AnimatorCompiledState>      states{};
+    std::vector<AnimatorCompiledTransition> transitions{};
+    i32                                     defaultStateIndex = 0;
+};
+
 struct AnimatorComponent
 {
     AnimatorStateMachine stateMachine{};
     std::vector<AnimatorParameter> parameters{};
+    std::vector<AnimatorLayer>     layers{};
+
+    // Optional authored controller asset reference for external graph ownership.
+    Asset::AssetID                 controllerAssetId{};
+
+    // Runtime-only cache for fast parameter name resolution.
+    mutable std::vector<AnimatorParameterLookupEntry> parameterLookup{};
+    mutable u64                                       parameterLookupLayoutHash = 0ull;
+
+    // Runtime-only compiled graph cache with resolved parameter indices.
+    mutable AnimatorCompiledStateMachine compiledStateMachine{};
+    mutable u64                          compiledStateMachineLayoutHash = 0ull;
+    mutable std::vector<AnimatorCompiledLayer> compiledLayers{};
 
     // Clip pointers are authored by mesh/asset integration code each frame.
     std::vector<const AnimationClip*> clipLibrary{};

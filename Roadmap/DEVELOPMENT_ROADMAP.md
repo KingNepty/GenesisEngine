@@ -85,7 +85,7 @@ Current gaps to close for shippable gameplay loop: gameplay framework, gameplay-
 |---|---|---|
 | Skeleton + joints | Runtime `Skeleton` asset: parent indices, inverse bind poses, joint names hashed to `StringId`. | Asset System |
 | Clip format | Compressed clips: per-joint tracks, keyframe time arrays, optional curve compression. | Skeleton |
-| Animator component | `AnimatorComponent` references controller asset + runtime graph instance state. | ECS, Asset |
+| Animator component | ✅ Done - `AnimatorComponent` now carries optional controller asset reference (`controllerAssetId`) alongside runtime graph instance state with inspector editing and scene persistence (`AR` suffix token). | ECS, Asset |
 | State machine + blend tree (basic) | State nodes, transition conditions, blend by speed/direction; event notifies on state enter/exit. | Gameplay Event Bus |
 | GPU skinning integration | Upload final joint matrices to SSBO; skinning in vertex/compute path integrated with existing bindless/descriptor model. | Renderer (Bindless), Frame Graph |
 

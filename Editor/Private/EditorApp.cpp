@@ -15,6 +15,7 @@
 #include <Genesis/Runtime/AssetManager.h>
 #include <Genesis/Runtime/RenderPrepSystem.h>
 #include <Genesis/Runtime/LuaScriptSystem.h>
+#include <Genesis/Runtime/AnimatorEventSystem.h>
 #include <Genesis/Runtime/Profiling/CPUTimer.h>
 #include <Genesis/Runtime/Profiling/ProfilerManager.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
@@ -114,6 +115,7 @@ static constexpr const char* kViewportWindowName     = "Viewport";
 static constexpr const char* kConsoleWindowName      = "Console";
 static constexpr const char* kAssetBrowserWindowName = "Asset Browser";
 static constexpr const char* kMaterialEditorWindowName = "Material Editor";
+static constexpr const char* kAnimationGraphWindowName = "Animation Graph";
 static constexpr const char* kAnimatorStateMachineWindowName = "Animator State Machine";
 static constexpr const char* kAnimatorBlendTreeWindowName = "Animator Blend Tree";
 static constexpr const char* kRenderSettingsWindowName = "Render Settings";
@@ -1776,6 +1778,27 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Scene::SkeletalPoseComponent>(*dstEntity, *skelPose);
         }
+        if (const auto* animator = src.TryGetComponent<Scene::AnimatorComponent>(srcEntity))
+        {
+            Scene::AnimatorComponent copy = *animator;
+            copy.parameterLookup.clear();
+            copy.parameterLookupLayoutHash = 0ull;
+            copy.compiledStateMachine.states.clear();
+            copy.compiledStateMachine.transitions.clear();
+            copy.compiledStateMachine.defaultStateIndex = 0;
+            copy.compiledStateMachineLayoutHash = 0ull;
+            copy.compiledLayers.clear();
+            copy.clipLibrary.clear();
+            copy.currentStateIndex = -1;
+            copy.sourceStateIndex = -1;
+            copy.targetStateIndex = -1;
+            copy.stateTime = 0.0f;
+            copy.transitionTime = 0.0f;
+            copy.transitionDuration = 0.0f;
+            copy.transitioning = false;
+            copy.initialized = false;
+            dst.AddComponent<Scene::AnimatorComponent>(*dstEntity, copy);
+        }
         if (const auto* material = src.TryGetComponent<Scene::MaterialComponent>(srcEntity))
         {
             dst.AddComponent<Scene::MaterialComponent>(*dstEntity, *material);
@@ -1992,6 +2015,27 @@ void CopyEntitySubtreeToRegistry(
         if (const auto* skelPose = src.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
         {
             dst.AddComponent<Scene::SkeletalPoseComponent>(*dstEntity, *skelPose);
+        }
+        if (const auto* animator = src.TryGetComponent<Scene::AnimatorComponent>(srcEntity))
+        {
+            Scene::AnimatorComponent copy = *animator;
+            copy.parameterLookup.clear();
+            copy.parameterLookupLayoutHash = 0ull;
+            copy.compiledStateMachine.states.clear();
+            copy.compiledStateMachine.transitions.clear();
+            copy.compiledStateMachine.defaultStateIndex = 0;
+            copy.compiledStateMachineLayoutHash = 0ull;
+            copy.compiledLayers.clear();
+            copy.clipLibrary.clear();
+            copy.currentStateIndex = -1;
+            copy.sourceStateIndex = -1;
+            copy.targetStateIndex = -1;
+            copy.stateTime = 0.0f;
+            copy.transitionTime = 0.0f;
+            copy.transitionDuration = 0.0f;
+            copy.transitioning = false;
+            copy.initialized = false;
+            dst.AddComponent<Scene::AnimatorComponent>(*dstEntity, copy);
         }
         if (const auto* material = src.TryGetComponent<Scene::MaterialComponent>(srcEntity))
         {
@@ -2412,6 +2456,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_orbitCameraSystem = new Physics::OrbitCameraSystem();
     m_abilitySystem = new Gameplay::AbilitySystem();
     m_luaScriptSystem = new Runtime::LuaScriptSystem();
+    m_animatorEventSystem = new Runtime::AnimatorEventSystem();
 
     // Offscreen viewport for editor scene rendering.
     u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
@@ -2650,6 +2695,11 @@ void EditorApp::Shutdown()
         delete m_luaScriptSystem;
         m_luaScriptSystem = nullptr;
     }
+    if (m_animatorEventSystem != nullptr)
+    {
+        delete m_animatorEventSystem;
+        m_animatorEventSystem = nullptr;
+    }
     m_animatorSystem = nullptr;
     m_animationSystem = nullptr;
 
@@ -2746,6 +2796,7 @@ void EditorApp::LoadPanelLayoutPreferences()
         else if (std::strcmp(key, "Console") == 0)              { m_showConsolePanel = enabled; }
         else if (std::strcmp(key, "AssetBrowser") == 0)         { m_showAssetBrowserPanel = enabled; }
         else if (std::strcmp(key, "MaterialEditor") == 0)       { m_showMaterialEditorPanel = enabled; }
+        else if (std::strcmp(key, "AnimationGraph") == 0)       { m_showAnimationGraphPanel = enabled; }
         else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimatorStateMachinePanel = enabled; }
         else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimatorBlendTreePanel = enabled; }
         else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
@@ -2773,6 +2824,7 @@ void EditorApp::SavePanelLayoutPreferences() const
     std::fprintf(file, "Console=%d\n", m_showConsolePanel ? 1 : 0);
     std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
     std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
+    std::fprintf(file, "AnimationGraph=%d\n", m_showAnimationGraphPanel ? 1 : 0);
     std::fprintf(file, "AnimatorStateMachine=%d\n", m_showAnimatorStateMachinePanel ? 1 : 0);
     std::fprintf(file, "AnimatorBlendTree=%d\n", m_showAnimatorBlendTreePanel ? 1 : 0);
     std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
@@ -4538,6 +4590,13 @@ void EditorApp::RunFrame()
                         *ctx.registry,
                         &m_showAnimatorStateMachinePanel);
                 }
+                if (m_showAnimationGraphPanel)
+                {
+                    m_animationGraphPanel.Draw(
+                        m_state,
+                        *ctx.registry,
+                        &m_showAnimationGraphPanel);
+                }
                 if (m_showAnimatorBlendTreePanel)
                 {
                     m_animatorBlendTreePanel.Draw(
@@ -5771,6 +5830,7 @@ void EditorApp::DrawMenuBar()
         ImGui::MenuItem(kConsoleWindowName, nullptr, &m_showConsolePanel);
         ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
         ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
+        ImGui::MenuItem(kAnimationGraphWindowName, nullptr, &m_showAnimationGraphPanel);
         ImGui::MenuItem(kAnimatorStateMachineWindowName, nullptr, &m_showAnimatorStateMachinePanel);
         ImGui::MenuItem(kAnimatorBlendTreeWindowName, nullptr, &m_showAnimatorBlendTreePanel);
         ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
@@ -6818,6 +6878,10 @@ bool EditorApp::BeginRuntimePlaySession()
     if (m_luaScriptSystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_luaScriptSystem);
+    }
+    if (m_animatorEventSystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_animatorEventSystem);
     }
     m_gameplayWorld.BeginPlay();
 

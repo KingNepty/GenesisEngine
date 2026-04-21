@@ -25,6 +25,19 @@ struct BoneSample
     Vec3 scale = Vec3::One();
 };
 
+[[nodiscard]] static bool BoneIncludedInMask(const std::vector<i32>* maskBoneIndices, u32 boneIndex)
+{
+    if (maskBoneIndices == nullptr || maskBoneIndices->empty())
+    {
+        return true;
+    }
+
+    return std::binary_search(
+        maskBoneIndices->begin(),
+        maskBoneIndices->end(),
+        static_cast<i32>(boneIndex));
+}
+
 [[nodiscard]] static f32 WrapTime(f32 time, f32 duration, bool loop)
 {
     if (duration <= 0.0f)
@@ -213,6 +226,8 @@ void AnimationSystem::Update(
             ? WrapTime(player.currentTime, std::max(clipB->duration, 0.0f), clipB->loop)
             : 0.0f;
 
+        const bool hasLayerSamples = !player.layerSamples.empty();
+
         for (u32 boneIndex = 0; boneIndex < boneCount; ++boneIndex)
         {
             BoneSample a = SampleBone(clipA, boneIndex, timeA);
@@ -224,6 +239,43 @@ void AnimationSystem::Update(
                 blended.translation = Vec3::Lerp(a.translation, b.translation, blendAlpha);
                 blended.rotation = Quat::Slerp(a.rotation, b.rotation, blendAlpha);
                 blended.scale = Vec3::Lerp(a.scale, b.scale, blendAlpha);
+            }
+
+            if (hasLayerSamples)
+            {
+                for (const AnimationLayerSample& layerSample : player.layerSamples)
+                {
+                    if (layerSample.clip == nullptr || layerSample.weight <= 0.0f)
+                    {
+                        continue;
+                    }
+
+                    if (!BoneIncludedInMask(layerSample.boneMaskBoneIndices, boneIndex))
+                    {
+                        continue;
+                    }
+
+                    const f32 layerWeight = std::clamp(layerSample.weight, 0.0f, 1.0f);
+                    const f32 layerTime = WrapTime(
+                        player.currentTime,
+                        std::max(layerSample.clip->duration, 0.0f),
+                        layerSample.clip->loop);
+                    const BoneSample layerBone = SampleBone(*layerSample.clip, boneIndex, layerTime);
+
+                    if (layerSample.additive)
+                    {
+                        blended.translation += layerBone.translation * layerWeight;
+                        const Quat additiveRotation = Quat::Slerp(Quat::Identity(), layerBone.rotation, layerWeight);
+                        blended.rotation = Quat(blended.rotation * additiveRotation);
+                        blended.scale += (layerBone.scale - Vec3::One()) * layerWeight;
+                    }
+                    else
+                    {
+                        blended.translation = Vec3::Lerp(blended.translation, layerBone.translation, layerWeight);
+                        blended.rotation = Quat::Slerp(blended.rotation, layerBone.rotation, layerWeight);
+                        blended.scale = Vec3::Lerp(blended.scale, layerBone.scale, layerWeight);
+                    }
+                }
             }
 
             pose.localPose[boneIndex] = Mat4x4::TRS(

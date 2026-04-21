@@ -18,6 +18,7 @@
 #include <Genesis/Editor/Panels/ConsolePanel.h>
 #include <Genesis/Editor/Panels/AssetBrowserPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
+#include <Genesis/Editor/Panels/AnimationGraphPanel.h>
 #include <Genesis/Editor/Panels/AnimatorStateMachinePanel.h>
 #include <Genesis/Editor/Panels/AnimatorBlendTreePanel.h>
 #include <Genesis/Editor/Panels/ImportSettingsPanel.h>
@@ -38,6 +39,7 @@ struct EngineContext;
 class ModuleManager;
 class AssetManager;
 class LuaScriptSystem;
+class AnimatorEventSystem;
 } // namespace Genesis::Runtime
 
 namespace Genesis::ECS { class Registry; }
@@ -246,6 +248,7 @@ private:
     ConsolePanel        m_consolePanel;
     AssetBrowserPanel   m_assetBrowserPanel;
     MaterialEditorPanel m_materialEditorPanel;
+    AnimationGraphPanel m_animationGraphPanel;
     AnimatorStateMachinePanel m_animatorStateMachinePanel;
     AnimatorBlendTreePanel m_animatorBlendTreePanel;
     RenderSettingsPanel m_renderSettingsPanel;
@@ -260,6 +263,7 @@ private:
     bool m_showConsolePanel = true;
     bool m_showAssetBrowserPanel = true;
     bool m_showMaterialEditorPanel = true;
+    bool m_showAnimationGraphPanel = true;
     bool m_showAnimatorStateMachinePanel = true;
     bool m_showAnimatorBlendTreePanel = true;
     bool m_showRenderSettingsPanel = true;
@@ -298,6 +302,7 @@ private:
     Physics::OrbitCameraSystem* m_orbitCameraSystem = nullptr;
     Gameplay::AbilitySystem* m_abilitySystem = nullptr;
     Runtime::LuaScriptSystem* m_luaScriptSystem = nullptr;
+    Runtime::AnimatorEventSystem* m_animatorEventSystem = nullptr;
     Scene::AnimatorSystem* m_animatorSystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;
 

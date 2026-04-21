@@ -4,6 +4,123 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Scene - Clone World Component Coverage Contract
+
+❌ WRONG:
+Adding new scene components (for example `AnimatorComponent`) but forgetting to update editor clone helpers (`CopyRegistryToRegistry`, `CopyEntitySubtreeToRegistry`), which drops components during save/play/prefab clone flows before serialization.
+
+✅ CORRECT:
+Whenever a serializable component is introduced or expanded, update all editor/world clone helpers to copy it, and sanitize runtime-only fields while cloning.
+
+RULE:
+Scene save/play/prefab clone paths must preserve component coverage parity with serializer expectations.
+
+---
+
+### Scene/Animation - Animator Controller Asset Reference Persistence Contract
+
+❌ WRONG:
+Adding animator controller asset references in runtime data but not serializing them with explicit version-gated suffix parsing, causing references to disappear after scene reloads or breaking later suffix-token parsing order.
+
+✅ CORRECT:
+Persist controller references via a dedicated animator suffix token (`AR`) with explicit scene-version gate and cursor advancement before parsing subsequent suffix blocks (`GT`, `AB`, etc.).
+
+RULE:
+Any new animator suffix payload must be version-gated, cursor-advancing, and backward compatible with prior scene versions.
+
+---
+
+### Scene/Animation - 2D Blend Tree Sampling Fidelity Contract
+
+❌ WRONG:
+Selecting only nearest two 2D blend points at runtime, which causes abrupt sample changes in sparse/irregular point layouts and ignores wider authored point influence.
+
+✅ CORRECT:
+Accumulate weighted influence from all 2D points (with stable per-clip aggregation) and collapse to dominant clip pair for current dual-clip runtime output.
+
+RULE:
+2D blend-tree runtime evaluation must use multi-sample point weighting with deterministic aggregation; nearest-two-only point selection is not acceptable.
+
+---
+
+### Scene/Animation - Layer Sample Lifetime + Mask Composition Contract
+
+❌ WRONG:
+Compiling animator layers but not refreshing/clearing `AnimationPlayerComponent.layerSamples` on graph changes or early-return paths, leaving stale clip pointers/masks that bleed incorrect poses into unrelated states.
+
+✅ CORRECT:
+Treat layer samples as per-frame runtime output: regenerate from compiled layers after animator evaluation and clear them whenever animator state is invalid/uninitialized; apply masks deterministically per bone for additive/override composition.
+
+RULE:
+Animator layer samples must be rebuilt-or-cleared every update and must never outlive the compiled layer cache they reference.
+
+---
+
+### Gameplay/Animation - Animator Enter/Exit Notify Determinism Contract
+
+❌ WRONG:
+Emitting animator enter/exit notifies directly from transient transition branches without persistent per-entity tracking, which causes duplicate enters, missed exits on entity removal, or no initial enter on play start.
+
+✅ CORRECT:
+Bridge animator notifies through a fixed-tick gameplay subsystem that tracks last observed valid state per entity, emits `Exit(old)` then `Enter(new)` on change, emits one initial enter when first valid, and emits exit when animator becomes invalid/removed.
+
+RULE:
+Animator state enter/exit events must be produced by deterministic per-entity state-diff tracking with lifecycle cleanup.
+
+---
+
+### Scene/Animation - Compiled Graph Cache Invalidation Contract
+
+❌ WRONG:
+Compiling animator runtime state/transition data once and reusing it after authored graph edits (state/transition/condition/blend-tree changes), causing runtime evaluation to use stale compiled rules.
+
+✅ CORRECT:
+Track a deterministic authored-graph layout hash and rebuild compiled runtime graph cache before evaluation whenever layout changes.
+
+RULE:
+Animator compiled-graph caches must be layout-invalidated before use; stale compiled transitions/states are not allowed.
+
+---
+
+### Scene/Animation - Parameter Lookup Cache Invalidation Contract
+
+❌ WRONG:
+Caching animator parameter name lookups but never invalidating cache entries when parameter list/name/type changes, causing conditions/blend trees to resolve stale indices.
+
+✅ CORRECT:
+Track a deterministic parameter-layout hash and rebuild runtime lookup cache whenever layout changes before evaluating transitions/blend trees.
+
+RULE:
+Any runtime parameter-name cache must be layout-invalidated before use; stale cached indices are not allowed.
+
+---
+
+### Scene/Animation - Transition Interruption Ownership Contract
+
+❌ WRONG:
+Authoring `canInterrupt` on animator transitions but never honoring it in runtime transition evaluation, so crossfades cannot be interrupted and authored interruption behavior is silently ignored.
+
+✅ CORRECT:
+During active transitions, evaluate only interruption-authorized transitions and keep deterministic transition selection priority (current-state transitions before Any-State transitions).
+
+RULE:
+Animator transition runtime must enforce authored interruption semantics and deterministic priority ordering to match state-machine authoring intent.
+
+---
+
+### Scene/Serialization - Optional Suffix Token Cursor Ownership Contract
+
+❌ WRONG:
+Parsing optional serialized suffix tokens (for example animator `AG`) but leaving the suffix cursor at the old position, so later token parsing (`GT`, `AB`, etc.) reads stale bytes and drops data.
+
+✅ CORRECT:
+When an optional token parse succeeds, advance the shared suffix cursor by consumed character count and continue parsing remaining suffix tokens from the new cursor position.
+
+RULE:
+Scene serializer suffix parsers must consume tokens in-order on one advancing cursor to preserve backward compatibility and data round-trips.
+
+---
+
 ### Editor/UI - ImGui Dynamic Label ID Stability Contract
 
 ❌ WRONG:

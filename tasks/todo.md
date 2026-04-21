@@ -1,3 +1,178 @@
+# TODO - Scene Save Fix: Animator Component Clone Coverage (2026-04-21)
+
+## Plan
+- [x] Trace scene save path to confirm whether `AnimatorComponent` is present in the temporary save world.
+- [x] Fix editor registry clone helpers so animator components are copied into clone worlds used by save/play/prefab paths.
+- [x] Sanitize runtime-only animator caches/state during clone copy to avoid stale runtime data.
+- [x] Rebuild and verify diagnostics in touched files.
+
+## Review
+- Root cause: `CopyRegistryToRegistry(...)` and `CopyEntitySubtreeToRegistry(...)` in `EditorApp.cpp` did not copy `Scene::AnimatorComponent`, so save/prefab/play clone worlds silently dropped animator components before serialization.
+- Fix: both clone helpers now copy `Scene::AnimatorComponent` and clear runtime-only caches (`parameterLookup`, compiled graph/layer caches, `clipLibrary`) plus runtime state fields before insertion.
+- Impact: animator components now persist through scene save/load and prefab save workflows because serializer sees animator data in cloned worlds.
+
+# TODO - Animator Controller Asset Reference Bridge (2026-04-21)
+
+## Plan
+- [x] Extend `AnimatorComponent` with an optional controller asset reference field while preserving existing authored graph runtime behavior.
+- [x] Persist/restore controller asset reference in scene serialization with backward-compatible suffix parsing.
+- [x] Expose controller asset reference editing in animator inspector controls.
+- [x] Fold controller asset reference into animator compiled-graph invalidation hashing.
+- [x] Validate with full CMake build and touched-file diagnostics.
+
+## Review
+- Added `AnimatorComponent::controllerAssetId` so animator instances can reference an external controller asset while keeping current in-component graph state intact.
+- `SceneSerializer` scene version bumped to `48`; added animator suffix token `AR` for controller asset reference persistence (`hasId/high/low`) with version-gated parse path that preserves older scene compatibility.
+- Inspector Animator UI now exposes controller asset high/low values and clear action to edit/reset the reference in authoring flows.
+- `AnimatorSystem` layout hash now includes `controllerAssetId` so runtime compiled graph cache invalidation remains deterministic when controller references change.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched runtime/editor files.
+
+# TODO - Animator Event Notify Bridge: State Enter/Exit (2026-04-21)
+
+## Plan
+- [x] Add a runtime gameplay subsystem that tracks per-entity animator state changes across fixed ticks.
+- [x] Publish deterministic gameplay events for animator state enter/exit transitions to the gameplay event queue.
+- [x] Register subsystem in play-mode gameplay-world startup/shutdown flow.
+- [x] Validate with full CMake build and touched-file diagnostics.
+
+## Review
+- Added `Runtime::AnimatorEventSystem` (`GameplaySystem`) that tracks per-entity animator runtime state and emits `Animator.StateEnter` / `Animator.StateExit` gameplay events with state indices in payload (`x=state`, `y=related state`).
+- Wired subsystem into editor play-session gameplay registry so events flow through the existing fixed-tick gameplay event bus path used by scripting/gameplay systems.
+- Added robust lifecycle handling (begin/end play clear, entity-removal cleanup, invalid-state exit emission) to avoid duplicate/missed notifications.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched code files.
+
+# TODO - Animator Layering Pass: Layer Samples + Bone Masks (2026-04-21)
+
+## Plan
+- [x] Extend animator runtime model with authored animation layers (weight, additive/override mode, optional bone-mask list).
+- [x] Compile layer authoring data into runtime-safe layer cache alongside compiled state-machine data.
+- [x] Emit per-frame layer samples from `AnimatorSystem` into `AnimationPlayerComponent` and clear safely on invalid/early-exit paths.
+- [x] Apply layered masked composition in `AnimationSystem` after base blend (override and additive modes).
+- [x] Reset new runtime-only layer cache/sample data in scene serializer prep/load paths.
+- [x] Validate with full build and touched-file diagnostics.
+
+## Review
+- Added runtime layer structures (`AnimatorLayer`, `AnimatorCompiledLayer`, `AnimationLayerSample`) and integrated them into animator/player components.
+- `AnimatorSystem` now includes layer authoring in layout hashing, compiles deterministic layer caches, and writes per-frame `layerSamples` for downstream sampling.
+- `AnimationSystem` now applies layer samples per bone with mask filtering, supporting both override (lerp/slerp) and additive composition.
+- `SceneSerializer` now clears `compiledLayers` and `AnimationPlayerComponent.layerSamples` in runtime-reset paths to avoid stale runtime pointers/state.
+- Verification:
+	- `Build_CMakeTools` succeeds (Debug build complete).
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator Blend Quality Pass: 2D Multi-Sample Weighting (2026-04-21)
+
+## Plan
+- [x] Extend compiled blend-tree runtime cache to precompute 2D point -> unique clip aggregation mapping.
+- [x] Replace nearest-two-point 2D blend selection with multi-sample inverse-distance weighting across all 2D points.
+- [x] Preserve current `AnimationPlayerComponent` dual-clip output contract by collapsing aggregated weights to top two clips.
+- [x] Validate with `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Added compiled 2D blend cache data (`pointToUniqueClip2D`, `uniqueClipIndices2D`, reusable scratch weights) inside runtime compiled blend tree.
+- `AnimatorSystem` now evaluates 2D blend trees by aggregating inverse-distance weights from all points per clip, then selecting dominant clip pair and normalized alpha.
+- Added near-point snap guard to stabilize blend output around exact authored point positions.
+- Kept downstream animation runtime contract unchanged (`currentClip` + `nextClip` + `alpha`) while improving 2D sampling quality.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator Runtime Compilation Cache (2026-04-21)
+
+## Plan
+- [x] Introduce runtime-only compiled animator graph data (compiled states/transitions/conditions with resolved parameter indices).
+- [x] Build compiled graph cache lazily from authored data with deterministic layout hashing.
+- [x] Switch `AnimatorSystem` transition/state evaluation to compiled graph data path.
+- [x] Keep runtime-only caches excluded from persistence by resetting them in serializer preparation path.
+- [x] Validate with `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Added runtime-only compiled graph structures and cache fields on `AnimatorComponent`.
+- `AnimatorSystem` now compiles authored graph data into resolved-index runtime structures and evaluates transitions/blend trees from compiled state machine data.
+- Preserved deterministic transition ordering and interruption semantics from phase 1 while removing authoring-string dependency in the hot evaluation path.
+- Serialization prep now clears compiled runtime caches to keep persistence deterministic and avoid leaking runtime-only state into load/save flows.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator Runtime Optimization: Parameter Lookup Cache (2026-04-21)
+
+## Plan
+- [x] Add runtime-only parameter lookup cache storage to `AnimatorComponent` (hash/index table + layout hash).
+- [x] Replace `AnimatorSystem` name-based linear parameter scans with cached hash lookup + binary search resolution.
+- [x] Keep cache invalidation deterministic by rebuilding when parameter layout hash changes.
+- [x] Validate with `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Added runtime-only parameter lookup cache fields to `AnimatorComponent` so parameter resolution can reuse a compiled hash/index table.
+- `AnimatorSystem` now builds/sorts the lookup cache lazily and resolves parameter names using hash + binary search with collision-safe string verification.
+- Condition evaluation paths now reuse the already-resolved parameter reference instead of re-resolving names multiple times per condition.
+- `PrepareAnimatorForSerialization(...)` clears runtime lookup cache state to keep serialization/load preparation deterministic.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator Runtime Stabilization: Interrupt + Priority Semantics (2026-04-21)
+
+## Plan
+- [x] Implement deterministic transition priority in `AnimatorSystem` (state-local before Any State, preserve authored order within each category).
+- [x] Honor `canInterrupt` during active transition blends so only interrupt-authorized transitions can fire mid-crossfade.
+- [x] Guard against same-target interrupt restart loops that reset transition blend time every frame.
+- [x] Validate with `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Updated `AnimatorSystem` transition selection to run through a dedicated candidate selector with deterministic two-pass priority (`from current state` then `Any State`).
+- Enabled interruption while cross-fading by evaluating only transitions with `canInterrupt=true` during active transitions.
+- Added same-target interruption guard to prevent perpetual transition-time reset when conditions remain true.
+- Verification:
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Animator Graph Persistence + Animation Graph Window (2026-04-21)
+
+## Plan
+- [x] Complete animator graph save/load persistence in scene serializer so authored states/transitions/parameters/blend trees round-trip.
+- [x] Add an Animation Graph editor panel and integrate it into build, panel draw flow, View menu, and panel layout persistence.
+- [x] Validate diagnostics for touched files and rebuild `GenesisEditor`.
+
+## Review
+- Scene serializer now writes animator authoring payload via `AG` token in scene version `47`, parses optional `AG` payload on load before legacy `GT` / `AB` suffix parsing, and reconstructs `AnimatorComponent` from loaded data.
+- Added `AnimationGraphPanel` with a graph canvas view of states/transitions, runtime-state highlighting, focused-state editing controls, and quick runtime reset/default-state actions.
+- Integrated Animation Graph panel into editor lifecycle:
+	- added panel source/header in `Editor/CMakeLists.txt`,
+	- added `EditorApp` member + visibility flag,
+	- added draw path hookup,
+	- added `View` menu toggle,
+	- added `.editor_panels.cfg` load/save key (`AnimationGraph`).
+- Verification:
+	- `get_errors` reports no diagnostics in touched serializer file.
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+
+# TODO - Inspector Animator Component Integration (2026-04-21)
+
+## Plan
+- [x] Add `AnimatorComponent` support in Inspector draw flow.
+- [x] Add `Animator` entry to Add Component popup and ensure animation player output component exists.
+- [x] Implement animator inspector controls (runtime summary, default state index, runtime reset, parameter edit/add/remove/trigger).
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Added `DrawAnimatorComponent(...)` to `InspectorPanel` and wired it into the components tab draw order before animation player controls.
+- Added `Animator` in Add Component popup (`DrawAddComponentUI`) with automatic `AnimationPlayerComponent` creation when missing.
+- Animator inspector UI now supports:
+	- runtime status summary (`currentStateIndex`, transitioning, state/transition/parameter counts),
+	- editable default state index with clamping,
+	- explicit runtime-state reset,
+	- parameter list editing (name/type/value), trigger arming, add/remove parameter.
+- Used stable hidden ImGui IDs for per-parameter tree nodes to keep rename/edit focus stable while names change.
+- Verification:
+	- `get_errors` reports no diagnostics in touched inspector files.
+	- `Build_CMakeTools` succeeds and rebuilds `GenesisEditor`.
+
 # TODO - Animator Panel Rename Typing Focus Fix (2026-04-21)
 
 ## Plan
