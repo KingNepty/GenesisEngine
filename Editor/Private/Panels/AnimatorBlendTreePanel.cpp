@@ -10,7 +10,9 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace Genesis::Editor
 {
@@ -183,6 +185,137 @@ namespace
     return changed;
 }
 
+[[nodiscard]] const Scene::AnimatorParameter* FindParameterByName(const Scene::AnimatorComponent& animator,
+                                                                   const std::string& parameterName)
+{
+    if (parameterName.empty())
+    {
+        return nullptr;
+    }
+
+    for (const Scene::AnimatorParameter& parameter : animator.parameters)
+    {
+        if (parameter.name == parameterName)
+        {
+            return &parameter;
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] bool TryGetNumericParameterValue(const Scene::AnimatorComponent& animator,
+                                               const std::string& parameterName,
+                                               f32& outValue)
+{
+    const Scene::AnimatorParameter* parameter = FindParameterByName(animator, parameterName);
+    if (parameter == nullptr)
+    {
+        return false;
+    }
+
+    switch (parameter->type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            outValue = parameter->floatValue;
+            return true;
+        case Scene::AnimatorParameterType::Int:
+            outValue = static_cast<f32>(parameter->intValue);
+            return true;
+        case Scene::AnimatorParameterType::Bool:
+            outValue = parameter->boolValue ? 1.0f : 0.0f;
+            return true;
+        case Scene::AnimatorParameterType::Trigger:
+            outValue = parameter->triggerArmed ? 1.0f : 0.0f;
+            return true;
+        default:
+            break;
+    }
+
+    return false;
+}
+
+[[nodiscard]] f32 NormalizeValue(f32 value, f32 minValue, f32 maxValue)
+{
+    const f32 range = maxValue - minValue;
+    if (range <= 0.0001f)
+    {
+        return 0.5f;
+    }
+
+    return std::clamp((value - minValue) / range, 0.0f, 1.0f);
+}
+
+struct Blend2DBounds
+{
+    f32 minX = -1.0f;
+    f32 maxX = 1.0f;
+    f32 minY = -1.0f;
+    f32 maxY = 1.0f;
+};
+
+[[nodiscard]] Blend2DBounds ComputeBlend2DBounds(const Scene::AnimatorBlendTree& tree,
+                                                 bool hasRuntimeX,
+                                                 f32 runtimeX,
+                                                 bool hasRuntimeY,
+                                                 f32 runtimeY)
+{
+    Blend2DBounds bounds{};
+
+    bool hasAnyPoint = false;
+    f32 minX = std::numeric_limits<f32>::max();
+    f32 maxX = std::numeric_limits<f32>::lowest();
+    f32 minY = std::numeric_limits<f32>::max();
+    f32 maxY = std::numeric_limits<f32>::lowest();
+
+    for (const Scene::AnimatorBlendTree2DPoint& point : tree.points2D)
+    {
+        hasAnyPoint = true;
+        minX = std::min(minX, point.position.x);
+        maxX = std::max(maxX, point.position.x);
+        minY = std::min(minY, point.position.y);
+        maxY = std::max(maxY, point.position.y);
+    }
+
+    if (!hasAnyPoint)
+    {
+        minX = -1.0f;
+        maxX = 1.0f;
+        minY = -1.0f;
+        maxY = 1.0f;
+    }
+
+    if (hasRuntimeX)
+    {
+        minX = std::min(minX, runtimeX);
+        maxX = std::max(maxX, runtimeX);
+    }
+    if (hasRuntimeY)
+    {
+        minY = std::min(minY, runtimeY);
+        maxY = std::max(maxY, runtimeY);
+    }
+
+    if ((maxX - minX) < 0.2f)
+    {
+        minX -= 1.0f;
+        maxX += 1.0f;
+    }
+    if ((maxY - minY) < 0.2f)
+    {
+        minY -= 1.0f;
+        maxY += 1.0f;
+    }
+
+    const f32 padX = (maxX - minX) * 0.10f;
+    const f32 padY = (maxY - minY) * 0.10f;
+    bounds.minX = minX - padX;
+    bounds.maxX = maxX + padX;
+    bounds.minY = minY - padY;
+    bounds.maxY = maxY + padY;
+    return bounds;
+}
+
 } // namespace
 
 void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, bool* pOpen)
@@ -292,6 +425,129 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 });
             }
 
+            f32 runtimeX = 0.0f;
+            const bool hasRuntimeX = TryGetNumericParameterValue(*animator, tree.parameterX, runtimeX);
+            ImGui::SeparatorText("1D Blend Space");
+            if (!tree.parameterX.empty())
+            {
+                if (hasRuntimeX)
+                {
+                    ImGui::Text("Runtime %s: %.3f", tree.parameterX.c_str(), runtimeX);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Parameter '%s' not available at runtime.", tree.parameterX.c_str());
+                }
+            }
+
+            if (ImGui::BeginChild("Blend1DCanvas", ImVec2(0.0f, 160.0f), true, ImGuiWindowFlags_NoScrollbar))
+            {
+                const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
+                const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+                const ImVec2 canvasMax = ImVec2(canvasOrigin.x + canvasSize.x, canvasOrigin.y + canvasSize.y);
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                drawList->PushClipRect(canvasOrigin, canvasMax, true);
+
+                ImGui::InvisibleButton("Blend1DCanvasSurface", canvasSize);
+
+                const f32 padX = 24.0f;
+                const f32 centerY = canvasOrigin.y + canvasSize.y * 0.55f;
+                const f32 trackMinX = canvasOrigin.x + padX;
+                const f32 trackMaxX = canvasMax.x - padX;
+                const f32 trackWidth = std::max(trackMaxX - trackMinX, 1.0f);
+
+                f32 minThreshold = std::numeric_limits<f32>::max();
+                f32 maxThreshold = std::numeric_limits<f32>::lowest();
+                bool hasPoints = !tree.points1D.empty();
+
+                for (const Scene::AnimatorBlendTree1DPoint& point : tree.points1D)
+                {
+                    minThreshold = std::min(minThreshold, point.threshold);
+                    maxThreshold = std::max(maxThreshold, point.threshold);
+                }
+
+                if (!hasPoints)
+                {
+                    minThreshold = hasRuntimeX ? runtimeX - 1.0f : -1.0f;
+                    maxThreshold = hasRuntimeX ? runtimeX + 1.0f : 1.0f;
+                }
+
+                if (hasRuntimeX)
+                {
+                    minThreshold = std::min(minThreshold, runtimeX);
+                    maxThreshold = std::max(maxThreshold, runtimeX);
+                }
+
+                if ((maxThreshold - minThreshold) < 0.2f)
+                {
+                    minThreshold -= 1.0f;
+                    maxThreshold += 1.0f;
+                }
+
+                const f32 paddingRange = (maxThreshold - minThreshold) * 0.10f;
+                minThreshold -= paddingRange;
+                maxThreshold += paddingRange;
+
+                drawList->AddLine(ImVec2(trackMinX, centerY),
+                                  ImVec2(trackMaxX, centerY),
+                                  IM_COL32(175, 175, 180, 230),
+                                  2.0f);
+
+                if (hasRuntimeX)
+                {
+                    const f32 runtimeNorm = NormalizeValue(runtimeX, minThreshold, maxThreshold);
+                    const f32 runtimeXPos = trackMinX + runtimeNorm * trackWidth;
+                    drawList->AddLine(ImVec2(runtimeXPos, centerY - 34.0f),
+                                      ImVec2(runtimeXPos, centerY + 22.0f),
+                                      IM_COL32(120, 220, 155, 240),
+                                      2.0f);
+                    drawList->AddText(ImVec2(runtimeXPos + 4.0f, centerY - 32.0f),
+                                      IM_COL32(180, 235, 190, 245),
+                                      "Runtime");
+                }
+
+                for (i32 i = 0; i < static_cast<i32>(tree.points1D.size()); ++i)
+                {
+                    Scene::AnimatorBlendTree1DPoint& point = tree.points1D[static_cast<usize>(i)];
+                    const f32 normalized = NormalizeValue(point.threshold, minThreshold, maxThreshold);
+                    const f32 x = trackMinX + normalized * trackWidth;
+
+                    drawList->AddCircleFilled(ImVec2(x, centerY), 6.0f, IM_COL32(120, 182, 255, 245));
+                    drawList->AddCircle(ImVec2(x, centerY), 8.0f, IM_COL32(220, 220, 225, 245), 0, 1.0f);
+
+                    char thresholdLabel[64]{};
+                    std::snprintf(thresholdLabel, sizeof(thresholdLabel), "%.2f", point.threshold);
+                    drawList->AddText(ImVec2(x - 14.0f, centerY + 12.0f), IM_COL32(220, 220, 225, 220), thresholdLabel);
+
+                    ImGui::PushID(i);
+                    ImGui::SetCursorScreenPos(ImVec2(x - 9.0f, centerY - 9.0f));
+                    static_cast<void>(ImGui::InvisibleButton("Blend1DPointHandle", ImVec2(18.0f, 18.0f)));
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f))
+                    {
+                        const f32 draggedNorm = std::clamp((ImGui::GetIO().MousePos.x - trackMinX) / trackWidth, 0.0f, 1.0f);
+                        point.threshold = minThreshold + draggedNorm * (maxThreshold - minThreshold);
+                    }
+                    if (ImGui::IsItemHovered())
+                    {
+                        ImGui::BeginTooltip();
+                        ImGui::Text("Threshold: %.3f", point.threshold);
+                        ImGui::Text("Clip: %s", ResolveClipName(*animator, point.clipIndex));
+                        ImGui::EndTooltip();
+                    }
+                    ImGui::PopID();
+                }
+
+                if (tree.points1D.empty())
+                {
+                    drawList->AddText(ImVec2(canvasOrigin.x + 12.0f, canvasOrigin.y + 12.0f),
+                                      IM_COL32(200, 200, 205, 210),
+                                      "Add 1D points to visualize and drag blend thresholds.");
+                }
+
+                drawList->PopClipRect();
+            }
+            ImGui::EndChild();
+
             break;
         }
         case Scene::AnimatorBlendTreeType::Blend2D:
@@ -327,6 +583,132 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 point.clipIndex = -1;
                 tree.points2D.push_back(point);
             }
+
+            f32 runtimeX = 0.0f;
+            f32 runtimeY = 0.0f;
+            const bool hasRuntimeX = TryGetNumericParameterValue(*animator, tree.parameterX, runtimeX);
+            const bool hasRuntimeY = TryGetNumericParameterValue(*animator, tree.parameterY, runtimeY);
+
+            ImGui::SeparatorText("2D Blend Space");
+            if (!tree.parameterX.empty() && !tree.parameterY.empty())
+            {
+                if (hasRuntimeX && hasRuntimeY)
+                {
+                    ImGui::Text("Runtime (%s, %s) = (%.3f, %.3f)",
+                                tree.parameterX.c_str(),
+                                tree.parameterY.c_str(),
+                                runtimeX,
+                                runtimeY);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Runtime indicator unavailable: one or both parameters are missing.");
+                }
+            }
+
+            if (ImGui::BeginChild("Blend2DCanvas", ImVec2(0.0f, 250.0f), true, ImGuiWindowFlags_NoScrollbar))
+            {
+                const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
+                const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+                const ImVec2 canvasMax = ImVec2(canvasOrigin.x + canvasSize.x, canvasOrigin.y + canvasSize.y);
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                drawList->PushClipRect(canvasOrigin, canvasMax, true);
+
+                ImGui::InvisibleButton("Blend2DCanvasSurface", canvasSize);
+
+                const f32 padX = 24.0f;
+                const f32 padY = 20.0f;
+                const ImVec2 viewMin = ImVec2(canvasOrigin.x + padX, canvasOrigin.y + padY);
+                const ImVec2 viewMax = ImVec2(canvasMax.x - padX, canvasMax.y - padY);
+                const f32 viewWidth = std::max(viewMax.x - viewMin.x, 1.0f);
+                const f32 viewHeight = std::max(viewMax.y - viewMin.y, 1.0f);
+
+                drawList->AddRectFilled(viewMin, viewMax, IM_COL32(26, 29, 35, 245), 4.0f);
+                drawList->AddRect(viewMin, viewMax, IM_COL32(95, 95, 105, 255), 4.0f, 0, 1.0f);
+
+                for (i32 step = 1; step < 5; ++step)
+                {
+                    const f32 t = static_cast<f32>(step) / 5.0f;
+                    const f32 x = viewMin.x + t * viewWidth;
+                    const f32 y = viewMin.y + t * viewHeight;
+                    drawList->AddLine(ImVec2(x, viewMin.y), ImVec2(x, viewMax.y), IM_COL32(70, 70, 76, 120), 1.0f);
+                    drawList->AddLine(ImVec2(viewMin.x, y), ImVec2(viewMax.x, y), IM_COL32(70, 70, 76, 120), 1.0f);
+                }
+
+                const Blend2DBounds bounds = ComputeBlend2DBounds(tree, hasRuntimeX, runtimeX, hasRuntimeY, runtimeY);
+
+                auto pointToScreen = [&bounds, viewMin, viewWidth, viewHeight](const Vec2& point) -> ImVec2
+                {
+                    const f32 nx = NormalizeValue(point.x, bounds.minX, bounds.maxX);
+                    const f32 ny = NormalizeValue(point.y, bounds.minY, bounds.maxY);
+                    return ImVec2(
+                        viewMin.x + nx * viewWidth,
+                        viewMin.y + (1.0f - ny) * viewHeight);
+                };
+
+                auto screenToPoint = [&bounds, viewMin, viewWidth, viewHeight](const ImVec2& screen) -> Vec2
+                {
+                    const f32 nx = std::clamp((screen.x - viewMin.x) / viewWidth, 0.0f, 1.0f);
+                    const f32 ny = std::clamp((screen.y - viewMin.y) / viewHeight, 0.0f, 1.0f);
+                    return Vec2(
+                        bounds.minX + nx * (bounds.maxX - bounds.minX),
+                        bounds.maxY - ny * (bounds.maxY - bounds.minY));
+                };
+
+                if (hasRuntimeX && hasRuntimeY)
+                {
+                    const ImVec2 runtimePos = pointToScreen(Vec2(runtimeX, runtimeY));
+                    drawList->AddLine(ImVec2(runtimePos.x - 10.0f, runtimePos.y),
+                                      ImVec2(runtimePos.x + 10.0f, runtimePos.y),
+                                      IM_COL32(120, 235, 165, 245),
+                                      2.0f);
+                    drawList->AddLine(ImVec2(runtimePos.x, runtimePos.y - 10.0f),
+                                      ImVec2(runtimePos.x, runtimePos.y + 10.0f),
+                                      IM_COL32(120, 235, 165, 245),
+                                      2.0f);
+                    drawList->AddText(ImVec2(runtimePos.x + 6.0f, runtimePos.y - 20.0f),
+                                      IM_COL32(170, 240, 190, 245),
+                                      "Runtime");
+                }
+
+                for (i32 i = 0; i < static_cast<i32>(tree.points2D.size()); ++i)
+                {
+                    Scene::AnimatorBlendTree2DPoint& point = tree.points2D[static_cast<usize>(i)];
+                    const ImVec2 screenPos = pointToScreen(point.position);
+
+                    drawList->AddCircleFilled(screenPos, 6.0f, IM_COL32(130, 186, 255, 240));
+                    drawList->AddCircle(screenPos, 8.0f, IM_COL32(225, 225, 230, 240), 0, 1.0f);
+                    drawList->AddText(ImVec2(screenPos.x + 10.0f, screenPos.y - 9.0f),
+                                      IM_COL32(225, 225, 230, 240),
+                                      ResolveClipName(*animator, point.clipIndex));
+
+                    ImGui::PushID(i);
+                    ImGui::SetCursorScreenPos(ImVec2(screenPos.x - 10.0f, screenPos.y - 10.0f));
+                    static_cast<void>(ImGui::InvisibleButton("Blend2DPointHandle", ImVec2(20.0f, 20.0f)));
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f))
+                    {
+                        point.position = screenToPoint(ImGui::GetIO().MousePos);
+                    }
+                    if (ImGui::IsItemHovered())
+                    {
+                        ImGui::BeginTooltip();
+                        ImGui::Text("Position: (%.3f, %.3f)", point.position.x, point.position.y);
+                        ImGui::Text("Clip: %s", ResolveClipName(*animator, point.clipIndex));
+                        ImGui::EndTooltip();
+                    }
+                    ImGui::PopID();
+                }
+
+                if (tree.points2D.empty())
+                {
+                    drawList->AddText(ImVec2(canvasOrigin.x + 12.0f, canvasOrigin.y + 12.0f),
+                                      IM_COL32(200, 200, 205, 210),
+                                      "Add 2D points to build this blend space.");
+                }
+
+                drawList->PopClipRect();
+            }
+            ImGui::EndChild();
 
             break;
         }

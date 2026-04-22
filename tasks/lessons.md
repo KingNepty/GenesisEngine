@@ -147,6 +147,19 @@ Editor panel helper calls must not introduce avoidable `[[nodiscard]]` build war
 
 ---
 
+### Editor/UI - Animator Graph Canvas Coordinate Ownership Contract
+
+❌ WRONG:
+Mixing screen-space and graph-space values when implementing pan/zoom/draggable nodes, which causes hitbox drift, edge misalignment, and inconsistent transition target selection at non-1.0 zoom.
+
+✅ CORRECT:
+Keep authored node positions in graph space, apply one deterministic graph->screen transform for draw/input, and convert drag/wheel interactions through inverse screen->graph mapping.
+
+RULE:
+Interactive node editors must maintain a single authoritative coordinate space with explicit forward/inverse transforms before adding authoring interactions.
+
+---
+
 ### Scene/Animation - Blend Tree Manual-Alpha Ownership Contract
 
 ❌ WRONG:

@@ -4,6 +4,9 @@
 /// @brief ImGui panel that visualizes animator states and transitions as a node graph.
 
 #include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Vec2.h>
+
+#include <vector>
 
 namespace Genesis::ECS { class Registry; }
 
@@ -21,6 +24,15 @@ public:
     void Draw(EditorState& state, ECS::Registry& registry, bool* pOpen = nullptr);
 
 private:
+    u32 m_layoutOwnerIndex = kInvalidIndex;
+    u32 m_layoutOwnerGeneration = 0;
+
+    std::vector<Vec2> m_stateNodePositions{};
+    Vec2              m_canvasPan = Vec2::Zero();
+    f32               m_canvasZoom = 1.0f;
+
+    // -2 = no pending transition source, -1 = Any State, >=0 = state index.
+    i32 m_pendingTransitionFromState = -2;
     i32 m_selectedStateIndex = 0;
 };
 

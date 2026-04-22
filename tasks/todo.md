@@ -1,3 +1,21 @@
+# TODO - Animator Visual UX Upgrade: Graph + Blend Space Interaction (2026-04-22)
+
+## Plan
+- [x] Upgrade `AnimationGraphPanel` canvas interaction with pan/zoom and draggable state nodes.
+- [x] Add node-context actions for transition authoring/default-state assignment and support click-to-complete transition creation.
+- [x] Add runtime transition feedback in graph nodes and expose live animator parameter controls for rapid transition testing.
+- [x] Add visual 1D blend-space authoring with draggable thresholds and runtime parameter indicator.
+- [x] Add visual 2D blend-space authoring with draggable points and runtime `(x,y)` indicator.
+- [x] Validate touched files and full `GenesisEditor` build.
+
+## Review
+- `AnimationGraphPanel` now supports middle-mouse pan, mouse-wheel zoom anchored on cursor, persistent per-selection node layout, and drag-to-reposition state nodes.
+- Added node context menu actions: create transition from state, create transition from Any State, set default, and delete state (with transition/index remap safety).
+- Added click-to-complete transition creation workflow and canvas context controls for reset/cancel actions.
+- Added runtime transition progress bars on source/target states while crossfading, plus removable transition rows for the focused state.
+- Added live parameter controls in graph panel (`Float`/`Int`/`Bool`/`Trigger`) so transition logic can be tested without leaving the graph.
+- `AnimatorBlendTreePanel` now renders interactive 1D and 2D blend-space canvases with draggable points and runtime parameter indicators.
+
 # TODO - Scene Save Fix: Animator Component Clone Coverage (2026-04-21)
 
 ## Plan
