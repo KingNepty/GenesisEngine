@@ -1,3 +1,338 @@
+# TODO - Transition Link Cancellation + Blend Tree Collapsible Follow-Up (2026-04-30)
+
+## Plan
+- [x] Make state transition linking start only from explicit state context action (avoid implicit right-click auto-start).
+- [x] Add transition-link cancellation on empty-canvas right-click while linking.
+- [x] Add transition-link cancellation when clicking outside the graph canvas.
+- [x] Put inline Blend Tree details under a collapsible section in the fused Animation System panel.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Removed implicit link start on state right-click; linking now starts only via `Start Transition Link` in the state context popup.
+- Added cancel-on-empty-canvas-right-click behavior while a pending link is active.
+- Added cancel-on-click-outside-canvas behavior (left or right click) while a pending link is active.
+- Wrapped inline blend-tree authoring under `CollapsingHeader("Blend Tree Details")` for readability.
+- Validation: touched-file diagnostics are clean and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation Graph Delimitation + Zoom Capture + Transition Preview UX (2026-04-30)
+
+## Plan
+- [x] Add clear visual delimitation between graph canvas and downstream details content.
+- [x] Ensure mouse-wheel zoom is captured by the graph canvas (including zoom-out) without bubbling into outer panel scroll.
+- [x] Improve readability by grouping dense details areas with collapsible headers.
+- [x] Add a live pending-transition preview line from source state to cursor while link creation is active.
+- [x] Update `Docs/README.md` with a panel UX rule to use collapsible trees/sections when feature density is high.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Added a stronger visual split after the graph (`Graph Details`) to make the canvas/details boundary explicit.
+- Updated graph child window flags to include `ImGuiWindowFlags_NoScrollWithMouse`, preventing canvas wheel interaction from propagating to parent panel scrolling while still allowing graph zoom.
+- Reorganized dense inspector content using collapsible section headers (`State Machine Parameters`, `State Details`, `Selected Transition`, `Transitions For Focus State`, `Parameter Values (Live)`, `Blend Parameter Probe`).
+- Updated transition linking workflow so right-clicking a state immediately enters link mode, then added pending-transition visual feedback: a live bezier line follows the mouse cursor from the source node (or entry/any source) until a target is chosen.
+- Added README guidance to prefer collapsible trees/headers for feature-dense panels.
+- Validation: `get_errors` reported no diagnostics in touched files and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation Graph Node Interaction + Create-State Menu Readability (2026-04-30)
+
+## Plan
+- [x] Reproduce why state-node left-click and dragging no longer update graph selection/position.
+- [x] Adjust canvas hit-testing so background interaction does not steal node click ownership.
+- [x] Improve graph context menu readability by grouping state creation actions under a collapsible `Create State` entry.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Root cause: the full-canvas interaction surface was implemented as a clickable invisible button, which could capture mouse ownership before overlapping node widgets processed left-click interaction.
+- Fix: switched the canvas surface to a non-clickable coverage item for hover/bounds checks, and made node selection explicit via left-click detection on each node item.
+- Result: left-click now selects nodes reliably, left-drag moves nodes again, transition-arrow picking still works, and canvas context opening remains restricted to empty canvas space.
+- UX/readability: graph context popup now exposes a collapsible `Create State` submenu with `Direct Clip`, `Blend 1D`, and `Blend 2D` entries.
+- Validation: `get_errors` reported no diagnostics in the touched file and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation Graph Right-Click Context Menu Not Opening (2026-04-30)
+
+## Plan
+- [x] Reproduce the graph canvas context-menu trigger condition in Animation System panel code.
+- [x] Replace popup trigger path so right-click on empty graph space reliably opens the context menu.
+- [x] Keep state-node context menus intact and avoid accidental canvas popup while hovering a node.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Root cause: graph canvas used `BeginPopupContextWindow(..., NoOpenOverItems)` while the full-canvas invisible button is itself an item, so right-click never satisfied the open condition.
+- Fix: switched to explicit popup opening on right-click when hovering empty canvas (non-node area), cached spawn graph position at click time, and rendered popup with `BeginPopup(...)`.
+- Node menus remain unchanged (`BeginPopupContextItem`) and are prioritized by suppressing canvas popup when a node is hovered.
+- Validation: `get_errors` reported no issues in touched files and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation System Panel Fusion Follow-Up (2026-04-30)
+
+## Plan
+- [x] Remove Animation System tabbed subpanels and keep one fused surface in the Animation System window.
+- [x] Remove top-row create-state buttons and keep state creation graph-context-menu driven.
+- [x] Keep graph node dragging in-place and expose explicit entry-state control that is independent from state creation actions.
+- [x] Fold state-machine parameter definitions and transition condition editing into graph-side state details.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- `EditorApp` now renders only `AnimationGraphPanel::DrawContent(...)` inside the Animation System window, removing tabbed State Graph / State Machine / Blend Tree subpanels.
+- Blend-tree editing remains available in the same fused Animation System window via inline `AnimatorBlendTreePanel::DrawContent(...)` (no tab switch).
+- Graph UX now creates states from right-click canvas actions only; top-row `Create State(...)` buttons were removed.
+- State-node dragging remains active via left-drag on graph nodes.
+- Entry routing is now explicit in fused details through `Entry State` selection and `Set As Entry State` actions (node context + state details), rather than being tied to create-state commands.
+- State details now include state-machine-level controls from the former state-machine subpanel: parameter definition editing (name/type/default value/add/remove) and selected-transition condition editing (parameter/op/value/add/remove).
+- Validation: `get_errors` on touched files reported no errors and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation Player Removal Bind-Pose + Unified Animation System Panel (2026-04-30)
+
+## Plan
+- [x] Restore bind pose immediately when removing `AnimationPlayerComponent` so skinned characters do not keep stale sampled matrices.
+- [x] Unify Animation Graph, Animator State Machine, and Animator Blend Tree authoring into one Animation System panel.
+- [x] Add graph-side entry/exit visualization, state creation actions, directional transition arrows, and transition-arrow selection details.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Lifecycle fix: `InspectorPanel` now rebuilds `SkeletalPoseComponent` from the mesh skeleton bind transforms (`localPose`, `globalPose`, `finalBoneMatrices`) right before removing `AnimationPlayerComponent`, guaranteeing an immediate bind-pose fallback while keeping skeletal mesh/pose components intact.
+- Panel unification: `EditorApp` now renders a single `Animation System` window with tabs (`State Graph`, `State Machine`, `Blend Tree`) and routes tab content through inline panel draw paths instead of opening three separate windows.
+- Graph UX updates: the state graph now supports explicit state creation (Direct Clip, Blend 1D, Blend 2D) from toolbar and canvas context menu, renders entry/exit nodes, draws directional transition arrows, and allows selecting transition arrows to edit transition timing/flags while showing source/target blend-tree parameter context.
+- Persistence/docs: panel layout preference key moved to `AnimationSystem` with backward-compatible reads of legacy animation panel keys; feature docs updated to reflect unified animation authoring and bind-pose-on-remove behavior.
+
+# TODO - Standalone Animation Helper-Bone Layout Mismatch (2026-04-29)
+
+## Plan
+- [x] Compare the imported mesh skeleton and standalone animation skeleton for the OOT example to identify why the shared binder rejects the standalone clip.
+- [x] Fix shared skeletal binding so Assimp FBX helper bones in standalone animation skeletons can be collapsed/remapped onto the authoritative mesh skeleton layout.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Root cause: the OOT mesh import produced a 97-bone skeleton, but the standalone animation import produced a 101-bone skeleton because Assimp FBX helper nodes like `root_$AssimpFbx$_PreRotation` and `root_$AssimpFbx$_Scaling` were serialized into the standalone skeleton layout. The shared binder's strict layout comparison then rejected the standalone clip even though the action asset itself was valid.
+- Evidence: the imported action `.gena` metadata is sane (`animationClipCount=1`, normal duration/channel counts), the mesh/action descriptors both point at skeleton assets, and the first real layout mismatch is the helper-node chain inserted above `root` in the animation skeleton.
+- Fix: `SkeletalAnimationBinding.cpp` now remaps standalone animation clips onto the authoritative mesh skeleton by canonical bone name when the raw layouts differ only by helper-node expansion. Exact-name tracks still win; helper-node tracks fill missing translation/rotation/scale components when needed, and unmapped mesh-only bones fall back to bind pose instead of rejecting the clip source.
+- Validation:
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+	- `get_errors` reports no diagnostics in the touched file.
+	- Offline asset probes confirm the OOT mesh skeleton and standalone animation skeleton differ by Assimp helper nodes rather than by bad clip metadata.
+
+# TODO - Skeletal Mesh Hidden After Shared Binder Load (2026-04-29)
+
+## Plan
+- [x] Trace the imported skeletal mesh render path and identify why dropped entities stop drawing after the shared skeletal binder update.
+- [x] Fix the `AssetRegistry` runtime tag split so shared binding and editor rendering resolve the same imported `.gena` mesh path through one type identity.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Root cause: `Scene::RefreshSkeletalAnimationBindings(...)` registered imported mesh runtime paths under private `SkeletalBinding*AssetTag` types, while the editor render path later requested the same runtime path through `Runtime::AssetManager` with `EditorRuntimeMeshAssetTag`. `AssetRegistry` keys by path + type, so the second registration hit a type mismatch and returned an invalid mesh handle.
+- Symptom chain: the shared binder now ran before viewport submission, so skeletal entities could keep valid animation binding state while their imported mesh handle failed to resolve in the renderer, making the dropped skeletal mesh disappear entirely.
+- Fix: introduced shared `Asset::GenaRuntimeAssetTag` and switched both the shared skeletal binder and editor imported mesh/animation load sites to that single runtime tag.
+- Validation:
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+	- No competing editor/shared skeletal runtime tag types remain in the workspace.
+
+# TODO - Animation Player Asset Path Binding Regression (2026-04-29)
+
+## Plan
+- [x] Trace the shared skeletal binding path used by editor/runtime after the standalone skeleton refactor.
+- [x] Fix animation/skeleton asset loading so project-relative runtime paths resolve correctly from the shared binder.
+- [x] Validate touched runtime/editor targets and perform a launch smoke check from `build/bin/Debug`.
+
+## Review
+- Root cause: the new shared `Scene::RefreshSkeletalAnimationBindings(...)` path loaded mesh/animation/skeleton runtime binaries directly from `AssetDescriptor::runtimePath`, but those paths are project-relative. The previous editor-only path went through `Runtime::AssetManager`, which prepended the project root before registering/loading assets.
+- Symptom chain: launching the editor from `build/bin/Debug` left the shared binder unable to load skeletal bytes, so `AnimationPlayerComponent::currentClip` never resolved for standalone animation assets and `SkeletalMeshComponent::skeleton` stayed null, which also disabled the viewport skeleton overlay.
+- Fix: `SkeletalAnimationBinding.cpp` now resolves descriptor runtime paths against the project root before `RegisterAsset(...)` / `RequestLoad(...)`, and both editor/runtime call sites pass their project root into the shared binder.
+- Validation:
+	- `Build_CMakeTools` succeeded for `GenesisRuntime`.
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+	- Launch smoke test from `build/bin/Debug` reached the editor main loop instead of failing asset-backed startup work. The remaining Vulkan sampler validation spam is unrelated to this animation-path fix.
+
+# TODO - Standalone Skeleton Assets + Runtime Binding Parity (2026-04-29)
+
+## Plan
+- [x] Add a standalone `Skeleton` `.gena` asset type and parser support so mesh/animation content can reference a stable skeleton asset ID instead of synthesizing ownership from the container asset.
+- [x] Extend importer and asset registration flow to emit/register extracted skeleton assets alongside imported skinned mesh/animation artifacts.
+- [x] Move skeletal source parsing/binding into shared engine/runtime code and reuse it from both editor pre-simulation binding and standalone runtime update.
+- [x] Update docs / lessons for the new skeleton-asset ownership and runtime binding contract.
+- [x] Validate `GenesisImporter`, `GenesisScene`, and `GenesisEditor` builds plus touched-file diagnostics.
+
+## Review
+- Root cause: imported skeletal ownership was still derived from whichever mesh or animation container asset supplied embedded skeleton bytes, while editor-only binding logic rebuilt those pointers separately from standalone runtime and a stale late-render editor path could overwrite the correct pre-simulation state.
+- Asset/pipeline fix: added `GenaAssetType::Skeleton` plus `GenaSkeletonMetadata`/`ParseGenaSkeleton(...)`, taught `GenesisImporter` to emit deterministic standalone skeleton artifacts (`*_skeleton.gena`), and taught `AssetImporter` to register those extracted skeleton assets and attach their `AssetID` as a dependency of imported mesh/animation descriptors.
+- Binding fix: added shared `Scene::RefreshSkeletalAnimationBindings(...)` / `ClearSkeletalAnimationBindingCaches()` in `Engine/Scene` so editor and standalone runtime now rebuild mesh skeleton pointers, animation clip sources, and animator clip libraries from the same pre-simulation path using standalone skeleton asset dependencies as the authoritative skeleton identity.
+- Editor/runtime parity: `EditorApp` now calls the shared Scene binder before simulation and no longer rebinds skeletal state in late render submission; `MainLoop` now runs the same binder before fixed-step simulation in standalone runtime.
+- Fallback/compatibility: embedded skeleton bytes remain a load fallback when the standalone skeleton asset is not yet resident or when older imported assets have no skeleton dependency.
+- Validation:
+	- `Build_CMakeTools` succeeded for `GenesisScene`.
+	- `Build_CMakeTools` succeeded for `GenesisImporter`.
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+	- `get_errors` reports no diagnostics in touched files.
+
+# TODO - Asset-Backed Animation Blend Library Refactor (2026-04-29)
+
+## Plan
+- [x] Add asset-backed animator motion references for direct clips and blend-tree points while preserving legacy clip-index fallback.
+- [x] Extend skeletal animation binding to build per-entity clip libraries from compatible standalone animation assets without transferring mesh skeleton ownership.
+- [x] Expose standalone animation asset selection in blend-tree authoring so imported per-action clips can drive animator blending.
+- [x] Persist the new motion references with backward-compatible scene serialization and keep Animation Player standalone clip assignment working.
+- [x] Update feature docs / lessons and validate `GenesisEditor` build plus touched-file diagnostics.
+
+## Review
+- Root cause: animator states and blend-tree points were authored only as transient clip-library indices. After standalone animation support and editor-side binding were added, one entity could only blend clips from whichever single source populated `AnimatorComponent::clipLibrary` that frame.
+- Fix: direct clips and 1D/2D blend points now carry optional standalone animation asset references with legacy clip-index fallback. `AnimatorSystem` resolves those authored asset-local clip slots into the live per-entity clip library and invalidates compiled caches when library composition changes.
+- Binding change: `RefreshSkeletalAnimationBindings(...)` now appends compatible standalone animation assets referenced by the animator graph into the runtime clip library while preserving mesh skeleton ownership for skinning and preserving animator-driven clip selection instead of force-resetting `AnimationPlayerComponent` every frame.
+- Editor/UI change: the blend-tree panel now lets direct clips and 1D/2D points pick standalone animation assets and local clip slots instead of relying only on the transient clip-library combo.
+- Persistence/docs: scene version bumped to `50`; `AG` payload now serializes asset-backed state/point motion references, and the feature docs now describe standalone clip blending explicitly.
+- Validation:
+	- `Build_CMakeTools` succeeded for `GenesisScene`.
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animation-Only Import + Bind-Pose Debug Fallback (2026-04-24)
+
+## Plan
+- [x] Confirm why skeleton overlay disappears for skinned meshes without an active clip and fix the owning runtime pose path.
+- [x] Accept animation-only source scenes in `GenesisImporter` and emit standalone Animation primary output plus per-action clip artifacts.
+- [x] Refresh imported asset descriptor type from the generated output header so animation-only source files are classified correctly after import.
+- [x] Validate `GenesisImporter` and `GenesisEditor` builds plus touched-file diagnostics.
+
+## Review
+- Root cause 1: `AnimationSystem` treated `currentClip == nullptr` as an invalid pose instead of falling back to the skeleton bind pose. That left `SkeletalPoseComponent::poseValid` false, so the viewport skeleton overlay never drew for skinned meshes without active clips.
+- Fix 1: `AnimationSystem` now builds bind-pose locals/globals/final matrices when no clip is assigned, while still advancing time only when a clip exists.
+- Root cause 2: `GenesisImporter::ImportMesh(...)` rejected source scenes with no triangle geometry before skeletal animation payload generation, so animation-only FBX/scene files could not produce standalone Animation assets.
+- Fix 2: importer now accepts animation-only scenes when a valid skeleton + clips can be extracted, writes the primary output as `GenaAssetType::Animation`, and still emits per-action animation artifacts.
+- Root cause 3: primary asset descriptors kept the source-extension-derived type after import, so animation-only sources could stay classified as Mesh even when the generated runtime file was an Animation asset.
+- Fix 3: `AssetImporter::PumpCompleted()` now refreshes the persisted descriptor type from the generated `.gena` header.
+- Validation:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded for `GenesisImporter` and `GenesisEditor`.
+
+# TODO - Animation Player Source Binding Timing Fix (2026-04-23)
+
+## Plan
+- [x] Analyze Animation Player clip-source binding path and confirm when skeleton/clip pointers are resolved relative to animation system update.
+- [x] Add a pre-simulation binding pass so assigned Animation assets are resolved before animator/animation systems tick.
+- [x] Validate `GenesisEditor` build and touched-file diagnostics.
+
+## Review
+- Root cause: Animation source resolution for `AnimationPlayerComponent` was primarily happening in render submission flow, after edit/play simulation updates had already sampled animation for the frame.
+- Fix: added `RefreshSkeletalAnimationBindings(...)` in `EditorApp.cpp` and invoked it each frame before edit-mode animation updates and play-mode fixed-step simulation.
+- Outcome: assigned standalone Animation assets now provide skeleton/clip bindings in time for same-frame animation sampling instead of waiting for late render-path binding.
+- Validation: `Build_CMakeTools` succeeded (`GenesisEditor` rebuilt) and `get_errors` reported no diagnostics in touched files.
+
+# TODO - Startup Scene Animation Component Coverage (2026-04-23)
+
+## Plan
+- [x] Analyze startup-scene registry copy path for missing animation-related components.
+- [x] Preserve skeletal animation component coverage (`SkeletalMeshComponent`, `SkeletalPoseComponent`, `AnimationPlayerComponent`, `AnimatorComponent`) when loading startup scenes.
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Root cause: `LoadStartupSceneToRegistry(...)` in runtime `ModuleManager` mapped/copied only a subset of scene components, omitting skeletal animation components. Startup scene entities lost animation state on load, so assigned animation sources could not reliably drive mesh animation.
+- Fix: extended startup-scene mapping + copy coverage to include `SkeletalMeshComponent`, `SkeletalPoseComponent`, `AnimationPlayerComponent`, and `AnimatorComponent`.
+- Validation: `Build_CMakeTools` succeeded (including `GenesisEditor`) and `get_errors` reported no diagnostics in touched files.
+
+# TODO - Import Animation Actions As Animation Assets (2026-04-23)
+
+## Plan
+- [x] Analyze current animation import architecture and identify insertion point for action export.
+- [x] Extend GenesisImporter mesh animation export to emit one standalone Animation asset per imported clip/action.
+- [x] Preserve existing combined standalone animation export for backward compatibility.
+- [x] Validate generated asset registration compatibility in AssetImporter extracted-artifact scan path.
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Root cause / gap: importer emitted only one combined standalone animation file (`*_animations.gena`), so individual source actions/clips were not imported as separate Animation assets.
+- Implementation summary: `ImportMesh` now exports one Animation `.gena` per imported clip/action with deterministic sanitized naming and duplicate-name suffixing, while keeping the existing combined animation output for compatibility.
+- Validation outcomes: CMake build succeeded (`GenesisEditor` + importer tool paths rebuilt) and `get_errors` reported no diagnostics in touched files.
+
+# TODO - Animation Source Skeleton Ownership Regression (2026-04-22)
+
+## Plan
+- [x] Analyze runtime clip-source binding path for standalone animation assets.
+- [x] Preserve mesh skeleton ownership for skinning while allowing animation assets to override clip library.
+- [x] Gate clip override by skeleton layout compatibility to avoid invalid cross-skeleton sampling.
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Root cause: standalone animation binding replaced `SkeletalMeshComponent::skeleton` with animation-asset skeleton. That changed skinning bind-pose ownership and broke existing mesh deformation.
+- Fix: mesh skeleton now remains authoritative for skinning. Standalone animation assets only override clip library when skeleton layout is compatible.
+- Outcome: matching-skeleton animation assets can drive clips on existing meshes without replacing mesh bind-pose ownership.
+
+# TODO - Standalone Animation Assets From Mesh Import (2026-04-22)
+
+## Plan
+- [x] Add a dedicated `.gena` Animation asset type and parsing support in the runtime asset reader.
+- [x] Extend GenesisImporter mesh import path to emit a standalone animation `.gena` artifact when skeleton+clips are present.
+- [x] Ensure generated `.gena` artifacts are classified from file headers (not extension guesses) and registered into AssetDatabase.
+- [x] Add Animation Player inspector assignment controls (drag/drop + picker) for standalone animation assets.
+- [x] Bind runtime clip library from assigned animation assets with mesh fallback and persist selected source in scene serialization.
+- [x] Validate with `Build_CMakeTools` and confirm `GenesisEditor` + importer targets compile.
+
+## Review
+- Added `GenaAssetType::Animation`, `GenaAnimationMetadata`, `ParseGenaAnimation(...)`, and editor/runtime parsing flow support.
+- Mesh imports now produce `<mesh>_extracted/<mesh>_animations.gena` when clips exist; payload packs skeleton + clip data in standalone form.
+- Generated `.gena` artifact registration now reads file headers to determine real type, fixing extension-only misclassification and enabling animation assets in browser/picker flows.
+- `AnimationPlayerComponent` now stores `animationAssetId`; Inspector exposes assignment/clear UX; runtime resolves clip source from assigned animation asset with mesh-embedded fallback.
+- Scene serialization version bumped to `49` and `AN` token now persists/restores animation source asset IDs with backward compatibility.
+- Validation: CMake build succeeded after changes (`GenesisEditor` built, importer rebuilt, no remaining compile errors).
+
+# TODO - Import Dialog Crash Recurrence In EditorApp (2026-04-22)
+
+## Plan
+- [x] Validate crash call stack and locate failing dialog helper implementation in `EditorApp.cpp`.
+- [x] Replace `BuildDialogFilterBuffer` large return-by-value contract with in-place writer API.
+- [x] Move large open-dialog buffers in `OpenNativeOpenFileDialog` to heap-backed storage.
+- [x] Update save-dialog filter buffer path to use the same in-place filter writer.
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Root cause: after fixing `AssetBrowserPanel`, `EditorApp` still had a duplicate native-dialog helper returning `std::array<char, 65536>` by value and allocating another `std::array<char, 65536>` file buffer on stack.
+- Crash trigger: Asset Browser now routes import through `EditorApp::ImportAssetsToDirectory`, so the remaining `EditorApp` stack-heavy dialog path was exercised and hit `__chkstk`.
+- Fix: converted `BuildDialogFilterBuffer` to an in-place writer and changed open/save dialog filter buffers to size-appropriate heap vectors; open-dialog file buffer is also heap-backed.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded, and `get_errors` reported no diagnostics in touched files.
+
+# TODO - Asset Browser Import Should Open Importer Panel (2026-04-22)
+
+## Plan
+- [x] Trace Asset Browser "Import Assets..." action and compare it with `EditorApp::ImportAssetsToDirectory` flow.
+- [x] Route Asset Browser import action through EditorApp deferred import workflow so file selection always opens importer options UI.
+- [x] Ensure import-related panel visibility is enabled when import workflow is launched from Asset Browser.
+- [x] Build `GenesisEditor` and validate touched-file diagnostics.
+
+## Review
+- Root cause: Asset Browser context-menu import used a direct dialog+copy+reimport path that bypassed the editor-level import options/panel workflow.
+- Fix: replaced direct import execution in `AssetBrowserPanel` with a deferred import request consumed by `EditorApp`, which now calls `ImportAssetsToDirectory(...)` for the selected destination directory.
+- UX result: importing from Asset Browser now opens the same importer options flow as the main editor import action, and Import Settings panel visibility is forced on when launch succeeds.
+- Verification: `Build_CMakeTools` target `GenesisEditor` succeeded; `get_errors` reported no diagnostics for touched files.
+
+# TODO - Asset Browser Import Crash: Dialog Buffer Stack Overflow (2026-04-22)
+
+## Plan
+- [x] Reproduce crash path from call stack and inspect dialog filter/buffer builder in `AssetBrowserPanel`.
+- [x] Remove large stack allocations from import dialog code path.
+- [x] Keep Windows file-dialog behavior unchanged (multi-select parsing + filter format).
+- [x] Build `GenesisEditor` and verify touched-file diagnostics.
+
+## Review
+- Root cause: `OpenImportAssetsDialog` allocated large fixed arrays on stack (`std::array<char, 65536>`) and additionally returned a large filter buffer by value from `BuildDialogFilterBuffer`, causing stack pressure in a deep UI call chain.
+- Fix: changed filter conversion helper to in-place writer and moved dialog buffers to heap-backed `std::vector<char>`.
+- Behavior preserved: Win32 `GetOpenFileNameA` filter format, multi-select parsing, and path normalization remain unchanged.
+- Verification: `Build_CMakeTools` (`GenesisEditor`) succeeded and `get_errors` reported no diagnostics in `AssetBrowserPanel.cpp`.
+
+# TODO - Import Pipeline Upgrade: Import-Time Options + Extended Mesh Flags (2026-04-22)
+
+## Plan
+- [x] Add an import-time modal flow in editor asset import so users can set mesh import parameters before batch import executes.
+- [x] Extend mesh import settings model and editor import settings panel with animation import, mesh combine, and node-instancing controls.
+- [x] Propagate mesh import settings from editor/asset importer into GenesisImporter CLI instead of forcing extraction defaults.
+- [x] Extend GenesisImporter CLI and mesh import path to honor flags (normals/tangents/join/optimize, animation toggle, combine toggle, scale).
+- [x] Persist newly added mesh import settings in sidecar/database descriptor serialization paths.
+- [x] Validate with build + diagnostics and record any follow-up adjustments.
+
+## Review
+- Added deferred batch import modal (`Import Assets Options`) in `EditorApp` that appears after file selection and applies chosen import settings to all selected files.
+- Added mesh import options in settings model/UI: `importAnimations`, `combineMeshes`, `preserveNodeInstancing`.
+- Updated `AssetImporter::RunImporter` to forward explicit CLI flags and removed hard forcing of material/texture extraction.
+- Extended GenesisImporter CLI with explicit positive/negative switches plus `--scale` and wired behavior into `ImportMesh`.
+- Mesh import now supports: conditional Assimp post-process flags, animation extraction toggle, combine/submesh-compaction toggle, and uniform geometry scaling.
+- Bumped descriptor persistence to keep new settings (`.genasset` version 4, asset DB version 2 with backward-compatible loading).
+- Validation: `GenesisEditor` target builds successfully via CMake (`Build_CMakeTools`), and `get_errors` reports no diagnostics in touched files.
+
 # TODO - Animator Visual UX Upgrade: Graph + Blend Space Interaction (2026-04-22)
 
 ## Plan
@@ -5382,6 +5717,60 @@
 - Verification:
 	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
 	- `get_errors` reports no diagnostics in changed files.
+
+# TODO - GLM Skeletal Sampling Utility + Quaternion Normalization Hardening (2026-04-24)
+
+## Plan
+- [x] Read prior animation lessons and verify the change keeps mesh skeleton ownership, hierarchy evaluation, and skinning matrix order contracts intact.
+- [x] Add a minimal GLM helper that samples animation tracks, builds local pose matrices, resolves global hierarchy transforms, and outputs final skinning matrices.
+- [x] Harden quaternion sampling/blending by explicitly normalizing interpolated and composed rotations.
+- [x] Update feature-location/implemented-features docs for the new helper surface.
+- [x] Validate diagnostics on modified files.
+
+## Review
+- Added `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationGlm.h` with a clean, minimal GLM workflow:
+	- `SampleAnimationLocalTransformsGlm(...)`
+	- `BuildLocalPoseMatricesGlm(...)`
+	- `BuildGlobalPoseMatricesGlm(...)`
+	- `BuildFinalSkinningMatricesGlm(...)`
+	- `EvaluateSkinningMatricesGlm(...)`
+- Correctness details enforced by design:
+	- Translation/scale use linear interpolation.
+	- Rotation uses quaternion SLERP with explicit normalization.
+	- Local transforms use `T * R * S` composition.
+	- Global pose uses parent * local hierarchy resolution and guarantees parent resolution before child.
+	- Final skinning palette uses `global * inverseBind` (never inverted order).
+- Hardened runtime interpolation/composition paths:
+	- `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` now normalizes sampled quaternions.
+	- `Engine/Scene/Private/AnimationSystem.cpp` now normalizes blended/additive/composed quaternions before TRS.
+- Documentation updates:
+	- `Docs/FEATURE_LOCATIONS.md`
+	- `Docs/IMPLEMENTED_FEATURES.md`
+- Verification:
+	- `get_errors` reports no diagnostics in changed files.
+
+# TODO - Skeletal Import Pipeline + Runtime Debugging Hardening (2026-04-24)
+
+## Plan
+- [x] Re-read skeletal import/runtime lessons and keep mesh skeleton ownership, sparse-track bind-pose fallback, and scale-space contracts intact.
+- [x] Harden `Tools/GenesisImporter/Main.cpp` so imported skeleton bind data and animation translation keys honor mesh import scale and remain layout-compatible with existing GENA skeletal payloads.
+- [x] Add focused skeletal runtime debug controls for bind-pose freeze, single-bone isolation, first-bone matrix inspection, and skeleton line generation/visualization.
+- [x] Validate changed files and build `GenesisEditor`.
+- [x] Document any new anti-regression rule in `tasks/lessons.md` if the fix introduces a new contract.
+
+## Review
+- Hardened Assimp skeletal import scale propagation in `Tools/GenesisImporter/Main.cpp`:
+	- bind translations now honor mesh import scale,
+	- inverse-bind translation terms are scaled consistently,
+	- imported animation position keys are scaled before serialization.
+- Added editor/runtime skeletal debug controls:
+	- `AnimationPlayerComponent` now exposes bind-pose freeze, skeleton-line overlay toggle, and single-bone isolation index.
+	- `AnimationSystem` falls back to bind local transforms for freeze mode and for non-isolated bones during solo-bone debugging while preserving normal local->global->final evaluation.
+	- `InspectorPanel` adds one-shot first-bone matrix logging for live pose inspection.
+	- `ViewportPanel` projects animated bone-parent segments as an ImGui overlay for the selected skinned entity.
+- Verification:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeded and produced `GenesisEditor.exe`.
 
 # TODO - Material Editor Top Subpanels (2026-04-20)
 

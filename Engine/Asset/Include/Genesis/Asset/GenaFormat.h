@@ -29,6 +29,8 @@ enum class GenaAssetType : u32
     Shader   = 3,
     Material = 4,
     Scene    = 5,
+    Animation = 6,
+    Skeleton = 7,
 };
 
 /// @brief Optional texture pixel format metadata for imported textures.
@@ -226,6 +228,30 @@ struct GenaMeshMetadataEx3
     u32 reserved1 = 0;
 };
 
+/// @brief Animation-specific type metadata block.
+struct GenaAnimationMetadata
+{
+    u32 skeletonBoneCount = 0;
+    u32 skeletonDataOffset = 0;   ///< Offset from payload start.
+    u32 skeletonDataSize = 0;
+
+    u32 animationClipCount = 0;
+    u32 animationDataOffset = 0;  ///< Offset from payload start.
+    u32 animationDataSize = 0;
+
+    u32 reserved0 = 0;
+    u32 reserved1 = 0;
+};
+
+/// @brief Skeleton-specific type metadata block.
+struct GenaSkeletonMetadata
+{
+    u32 skeletonBoneCount = 0;
+    u32 skeletonDataOffset = 0;   ///< Offset from payload start.
+    u32 skeletonDataSize = 0;
+    u32 reserved0 = 0;
+};
+
 /// @brief Texture-specific type metadata block.
 struct GenaTextureMetadata
 {
@@ -253,6 +279,8 @@ static_assert(sizeof(GenaQuatKeyframe) == 20, "GenaQuatKeyframe must be 20 bytes
 static_assert(sizeof(GenaMeshMetadataEx) == 48, "GenaMeshMetadataEx must be 48 bytes");
 static_assert(sizeof(GenaMeshMetadataEx2) == 72, "GenaMeshMetadataEx2 must be 72 bytes");
 static_assert(sizeof(GenaMeshMetadataEx3) == 88, "GenaMeshMetadataEx3 must be 88 bytes");
+static_assert(sizeof(GenaAnimationMetadata) == 32, "GenaAnimationMetadata must be 32 bytes");
+static_assert(sizeof(GenaSkeletonMetadata) == 16, "GenaSkeletonMetadata must be 16 bytes");
 static_assert(sizeof(GenaTextureMetadata) == 32, "GenaTextureMetadata must be 32 bytes");
 
 } // namespace Genesis::Asset

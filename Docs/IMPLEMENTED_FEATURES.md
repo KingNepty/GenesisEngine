@@ -17,7 +17,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 ## Assets
 
-- **Pipeline**: Asset handles, registry, loader, importer; **GENA** mesh format (reader, submesh bounds/names, primitives).
+- **Pipeline**: Asset handles, registry, loader, importer; **GENA** mesh/texture/animation/skeleton format readers, including standalone animation `.gena` generation from mesh imports and animation-only source scenes, per-action clip assets that can be referenced directly from animator blend trees, and standalone skeleton `.gena` outputs with descriptor dependency tagging for imported skeletal artifacts.
 - **Catalog**: **Asset database** (project scan, persistent `Library/AssetDB.bin`); per-source **`.genasset`** sidecars with **`AssetDescriptor`** metadata (IDs, import settings, dependencies, hashes).
 - **Authoring**: Import settings (including sidecar / extraction flags), mesh primitives.
 
@@ -40,9 +40,9 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 - **World**: World, scene manager, transforms, cameras, lights (with RT shadow / skylight settings persistence).
 - **Content**: Mesh, material, name, render settings, post-process settings; prefabs; **scene serialization** (versioned format including physics colliders, gameplay data, and animator graph authoring payload).
 - **Effects authoring**: First-pass **particle system component** authoring data with shape emitters (cone/sphere/box/cylinder/hemisphere), renderer modes (billboard/mesh), sprite material slot support, scene persistence, editor inspector controls/entity creation entry, selected-shape viewport visualizers, and basic in-world particle rendering in editor/runtime scene views.
-- **Animation**: Skeletons, clips, animation player, skeletal pose; CPU animation system feeding GPU skinning.
-- **Animator graph runtime**: ECS `AnimatorSystem` with per-entity state machines, optional controller asset reference (`controllerAssetId`), parameter/condition transitions (including trigger consumption), compiled runtime graph/layer evaluation, and 1D/2D blend-tree clip selection (2D uses multi-sample weighted point aggregation collapsed to dominant dual-clip output) driving `AnimationPlayerComponent`; `AnimationSystem` then applies optional layered per-bone masked override/additive composition. Runtime gameplay bridge also emits `Animator.StateEnter` / `Animator.StateExit` events for script/gameplay event consumers.
-- **Animator authoring UI**: Dedicated editor panels for animation graph visualization (pan/zoom canvas, draggable nodes, context transition creation, runtime transition progress overlays, live parameter controls), state-machine authoring (parameters/states/transitions), and blend-tree editing (direct/1D/2D with interactive 1D/2D blend-space canvases and runtime parameter indicators).
+- **Animation**: Skeletons, clips, animation player, skeletal pose; CPU animation system feeding GPU skinning, optional Animation Player standalone animation-asset clip source override with scene persistence, asset-backed animator motions that let compatible standalone clips participate in character blending, standalone skeleton assets that become the authoritative skeleton identity for imported skeletal content while embedded skeleton bytes remain a compatibility fallback, and inspector-side bind-pose restore when Animation Player is removed; header-only GLM helper for direct track sampling, hierarchy evaluation, and final skinning palette generation.
+- **Animator graph runtime**: ECS `AnimatorSystem` with per-entity state machines, optional controller asset reference (`controllerAssetId`), parameter/condition transitions (including trigger consumption), compiled runtime graph/layer evaluation, and 1D/2D blend-tree clip selection (2D uses multi-sample weighted point aggregation collapsed to dominant dual-clip output) driving `AnimationPlayerComponent`; standalone animation asset references are resolved into the per-entity clip library before evaluation so multiple imported action clips can blend on one character. Shared `Scene::RefreshSkeletalAnimationBindings(...)` now runs in both editor and standalone runtime before simulation, resolves imported skeleton ownership from standalone skeleton asset dependencies, and prevents late render-path rebinding from overwriting animator state. `AnimationSystem` then applies optional layered per-bone masked override/additive composition. Runtime gameplay bridge also emits `Animator.StateEnter` / `Animator.StateExit` events for script/gameplay event consumers.
+- **Animator authoring UI**: Unified **Animation System** editor panel with a fused workflow (no subpanel tabs): pan/zoom graph canvas with explicit graph/details delimitation, wheel-captured canvas zoom behavior, right-click state creation, right-click state transition-link preview line-to-cursor workflow, draggable state nodes, explicit entry-state selection, directional transition arrows with click-to-edit details, collapsible state/transition/parameter detail sections for readability, runtime transition progress overlays, and inline blend-tree authoring for direct/1D/2D state trees.
 
 ## Physics
 
@@ -75,7 +75,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 ## Tools
 
-- **Genesis Importer**: Mesh import to GENA with materials/textures, submesh metadata, extraction folders and flags.
+- **Genesis Importer**: Mesh import to GENA with materials/textures, submesh metadata, extraction folders and flags, standalone skeleton `.gena` outputs for skeletal sources, and per-action/aggregate animation extraction.
 
 ---
 

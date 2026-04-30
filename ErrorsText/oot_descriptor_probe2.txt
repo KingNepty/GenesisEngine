@@ -1,0 +1,24 @@
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOT_AdultLink.fbx.genasset
+  type=1 assetId=55166ff23b930c51-a6f947cd1def9786
+  depCount=1 deps=e857b37886077ea9-766204b8c813756f
+  source=ProjectAssets/Characters/OOT_AdultLink.fbx
+  runtime=Library/55166ff23b930c51-a6f947cd1def9786.gena
+
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOT_AdultLink_extracted/OOT_AdultLink_skeleton.gena.genasset
+  type=7 assetId=e857b37886077ea9-766204b8c813756f
+  depCount=0 deps=
+  source=ProjectAssets/Characters/OOT_AdultLink_extracted/OOT_AdultLink_skeleton.gena
+  runtime=ProjectAssets/Characters/OOT_AdultLink_extracted/OOT_AdultLink_skeleton.gena
+
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_action_Take_001.gena.genasset
+  type=6 assetId=55f438f26f2c3d8b-e460e1be019e6867
+  depCount=1 deps=a6c4f459f7f4d83a-3f5d68b0bb69fff6
+  source=ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_action_Take_001.gena
+  runtime=ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_action_Take_001.gena
+
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_skeleton.gena.genasset
+  type=7 assetId=a6c4f459f7f4d83a-3f5d68b0bb69fff6
+  depCount=0 deps=
+  source=ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_skeleton.gena
+  runtime=ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_skeleton.gena
+

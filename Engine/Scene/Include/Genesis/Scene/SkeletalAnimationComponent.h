@@ -12,6 +12,8 @@
 #include <Genesis/Core/Math/Vec4.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,21 +21,73 @@
 namespace Genesis::Scene
 {
 
+struct BoneTransform
+{
+    Vec3 translation = Vec3::Zero();
+    Quat rotation = Quat::Identity();
+    Vec3 scale = Vec3::One();
+
+    [[nodiscard]] Mat4x4 ToMatrix() const
+    {
+        return Mat4x4::TRS(translation, rotation, scale);
+    }
+};
+
 struct SkeletonBone
 {
     std::string name{};
     i32         parentIndex = -1;
+    BoneTransform bindLocalTransform{};
     Mat4x4      inverseBindPose = Mat4x4::Identity();
 };
 
 struct Skeleton
 {
+    Asset::AssetID              assetId = Asset::AssetID::Invalid();
     std::vector<SkeletonBone> bones{};
 
     [[nodiscard]] u32 BoneCount() const
     {
         return static_cast<u32>(bones.size());
     }
+
+    [[nodiscard]] i32 FindBoneIndex(std::string_view boneName) const
+    {
+        for (u32 i = 0; i < BoneCount(); ++i)
+        {
+            if (bones[static_cast<usize>(i)].name == boneName)
+            {
+                return static_cast<i32>(i);
+            }
+        }
+
+        return -1;
+    }
+
+    [[nodiscard]] bool IsLayoutCompatible(const Skeleton& other) const
+    {
+        if (BoneCount() == 0 || BoneCount() != other.BoneCount())
+        {
+            return false;
+        }
+
+        for (u32 i = 0; i < BoneCount(); ++i)
+        {
+            const SkeletonBone& a = bones[static_cast<usize>(i)];
+            const SkeletonBone& b = other.bones[static_cast<usize>(i)];
+            if (a.parentIndex != b.parentIndex || a.name != b.name)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+};
+
+struct SkeletonAsset
+{
+    Skeleton skeleton{};
 };
 
 struct SkeletalVertex
@@ -50,6 +104,7 @@ struct SkeletalMesh
 {
     std::vector<SkeletalVertex> vertices{};
     std::vector<u32>            indices{};
+    Asset::AssetID              skeletonAssetId = Asset::AssetID::Invalid();
     const Skeleton*             skeleton = nullptr;
 };
 
@@ -74,14 +129,192 @@ struct BoneAnimation
 
 struct AnimationClip
 {
+    Asset::AssetID              assetId = Asset::AssetID::Invalid();
+    Asset::AssetID              skeletonAssetId = Asset::AssetID::Invalid();
+    const Skeleton*             skeleton = nullptr;
     std::string                name{};
     f32                        duration = 0.0f;
     bool                       loop = true;
     std::vector<BoneAnimation> perBone{};
+
+    [[nodiscard]] f32 WrapTime(f32 timeSeconds) const
+    {
+        if (duration <= 0.0f)
+        {
+            return 0.0f;
+        }
+
+        if (loop)
+        {
+            const f32 wrapped = std::fmod(timeSeconds, duration);
+            return wrapped < 0.0f ? (wrapped + duration) : wrapped;
+        }
+
+        return std::clamp(timeSeconds, 0.0f, duration);
+    }
+
+    [[nodiscard]] BoneTransform SampleBoneLocalPose(
+        u32 boneIndex,
+        f32 timeSeconds,
+        const Skeleton* skeletonOverride = nullptr) const
+    {
+        BoneTransform result{};
+        const Skeleton* bindSkeleton = (skeletonOverride != nullptr) ? skeletonOverride : skeleton;
+        const usize boneIdx = static_cast<usize>(boneIndex);
+        if (bindSkeleton != nullptr && boneIdx < bindSkeleton->bones.size())
+        {
+            result = bindSkeleton->bones[boneIdx].bindLocalTransform;
+        }
+
+        if (boneIdx >= perBone.size())
+        {
+            return result;
+        }
+
+        const auto sampleVec3 = [](const std::vector<Vec3Keyframe>& keys,
+                                   f32 sampleTime,
+                                   Vec3 defaultValue) -> Vec3
+        {
+            if (keys.empty())
+            {
+                return defaultValue;
+            }
+            if (keys.size() == 1 || sampleTime <= keys.front().time)
+            {
+                return keys.front().value;
+            }
+            if (sampleTime >= keys.back().time)
+            {
+                return keys.back().value;
+            }
+
+            for (usize i = 0; i + 1 < keys.size(); ++i)
+            {
+                const Vec3Keyframe& a = keys[i];
+                const Vec3Keyframe& b = keys[i + 1];
+                if (sampleTime >= a.time && sampleTime <= b.time)
+                {
+                    const f32 span = std::max(b.time - a.time, 1e-6f);
+                    const f32 alpha = std::clamp((sampleTime - a.time) / span, 0.0f, 1.0f);
+                    return Vec3::Lerp(a.value, b.value, alpha);
+                }
+            }
+
+            return keys.back().value;
+        };
+
+        const auto sampleQuat = [](const std::vector<QuatKeyframe>& keys,
+                                   f32 sampleTime,
+                                   Quat defaultValue) -> Quat
+        {
+            if (keys.empty())
+            {
+                return defaultValue.Normalized();
+            }
+            if (keys.size() == 1 || sampleTime <= keys.front().time)
+            {
+                return keys.front().value.Normalized();
+            }
+            if (sampleTime >= keys.back().time)
+            {
+                return keys.back().value.Normalized();
+            }
+
+            for (usize i = 0; i + 1 < keys.size(); ++i)
+            {
+                const QuatKeyframe& a = keys[i];
+                const QuatKeyframe& b = keys[i + 1];
+                if (sampleTime >= a.time && sampleTime <= b.time)
+                {
+                    const f32 span = std::max(b.time - a.time, 1e-6f);
+                    const f32 alpha = std::clamp((sampleTime - a.time) / span, 0.0f, 1.0f);
+                    return Quat::Slerp(a.value.Normalized(), b.value.Normalized(), alpha).Normalized();
+                }
+            }
+
+            return keys.back().value.Normalized();
+        };
+
+        const BoneAnimation& track = perBone[boneIdx];
+        const f32 t = WrapTime(timeSeconds);
+
+        const Vec3 defaultTranslation = result.translation;
+        const Quat defaultRotation = result.rotation;
+        const Vec3 defaultScale = result.scale;
+
+        result.translation = sampleVec3(track.translations, t, defaultTranslation);
+        result.rotation = sampleQuat(track.rotations, t, defaultRotation).Normalized();
+        result.scale = sampleVec3(track.scales, t, defaultScale);
+        return result;
+    }
 };
+
+struct AnimationClipAsset
+{
+    AnimationClip clip{};
+};
+
+struct Pose
+{
+    std::vector<BoneTransform> localBones{};
+
+    void ResizeForSkeleton(const Skeleton& skeleton)
+    {
+        localBones.resize(skeleton.BoneCount());
+    }
+
+    [[nodiscard]] bool IsCompatible(const Skeleton& skeleton) const
+    {
+        return localBones.size() == static_cast<usize>(skeleton.BoneCount());
+    }
+};
+
+struct SkeletonDebugLine
+{
+    Vec3 start = Vec3::Zero();
+    Vec3 end = Vec3::Zero();
+};
+
+[[nodiscard]] inline std::vector<SkeletonDebugLine> BuildSkeletonDebugLines(
+    const Skeleton& skeleton,
+    const std::vector<Mat4x4>& globalPose,
+    const Mat4x4* worldTransform = nullptr)
+{
+    std::vector<SkeletonDebugLine> lines{};
+    if (globalPose.size() < skeleton.bones.size() || skeleton.BoneCount() < 2)
+    {
+        return lines;
+    }
+
+    lines.reserve(skeleton.BoneCount() - 1u);
+    for (u32 boneIndex = 0; boneIndex < skeleton.BoneCount(); ++boneIndex)
+    {
+        const SkeletonBone& bone = skeleton.bones[static_cast<usize>(boneIndex)];
+        if (bone.parentIndex < 0 || static_cast<u32>(bone.parentIndex) >= skeleton.BoneCount())
+        {
+            continue;
+        }
+
+        Vec3 parentPosition = globalPose[static_cast<usize>(bone.parentIndex)].GetTranslation();
+        Vec3 childPosition = globalPose[static_cast<usize>(boneIndex)].GetTranslation();
+        if (worldTransform != nullptr)
+        {
+            parentPosition = worldTransform->TransformPoint(parentPosition);
+            childPosition = worldTransform->TransformPoint(childPosition);
+        }
+
+        SkeletonDebugLine line{};
+        line.start = parentPosition;
+        line.end = childPosition;
+        lines.push_back(line);
+    }
+
+    return lines;
+}
 
 struct SkeletalMeshComponent
 {
+    Asset::AssetID skeletonAssetId = Asset::AssetID::Invalid();
     const Skeleton* skeleton = nullptr;
 
     [[nodiscard]] bool IsValid() const
@@ -113,6 +346,8 @@ struct AnimationPlayerComponent
     const AnimationClip* currentClip = nullptr;
     const AnimationClip* nextClip = nullptr;
 
+    Asset::AssetID animationAssetId = Asset::AssetID::Invalid();
+
     i32  selectedClipIndex = 0;
 
     f32  currentTime = 0.0f;
@@ -122,6 +357,10 @@ struct AnimationPlayerComponent
     f32  blendDuration = 0.0f;
     f32  blendTime = 0.0f;
     bool manualBlend = false;
+
+    bool debugFreezeBindPose = false;
+    bool debugDrawSkeleton = false;
+    i32  debugSoloBoneIndex = -1;
 
     // Optional runtime overlay layers applied after base clip blending.
     std::vector<AnimationLayerSample> layerSamples{};
@@ -189,12 +428,14 @@ enum class AnimatorBlendTreeType : u8
 struct AnimatorBlendTree1DPoint
 {
     f32 threshold = 0.0f;
+    Asset::AssetID animationAssetId = Asset::AssetID::Invalid();
     i32 clipIndex = -1;
 };
 
 struct AnimatorBlendTree2DPoint
 {
     Vec2 position = Vec2::Zero();
+    Asset::AssetID animationAssetId = Asset::AssetID::Invalid();
     i32  clipIndex = -1;
 };
 
@@ -202,6 +443,7 @@ struct AnimatorBlendTree
 {
     AnimatorBlendTreeType type = AnimatorBlendTreeType::DirectClip;
 
+    Asset::AssetID clipAssetId = Asset::AssetID::Invalid();
     i32         clipIndex = -1;
     std::string parameterX{};
     std::string parameterY{};
@@ -237,6 +479,191 @@ struct AnimatorStateMachine
     std::vector<AnimatorTransition> transitions{};
     i32                             defaultStateIndex = 0;
 };
+
+struct ClipNode
+{
+    i32 clipIndex = -1;
+    f32 playbackSpeed = 1.0f;
+    bool loop = true;
+};
+
+struct StateMachineNode
+{
+    AnimatorStateMachine stateMachine{};
+};
+
+struct AnimationGraph
+{
+    std::vector<ClipNode> clipNodes{};
+    std::vector<StateMachineNode> stateMachineNodes{};
+
+    i32 rootClipNodeIndex = -1;
+    i32 rootStateMachineNodeIndex = -1;
+
+    [[nodiscard]] const ClipNode* GetRootClipNode() const
+    {
+        if (rootClipNodeIndex < 0 || static_cast<usize>(rootClipNodeIndex) >= clipNodes.size())
+        {
+            return nullptr;
+        }
+
+        return &clipNodes[static_cast<usize>(rootClipNodeIndex)];
+    }
+
+    [[nodiscard]] const StateMachineNode* GetRootStateMachineNode() const
+    {
+        if (rootStateMachineNodeIndex < 0
+            || static_cast<usize>(rootStateMachineNodeIndex) >= stateMachineNodes.size())
+        {
+            return nullptr;
+        }
+
+        return &stateMachineNodes[static_cast<usize>(rootStateMachineNodeIndex)];
+    }
+};
+
+[[nodiscard]] inline bool SampleAnimationClipPose(
+    const AnimationClip& clip,
+    const Skeleton& skeleton,
+    f32 timeSeconds,
+    Pose& outPose)
+{
+    if (skeleton.BoneCount() == 0)
+    {
+        outPose.localBones.clear();
+        return false;
+    }
+
+    outPose.ResizeForSkeleton(skeleton);
+    for (u32 boneIndex = 0; boneIndex < skeleton.BoneCount(); ++boneIndex)
+    {
+        if (boneIndex < clip.perBone.size())
+        {
+            outPose.localBones[static_cast<usize>(boneIndex)] =
+                clip.SampleBoneLocalPose(boneIndex, timeSeconds, &skeleton);
+        }
+        else
+        {
+            outPose.localBones[static_cast<usize>(boneIndex)] = skeleton.bones[static_cast<usize>(boneIndex)].bindLocalTransform;
+        }
+    }
+
+    return true;
+}
+
+struct AnimationGraphEvaluateContext
+{
+    const Skeleton* skeleton = nullptr;
+    const std::vector<const AnimationClip*>* clipLibrary = nullptr;
+    f32 sampleTimeSeconds = 0.0f;
+    i32 stateMachineStateIndex = -1;
+    f32 blendParameterX = 0.0f;
+    f32 blendParameterY = 0.0f;
+};
+
+[[nodiscard]] inline bool EvaluateClipNodePose(
+    const ClipNode& clipNode,
+    const AnimationGraphEvaluateContext& context,
+    Pose& outPose)
+{
+    if (context.skeleton == nullptr || context.clipLibrary == nullptr)
+    {
+        return false;
+    }
+
+    if (clipNode.clipIndex < 0 || static_cast<usize>(clipNode.clipIndex) >= context.clipLibrary->size())
+    {
+        return false;
+    }
+
+    const AnimationClip* clip = (*context.clipLibrary)[static_cast<usize>(clipNode.clipIndex)];
+    if (clip == nullptr)
+    {
+        return false;
+    }
+
+    AnimationClip sampledClip = *clip;
+    sampledClip.loop = clipNode.loop;
+
+    return SampleAnimationClipPose(
+        sampledClip,
+        *context.skeleton,
+        context.sampleTimeSeconds * std::max(clipNode.playbackSpeed, 0.0f),
+        outPose);
+}
+
+[[nodiscard]] inline bool EvaluateStateMachineNodePose(
+    const StateMachineNode& stateMachineNode,
+    const AnimationGraphEvaluateContext& context,
+    Pose& outPose)
+{
+    if (stateMachineNode.stateMachine.states.empty() || context.clipLibrary == nullptr)
+    {
+        return false;
+    }
+
+    i32 stateIndex = stateMachineNode.stateMachine.defaultStateIndex;
+    if (context.stateMachineStateIndex >= 0)
+    {
+        stateIndex = context.stateMachineStateIndex;
+    }
+    stateIndex = std::clamp(stateIndex, 0, static_cast<i32>(stateMachineNode.stateMachine.states.size()) - 1);
+
+    const AnimatorState& state = stateMachineNode.stateMachine.states[static_cast<usize>(stateIndex)];
+    i32 clipIndex = state.blendTree.clipIndex;
+
+    if (state.blendTree.type == AnimatorBlendTreeType::Blend1D && !state.blendTree.points1D.empty())
+    {
+        f32 bestDistance = std::numeric_limits<f32>::max();
+        for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
+        {
+            const f32 distance = std::abs(point.threshold - context.blendParameterX);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                clipIndex = point.clipIndex;
+            }
+        }
+    }
+    else if (state.blendTree.type == AnimatorBlendTreeType::Blend2D && !state.blendTree.points2D.empty())
+    {
+        const Vec2 sample(context.blendParameterX, context.blendParameterY);
+        f32 bestDistanceSqr = std::numeric_limits<f32>::max();
+        for (const AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
+        {
+            const f32 distanceSqr = sample.DistanceSquared(point.position);
+            if (distanceSqr < bestDistanceSqr)
+            {
+                bestDistanceSqr = distanceSqr;
+                clipIndex = point.clipIndex;
+            }
+        }
+    }
+
+    ClipNode clipNode{};
+    clipNode.clipIndex = clipIndex;
+    clipNode.playbackSpeed = std::max(state.speedMultiplier, 0.0f);
+    clipNode.loop = state.loop;
+    return EvaluateClipNodePose(clipNode, context, outPose);
+}
+
+[[nodiscard]] inline bool EvaluateAnimationGraphPose(
+    const AnimationGraph& graph,
+    const AnimationGraphEvaluateContext& context,
+    Pose& outPose)
+{
+    if (const StateMachineNode* stateMachineNode = graph.GetRootStateMachineNode())
+    {
+        return EvaluateStateMachineNodePose(*stateMachineNode, context, outPose);
+    }
+
+    if (const ClipNode* clipNode = graph.GetRootClipNode())
+    {
+        return EvaluateClipNodePose(*clipNode, context, outPose);
+    }
+
+    return false;
+}
 
 struct AnimatorParameterLookupEntry
 {
@@ -318,6 +745,7 @@ struct AnimatorCompiledStateMachine
 
 struct AnimatorComponent
 {
+    AnimationGraph graph{};
     AnimatorStateMachine stateMachine{};
     std::vector<AnimatorParameter> parameters{};
     std::vector<AnimatorLayer>     layers{};

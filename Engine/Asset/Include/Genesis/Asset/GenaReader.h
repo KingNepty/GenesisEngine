@@ -281,6 +281,55 @@ struct GenaTextureView
     }
 };
 
+/// @brief Parsed animation view resolved from a `.gena` animation document.
+struct GenaAnimationView
+{
+    Span<const u8> dependencies;
+    u32            dependencyCount = 0;
+    Span<const u8> skeletonData;
+    u32            skeletonBoneCount = 0;
+    Span<const u8> animationData;
+    u32            animationClipCount = 0;
+
+    [[nodiscard]] u64 GetDependency(usize index) const
+    {
+        GEN_ASSERT(index < dependencyCount, "GenaAnimationView::GetDependency index out of bounds");
+
+        u64 value = 0;
+        if (!Detail::TryCopyBytes(&value, dependencies.Data() + (index * sizeof(u64)), sizeof(u64)))
+        {
+            return 0;
+        }
+        return value;
+    }
+
+    [[nodiscard]] bool HasSkeleton() const
+    {
+        return skeletonBoneCount > 0
+            && skeletonData.Data() != nullptr
+            && skeletonData.Size() >= (static_cast<usize>(skeletonBoneCount) * sizeof(GenaSkeletonBone));
+    }
+
+    [[nodiscard]] bool HasAnimations() const
+    {
+        return animationClipCount > 0 && animationData.Data() != nullptr;
+    }
+};
+
+/// @brief Parsed skeleton view resolved from a `.gena` skeleton document.
+struct GenaSkeletonView
+{
+    Span<const u8> skeletonData;
+    u32            skeletonBoneCount = 0;
+
+    [[nodiscard]] bool HasSkeleton() const
+    {
+        return skeletonBoneCount > 0
+            && skeletonData.Data() != nullptr
+            && skeletonData.Size() >= (static_cast<usize>(skeletonBoneCount) * sizeof(GenaSkeletonBone));
+    }
+};
+
 /// @brief Reads a `.gena` file from disk into memory.
 [[nodiscard]] Result<Array<u8>, GenaReadError>
 ReadGenaFile(StringView path, Core::Memory::Allocator* allocator);
@@ -296,6 +345,14 @@ ParseGenaMesh(const GenaDocument& document);
 /// @brief Parses texture-specific data from a `.gena` document.
 [[nodiscard]] Result<GenaTextureView, GenaReadError>
 ParseGenaTexture(const GenaDocument& document);
+
+/// @brief Parses animation-specific data from a `.gena` document.
+[[nodiscard]] Result<GenaAnimationView, GenaReadError>
+ParseGenaAnimation(const GenaDocument& document);
+
+/// @brief Parses skeleton-specific data from a `.gena` document.
+[[nodiscard]] Result<GenaSkeletonView, GenaReadError>
+ParseGenaSkeleton(const GenaDocument& document);
 
 /// @brief Parses a loaded `.gena` asset directly from AssetRegistry payload data.
 [[nodiscard]] Result<GenaDocument, GenaReadError>

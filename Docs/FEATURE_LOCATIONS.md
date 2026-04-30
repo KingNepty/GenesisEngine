@@ -13,11 +13,11 @@ This document maps every major engine feature to its source files. All paths are
 | Asset Descriptor (`.genasset` sidecar per source asset) | `Engine/Asset/Include/Genesis/Asset/AssetDescriptor.h` | `Engine/Asset/Private/AssetDescriptor.cpp` |
 | Asset Database (project catalog, `Library/AssetDB.bin` persistence) | `Engine/Asset/Include/Genesis/Asset/AssetDatabase.h` | `Engine/Asset/Private/AssetDatabase.cpp` |
 | Asset Handle | `Engine/Asset/Include/Genesis/Asset/AssetHandle.h` | — |
-| Asset Importer | `Engine/Asset/Include/Genesis/Asset/AssetImporter.h` | `Engine/Asset/Private/AssetImporter.cpp` |
+| Asset Importer (source reimport + extracted artifact registration + skeleton dependency tagging) | `Engine/Asset/Include/Genesis/Asset/AssetImporter.h` | `Engine/Asset/Private/AssetImporter.cpp` |
 | Asset Loader | `Engine/Asset/Include/Genesis/Asset/AssetLoader.h` | `Engine/Asset/Private/AssetLoader.cpp` |
 | Asset Registry | `Engine/Asset/Include/Genesis/Asset/AssetRegistry.h` | `Engine/Asset/Private/AssetRegistry.cpp` |
 | GENA Format Definition | `Engine/Asset/Include/Genesis/Asset/GenaFormat.h` | — |
-| GENA Reader | `Engine/Asset/Include/Genesis/Asset/GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
+| GENA Reader (mesh/texture/animation/skeleton parsing) | `Engine/Asset/Include/Genesis/Asset/GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
 | Mesh SubMesh Bounds Metadata (legacy + extended table compatibility) | `Engine/Asset/Include/Genesis/Asset/GenaFormat.h` / `GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
 | Mesh SubMesh Authored Name Metadata (named extended submesh table) | `Engine/Asset/Include/Genesis/Asset/GenaFormat.h` / `GenaReader.h` | `Engine/Asset/Private/GenaReader.cpp` |
 | Import Settings | `Engine/Asset/Include/Genesis/Asset/ImportSettings.h` | — |
@@ -241,14 +241,14 @@ This document maps every major engine feature to its source files. All paths are
 | Mesh Component | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | — |
 | Skeletal Animation Data + Components (`Skeleton`, `SkeletalMesh`, `AnimationClip`, `AnimationPlayerComponent`, `SkeletalPoseComponent`) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
 | Animator State Machine + Blend Tree + Layer Data (`AnimatorComponent`, optional `controllerAssetId`, states, transitions, parameters, 1D/2D blend trees, layer masks/modes) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | — |
-| Animator System (state transition evaluation, trigger consumption, compiled graph+layer cache evaluation, blend-tree clip resolution including multi-sample 2D weighting, layer sample emission) | `Engine/Scene/Include/Genesis/Scene/AnimatorSystem.h` | `Engine/Scene/Private/AnimatorSystem.cpp` |
+| Animator System (state transition evaluation, trigger consumption, compiled graph+layer cache evaluation, asset-backed standalone clip resolution for blend trees, multi-sample 2D weighting, layer sample emission) | `Engine/Scene/Include/Genesis/Scene/AnimatorSystem.h` | `Engine/Scene/Private/AnimatorSystem.cpp` |
 | Animation System (clip sampling, interpolation, final bone matrices, manual blend-tree alpha mode, per-bone masked layer composition) | `Engine/Scene/Include/Genesis/Scene/AnimationSystem.h` | `Engine/Scene/Private/AnimationSystem.cpp` |
-| Animation Player Inspector Controls (play/pause, speed, selected clip index, runtime clip status) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/EditorApp.cpp` |
+| Skeletal Animation Binding Refresh (shared editor/runtime pre-simulation binding, standalone skeleton dependency resolution, multi-asset clip-library assembly) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationBinding.h` | `Engine/Scene/Private/SkeletalAnimationBinding.cpp` / `Editor/Private/EditorApp.cpp` / `Engine/Runtime/Private/MainLoop.cpp` |
+| GLM Skeletal Sampling Utility (track sampling, local/global pose build, final `global * inverseBind` skinning palette) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationGlm.h` | — |
+| Animation Player Inspector Controls (play/pause, speed, selected clip index, runtime clip status, bind-pose restore on component removal) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/InspectorPanel.cpp` / `Editor/Private/EditorApp.cpp` |
 | Animator Inspector Controls (component add/remove, default state index, runtime state reset, parameter editing/trigger arming) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/InspectorPanel.cpp` |
-| Animator Graph Visualization UI (state-node graph canvas with pan/zoom, draggable nodes, context transition authoring, transition progress overlays, focused-state details, live parameter controls) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimationGraphPanel.cpp` / `Editor/Private/EditorApp.cpp` |
-| Animator State Machine Authoring UI (parameters, states, transitions) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimatorStateMachinePanel.cpp` / `Editor/Private/EditorApp.cpp` |
-| Animator Blend Tree Authoring UI (direct clip, 1D/2D points, interactive 1D/2D blend-space canvases with draggable points and runtime parameter indicators, runtime preview) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimatorBlendTreePanel.cpp` / `Editor/Private/EditorApp.cpp` |
-| Animator Graph Scene Persistence (`AN` + `AG` + `AR` suffix payload, controller asset reference + state/transition/parameter/blend-tree authoring data) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
+| Animation System Authoring UI (single fused panel; graph canvas + explicit graph/details delimitation, wheel-captured pan/zoom canvas, collapsible detail sections, right-click state creation + right-click state transition-link preview workflow, draggable state nodes, explicit entry-state selection, and inline blend-tree authoring) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Editor/Private/Panels/AnimationGraphPanel.cpp` / `Editor/Private/Panels/AnimatorBlendTreePanel.cpp` / `Editor/Private/EditorApp.cpp` |
+| Animator Graph Scene Persistence (`AN` + `AG` + `AR` suffix payload, controller asset reference + asset-backed state/point motion references + state/transition/parameter/blend-tree authoring data, scene v50) | `Engine/Scene/Include/Genesis/Scene/SkeletalAnimationComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Mesh Material Slots (per-slot AssetIDs) | `Engine/Scene/Include/Genesis/Scene/MeshComponent.h` | `Engine/Scene/Private/SceneSerializer.cpp` |
 | Render Settings Component | `Engine/Scene/Include/Genesis/Scene/RenderSettingsComponent.h` | — |
 | Post Process Settings Component | `Engine/Scene/Include/Genesis/Scene/PostProcessSettingsComponent.h` | — |
@@ -354,6 +354,7 @@ This document maps every major engine feature to its source files. All paths are
 | Mesh Import: Submesh Merge + Material Slot/.gmat + Texture Auto-Import | `Tools/GenesisImporter/Main.cpp` |
 | Mesh Import: Per-Submesh Bounds Serialization (`GenaMeshSubMeshEx`) | `Tools/GenesisImporter/Main.cpp` |
 | Mesh Import: Per-Submesh Authored Name Serialization (`GenaMeshSubMeshNamedEx`) | `Tools/GenesisImporter/Main.cpp` |
+| Mesh/Animation Import: Standalone Skeleton Asset Export (`*_skeleton.gena`) | `Tools/GenesisImporter/Main.cpp` |
 | Embedded Texture Extraction (`*N` material refs) | `Tools/GenesisImporter/Main.cpp` |
 | Extracted Folder Output (`<mesh>_extracted`) + Extract Flags | `Tools/GenesisImporter/Main.cpp` |
 

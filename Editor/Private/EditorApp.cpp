@@ -38,6 +38,7 @@
 #include <Genesis/Platform/Timer.h>
 #include <Genesis/Renderer/Renderer.h>
 #include <Genesis/ECS/Registry.h>
+#include <Genesis/Scene/SkeletalAnimationBinding.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/SystemScheduler.h>
@@ -47,6 +48,7 @@
 #include <Genesis/Asset/AssetLoader.h>
 #include <Genesis/Asset/AssetImporter.h>
 #include <Genesis/Asset/GenaReader.h>
+#include <Genesis/Asset/RuntimeAssetTags.h>
 #include <Genesis/Platform/FileWatcher.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Scene/TransformSystem.h>
@@ -115,9 +117,7 @@ static constexpr const char* kViewportWindowName     = "Viewport";
 static constexpr const char* kConsoleWindowName      = "Console";
 static constexpr const char* kAssetBrowserWindowName = "Asset Browser";
 static constexpr const char* kMaterialEditorWindowName = "Material Editor";
-static constexpr const char* kAnimationGraphWindowName = "Animation Graph";
-static constexpr const char* kAnimatorStateMachineWindowName = "Animator State Machine";
-static constexpr const char* kAnimatorBlendTreeWindowName = "Animator Blend Tree";
+static constexpr const char* kAnimationSystemWindowName = "Animation System";
 static constexpr const char* kRenderSettingsWindowName = "Render Settings";
 static constexpr const char* kPostProcessSettingsWindowName = "Post Process Settings";
 static constexpr const char* kImportSettingsWindowName = "Import Settings";
@@ -137,7 +137,18 @@ struct CachedMeshView
     bool               valid = false;
 };
 
+struct CachedAnimationView
+{
+    std::vector<u8>          ownedBytes{};
+    Asset::GenaAnimationView animation{};
+    Scene::Skeleton          skeleton{};
+    std::vector<Scene::AnimationClip> clips{};
+    bool                     hasSkeletalData = false;
+    bool                     valid = false;
+};
+
 static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
+static std::unordered_map<u64, CachedAnimationView> s_animationViewCache;
 
 struct RuntimeParticleInstance
 {
@@ -733,6 +744,36 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
     return true;
 }
 
+[[nodiscard]] bool TryParseAnimationViewFromOwnedBytes(std::vector<u8>& ownedBytes,
+                                                       Asset::GenaAnimationView& outAnimation,
+                                                       bool& outValid)
+{
+    outAnimation = Asset::GenaAnimationView{};
+    outValid = false;
+
+    if (ownedBytes.empty())
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(
+        Span<const u8>(ownedBytes.data(), ownedBytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto animationResult = Asset::ParseGenaAnimation(docResult.Value());
+    if (animationResult.IsError())
+    {
+        return false;
+    }
+
+    outAnimation = animationResult.Value();
+    outValid = true;
+    return true;
+}
+
 [[nodiscard]] Mat4x4 BuildMat4FromArray(const float* values)
 {
     if (values == nullptr)
@@ -775,36 +816,38 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
     return true;
 }
 
-[[nodiscard]] bool TryParseSkeletalDataFromMeshView(
-    const Asset::GenaMeshView& mesh,
+[[nodiscard]] bool TryParseSkeletalDataFromPackedSections(
+    Asset::AssetID clipAssetId,
+    u32 skeletonBoneCount,
+    Span<const u8> skeletonData,
+    u32 animationClipCount,
+    Span<const u8> animationData,
     Scene::Skeleton& outSkeleton,
     std::vector<Scene::AnimationClip>& outClips)
 {
     outSkeleton = Scene::Skeleton{};
     outClips.clear();
 
-    if (!mesh.HasSkeleton())
+    if (skeletonBoneCount == 0
+        || skeletonData.Data() == nullptr
+        || skeletonData.Size() < (static_cast<usize>(skeletonBoneCount) * sizeof(Asset::GenaSkeletonBone)))
     {
         return false;
     }
 
-    const usize boneTableBytes = static_cast<usize>(mesh.skeletonBoneCount) * sizeof(Asset::GenaSkeletonBone);
-    if (mesh.skeletonData.Size() < boneTableBytes)
-    {
-        return false;
-    }
+    const usize boneTableBytes = static_cast<usize>(skeletonBoneCount) * sizeof(Asset::GenaSkeletonBone);
 
     const Span<const u8> skeletonStrings(
-        mesh.skeletonData.Data() + boneTableBytes,
-        mesh.skeletonData.Size() - boneTableBytes);
+        skeletonData.Data() + boneTableBytes,
+        skeletonData.Size() - boneTableBytes);
 
-    outSkeleton.bones.resize(mesh.skeletonBoneCount);
-    for (u32 i = 0; i < mesh.skeletonBoneCount; ++i)
+    outSkeleton.bones.resize(skeletonBoneCount);
+    for (u32 i = 0; i < skeletonBoneCount; ++i)
     {
         Asset::GenaSkeletonBone packed{};
         std::memcpy(
             &packed,
-            mesh.skeletonData.Data() + (static_cast<usize>(i) * sizeof(Asset::GenaSkeletonBone)),
+            skeletonData.Data() + (static_cast<usize>(i) * sizeof(Asset::GenaSkeletonBone)),
             sizeof(Asset::GenaSkeletonBone));
 
         std::string boneName;
@@ -816,23 +859,36 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
         Scene::SkeletonBone bone{};
         bone.name = boneName;
         bone.parentIndex = packed.parentIndex;
+        bone.bindLocalTransform.translation = Vec3(
+            packed.bindTranslation[0],
+            packed.bindTranslation[1],
+            packed.bindTranslation[2]);
+        bone.bindLocalTransform.rotation = Quat(
+            packed.bindRotation[0],
+            packed.bindRotation[1],
+            packed.bindRotation[2],
+            packed.bindRotation[3]).Normalized();
+        bone.bindLocalTransform.scale = Vec3(
+            packed.bindScale[0],
+            packed.bindScale[1],
+            packed.bindScale[2]);
         bone.inverseBindPose = BuildMat4FromArray(packed.inverseBindPose);
         outSkeleton.bones[i] = std::move(bone);
     }
 
-    if (!mesh.HasAnimations())
+    if (animationClipCount == 0 || animationData.Data() == nullptr)
     {
         return true;
     }
 
-    const usize clipTableBytes = static_cast<usize>(mesh.animationClipCount) * sizeof(Asset::GenaAnimationClip);
-    if (mesh.animationData.Size() < clipTableBytes)
+    const usize clipTableBytes = static_cast<usize>(animationClipCount) * sizeof(Asset::GenaAnimationClip);
+    if (animationData.Size() < clipTableBytes)
     {
         return true;
     }
 
-    std::vector<Asset::GenaAnimationClip> clipMetas(mesh.animationClipCount);
-    std::memcpy(clipMetas.data(), mesh.animationData.Data(), clipTableBytes);
+    std::vector<Asset::GenaAnimationClip> clipMetas(animationClipCount);
+    std::memcpy(clipMetas.data(), animationData.Data(), clipTableBytes);
 
     u32 maxChannelByte = 0;
     for (const Asset::GenaAnimationClip& clipMeta : clipMetas)
@@ -845,25 +901,25 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
         }
     }
 
-    if (maxChannelByte > mesh.animationData.Size())
+    if (maxChannelByte > animationData.Size())
     {
         return true;
     }
 
     const Span<const u8> animationStrings(
-        mesh.animationData.Data() + maxChannelByte,
-        mesh.animationData.Size() - maxChannelByte);
+        animationData.Data() + maxChannelByte,
+        animationData.Size() - maxChannelByte);
 
-    outClips.reserve(mesh.animationClipCount);
+    outClips.reserve(animationClipCount);
     for (const Asset::GenaAnimationClip& clipMeta : clipMetas)
     {
-        if (clipMeta.channelOffset > mesh.animationData.Size())
+        if (clipMeta.channelOffset > animationData.Size())
         {
             continue;
         }
 
         const usize channelTableSize = static_cast<usize>(clipMeta.channelCount) * sizeof(Asset::GenaAnimationChannel);
-        if ((mesh.animationData.Size() - clipMeta.channelOffset) < channelTableSize)
+        if ((animationData.Size() - clipMeta.channelOffset) < channelTableSize)
         {
             continue;
         }
@@ -873,7 +929,7 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
         {
             std::memcpy(
                 channels.data(),
-                mesh.animationData.Data() + clipMeta.channelOffset,
+                animationData.Data() + clipMeta.channelOffset,
                 channelTableSize);
         }
 
@@ -884,9 +940,12 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
         }
 
         Scene::AnimationClip clip{};
+        clip.assetId = clipAssetId;
         clip.name = clipName;
         clip.duration = clipMeta.durationSeconds;
         clip.loop = true;
+        clip.skeleton = &outSkeleton;
+        clip.skeletonAssetId = outSkeleton.assetId;
         clip.perBone.resize(outSkeleton.BoneCount());
 
         for (const Asset::GenaAnimationChannel& channel : channels)
@@ -898,10 +957,10 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
 
             Scene::BoneAnimation& dstBone = clip.perBone[channel.boneIndex];
 
-            if (channel.translationOffset <= mesh.animationData.Size())
+            if (channel.translationOffset <= animationData.Size())
             {
                 const usize bytes = static_cast<usize>(channel.translationCount) * sizeof(Asset::GenaVec3Keyframe);
-                if ((mesh.animationData.Size() - channel.translationOffset) >= bytes)
+                if ((animationData.Size() - channel.translationOffset) >= bytes)
                 {
                     dstBone.translations.reserve(channel.translationCount);
                     for (u32 i = 0; i < channel.translationCount; ++i)
@@ -909,7 +968,7 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                         Asset::GenaVec3Keyframe packed{};
                         std::memcpy(
                             &packed,
-                            mesh.animationData.Data() + channel.translationOffset
+                            animationData.Data() + channel.translationOffset
                                 + (static_cast<usize>(i) * sizeof(Asset::GenaVec3Keyframe)),
                             sizeof(Asset::GenaVec3Keyframe));
 
@@ -921,10 +980,10 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                 }
             }
 
-            if (channel.rotationOffset <= mesh.animationData.Size())
+            if (channel.rotationOffset <= animationData.Size())
             {
                 const usize bytes = static_cast<usize>(channel.rotationCount) * sizeof(Asset::GenaQuatKeyframe);
-                if ((mesh.animationData.Size() - channel.rotationOffset) >= bytes)
+                if ((animationData.Size() - channel.rotationOffset) >= bytes)
                 {
                     dstBone.rotations.reserve(channel.rotationCount);
                     for (u32 i = 0; i < channel.rotationCount; ++i)
@@ -932,7 +991,7 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                         Asset::GenaQuatKeyframe packed{};
                         std::memcpy(
                             &packed,
-                            mesh.animationData.Data() + channel.rotationOffset
+                            animationData.Data() + channel.rotationOffset
                                 + (static_cast<usize>(i) * sizeof(Asset::GenaQuatKeyframe)),
                             sizeof(Asset::GenaQuatKeyframe));
 
@@ -944,10 +1003,10 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                 }
             }
 
-            if (channel.scaleOffset <= mesh.animationData.Size())
+            if (channel.scaleOffset <= animationData.Size())
             {
                 const usize bytes = static_cast<usize>(channel.scaleCount) * sizeof(Asset::GenaVec3Keyframe);
-                if ((mesh.animationData.Size() - channel.scaleOffset) >= bytes)
+                if ((animationData.Size() - channel.scaleOffset) >= bytes)
                 {
                     dstBone.scales.reserve(channel.scaleCount);
                     for (u32 i = 0; i < channel.scaleCount; ++i)
@@ -955,7 +1014,7 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                         Asset::GenaVec3Keyframe packed{};
                         std::memcpy(
                             &packed,
-                            mesh.animationData.Data() + channel.scaleOffset
+                            animationData.Data() + channel.scaleOffset
                                 + (static_cast<usize>(i) * sizeof(Asset::GenaVec3Keyframe)),
                             sizeof(Asset::GenaVec3Keyframe));
 
@@ -974,7 +1033,416 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
     return true;
 }
 
-struct EditorRuntimeMeshAssetTag {};
+[[nodiscard]] bool TryParseSkeletalDataFromMeshView(
+    Asset::AssetID meshAssetId,
+    const Asset::GenaMeshView& mesh,
+    Scene::Skeleton& outSkeleton,
+    std::vector<Scene::AnimationClip>& outClips)
+{
+    return TryParseSkeletalDataFromPackedSections(
+        meshAssetId,
+        mesh.skeletonBoneCount,
+        mesh.skeletonData,
+        mesh.animationClipCount,
+        mesh.animationData,
+        outSkeleton,
+        outClips);
+}
+
+[[nodiscard]] bool TryParseSkeletalDataFromAnimationView(
+    Asset::AssetID animationAssetId,
+    const Asset::GenaAnimationView& animation,
+    Scene::Skeleton& outSkeleton,
+    std::vector<Scene::AnimationClip>& outClips)
+{
+    return TryParseSkeletalDataFromPackedSections(
+        animationAssetId,
+        animation.skeletonBoneCount,
+        animation.skeletonData,
+        animation.animationClipCount,
+        animation.animationData,
+        outSkeleton,
+        outClips);
+}
+
+[[nodiscard]] bool AreSkeletonLayoutsCompatible(const Scene::Skeleton& meshSkeleton,
+                                                const Scene::Skeleton& animationSkeleton)
+{
+    return meshSkeleton.IsLayoutCompatible(animationSkeleton);
+}
+
+[[nodiscard]] static u64 BuildAssetKey(Asset::AssetID assetId);
+
+void AppendUniqueAnimationAssetId(std::vector<Asset::AssetID>& outAssetIds, Asset::AssetID assetId)
+{
+    if (!assetId.IsValid())
+    {
+        return;
+    }
+
+    if (std::find(outAssetIds.begin(), outAssetIds.end(), assetId) != outAssetIds.end())
+    {
+        return;
+    }
+
+    outAssetIds.push_back(assetId);
+}
+
+[[nodiscard]] const Scene::AnimatorStateMachine* ResolveBindingStateMachine(const Scene::AnimatorComponent& animator)
+{
+    if (const Scene::StateMachineNode* node = animator.graph.GetRootStateMachineNode())
+    {
+        return &node->stateMachine;
+    }
+
+    if (animator.graph.GetRootClipNode() != nullptr)
+    {
+        return nullptr;
+    }
+
+    return &animator.stateMachine;
+}
+
+void CollectAnimatorReferencedAnimationAssetIds(const Scene::AnimatorComponent& animator,
+                                                std::vector<Asset::AssetID>& outAssetIds)
+{
+    const Scene::AnimatorStateMachine* stateMachine = ResolveBindingStateMachine(animator);
+    if (stateMachine == nullptr)
+    {
+        return;
+    }
+
+    for (const Scene::AnimatorState& state : stateMachine->states)
+    {
+        AppendUniqueAnimationAssetId(outAssetIds, state.blendTree.clipAssetId);
+        for (const Scene::AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
+        {
+            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+        }
+        for (const Scene::AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
+        {
+            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+        }
+    }
+}
+
+[[nodiscard]] const CachedAnimationView* GetOrLoadCachedAnimationAsset(
+    Asset::AssetID animationAssetId,
+    Asset::AssetRegistry& assetRegistry,
+    Runtime::AssetManager* assetManager)
+{
+    if (assetManager == nullptr || !animationAssetId.IsValid())
+    {
+        return nullptr;
+    }
+
+    const u64 animationKey = BuildAssetKey(animationAssetId);
+    const auto cacheIt = s_animationViewCache.find(animationKey);
+    if (cacheIt != s_animationViewCache.end() && cacheIt->second.hasSkeletalData)
+    {
+        return &cacheIt->second;
+    }
+
+    const auto runtimeHandle = assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(animationAssetId);
+    const Asset::AssetHandleBase animationHandle = runtimeHandle.ToBase();
+    if (!animationHandle.IsValid())
+    {
+        return nullptr;
+    }
+
+    const auto stateResult = assetRegistry.GetState(animationHandle);
+    if (stateResult.IsError() || stateResult.Value() != Asset::AssetLoadState::Loaded)
+    {
+        return nullptr;
+    }
+
+    const auto dataResult = assetRegistry.GetBinaryData(animationHandle);
+    if (dataResult.IsError())
+    {
+        return nullptr;
+    }
+
+    const Span<const u8> data = dataResult.Value();
+    if (data.Data() == nullptr || data.Size() == 0)
+    {
+        return nullptr;
+    }
+
+    CachedAnimationView cached{};
+    cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+    if (!TryParseAnimationViewFromOwnedBytes(cached.ownedBytes, cached.animation, cached.valid))
+    {
+        return nullptr;
+    }
+
+    cached.hasSkeletalData = TryParseSkeletalDataFromAnimationView(
+        animationAssetId,
+        cached.animation,
+        cached.skeleton,
+        cached.clips);
+    if (cached.hasSkeletalData)
+    {
+        cached.skeleton.assetId = animationAssetId;
+        for (Scene::AnimationClip& clip : cached.clips)
+        {
+            clip.skeleton = &cached.skeleton;
+            clip.skeletonAssetId = cached.skeleton.assetId;
+        }
+    }
+
+    s_animationViewCache.insert_or_assign(animationKey, std::move(cached));
+
+    const auto inserted = s_animationViewCache.find(animationKey);
+    if (inserted == s_animationViewCache.end() || !inserted->second.hasSkeletalData)
+    {
+        return nullptr;
+    }
+
+    return &inserted->second;
+}
+
+void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
+                                     Asset::AssetRegistry& assetRegistry,
+                                     Runtime::AssetManager* assetManager)
+{
+    if (assetManager == nullptr)
+    {
+        return;
+    }
+
+    ECS::Query<ECS::Read<Scene::MeshComponent>> query(registry);
+    query.ForEachWithEntity(
+        [&](ECS::Entity entity, const Scene::MeshComponent& mesh)
+        {
+            Scene::SkeletalMeshComponent* skeletalMeshComp =
+                registry.TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+            Scene::AnimatorComponent* animatorComp =
+                registry.TryGetComponent<Scene::AnimatorComponent>(entity);
+            Scene::AnimationPlayerComponent* animationPlayerComp =
+                registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity);
+
+            if (skeletalMeshComp == nullptr && animatorComp == nullptr && animationPlayerComp == nullptr)
+            {
+                return;
+            }
+
+            const Scene::Skeleton* resolvedMeshSkeleton = nullptr;
+            const std::vector<Scene::AnimationClip>* resolvedClips = nullptr;
+
+            const CachedMeshView* cachedSkeletalAsset = nullptr;
+            if (mesh.meshAssetId.IsValid())
+            {
+                const u64 meshKey = BuildAssetKey(mesh.meshAssetId);
+                const auto cachedMeshView = s_meshViewCache.find(meshKey);
+                if (cachedMeshView != s_meshViewCache.end() && cachedMeshView->second.hasSkeletalData)
+                {
+                    cachedSkeletalAsset = &cachedMeshView->second;
+                }
+                else
+                {
+                    const auto runtimeHandle = assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(mesh.meshAssetId);
+                    const Asset::AssetHandleBase handle = runtimeHandle.ToBase();
+                    if (handle.IsValid())
+                    {
+                        const auto stateResult = assetRegistry.GetState(handle);
+                        if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+                        {
+                            const auto dataResult = assetRegistry.GetBinaryData(handle);
+                            if (dataResult.IsOk())
+                            {
+                                const Span<const u8> data = dataResult.Value();
+                                if (data.Data() != nullptr && data.Size() > 0)
+                                {
+                                    CachedMeshView cached{};
+                                    cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                    if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                                    {
+                                        cached.hasSkeletalData = TryParseSkeletalDataFromMeshView(
+                                            mesh.meshAssetId,
+                                            cached.mesh,
+                                            cached.skeleton,
+                                            cached.clips);
+                                        if (cached.hasSkeletalData)
+                                        {
+                                            cached.skeleton.assetId = mesh.meshAssetId;
+                                            for (Scene::AnimationClip& clip : cached.clips)
+                                            {
+                                                clip.skeleton = &cached.skeleton;
+                                                clip.skeletonAssetId = cached.skeleton.assetId;
+                                            }
+                                        }
+                                        s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
+
+                                        const auto inserted = s_meshViewCache.find(meshKey);
+                                        if (inserted != s_meshViewCache.end() && inserted->second.hasSkeletalData)
+                                        {
+                                            cachedSkeletalAsset = &inserted->second;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (cachedSkeletalAsset != nullptr)
+            {
+                resolvedMeshSkeleton = &cachedSkeletalAsset->skeleton;
+                resolvedClips = &cachedSkeletalAsset->clips;
+            }
+
+            const CachedAnimationView* cachedAnimationAsset = nullptr;
+            if (animationPlayerComp != nullptr && animationPlayerComp->animationAssetId.IsValid())
+            {
+                cachedAnimationAsset = GetOrLoadCachedAnimationAsset(
+                    animationPlayerComp->animationAssetId,
+                    assetRegistry,
+                    assetManager);
+            }
+
+            if (cachedAnimationAsset != nullptr)
+            {
+                const bool compatibleSkeletons =
+                    (resolvedMeshSkeleton != nullptr)
+                    && AreSkeletonLayoutsCompatible(*resolvedMeshSkeleton, cachedAnimationAsset->skeleton);
+                if (compatibleSkeletons)
+                {
+                    // Mesh skeleton remains authoritative for skinning.
+                    // Standalone animation assets only override clip source.
+                    resolvedClips = &cachedAnimationAsset->clips;
+                }
+            }
+
+            if (skeletalMeshComp != nullptr)
+            {
+                skeletalMeshComp->skeleton = resolvedMeshSkeleton;
+                skeletalMeshComp->skeletonAssetId =
+                    (resolvedMeshSkeleton != nullptr)
+                    ? resolvedMeshSkeleton->assetId
+                    : Asset::AssetID::Invalid();
+            }
+
+            if (animatorComp != nullptr)
+            {
+                animatorComp->clipLibrary.clear();
+                std::vector<Asset::AssetID> appendedAssetIds{};
+                if (resolvedClips != nullptr)
+                {
+                    animatorComp->clipLibrary.reserve(resolvedClips->size());
+                    AppendUniqueAnimationAssetId(
+                        appendedAssetIds,
+                        (cachedAnimationAsset != nullptr && resolvedClips == &cachedAnimationAsset->clips)
+                            ? animationPlayerComp->animationAssetId
+                            : mesh.meshAssetId);
+                    for (const Scene::AnimationClip& clip : *resolvedClips)
+                    {
+                        animatorComp->clipLibrary.push_back(&clip);
+                    }
+                }
+
+                std::vector<Asset::AssetID> referencedAnimationAssets{};
+                CollectAnimatorReferencedAnimationAssetIds(*animatorComp, referencedAnimationAssets);
+                for (Asset::AssetID referencedAssetId : referencedAnimationAssets)
+                {
+                    if (std::find(appendedAssetIds.begin(), appendedAssetIds.end(), referencedAssetId)
+                        != appendedAssetIds.end())
+                    {
+                        continue;
+                    }
+
+                    const CachedAnimationView* referencedAnimationAsset = GetOrLoadCachedAnimationAsset(
+                        referencedAssetId,
+                        assetRegistry,
+                        assetManager);
+                    if (referencedAnimationAsset == nullptr
+                        || resolvedMeshSkeleton == nullptr
+                        || !AreSkeletonLayoutsCompatible(*resolvedMeshSkeleton, referencedAnimationAsset->skeleton))
+                    {
+                        continue;
+                    }
+
+                    AppendUniqueAnimationAssetId(appendedAssetIds, referencedAssetId);
+                    animatorComp->clipLibrary.reserve(
+                        animatorComp->clipLibrary.size() + referencedAnimationAsset->clips.size());
+                    for (const Scene::AnimationClip& clip : referencedAnimationAsset->clips)
+                    {
+                        animatorComp->clipLibrary.push_back(&clip);
+                    }
+                }
+            }
+
+            if (animationPlayerComp != nullptr)
+            {
+                if (animatorComp != nullptr)
+                {
+                    const auto clipInLibrary = [&](const Scene::AnimationClip* candidate) -> bool
+                    {
+                        if (candidate == nullptr)
+                        {
+                            return false;
+                        }
+
+                        return std::find(
+                                   animatorComp->clipLibrary.begin(),
+                                   animatorComp->clipLibrary.end(),
+                                   candidate)
+                            != animatorComp->clipLibrary.end();
+                    };
+
+                    const bool currentValid = clipInLibrary(animationPlayerComp->currentClip);
+                    const bool nextValid = clipInLibrary(animationPlayerComp->nextClip);
+                    if (!currentValid)
+                    {
+                        animationPlayerComp->currentClip = nullptr;
+                    }
+                    if (!nextValid)
+                    {
+                        animationPlayerComp->nextClip = nullptr;
+                    }
+                    if (!currentValid || !nextValid)
+                    {
+                        animationPlayerComp->blendDuration = 0.0f;
+                        animationPlayerComp->blendTime = 0.0f;
+                    }
+                }
+                else if (resolvedClips != nullptr && !resolvedClips->empty())
+                {
+                    i32 currentClipIndex = -1;
+                    for (u32 clipIndex = 0; clipIndex < static_cast<u32>(resolvedClips->size()); ++clipIndex)
+                    {
+                        const Scene::AnimationClip& clip = (*resolvedClips)[clipIndex];
+                        if (&clip == animationPlayerComp->currentClip)
+                        {
+                            currentClipIndex = static_cast<i32>(clipIndex);
+                            break;
+                        }
+                    }
+
+                    const i32 maxClipIndex = static_cast<i32>(resolvedClips->size() - 1u);
+                    animationPlayerComp->selectedClipIndex = std::clamp(
+                        animationPlayerComp->selectedClipIndex,
+                        0,
+                        maxClipIndex);
+
+                    if (currentClipIndex != animationPlayerComp->selectedClipIndex)
+                    {
+                        animationPlayerComp->currentClip =
+                            &(*resolvedClips)[static_cast<usize>(animationPlayerComp->selectedClipIndex)];
+                        animationPlayerComp->nextClip = nullptr;
+                        animationPlayerComp->currentTime = 0.0f;
+                        animationPlayerComp->blendDuration = 0.0f;
+                        animationPlayerComp->blendTime = 0.0f;
+                    }
+                }
+                else
+                {
+                    animationPlayerComp->currentClip = nullptr;
+                    animationPlayerComp->nextClip = nullptr;
+                }
+            }
+        });
+}
 
 [[nodiscard]] bool IsGenesisSourceRoot(const std::filesystem::path& candidate)
 {
@@ -1542,28 +2010,36 @@ void NormalizeSlashes(std::string& path)
     return false;
 }
 
-[[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
+void BuildDialogFilterBuffer(const char* filter, char* outBuffer, usize outBufferSize)
 {
-    std::array<char, 65536> out{};
+    if (outBuffer == nullptr || outBufferSize == 0)
+    {
+        return;
+    }
+
+    outBuffer[0] = '\0';
     if (filter == nullptr)
     {
-        return out;
+        return;
     }
 
     usize wi = 0;
-    for (usize i = 0; filter[i] != '\0' && wi + 1 < out.size(); ++i)
+    for (usize i = 0; filter[i] != '\0' && wi + 1 < outBufferSize; ++i)
     {
-        out[wi++] = (filter[i] == '|') ? '\0' : filter[i];
+        outBuffer[wi++] = (filter[i] == '|') ? '\0' : filter[i];
     }
-    if (wi < out.size())
+    if (wi < outBufferSize)
     {
-        out[wi++] = '\0';
+        outBuffer[wi++] = '\0';
     }
-    if (wi < out.size())
+    if (wi < outBufferSize)
     {
-        out[wi] = '\0';
+        outBuffer[wi] = '\0';
     }
-    return out;
+    else
+    {
+        outBuffer[outBufferSize - 1] = '\0';
+    }
 }
 
 [[nodiscard]] bool OpenNativeOpenFileDialog(const char* title,
@@ -1574,8 +2050,11 @@ void NormalizeSlashes(std::string& path)
 #if defined(_WIN32)
     outPaths.clear();
 
-    std::array<char, 65536> fileBuffer{};
-    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(filter);
+    // Keep large native dialog buffers on the heap to avoid stack probes in deep UI call paths.
+    std::vector<char> fileBuffer(65536, '\0');
+    const usize filterLen = (filter != nullptr) ? std::strlen(filter) : 0;
+    std::vector<char> filterBuffer(filterLen + 2u, '\0');
+    BuildDialogFilterBuffer(filter, filterBuffer.data(), filterBuffer.size());
 
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
@@ -1647,7 +2126,9 @@ void NormalizeSlashes(std::string& path)
     outPath.clear();
 
     std::array<char, 4096> fileBuffer{};
-    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(filter);
+    const usize filterLen = (filter != nullptr) ? std::strlen(filter) : 0;
+    std::vector<char> filterBuffer(filterLen + 2u, '\0');
+    BuildDialogFilterBuffer(filter, filterBuffer.data(), filterBuffer.size());
 
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
@@ -2763,6 +3244,8 @@ void EditorApp::Shutdown()
     m_materialResolver.Reset();
     m_gizmoRenderer.Shutdown();
     s_meshViewCache.clear();
+    s_animationViewCache.clear();
+    Scene::ClearSkeletalAnimationBindingCaches();
     ViewportPanel::ClearMeshViewCache();
 
     m_initialized = false;
@@ -2796,9 +3279,10 @@ void EditorApp::LoadPanelLayoutPreferences()
         else if (std::strcmp(key, "Console") == 0)              { m_showConsolePanel = enabled; }
         else if (std::strcmp(key, "AssetBrowser") == 0)         { m_showAssetBrowserPanel = enabled; }
         else if (std::strcmp(key, "MaterialEditor") == 0)       { m_showMaterialEditorPanel = enabled; }
-        else if (std::strcmp(key, "AnimationGraph") == 0)       { m_showAnimationGraphPanel = enabled; }
-        else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimatorStateMachinePanel = enabled; }
-        else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimatorBlendTreePanel = enabled; }
+        else if (std::strcmp(key, "AnimationSystem") == 0)      { m_showAnimationSystemPanel = enabled; }
+        else if (std::strcmp(key, "AnimationGraph") == 0)       { m_showAnimationSystemPanel = enabled; }
+        else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimationSystemPanel = enabled; }
+        else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimationSystemPanel = enabled; }
         else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
         else if (std::strcmp(key, "PostProcessSettings") == 0)  { m_showPostProcessSettingsPanel = enabled; }
         else if (std::strcmp(key, "ImportSettings") == 0)       { m_showImportSettingsPanel = enabled; }
@@ -2824,9 +3308,7 @@ void EditorApp::SavePanelLayoutPreferences() const
     std::fprintf(file, "Console=%d\n", m_showConsolePanel ? 1 : 0);
     std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
     std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
-    std::fprintf(file, "AnimationGraph=%d\n", m_showAnimationGraphPanel ? 1 : 0);
-    std::fprintf(file, "AnimatorStateMachine=%d\n", m_showAnimatorStateMachinePanel ? 1 : 0);
-    std::fprintf(file, "AnimatorBlendTree=%d\n", m_showAnimatorBlendTreePanel ? 1 : 0);
+    std::fprintf(file, "AnimationSystem=%d\n", m_showAnimationSystemPanel ? 1 : 0);
     std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
     std::fprintf(file, "PostProcessSettings=%d\n", m_showPostProcessSettingsPanel ? 1 : 0);
     std::fprintf(file, "ImportSettings=%d\n", m_showImportSettingsPanel ? 1 : 0);
@@ -3257,6 +3739,8 @@ void EditorApp::RunFrame()
         {
             m_materialResolver.InvalidateMaterialCaches();
             s_meshViewCache.clear();
+            s_animationViewCache.clear();
+            Scene::ClearSkeletalAnimationBindingCaches();
             ViewportPanel::ClearMeshViewCache();
         }
     }
@@ -3280,6 +3764,16 @@ void EditorApp::RunFrame()
     m_gameplayWorld.SetMouseLookEnabled(
         (m_state.mode == EditorMode::Play)
         && (platform.GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured));
+
+    if (ctx.registry != nullptr && ctx.assetRegistry != nullptr && m_assetDatabase != nullptr)
+    {
+        Scene::RefreshSkeletalAnimationBindings(
+            *ctx.registry,
+            *m_assetDatabase,
+            *ctx.assetRegistry,
+            ctx.assetLoader,
+            m_cachedProjectRootStr.c_str());
+    }
 
     // ── Transform updates in edit mode ──────────────────────────────────
     // In edit mode, manually evaluate transform hierarchy so parented entities
@@ -3908,7 +4402,7 @@ void EditorApp::RunFrame()
                         return;
                     }
 
-                    const auto runtimeHandle = m_assetManager->GetAsset<EditorRuntimeMeshAssetTag>(
+                    const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(
                         mesh.meshAssetId);
                     handle = runtimeHandle.ToBase();
                     if (!handle.IsValid())
@@ -3989,9 +4483,19 @@ void EditorApp::RunFrame()
                                 if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
                                 {
                                     cached.hasSkeletalData = TryParseSkeletalDataFromMeshView(
+                                        mesh.meshAssetId,
                                         cached.mesh,
                                         cached.skeleton,
                                         cached.clips);
+                                    if (cached.hasSkeletalData)
+                                    {
+                                        cached.skeleton.assetId = mesh.meshAssetId;
+                                        for (Scene::AnimationClip& clip : cached.clips)
+                                        {
+                                            clip.skeleton = &cached.skeleton;
+                                            clip.skeletonAssetId = cached.skeleton.assetId;
+                                        }
+                                    }
                                     meshView = cached.mesh;
                                     meshValid = true;
                                     s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
@@ -4014,67 +4518,10 @@ void EditorApp::RunFrame()
                 draw.indexElementSize = meshView.indexElementSize;
                 draw.model            = transform.worldMatrix;
 
-                const CachedMeshView* cachedSkeletalAsset = nullptr;
-                {
-                    const auto cacheIt = s_meshViewCache.find(meshKey);
-                    if (cacheIt != s_meshViewCache.end() && cacheIt->second.hasSkeletalData)
-                    {
-                        cachedSkeletalAsset = &cacheIt->second;
-                    }
-                }
-
                 Scene::SkeletalMeshComponent* skeletalMeshComp =
                     m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
                 const Scene::SkeletalPoseComponent* skeletalPoseComp =
                     m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
-                Scene::AnimatorComponent* animatorComp =
-                    m_ctx->registry->TryGetComponent<Scene::AnimatorComponent>(entity);
-                Scene::AnimationPlayerComponent* animationPlayerComp =
-                    m_ctx->registry->TryGetComponent<Scene::AnimationPlayerComponent>(entity);
-
-                if (cachedSkeletalAsset != nullptr && skeletalMeshComp != nullptr)
-                {
-                    skeletalMeshComp->skeleton = &cachedSkeletalAsset->skeleton;
-                    if (animatorComp != nullptr)
-                    {
-                        animatorComp->clipLibrary.clear();
-                        animatorComp->clipLibrary.reserve(cachedSkeletalAsset->clips.size());
-                        for (const Scene::AnimationClip& clip : cachedSkeletalAsset->clips)
-                        {
-                            animatorComp->clipLibrary.push_back(&clip);
-                        }
-                    }
-                    if (animationPlayerComp != nullptr && !cachedSkeletalAsset->clips.empty())
-                    {
-                        i32 currentClipIndex = -1;
-                        for (u32 clipIndex = 0; clipIndex < static_cast<u32>(cachedSkeletalAsset->clips.size()); ++clipIndex)
-                        {
-                            const Scene::AnimationClip& clip = cachedSkeletalAsset->clips[clipIndex];
-                            if (&clip == animationPlayerComp->currentClip)
-                            {
-                                currentClipIndex = static_cast<i32>(clipIndex);
-                                break;
-                            }
-                        }
-
-                        const i32 maxClipIndex = static_cast<i32>(cachedSkeletalAsset->clips.size() - 1u);
-                        animationPlayerComp->selectedClipIndex = std::clamp(
-                            animationPlayerComp->selectedClipIndex,
-                            0,
-                            maxClipIndex);
-
-                        if (currentClipIndex != animationPlayerComp->selectedClipIndex)
-                        {
-                            animationPlayerComp->currentClip =
-                                &cachedSkeletalAsset->clips[static_cast<usize>(animationPlayerComp->selectedClipIndex)];
-                            animationPlayerComp->nextClip = nullptr;
-                            animationPlayerComp->currentTime = 0.0f;
-                            animationPlayerComp->blendDuration = 0.0f;
-                            animationPlayerComp->blendTime = 0.0f;
-                        }
-                    }
-                }
-
                 bool entityEnableSkinning = false;
                 u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
                 u32 entityBoneCount = 0;
@@ -4583,26 +5030,18 @@ void EditorApp::RunFrame()
                         }
                     }
                 }
-                if (m_showAnimatorStateMachinePanel)
+                if (m_showAnimationSystemPanel)
                 {
-                    m_animatorStateMachinePanel.Draw(
-                        m_state,
-                        *ctx.registry,
-                        &m_showAnimatorStateMachinePanel);
-                }
-                if (m_showAnimationGraphPanel)
-                {
-                    m_animationGraphPanel.Draw(
-                        m_state,
-                        *ctx.registry,
-                        &m_showAnimationGraphPanel);
-                }
-                if (m_showAnimatorBlendTreePanel)
-                {
-                    m_animatorBlendTreePanel.Draw(
-                        m_state,
-                        *ctx.registry,
-                        &m_showAnimatorBlendTreePanel);
+                    if (ImGui::Begin(kAnimationSystemWindowName, &m_showAnimationSystemPanel))
+                    {
+                        m_animationGraphPanel.DrawContent(m_state, *ctx.registry);
+
+                        if (ImGui::CollapsingHeader("Blend Tree Details", ImGuiTreeNodeFlags_DefaultOpen))
+                        {
+                            m_animatorBlendTreePanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
+                        }
+                    }
+                    ImGui::End();
                 }
                 if (m_showRenderSettingsPanel)
                 {
@@ -4718,6 +5157,15 @@ void EditorApp::RunFrame()
                 {
                     static_cast<void>(CreatePrefabFromSelectedEntity(std::filesystem::path(prefabDestination)));
                 }
+
+                char importDestination[512] = {};
+                if (m_assetBrowserPanel.ConsumeImportAssetsRequest(importDestination, sizeof(importDestination)))
+                {
+                    if (ImportAssetsToDirectory(std::filesystem::path(importDestination)))
+                    {
+                        m_showImportSettingsPanel = true;
+                    }
+                }
             }
 
             // Update import settings when asset browser selection changes.
@@ -4732,6 +5180,8 @@ void EditorApp::RunFrame()
             {
                 static_cast<void>(m_importSettingsPanel.Draw(m_assetImporter, &m_showImportSettingsPanel));
             }
+
+            DrawImportOptionsModal();
 
             // ── Optional preferences panel ──────────────────────────────────────
             if (s_showPreferences)
@@ -5830,9 +6280,7 @@ void EditorApp::DrawMenuBar()
         ImGui::MenuItem(kConsoleWindowName, nullptr, &m_showConsolePanel);
         ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
         ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
-        ImGui::MenuItem(kAnimationGraphWindowName, nullptr, &m_showAnimationGraphPanel);
-        ImGui::MenuItem(kAnimatorStateMachineWindowName, nullptr, &m_showAnimatorStateMachinePanel);
-        ImGui::MenuItem(kAnimatorBlendTreeWindowName, nullptr, &m_showAnimatorBlendTreePanel);
+        ImGui::MenuItem(kAnimationSystemWindowName, nullptr, &m_showAnimationSystemPanel);
         ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
         ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &m_showPostProcessSettingsPanel);
         ImGui::MenuItem(kImportSettingsWindowName, nullptr, &m_showImportSettingsPanel);
@@ -6602,47 +7050,184 @@ bool EditorApp::ImportAssetsToDirectory(const std::filesystem::path& destination
         return false;
     }
 
-    std::error_code ec;
-    std::filesystem::create_directories(destinationDirectory, ec);
+    m_pendingImportDestination = destinationDirectory;
+    m_pendingImportSourceFiles = selectedFiles;
+    m_pendingImportSettings = Asset::ImportSettings{};
+    m_pendingImportSettings.mesh.generateNormals = true;
+    m_pendingImportSettings.mesh.generateTangents = true;
+    m_pendingImportSettings.mesh.joinIdenticalVerts = true;
+    m_pendingImportSettings.mesh.optimizeMeshes = true;
+    m_pendingImportSettings.mesh.importAnimations = true;
+    m_pendingImportSettings.mesh.combineMeshes = true;
+    m_pendingImportSettings.mesh.preserveNodeInstancing = false;
+    m_pendingImportSettings.mesh.extractTextures = true;
+    m_pendingImportSettings.mesh.extractMaterials = true;
+    m_pendingImportSettings.mesh.generateCollisions = false;
+    m_pendingImportSettings.mesh.scaleFactor = 1.0f;
 
-    u32 importedCount = 0;
-    for (const std::string& sourceFile : selectedFiles)
+    m_openImportOptionsModalNextFrame = true;
+    return true;
+}
+
+void EditorApp::DrawImportOptionsModal()
+{
+    if (m_openImportOptionsModalNextFrame)
     {
-        std::filesystem::path src(sourceFile);
-        if (!std::filesystem::exists(src, ec))
-        {
-            continue;
-        }
-
-        std::filesystem::path dst = destinationDirectory / src.filename();
-        ec.clear();
-        std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec)
-        {
-            continue;
-        }
-
-        ++importedCount;
-
-        if (m_assetImporter != nullptr)
-        {
-            std::string dstString = dst.string();
-            NormalizeSlashes(dstString);
-            static_cast<void>(m_assetImporter->RequestReimport(
-                StringView(dstString.c_str()),
-                StringView(),
-                Asset::GenaAssetType::Unknown));
-        }
+        ImGui::OpenPopup("Import Assets Options");
+        m_openImportOptionsModalNextFrame = false;
     }
 
-    if (importedCount > 0)
+    bool keepOpen = true;
+    if (!ImGui::BeginPopupModal("Import Assets Options", &keepOpen, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        m_assetBrowserPanel.Refresh();
-        GEN_LOG_INFO(kLogCategory, "[EditorApp] Imported %u asset(s)", importedCount);
-        return true;
+        if (!keepOpen)
+        {
+            m_pendingImportSourceFiles.clear();
+        }
+        return;
     }
 
-    return false;
+    if (m_pendingImportSourceFiles.empty())
+    {
+        ImGui::TextDisabled("No pending files selected.");
+        if (ImGui::Button("Close"))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return;
+    }
+
+    if (ImGui::CollapsingHeader("Import Summary", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::Text("Files: %d", static_cast<int>(m_pendingImportSourceFiles.size()));
+        ImGui::TextWrapped("Destination: %s", m_pendingImportDestination.string().c_str());
+    }
+
+    if (ImGui::CollapsingHeader("Selected Files", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::BeginChild("##PendingImportFiles", ImVec2(520.0f, 120.0f), true))
+        {
+            for (const std::string& file : m_pendingImportSourceFiles)
+            {
+                ImGui::TextUnformatted(file.c_str());
+            }
+        }
+        ImGui::EndChild();
+    }
+
+    ImGui::Separator();
+
+    Asset::MeshImportSettings& mesh = m_pendingImportSettings.mesh;
+    if (ImGui::CollapsingHeader("Geometry Processing", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(ImGui::Checkbox("Generate Normals", &mesh.generateNormals));
+        static_cast<void>(ImGui::Checkbox("Generate Tangents", &mesh.generateTangents));
+        static_cast<void>(ImGui::Checkbox("Join Identical Vertices", &mesh.joinIdenticalVerts));
+        static_cast<void>(ImGui::Checkbox("Optimize Meshes", &mesh.optimizeMeshes));
+    }
+
+    if (ImGui::CollapsingHeader("Animation and Instancing", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(ImGui::Checkbox("Import Animations", &mesh.importAnimations));
+        static_cast<void>(ImGui::Checkbox("Combine Meshes (material compaction)", &mesh.combineMeshes));
+        static_cast<void>(ImGui::Checkbox("Preserve Node Instancing Manifest", &mesh.preserveNodeInstancing));
+    }
+
+    if (ImGui::CollapsingHeader("Material Extraction", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(ImGui::Checkbox("Extract Textures", &mesh.extractTextures));
+        static_cast<void>(ImGui::Checkbox("Extract Materials", &mesh.extractMaterials));
+    }
+
+    if (ImGui::CollapsingHeader("Collision and Scale", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(ImGui::Checkbox("Generate Collisions", &mesh.generateCollisions));
+        static_cast<void>(ImGui::DragFloat("Scale Factor", &mesh.scaleFactor, 0.01f, 0.001f, 100.0f, "%.3f"));
+    }
+
+    if (mesh.extractMaterials && !mesh.extractTextures)
+    {
+        mesh.extractTextures = true;
+    }
+    mesh.scaleFactor = std::max(mesh.scaleFactor, 0.001f);
+
+    ImGui::Separator();
+
+    if (ImGui::Button("Cancel", ImVec2(140.0f, 0.0f)))
+    {
+        m_pendingImportSourceFiles.clear();
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Import", ImVec2(140.0f, 0.0f)))
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(m_pendingImportDestination, ec);
+
+        u32 importedCount = 0;
+        for (const std::string& sourceFile : m_pendingImportSourceFiles)
+        {
+            std::filesystem::path src(sourceFile);
+            if (!std::filesystem::exists(src, ec))
+            {
+                continue;
+            }
+
+            std::filesystem::path dst = m_pendingImportDestination / src.filename();
+            ec.clear();
+            std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+            {
+                continue;
+            }
+
+            ++importedCount;
+
+            if (m_assetImporter != nullptr)
+            {
+                std::string dstString = dst.string();
+                NormalizeSlashes(dstString);
+
+                Asset::ImportSettings requestSettings = m_pendingImportSettings;
+                requestSettings.assetType = Asset::AssetImporter::DetectAssetType(
+                    StringView(dstString.c_str(), dstString.size()));
+
+                const bool importerSupportsType =
+                    requestSettings.assetType == Asset::GenaAssetType::Mesh
+                    || requestSettings.assetType == Asset::GenaAssetType::Texture;
+                if (!importerSupportsType)
+                {
+                    continue;
+                }
+
+                const usize srcCopy = std::min(dstString.size(), sizeof(requestSettings.sourcePath) - 1u);
+                std::memcpy(requestSettings.sourcePath, dstString.c_str(), srcCopy);
+                requestSettings.sourcePath[srcCopy] = '\0';
+                requestSettings.outputPath[0] = '\0';
+
+                static_cast<void>(m_assetImporter->RequestReimport(
+                    StringView(dstString.c_str(), dstString.size()),
+                    StringView(),
+                    requestSettings.assetType,
+                    &requestSettings));
+
+                static_cast<void>(m_assetImporter->ApplyImportSettings(requestSettings));
+            }
+        }
+
+        if (importedCount > 0)
+        {
+            m_assetBrowserPanel.Refresh();
+            GEN_LOG_INFO(kLogCategory, "[EditorApp] Imported %u asset(s)", importedCount);
+        }
+
+        m_pendingImportSourceFiles.clear();
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
 }
 
 void EditorApp::LoadRecentScenes()

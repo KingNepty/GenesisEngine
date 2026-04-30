@@ -10,6 +10,7 @@ genesis_add_module(
     SOURCES
         Private/AnimatorSystem.cpp
         Private/AnimationSystem.cpp
+        Private/SkeletalAnimationBinding.cpp
         Private/Camera.cpp
         Private/CameraSystem.cpp
         Private/MaterialSource.cpp
@@ -22,6 +23,7 @@ genesis_add_module(
         Include/Genesis/Scene/ActiveComponent.h
         Include/Genesis/Scene/AnimatorSystem.h
         Include/Genesis/Scene/AnimationSystem.h
+        Include/Genesis/Scene/SkeletalAnimationBinding.h
         Include/Genesis/Scene/Camera.h
         Include/Genesis/Scene/CameraComponent.h
         Include/Genesis/Scene/CameraSystem.h

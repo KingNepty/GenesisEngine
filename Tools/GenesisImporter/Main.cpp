@@ -354,6 +354,7 @@ void CollectSceneNodes(
 
 [[nodiscard]] bool ExtractSkeleton(
     const aiScene* scene,
+    float scaleFactor,
     std::vector<ImportedBone>& outBones,
     std::unordered_map<std::string, std::uint32_t>& outBoneIndexByName)
 {
@@ -416,6 +417,52 @@ void CollectSceneNodes(
         }
     }
 
+    if (included.empty() && scene->mNumAnimations > 0)
+    {
+        for (unsigned int animIndex = 0; animIndex < scene->mNumAnimations; ++animIndex)
+        {
+            const aiAnimation* animation = scene->mAnimations[animIndex];
+            if (animation == nullptr)
+            {
+                continue;
+            }
+
+            for (unsigned int channelIndex = 0; channelIndex < animation->mNumChannels; ++channelIndex)
+            {
+                const aiNodeAnim* channel = animation->mChannels[channelIndex];
+                if (channel == nullptr)
+                {
+                    continue;
+                }
+
+                const std::string boneName = ToNodeName(channel->mNodeName);
+                if (boneName.empty())
+                {
+                    continue;
+                }
+
+                included.insert(boneName);
+
+                std::string cursor = boneName;
+                while (true)
+                {
+                    const auto parentIt = parentByName.find(cursor);
+                    if (parentIt == parentByName.end() || parentIt->second.empty())
+                    {
+                        break;
+                    }
+
+                    const std::string& parentName = parentIt->second;
+                    if (!included.insert(parentName).second)
+                    {
+                        break;
+                    }
+                    cursor = parentName;
+                }
+            }
+        }
+    }
+
     if (included.empty())
     {
         return false;
@@ -472,6 +519,9 @@ void CollectSceneNodes(
 
         const auto invIt = inverseBindByName.find(bone.name);
         bone.inverseBindPose = (invIt != inverseBindByName.end()) ? invIt->second : aiMatrix4x4();
+        bone.inverseBindPose.a4 *= scaleFactor;
+        bone.inverseBindPose.b4 *= scaleFactor;
+        bone.inverseBindPose.c4 *= scaleFactor;
 
         const auto nodeIt = nodeByName.find(bone.name);
         if (nodeIt != nodeByName.end() && nodeIt->second != nullptr)
@@ -480,6 +530,7 @@ void CollectSceneNodes(
                 bone.bindScale,
                 bone.bindRotation,
                 bone.bindTranslation);
+            bone.bindTranslation *= scaleFactor;
         }
 
         outBones[i] = bone;
@@ -630,6 +681,7 @@ void AppendNodeMeshes(
     const aiScene* scene,
     const aiNode* node,
     const aiMatrix4x4& parentTransform,
+    float scaleFactor,
     bool flipUvV,
     WindFallbackMode windFallbackMode,
     std::vector<MeshVertex>& outVertices,
@@ -719,7 +771,8 @@ void AppendNodeMeshes(
         {
             for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
             {
-                const aiVector3D transformedPosition = worldTransform * mesh->mVertices[vertexIndex];
+                aiVector3D transformedPosition = worldTransform * mesh->mVertices[vertexIndex];
+                transformedPosition *= scaleFactor;
                 minVertexY = std::min(minVertexY, transformedPosition.y);
                 maxVertexY = std::max(maxVertexY, transformedPosition.y);
             }
@@ -734,7 +787,8 @@ void AppendNodeMeshes(
         {
             MeshVertex vertex{};
 
-            const aiVector3D transformedPosition = worldTransform * mesh->mVertices[vertexIndex];
+            aiVector3D transformedPosition = worldTransform * mesh->mVertices[vertexIndex];
+            transformedPosition *= scaleFactor;
             vertex.px = transformedPosition.x;
             vertex.py = transformedPosition.y;
             vertex.pz = transformedPosition.z;
@@ -941,6 +995,7 @@ void AppendNodeMeshes(
             scene,
             node->mChildren[childIndex],
             worldTransform,
+            scaleFactor,
             flipUvV,
             windFallbackMode,
             outVertices,
@@ -1703,6 +1758,7 @@ void ImportMaterialSlotsAndTextures(
 
 void ExtractAnimationClips(
     const aiScene* scene,
+    float scaleFactor,
     const std::unordered_map<std::string, std::uint32_t>& boneIndexByName,
     std::vector<ImportedAnimationClip>& outClips)
 {
@@ -1757,6 +1813,7 @@ void ExtractAnimationClips(
                 ImportedVec3Key key{};
                 key.timeSeconds = static_cast<float>(channel->mPositionKeys[i].mTime / ticksPerSecond);
                 key.value = channel->mPositionKeys[i].mValue;
+                key.value *= scaleFactor;
                 track.translations.push_back(key);
             }
 
@@ -1790,6 +1847,207 @@ void ExtractAnimationClips(
             });
 
         outClips.push_back(std::move(clip));
+    }
+}
+
+struct PackedSkeletalAnimationData
+{
+    std::vector<std::uint8_t> skeleton{};
+    std::vector<std::uint8_t> animation{};
+    std::uint32_t skeletonBoneCount = 0;
+    std::uint32_t animationClipCount = 0;
+};
+
+void BuildPackedSkeletalAnimationData(
+    const std::vector<ImportedBone>& skeletonBones,
+    const std::vector<ImportedAnimationClip>& animationClips,
+    PackedSkeletalAnimationData& outData)
+{
+    outData = PackedSkeletalAnimationData{};
+    outData.skeletonBoneCount = static_cast<std::uint32_t>(skeletonBones.size());
+    outData.animationClipCount = static_cast<std::uint32_t>(animationClips.size());
+
+    if (!skeletonBones.empty())
+    {
+        std::vector<std::string> skeletonNames;
+        skeletonNames.reserve(skeletonBones.size());
+        std::size_t skeletonStringBytes = 0;
+        for (const ImportedBone& bone : skeletonBones)
+        {
+            skeletonNames.push_back(bone.name);
+            skeletonStringBytes += bone.name.size() + 1u;
+        }
+
+        const std::size_t skeletonTableBytes = skeletonBones.size() * sizeof(GenaSkeletonBone);
+        outData.skeleton.resize(skeletonTableBytes + skeletonStringBytes);
+
+        std::size_t skeletonStringCursor = 0;
+        const std::size_t skeletonStringBase = skeletonTableBytes;
+        for (std::size_t i = 0; i < skeletonBones.size(); ++i)
+        {
+            GenaSkeletonBone packed{};
+            packed.parentIndex = skeletonBones[i].parentIndex;
+            packed.nameOffset = static_cast<std::uint32_t>(skeletonStringCursor);
+
+            const aiMatrix4x4& ibp = skeletonBones[i].inverseBindPose;
+            packed.inverseBindPose[0] = ibp.a1; packed.inverseBindPose[1] = ibp.a2; packed.inverseBindPose[2] = ibp.a3; packed.inverseBindPose[3] = ibp.a4;
+            packed.inverseBindPose[4] = ibp.b1; packed.inverseBindPose[5] = ibp.b2; packed.inverseBindPose[6] = ibp.b3; packed.inverseBindPose[7] = ibp.b4;
+            packed.inverseBindPose[8] = ibp.c1; packed.inverseBindPose[9] = ibp.c2; packed.inverseBindPose[10] = ibp.c3; packed.inverseBindPose[11] = ibp.c4;
+            packed.inverseBindPose[12] = ibp.d1; packed.inverseBindPose[13] = ibp.d2; packed.inverseBindPose[14] = ibp.d3; packed.inverseBindPose[15] = ibp.d4;
+
+            packed.bindTranslation[0] = skeletonBones[i].bindTranslation.x;
+            packed.bindTranslation[1] = skeletonBones[i].bindTranslation.y;
+            packed.bindTranslation[2] = skeletonBones[i].bindTranslation.z;
+
+            packed.bindRotation[0] = skeletonBones[i].bindRotation.x;
+            packed.bindRotation[1] = skeletonBones[i].bindRotation.y;
+            packed.bindRotation[2] = skeletonBones[i].bindRotation.z;
+            packed.bindRotation[3] = skeletonBones[i].bindRotation.w;
+
+            packed.bindScale[0] = skeletonBones[i].bindScale.x;
+            packed.bindScale[1] = skeletonBones[i].bindScale.y;
+            packed.bindScale[2] = skeletonBones[i].bindScale.z;
+
+            std::memcpy(
+                outData.skeleton.data() + (i * sizeof(GenaSkeletonBone)),
+                &packed,
+                sizeof(GenaSkeletonBone));
+
+            const std::string& boneName = skeletonNames[i];
+            std::memcpy(
+                outData.skeleton.data() + skeletonStringBase + skeletonStringCursor,
+                boneName.c_str(),
+                boneName.size() + 1u);
+            skeletonStringCursor += boneName.size() + 1u;
+        }
+    }
+
+    if (!animationClips.empty())
+    {
+        std::size_t totalChannelCount = 0;
+        std::size_t totalVec3TranslationCount = 0;
+        std::size_t totalQuatRotationCount = 0;
+        std::size_t totalVec3ScaleCount = 0;
+        std::size_t animationStringBytes = 0;
+        for (const ImportedAnimationClip& clip : animationClips)
+        {
+            totalChannelCount += clip.channels.size();
+            animationStringBytes += clip.name.size() + 1u;
+            for (const ImportedBoneTrack& channel : clip.channels)
+            {
+                totalVec3TranslationCount += channel.translations.size();
+                totalQuatRotationCount += channel.rotations.size();
+                totalVec3ScaleCount += channel.scales.size();
+            }
+        }
+
+        outData.animation.resize(
+            (animationClips.size() * sizeof(GenaAnimationClip))
+            + (totalChannelCount * sizeof(GenaAnimationChannel))
+            + (totalVec3TranslationCount * sizeof(GenaVec3Keyframe))
+            + (totalQuatRotationCount * sizeof(GenaQuatKeyframe))
+            + (totalVec3ScaleCount * sizeof(GenaVec3Keyframe))
+            + animationStringBytes);
+
+        const std::size_t clipTableOffset = 0u;
+        const std::size_t channelTableOffset = clipTableOffset + (animationClips.size() * sizeof(GenaAnimationClip));
+        const std::size_t translationKeysOffset = channelTableOffset + (totalChannelCount * sizeof(GenaAnimationChannel));
+        const std::size_t rotationKeysOffset = translationKeysOffset + (totalVec3TranslationCount * sizeof(GenaVec3Keyframe));
+        const std::size_t scaleKeysOffset = rotationKeysOffset + (totalQuatRotationCount * sizeof(GenaQuatKeyframe));
+        const std::size_t stringTableOffset = scaleKeysOffset + (totalVec3ScaleCount * sizeof(GenaVec3Keyframe));
+
+        std::size_t channelCursor = 0;
+        std::size_t translationCursor = 0;
+        std::size_t rotationCursor = 0;
+        std::size_t scaleCursor = 0;
+        std::size_t stringCursor = 0;
+
+        for (std::size_t clipIndex = 0; clipIndex < animationClips.size(); ++clipIndex)
+        {
+            const ImportedAnimationClip& srcClip = animationClips[clipIndex];
+
+            GenaAnimationClip clipMeta{};
+            clipMeta.nameOffset = static_cast<std::uint32_t>(stringCursor);
+            clipMeta.durationSeconds = srcClip.durationSeconds;
+            clipMeta.channelOffset = static_cast<std::uint32_t>(
+                channelTableOffset + (channelCursor * sizeof(GenaAnimationChannel)));
+            clipMeta.channelCount = static_cast<std::uint32_t>(srcClip.channels.size());
+
+            std::memcpy(
+                outData.animation.data() + (clipIndex * sizeof(GenaAnimationClip)),
+                &clipMeta,
+                sizeof(GenaAnimationClip));
+
+            std::memcpy(
+                outData.animation.data() + stringTableOffset + stringCursor,
+                srcClip.name.c_str(),
+                srcClip.name.size() + 1u);
+            stringCursor += srcClip.name.size() + 1u;
+
+            for (const ImportedBoneTrack& srcChannel : srcClip.channels)
+            {
+                GenaAnimationChannel channelMeta{};
+                channelMeta.boneIndex = srcChannel.boneIndex;
+                channelMeta.translationOffset = static_cast<std::uint32_t>(
+                    translationKeysOffset + (translationCursor * sizeof(GenaVec3Keyframe)));
+                channelMeta.translationCount = static_cast<std::uint32_t>(srcChannel.translations.size());
+                channelMeta.rotationOffset = static_cast<std::uint32_t>(
+                    rotationKeysOffset + (rotationCursor * sizeof(GenaQuatKeyframe)));
+                channelMeta.rotationCount = static_cast<std::uint32_t>(srcChannel.rotations.size());
+                channelMeta.scaleOffset = static_cast<std::uint32_t>(
+                    scaleKeysOffset + (scaleCursor * sizeof(GenaVec3Keyframe)));
+                channelMeta.scaleCount = static_cast<std::uint32_t>(srcChannel.scales.size());
+
+                std::memcpy(
+                    outData.animation.data() + channelTableOffset + (channelCursor * sizeof(GenaAnimationChannel)),
+                    &channelMeta,
+                    sizeof(GenaAnimationChannel));
+                ++channelCursor;
+
+                for (const ImportedVec3Key& key : srcChannel.translations)
+                {
+                    GenaVec3Keyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    std::memcpy(
+                        outData.animation.data() + translationKeysOffset + (translationCursor * sizeof(GenaVec3Keyframe)),
+                        &packed,
+                        sizeof(GenaVec3Keyframe));
+                    ++translationCursor;
+                }
+
+                for (const ImportedQuatKey& key : srcChannel.rotations)
+                {
+                    GenaQuatKeyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    packed.w = key.value.w;
+                    std::memcpy(
+                        outData.animation.data() + rotationKeysOffset + (rotationCursor * sizeof(GenaQuatKeyframe)),
+                        &packed,
+                        sizeof(GenaQuatKeyframe));
+                    ++rotationCursor;
+                }
+
+                for (const ImportedVec3Key& key : srcChannel.scales)
+                {
+                    GenaVec3Keyframe packed{};
+                    packed.timeSeconds = key.timeSeconds;
+                    packed.x = key.value.x;
+                    packed.y = key.value.y;
+                    packed.z = key.value.z;
+                    std::memcpy(
+                        outData.animation.data() + scaleKeysOffset + (scaleCursor * sizeof(GenaVec3Keyframe)),
+                        &packed,
+                        sizeof(GenaVec3Keyframe));
+                    ++scaleCursor;
+                }
+            }
+        }
     }
 }
 
@@ -1844,6 +2102,33 @@ void ExtractAnimationClips(
     return true;
 }
 
+[[nodiscard]] bool WriteSkeletonAsset(
+    const std::filesystem::path& outputPath,
+    const PackedSkeletalAnimationData& packedData,
+    const char* warningPrefix,
+    const char* successPrefix)
+{
+    GenaSkeletonMetadata skeletonMetadata{};
+    skeletonMetadata.skeletonBoneCount = packedData.skeletonBoneCount;
+    skeletonMetadata.skeletonDataOffset = 0u;
+    skeletonMetadata.skeletonDataSize = static_cast<std::uint32_t>(packedData.skeleton.size());
+    skeletonMetadata.reserved0 = 0u;
+
+    if (!WriteGenaFile(
+            outputPath,
+            GenaAssetType::Skeleton,
+            &skeletonMetadata,
+            sizeof(skeletonMetadata),
+            packedData.skeleton))
+    {
+        std::cerr << warningPrefix << outputPath.string() << "\n";
+        return false;
+    }
+
+    std::cout << successPrefix << outputPath.string() << "\n";
+    return true;
+}
+
 [[nodiscard]] bool ImportTexture(
     const std::filesystem::path& inputPath,
     const std::filesystem::path& outputPath)
@@ -1872,6 +2157,13 @@ void ExtractAnimationClips(
 [[nodiscard]] bool ImportMesh(
     const std::filesystem::path& inputPath,
     const std::filesystem::path& outputPath,
+    bool generateNormals,
+    bool generateTangents,
+    bool joinIdenticalVerts,
+    bool optimizeMeshes,
+    bool importAnimations,
+    bool combineMeshes,
+    float scaleFactor,
     bool extractTextures,
     bool extractMaterials,
     bool preserveNodeInstancing,
@@ -1894,11 +2186,23 @@ void ExtractAnimationClips(
     const bool flipUvV =
         (meshExt == ".fbx" || meshExt == ".obj" || meshExt == ".dae" || meshExt == ".gltf" || meshExt == ".glb");
 
-    unsigned int postProcessFlags = aiProcess_Triangulate
-        | aiProcess_JoinIdenticalVertices
-        | aiProcess_GenSmoothNormals
-        | aiProcess_CalcTangentSpace
-        | aiProcess_ImproveCacheLocality;
+    unsigned int postProcessFlags = aiProcess_Triangulate;
+    if (joinIdenticalVerts)
+    {
+        postProcessFlags |= aiProcess_JoinIdenticalVertices;
+    }
+    if (generateNormals)
+    {
+        postProcessFlags |= aiProcess_GenSmoothNormals;
+    }
+    if (generateTangents)
+    {
+        postProcessFlags |= aiProcess_CalcTangentSpace;
+    }
+    if (optimizeMeshes)
+    {
+        postProcessFlags |= aiProcess_ImproveCacheLocality;
+    }
 
     Assimp::Importer importer;
 
@@ -1906,7 +2210,7 @@ void ExtractAnimationClips(
         inputPath.string().c_str(),
         postProcessFlags);
 
-    if (!scene || !scene->HasMeshes() || scene->mNumMeshes == 0)
+    if (!scene)
     {
         std::cerr << "Mesh import failed: " << inputPath.string() << "\n";
         std::cerr << "Assimp error: " << importer.GetErrorString() << "\n";
@@ -1926,35 +2230,173 @@ void ExtractAnimationClips(
     std::vector<ImportedNodeInstance> nodeInstances;
     std::vector<ImportedBone> skeletonBones;
     std::unordered_map<std::string, std::uint32_t> boneIndexByName;
-    const bool hasSkeleton = ExtractSkeleton(scene, skeletonBones, boneIndexByName);
+    const bool hasSkeleton = ExtractSkeleton(scene, scaleFactor, skeletonBones, boneIndexByName);
 
     std::vector<ImportedAnimationClip> animationClips;
-    if (hasSkeleton)
+    if (hasSkeleton && importAnimations)
     {
-        ExtractAnimationClips(scene, boneIndexByName, animationClips);
+        ExtractAnimationClips(scene, scaleFactor, boneIndexByName, animationClips);
     }
 
     bool hasAuthoredWindMask = false;
 
     const aiMatrix4x4 identity;
-    AppendNodeMeshes(
-        scene,
-        scene->mRootNode,
-        identity,
-        flipUvV,
-        windFallbackMode,
-        vertices,
-        indices,
-        hasSkeleton ? &boneIndexByName : nullptr,
-        &subMeshes,
-        &usedMaterialSlots,
-        preserveNodeInstancing ? &nodeInstances : nullptr,
-        &hasAuthoredWindMask);
+    if (scene->HasMeshes() && scene->mNumMeshes > 0)
+    {
+        AppendNodeMeshes(
+            scene,
+            scene->mRootNode,
+            identity,
+            scaleFactor,
+            flipUvV,
+            windFallbackMode,
+            vertices,
+            indices,
+            hasSkeleton ? &boneIndexByName : nullptr,
+            &subMeshes,
+            &usedMaterialSlots,
+            preserveNodeInstancing ? &nodeInstances : nullptr,
+            &hasAuthoredWindMask);
+    }
+
+    auto writeAnimationAsset =
+        [](const std::filesystem::path& animationPath,
+           const PackedSkeletalAnimationData& packedData,
+           const char* warningPrefix,
+           const char* successPrefix) -> bool
+        {
+            std::vector<std::uint8_t> animationPayload;
+            animationPayload.reserve(packedData.skeleton.size() + packedData.animation.size());
+            animationPayload.insert(
+                animationPayload.end(),
+                packedData.skeleton.begin(),
+                packedData.skeleton.end());
+            animationPayload.insert(
+                animationPayload.end(),
+                packedData.animation.begin(),
+                packedData.animation.end());
+
+            GenaAnimationMetadata animationMetadata{};
+            animationMetadata.skeletonBoneCount = packedData.skeletonBoneCount;
+            animationMetadata.skeletonDataOffset = 0u;
+            animationMetadata.skeletonDataSize = static_cast<std::uint32_t>(packedData.skeleton.size());
+            animationMetadata.animationClipCount = packedData.animationClipCount;
+            animationMetadata.animationDataOffset = static_cast<std::uint32_t>(packedData.skeleton.size());
+            animationMetadata.animationDataSize = static_cast<std::uint32_t>(packedData.animation.size());
+
+            if (!WriteGenaFile(
+                    animationPath,
+                    GenaAssetType::Animation,
+                    &animationMetadata,
+                    sizeof(animationMetadata),
+                    animationPayload))
+            {
+                std::cerr << warningPrefix << animationPath.string() << "\n";
+                return false;
+            }
+
+            std::cout << successPrefix << animationPath.string() << "\n";
+            return true;
+        };
+
+    const std::string sourceToken = SanitizeToken(inputPath.stem().string());
+    const std::filesystem::path extractionRoot =
+        inputPath.parent_path() / (sourceToken + "_extracted");
+
+    auto writeStandaloneSkeletonAsset =
+        [&](const PackedSkeletalAnimationData& packedData) -> void
+        {
+            if (packedData.skeletonBoneCount == 0u || packedData.skeleton.empty())
+            {
+                return;
+            }
+
+            const std::filesystem::path skeletonOutputPath =
+                extractionRoot / (sourceToken + "_skeleton.gena");
+            (void)WriteSkeletonAsset(
+                skeletonOutputPath,
+                packedData,
+                "Warning: failed to write standalone skeleton asset: ",
+                "  Skeleton asset: ");
+        };
+
+    auto writePerActionAnimationAssets =
+        [&](const std::vector<ImportedAnimationClip>& clips) -> void
+        {
+            std::unordered_map<std::string, std::uint32_t> actionNameUseCount;
+            std::uint32_t actionAssetsWritten = 0u;
+            for (std::size_t clipIndex = 0; clipIndex < clips.size(); ++clipIndex)
+            {
+                std::vector<ImportedAnimationClip> singleClip;
+                singleClip.push_back(clips[clipIndex]);
+
+                PackedSkeletalAnimationData actionPacked{};
+                BuildPackedSkeletalAnimationData(skeletonBones, singleClip, actionPacked);
+                if (actionPacked.skeletonBoneCount == 0u || actionPacked.animationClipCount == 0u)
+                {
+                    continue;
+                }
+
+                std::string actionToken;
+                if (clips[clipIndex].name.empty())
+                {
+                    actionToken = "clip_" + std::to_string(static_cast<std::uint32_t>(clipIndex));
+                }
+                else
+                {
+                    actionToken = SanitizeToken(clips[clipIndex].name);
+                }
+
+                const std::uint32_t useCount = actionNameUseCount[actionToken]++;
+                if (useCount > 0u)
+                {
+                    actionToken += "_" + std::to_string(useCount + 1u);
+                }
+
+                const std::filesystem::path actionOutputPath =
+                    extractionRoot / (sourceToken + "_action_" + actionToken + ".gena");
+                if (writeAnimationAsset(
+                        actionOutputPath,
+                        actionPacked,
+                        "Warning: failed to write animation action asset: ",
+                        "  Animation action asset: "))
+                {
+                    ++actionAssetsWritten;
+                }
+            }
+
+            std::cout << "  Animation action assets written: " << actionAssetsWritten << "\n";
+        };
 
     if (vertices.empty() || indices.empty())
     {
-        std::cerr << "Mesh import failed: no triangle geometry in scene\n";
-        return false;
+        if (!hasSkeleton || animationClips.empty())
+        {
+            std::cerr << "Mesh import failed: no triangle geometry in scene\n";
+            return false;
+        }
+
+        PackedSkeletalAnimationData animationOnlyPacked{};
+        BuildPackedSkeletalAnimationData(skeletonBones, animationClips, animationOnlyPacked);
+        if (animationOnlyPacked.skeletonBoneCount == 0u || animationOnlyPacked.animationClipCount == 0u)
+        {
+            std::cerr << "Animation import failed: no valid skeletal animation payload\n";
+            return false;
+        }
+
+        writeStandaloneSkeletonAsset(animationOnlyPacked);
+
+        if (!writeAnimationAsset(
+                outputPath,
+                animationOnlyPacked,
+                "Warning: failed to write animation asset: ",
+                "  Animation asset: "))
+        {
+            return false;
+        }
+
+        writePerActionAnimationAssets(animationClips);
+        return true;
     }
 
     std::vector<unsigned int> sourceMaterialSlots;
@@ -1986,49 +2428,20 @@ void ExtractAnimationClips(
     }
 
     const std::size_t sourceSubMeshCount = subMeshes.size();
-    CompactContiguousSubMeshesByMaterial(subMeshes);
+    if (combineMeshes)
+    {
+        CompactContiguousSubMeshesByMaterial(subMeshes);
+    }
 
     const std::size_t vertexBytes = vertices.size() * sizeof(MeshVertex);
     const std::size_t indexBytes = indices.size() * sizeof(std::uint32_t);
     const std::size_t subMeshBytes = subMeshes.size() * sizeof(GenaMeshSubMeshNamedEx);
 
-    std::vector<std::string> skeletonNames;
-    skeletonNames.reserve(skeletonBones.size());
-    std::size_t skeletonStringBytes = 0;
-    for (const ImportedBone& bone : skeletonBones)
-    {
-        skeletonNames.push_back(bone.name);
-        skeletonStringBytes += bone.name.size() + 1u;
-    }
-    const std::size_t skeletonBytes = hasSkeleton
-        ? (skeletonBones.size() * sizeof(GenaSkeletonBone) + skeletonStringBytes)
-        : 0u;
+    PackedSkeletalAnimationData packedSkeletalAnimation{};
+    BuildPackedSkeletalAnimationData(skeletonBones, animationClips, packedSkeletalAnimation);
 
-    std::size_t totalChannelCount = 0;
-    std::size_t totalVec3TranslationCount = 0;
-    std::size_t totalQuatRotationCount = 0;
-    std::size_t totalVec3ScaleCount = 0;
-    std::size_t animationStringBytes = 0;
-    for (const ImportedAnimationClip& clip : animationClips)
-    {
-        totalChannelCount += clip.channels.size();
-        animationStringBytes += clip.name.size() + 1u;
-        for (const ImportedBoneTrack& channel : clip.channels)
-        {
-            totalVec3TranslationCount += channel.translations.size();
-            totalQuatRotationCount += channel.rotations.size();
-            totalVec3ScaleCount += channel.scales.size();
-        }
-    }
-
-    const std::size_t animationBytes = animationClips.empty()
-        ? 0u
-        : (animationClips.size() * sizeof(GenaAnimationClip)
-            + totalChannelCount * sizeof(GenaAnimationChannel)
-            + totalVec3TranslationCount * sizeof(GenaVec3Keyframe)
-            + totalQuatRotationCount * sizeof(GenaQuatKeyframe)
-            + totalVec3ScaleCount * sizeof(GenaVec3Keyframe)
-            + animationStringBytes);
+    const std::size_t skeletonBytes = packedSkeletalAnimation.skeleton.size();
+    const std::size_t animationBytes = packedSkeletalAnimation.animation.size();
 
     std::vector<std::uint8_t> payload(vertexBytes + indexBytes + subMeshBytes + skeletonBytes + animationBytes);
     if (vertexBytes > 0)
@@ -2063,151 +2476,21 @@ void ExtractAnimationClips(
     }
 
     const std::size_t skeletonDataOffset = subMeshDataOffset + subMeshBytes;
-    std::size_t skeletonStringCursor = 0;
-    if (hasSkeleton)
+    if (skeletonBytes > 0)
     {
-        const std::size_t skeletonStringBase = skeletonDataOffset + (skeletonBones.size() * sizeof(GenaSkeletonBone));
-        for (std::size_t i = 0; i < skeletonBones.size(); ++i)
-        {
-            GenaSkeletonBone packed{};
-            packed.parentIndex = skeletonBones[i].parentIndex;
-            packed.nameOffset = static_cast<std::uint32_t>(skeletonStringCursor);
-
-            const aiMatrix4x4& ibp = skeletonBones[i].inverseBindPose;
-            packed.inverseBindPose[0] = ibp.a1; packed.inverseBindPose[1] = ibp.a2; packed.inverseBindPose[2] = ibp.a3; packed.inverseBindPose[3] = ibp.a4;
-            packed.inverseBindPose[4] = ibp.b1; packed.inverseBindPose[5] = ibp.b2; packed.inverseBindPose[6] = ibp.b3; packed.inverseBindPose[7] = ibp.b4;
-            packed.inverseBindPose[8] = ibp.c1; packed.inverseBindPose[9] = ibp.c2; packed.inverseBindPose[10] = ibp.c3; packed.inverseBindPose[11] = ibp.c4;
-            packed.inverseBindPose[12] = ibp.d1; packed.inverseBindPose[13] = ibp.d2; packed.inverseBindPose[14] = ibp.d3; packed.inverseBindPose[15] = ibp.d4;
-
-            packed.bindTranslation[0] = skeletonBones[i].bindTranslation.x;
-            packed.bindTranslation[1] = skeletonBones[i].bindTranslation.y;
-            packed.bindTranslation[2] = skeletonBones[i].bindTranslation.z;
-
-            packed.bindRotation[0] = skeletonBones[i].bindRotation.x;
-            packed.bindRotation[1] = skeletonBones[i].bindRotation.y;
-            packed.bindRotation[2] = skeletonBones[i].bindRotation.z;
-            packed.bindRotation[3] = skeletonBones[i].bindRotation.w;
-
-            packed.bindScale[0] = skeletonBones[i].bindScale.x;
-            packed.bindScale[1] = skeletonBones[i].bindScale.y;
-            packed.bindScale[2] = skeletonBones[i].bindScale.z;
-
-            std::memcpy(
-                payload.data() + skeletonDataOffset + (i * sizeof(GenaSkeletonBone)),
-                &packed,
-                sizeof(GenaSkeletonBone));
-
-            const std::string& boneName = skeletonNames[i];
-            std::memcpy(
-                payload.data() + skeletonStringBase + skeletonStringCursor,
-                boneName.c_str(),
-                boneName.size() + 1u);
-            skeletonStringCursor += boneName.size() + 1u;
-        }
+        std::memcpy(
+            payload.data() + skeletonDataOffset,
+            packedSkeletalAnimation.skeleton.data(),
+            skeletonBytes);
     }
 
     const std::size_t animationDataOffset = skeletonDataOffset + skeletonBytes;
-    if (!animationClips.empty())
+    if (animationBytes > 0)
     {
-        const std::size_t clipTableOffset = animationDataOffset;
-        const std::size_t channelTableOffset = clipTableOffset + (animationClips.size() * sizeof(GenaAnimationClip));
-        const std::size_t translationKeysOffset = channelTableOffset + (totalChannelCount * sizeof(GenaAnimationChannel));
-        const std::size_t rotationKeysOffset = translationKeysOffset + (totalVec3TranslationCount * sizeof(GenaVec3Keyframe));
-        const std::size_t scaleKeysOffset = rotationKeysOffset + (totalQuatRotationCount * sizeof(GenaQuatKeyframe));
-        const std::size_t stringTableOffset = scaleKeysOffset + (totalVec3ScaleCount * sizeof(GenaVec3Keyframe));
-
-        std::size_t channelCursor = 0;
-        std::size_t translationCursor = 0;
-        std::size_t rotationCursor = 0;
-        std::size_t scaleCursor = 0;
-        std::size_t stringCursor = 0;
-
-        for (std::size_t clipIndex = 0; clipIndex < animationClips.size(); ++clipIndex)
-        {
-            const ImportedAnimationClip& srcClip = animationClips[clipIndex];
-
-            GenaAnimationClip clipMeta{};
-            clipMeta.nameOffset = static_cast<std::uint32_t>(stringCursor);
-            clipMeta.durationSeconds = srcClip.durationSeconds;
-            clipMeta.channelOffset = static_cast<std::uint32_t>(
-                (channelTableOffset - animationDataOffset) + (channelCursor * sizeof(GenaAnimationChannel)));
-            clipMeta.channelCount = static_cast<std::uint32_t>(srcClip.channels.size());
-
-            std::memcpy(
-                payload.data() + clipTableOffset + (clipIndex * sizeof(GenaAnimationClip)),
-                &clipMeta,
-                sizeof(GenaAnimationClip));
-
-            std::memcpy(
-                payload.data() + stringTableOffset + stringCursor,
-                srcClip.name.c_str(),
-                srcClip.name.size() + 1u);
-            stringCursor += srcClip.name.size() + 1u;
-
-            for (const ImportedBoneTrack& srcChannel : srcClip.channels)
-            {
-                GenaAnimationChannel channelMeta{};
-                channelMeta.boneIndex = srcChannel.boneIndex;
-                channelMeta.translationOffset = static_cast<std::uint32_t>(
-                    (translationKeysOffset - animationDataOffset) + (translationCursor * sizeof(GenaVec3Keyframe)));
-                channelMeta.translationCount = static_cast<std::uint32_t>(srcChannel.translations.size());
-                channelMeta.rotationOffset = static_cast<std::uint32_t>(
-                    (rotationKeysOffset - animationDataOffset) + (rotationCursor * sizeof(GenaQuatKeyframe)));
-                channelMeta.rotationCount = static_cast<std::uint32_t>(srcChannel.rotations.size());
-                channelMeta.scaleOffset = static_cast<std::uint32_t>(
-                    (scaleKeysOffset - animationDataOffset) + (scaleCursor * sizeof(GenaVec3Keyframe)));
-                channelMeta.scaleCount = static_cast<std::uint32_t>(srcChannel.scales.size());
-
-                std::memcpy(
-                    payload.data() + channelTableOffset + (channelCursor * sizeof(GenaAnimationChannel)),
-                    &channelMeta,
-                    sizeof(GenaAnimationChannel));
-                ++channelCursor;
-
-                for (const ImportedVec3Key& key : srcChannel.translations)
-                {
-                    GenaVec3Keyframe packed{};
-                    packed.timeSeconds = key.timeSeconds;
-                    packed.x = key.value.x;
-                    packed.y = key.value.y;
-                    packed.z = key.value.z;
-                    std::memcpy(
-                        payload.data() + translationKeysOffset + (translationCursor * sizeof(GenaVec3Keyframe)),
-                        &packed,
-                        sizeof(GenaVec3Keyframe));
-                    ++translationCursor;
-                }
-
-                for (const ImportedQuatKey& key : srcChannel.rotations)
-                {
-                    GenaQuatKeyframe packed{};
-                    packed.timeSeconds = key.timeSeconds;
-                    packed.x = key.value.x;
-                    packed.y = key.value.y;
-                    packed.z = key.value.z;
-                    packed.w = key.value.w;
-                    std::memcpy(
-                        payload.data() + rotationKeysOffset + (rotationCursor * sizeof(GenaQuatKeyframe)),
-                        &packed,
-                        sizeof(GenaQuatKeyframe));
-                    ++rotationCursor;
-                }
-
-                for (const ImportedVec3Key& key : srcChannel.scales)
-                {
-                    GenaVec3Keyframe packed{};
-                    packed.timeSeconds = key.timeSeconds;
-                    packed.x = key.value.x;
-                    packed.y = key.value.y;
-                    packed.z = key.value.z;
-                    std::memcpy(
-                        payload.data() + scaleKeysOffset + (scaleCursor * sizeof(GenaVec3Keyframe)),
-                        &packed,
-                        sizeof(GenaVec3Keyframe));
-                    ++scaleCursor;
-                }
-            }
-        }
+        std::memcpy(
+            payload.data() + animationDataOffset,
+            packedSkeletalAnimation.animation.data(),
+            animationBytes);
     }
 
     GenaMeshMetadataEx3 meshMetadata{};
@@ -2223,10 +2506,10 @@ void ExtractAnimationClips(
     meshMetadata.baseEx2.baseEx.subMeshDataOffset = static_cast<std::uint32_t>(subMeshDataOffset);
     meshMetadata.baseEx2.baseEx.subMeshDataSize = static_cast<std::uint32_t>(subMeshBytes);
     meshMetadata.baseEx2.baseEx.reserved0 = 0;
-    meshMetadata.baseEx2.skeletonBoneCount = static_cast<std::uint32_t>(skeletonBones.size());
+    meshMetadata.baseEx2.skeletonBoneCount = packedSkeletalAnimation.skeletonBoneCount;
     meshMetadata.baseEx2.skeletonDataOffset = static_cast<std::uint32_t>(skeletonDataOffset);
     meshMetadata.baseEx2.skeletonDataSize = static_cast<std::uint32_t>(skeletonBytes);
-    meshMetadata.baseEx2.animationClipCount = static_cast<std::uint32_t>(animationClips.size());
+    meshMetadata.baseEx2.animationClipCount = packedSkeletalAnimation.animationClipCount;
     meshMetadata.baseEx2.animationDataOffset = static_cast<std::uint32_t>(animationDataOffset);
     meshMetadata.baseEx2.animationDataSize = static_cast<std::uint32_t>(animationBytes);
     meshMetadata.hasWindMask = hasAuthoredWindMask ? 1u : 0u;
@@ -2240,8 +2523,19 @@ void ExtractAnimationClips(
         return false;
     }
 
-    const std::filesystem::path extractionRoot =
-        inputPath.parent_path() / (SanitizeToken(inputPath.stem().string()) + "_extracted");
+    writeStandaloneSkeletonAsset(packedSkeletalAnimation);
+
+    if (packedSkeletalAnimation.skeletonBoneCount > 0u
+        && packedSkeletalAnimation.animationClipCount > 0u)
+    {
+        const std::filesystem::path animationOutputPath = extractionRoot / (sourceToken + "_animations.gena");
+        (void)writeAnimationAsset(
+            animationOutputPath,
+            packedSkeletalAnimation,
+            "Warning: failed to write standalone animation asset: ",
+            "  Standalone animation asset: ");
+        writePerActionAnimationAssets(animationClips);
+    }
 
     if (preserveNodeInstancing)
     {
@@ -2301,6 +2595,9 @@ void ExtractAnimationClips(
                 break;
         }
     }
+    std::cout << "  Combine meshes: " << (combineMeshes ? "enabled" : "disabled") << "\n";
+    std::cout << "  Import animations: " << (importAnimations ? "enabled" : "disabled") << "\n";
+    std::cout << "  Scale factor: " << scaleFactor << "\n";
     std::cout << "  UV V flip: " << (flipUvV ? "enabled" : "disabled") << " (extension: " << meshExt << ")\n";
     return true;
 }
@@ -2345,7 +2642,20 @@ void ExtractAnimationClips(
 [[nodiscard]] void PrintUsage()
 {
     std::cout << "GenesisImporter usage:\n";
-    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [--extract-textures] [--extract-materials] [--preserve-node-instancing] [--wind-fallback uniform|gradient|random]\n";
+    std::cout << "  GenesisImporter --input <file> --output <file.gena> [--type mesh|texture] [mesh options...]\n";
+    std::cout << "\n";
+    std::cout << "Mesh options:\n";
+    std::cout << "  --generate-normals / --no-generate-normals\n";
+    std::cout << "  --generate-tangents / --no-generate-tangents\n";
+    std::cout << "  --join-identical-verts / --no-join-identical-verts\n";
+    std::cout << "  --optimize-meshes / --no-optimize-meshes\n";
+    std::cout << "  --import-animations / --no-import-animations\n";
+    std::cout << "  --combine-meshes / --no-combine-meshes\n";
+    std::cout << "  --extract-textures / --no-extract-textures\n";
+    std::cout << "  --extract-materials / --no-extract-materials\n";
+    std::cout << "  --preserve-node-instancing\n";
+    std::cout << "  --wind-fallback uniform|gradient|random\n";
+    std::cout << "  --scale <value>\n";
     std::cout << "\n";
     std::cout << "Examples:\n";
     std::cout << "  GenesisImporter --input hero.gltf --output hero_mesh.gena --type mesh\n";
@@ -2359,9 +2669,16 @@ int main(int argc, char** argv)
     std::filesystem::path inputPath;
     std::filesystem::path outputPath;
     std::string typeArg;
+    bool generateNormals = true;
+    bool generateTangents = true;
+    bool joinIdenticalVerts = true;
+    bool optimizeMeshes = true;
+    bool importAnimations = true;
+    bool combineMeshes = true;
     bool extractTextures = true;
     bool extractMaterials = true;
     bool preserveNodeInstancing = false;
+    float scaleFactor = 1.0f;
     WindFallbackMode windFallbackMode = WindFallbackMode::Gradient;
 
     for (int i = 1; i < argc; ++i)
@@ -2389,13 +2706,88 @@ int main(int argc, char** argv)
         {
             extractTextures = true;
         }
+        else if (arg == "--no-extract-textures")
+        {
+            extractTextures = false;
+        }
         else if (arg == "--extract-materials")
         {
             extractMaterials = true;
         }
+        else if (arg == "--no-extract-materials")
+        {
+            extractMaterials = false;
+        }
+        else if (arg == "--generate-normals")
+        {
+            generateNormals = true;
+        }
+        else if (arg == "--no-generate-normals")
+        {
+            generateNormals = false;
+        }
+        else if (arg == "--generate-tangents")
+        {
+            generateTangents = true;
+        }
+        else if (arg == "--no-generate-tangents")
+        {
+            generateTangents = false;
+        }
+        else if (arg == "--join-identical-verts")
+        {
+            joinIdenticalVerts = true;
+        }
+        else if (arg == "--no-join-identical-verts")
+        {
+            joinIdenticalVerts = false;
+        }
+        else if (arg == "--optimize-meshes")
+        {
+            optimizeMeshes = true;
+        }
+        else if (arg == "--no-optimize-meshes")
+        {
+            optimizeMeshes = false;
+        }
+        else if (arg == "--import-animations")
+        {
+            importAnimations = true;
+        }
+        else if (arg == "--no-import-animations")
+        {
+            importAnimations = false;
+        }
+        else if (arg == "--combine-meshes")
+        {
+            combineMeshes = true;
+        }
+        else if (arg == "--no-combine-meshes")
+        {
+            combineMeshes = false;
+        }
         else if (arg == "--preserve-node-instancing")
         {
             preserveNodeInstancing = true;
+        }
+        else if (arg == "--scale" && (i + 1) < argc)
+        {
+            const std::string scaleArg = argv[++i];
+            try
+            {
+                scaleFactor = std::stof(scaleArg);
+            }
+            catch (...)
+            {
+                std::cerr << "Invalid --scale value: " << scaleArg << "\n";
+                return 1;
+            }
+
+            if (!(scaleFactor > 0.0f))
+            {
+                std::cerr << "Invalid --scale value: " << scaleArg << " (must be > 0)\n";
+                return 1;
+            }
         }
         else if (arg == "--wind-fallback" && (i + 1) < argc)
         {
@@ -2457,6 +2849,13 @@ int main(int argc, char** argv)
         success = ImportMesh(
             inputPath,
             outputPath,
+            generateNormals,
+            generateTangents,
+            joinIdenticalVerts,
+            optimizeMeshes,
+            importAnimations,
+            combineMeshes,
+            scaleFactor,
             extractTextures,
             extractMaterials,
             preserveNodeInstancing,

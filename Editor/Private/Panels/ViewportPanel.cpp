@@ -670,6 +670,69 @@ static void ClearViewportMeshViewCache()
     }
 }
 
+[[maybe_unused]] static void DrawSkeletalDebugOverlay(const Genesis::Editor::EditorState& state,
+                                                      const Genesis::Editor::EditorPreferences& preferences,
+                                                      Genesis::ECS::Registry& registry,
+                                                      const Genesis::Scene::Camera& camera,
+                                                      const ImVec2& imageMin,
+                                                      Genesis::f32 viewportWidth,
+                                                      Genesis::f32 viewportHeight)
+{
+    if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
+    {
+        return;
+    }
+
+    const auto* transform = registry.TryGetComponent<Genesis::Scene::TransformComponent>(state.selectedEntity);
+    const auto* skeletalMesh = registry.TryGetComponent<Genesis::Scene::SkeletalMeshComponent>(state.selectedEntity);
+    const auto* skeletalPose = registry.TryGetComponent<Genesis::Scene::SkeletalPoseComponent>(state.selectedEntity);
+    const auto* animationPlayer = registry.TryGetComponent<Genesis::Scene::AnimationPlayerComponent>(state.selectedEntity);
+    if (transform == nullptr
+        || skeletalMesh == nullptr
+        || skeletalPose == nullptr
+        || animationPlayer == nullptr
+        || !animationPlayer->debugDrawSkeleton
+        || !skeletalMesh->IsValid()
+        || !skeletalPose->poseValid)
+    {
+        return;
+    }
+
+    const auto lines = Genesis::Scene::BuildSkeletonDebugLines(
+        *skeletalMesh->skeleton,
+        skeletalPose->globalPose,
+        &transform->worldMatrix);
+    if (lines.empty())
+    {
+        return;
+    }
+
+    glm::mat4 viewMat = static_cast<glm::mat4>(camera.GetViewMatrix());
+    glm::mat4 projMat = static_cast<glm::mat4>(camera.GetProjectionMatrix());
+    projMat[1][1] *= -1.0f;
+    const Genesis::Mat4x4 viewProj = Genesis::Mat4x4(projMat * viewMat);
+
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(
+        ImVec4(preferences.selectionColor.x, preferences.selectionColor.y, preferences.selectionColor.z, 1.0f));
+    const float thickness = (preferences.selectionLineThickness < 1.0f)
+        ? 1.0f
+        : preferences.selectionLineThickness;
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+
+    for (const Genesis::Scene::SkeletonDebugLine& line : lines)
+    {
+        ImVec2 startPoint{};
+        ImVec2 endPoint{};
+        if (!ProjectWorldPoint(viewProj, line.start, imageMin, viewportWidth, viewportHeight, startPoint)
+            || !ProjectWorldPoint(viewProj, line.end, imageMin, viewportWidth, viewportHeight, endPoint))
+        {
+            continue;
+        }
+
+        drawList->AddLine(startPoint, endPoint, color, thickness);
+    }
+}
+
 [[maybe_unused]] [[nodiscard]] static Genesis::ECS::Entity PickEntityAtMouse(const Genesis::Scene::Camera& camera,
                                                             Genesis::ECS::Registry& registry,
                                                             Genesis::Runtime::EngineContext& ctx,
@@ -1794,6 +1857,18 @@ void ViewportPanel::Draw(EditorState& state,
         imageMin.y,
         viewportWidth,
         viewportHeight);
+
+    if (registry != nullptr)
+    {
+        DrawSkeletalDebugOverlay(
+            state,
+            preferences,
+            *registry,
+            cam,
+            imageMin,
+            viewportWidth,
+            viewportHeight);
+    }
 
     if (registry != nullptr)
     {

@@ -28,6 +28,9 @@ struct MeshImportSettings
     bool  generateTangents     = true;   ///< Generate tangents/bitangents.
     bool  joinIdenticalVerts   = true;   ///< Merge duplicate vertices.
     bool  optimizeMeshes       = true;   ///< Optimize for cache locality.
+    bool  importAnimations     = true;   ///< Import animation clips from source scene.
+    bool  combineMeshes        = true;   ///< Compact contiguous submeshes by material.
+    bool  preserveNodeInstancing = false;///< Emit node instancing manifest from source nodes.
     bool  extractTextures      = true;   ///< Extract textures to <mesh>_extracted.
     bool  extractMaterials     = true;   ///< Extract materials to <mesh>_extracted.
     bool  generateCollisions   = false;  ///< Auto-create mesh collider in editor flows.

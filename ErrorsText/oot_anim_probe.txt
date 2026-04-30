@@ -1,0 +1,15 @@
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_action_Take_001.gena
+  type=6 dataSize=143751 depCount=0 typeMetaSize=32
+  skeletonBoneCount=101 skeletonDataOffset=0 skeletonDataSize=13582
+  animationClipCount=1 animationDataOffset=13582 animationDataSize=130169
+  firstClip nameOffset=0 duration=0.8 channelOffset=16 channelCount=98
+
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOTA_anim_link_455_link_normal_run_free_extracted/OOTA_anim_link_455_link_normal_run_free_animations.gena
+  type=6 dataSize=143751 depCount=0 typeMetaSize=32
+  skeletonBoneCount=101 skeletonDataOffset=0 skeletonDataSize=13582
+  animationClipCount=1 animationDataOffset=13582 animationDataSize=130169
+  firstClip nameOffset=0 duration=0.8 channelOffset=16 channelCount=98
+
+FILE: W:/ENGINE/GENESIS/Genesis/ProjectAssets/Characters/OOT_AdultLink_test.gena
+  type=1 dataSize=381004 depCount=0 typeMetaSize=48
+

@@ -316,10 +316,17 @@ void AnimatorStateMachinePanel::Draw(EditorState& state, ECS::Registry& registry
         return;
     }
 
+    DrawContent(state, registry);
+
+    ImGui::End();
+}
+
+void AnimatorStateMachinePanel::DrawContent(EditorState& state, ECS::Registry& registry)
+{
+
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("Select an entity to edit animator state machine data.");
-        ImGui::End();
         return;
     }
 
@@ -337,8 +344,6 @@ void AnimatorStateMachinePanel::Draw(EditorState& state, ECS::Registry& registry
                 registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
             }
         }
-
-        ImGui::End();
         return;
     }
 
@@ -661,7 +666,6 @@ void AnimatorStateMachinePanel::Draw(EditorState& state, ECS::Registry& registry
         }
     }
 
-    ImGui::End();
 }
 
 } // namespace Genesis::Editor

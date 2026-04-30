@@ -40,6 +40,7 @@
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <cstdlib>
 #include <thread>
@@ -454,6 +455,26 @@ bool LoadStartupSceneToRegistry(
     {
         (void)ensureMapped(e);
     });
+    ECS::Query<ECS::Read<Scene::SkeletalMeshComponent>> srcSkeletalMeshes(src);
+    srcSkeletalMeshes.ForEachWithEntity([&](ECS::Entity e, const Scene::SkeletalMeshComponent&)
+    {
+        (void)ensureMapped(e);
+    });
+    ECS::Query<ECS::Read<Scene::SkeletalPoseComponent>> srcSkeletalPoses(src);
+    srcSkeletalPoses.ForEachWithEntity([&](ECS::Entity e, const Scene::SkeletalPoseComponent&)
+    {
+        (void)ensureMapped(e);
+    });
+    ECS::Query<ECS::Read<Scene::AnimationPlayerComponent>> srcAnimationPlayers(src);
+    srcAnimationPlayers.ForEachWithEntity([&](ECS::Entity e, const Scene::AnimationPlayerComponent&)
+    {
+        (void)ensureMapped(e);
+    });
+    ECS::Query<ECS::Read<Scene::AnimatorComponent>> srcAnimators(src);
+    srcAnimators.ForEachWithEntity([&](ECS::Entity e, const Scene::AnimatorComponent&)
+    {
+        (void)ensureMapped(e);
+    });
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
     {
@@ -508,6 +529,26 @@ bool LoadStartupSceneToRegistry(
                 src.TryGetComponent<Scene::ParticleSystemComponent>(srcEntity))
         {
             registry.AddComponent<Scene::ParticleSystemComponent>(dstEntity, *particleSystem);
+        }
+        if (const Scene::SkeletalMeshComponent* skeletalMesh =
+                src.TryGetComponent<Scene::SkeletalMeshComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::SkeletalMeshComponent>(dstEntity, *skeletalMesh);
+        }
+        if (const Scene::SkeletalPoseComponent* skeletalPose =
+                src.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::SkeletalPoseComponent>(dstEntity, *skeletalPose);
+        }
+        if (const Scene::AnimationPlayerComponent* animationPlayer =
+                src.TryGetComponent<Scene::AnimationPlayerComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::AnimationPlayerComponent>(dstEntity, *animationPlayer);
+        }
+        if (const Scene::AnimatorComponent* animator =
+                src.TryGetComponent<Scene::AnimatorComponent>(srcEntity))
+        {
+            registry.AddComponent<Scene::AnimatorComponent>(dstEntity, *animator);
         }
     }
 

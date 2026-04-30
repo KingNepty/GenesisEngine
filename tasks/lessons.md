@@ -4,6 +4,305 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Animation - Graph-Centric Authoring Fusion Contract
+
+❌ WRONG:
+Keeping animation authoring split into parallel subpanels/tabs (graph/state-machine/blend-tree) while also duplicating create-state controls outside the graph.
+
+✅ CORRECT:
+Keep one fused Animation System surface where graph interactions are primary: state creation comes from graph right-click actions, state nodes are directly draggable, entry state is explicitly chosen, and state-machine parameter/transition-condition controls live in state details.
+
+RULE:
+Animation authoring UX must stay graph-centric and fused; avoid reintroducing detached tab workflows or duplicate non-graph create-state entry points.
+
+---
+
+### Editor/Animation - Canvas Context Popup Trigger Contract
+
+❌ WRONG:
+Using `BeginPopupContextWindow(..., ImGuiPopupFlags_NoOpenOverItems)` on a graph canvas fully covered by an `InvisibleButton`, which keeps the pointer over an item and prevents popup opening.
+
+✅ CORRECT:
+Open the canvas popup explicitly on right-click when hovering empty graph space, then render it with `BeginPopup(...)`; suppress canvas popup when a state node is hovered so node context menus keep priority.
+
+RULE:
+For full-surface graph canvases, do not rely on `NoOpenOverItems` popup helpers; use explicit open conditions tied to canvas/node hover ownership.
+
+---
+
+### Editor/Animation - Canvas Input Ownership Contract
+
+❌ WRONG:
+Making the graph background a clickable full-canvas `InvisibleButton`, which can capture active mouse ownership and prevent overlapping state-node widgets from receiving left-click select/drag interactions.
+
+✅ CORRECT:
+Use a non-clickable canvas coverage item (or equivalent bounds test) for hover math, and keep click ownership on node widgets for selection/drag while reserving canvas clicks for empty-space actions.
+
+RULE:
+Graph background hit areas must never steal primary click ownership from state nodes.
+
+---
+
+### Editor/Animation - Canvas Wheel Ownership Contract
+
+❌ WRONG:
+Allowing animation graph canvas wheel zoom to bubble into parent panel scroll, so zoom-out gestures scroll the whole panel even when the cursor is over the graph.
+
+✅ CORRECT:
+Configure the graph child window to capture wheel intent (`ImGuiWindowFlags_NoScrollWithMouse`) and use hovered-canvas checks for zoom so wheel interaction remains local to graph navigation.
+
+RULE:
+When canvas zoom is bound to the mouse wheel, parent panel scrolling must not consume the same wheel input while the canvas is hovered.
+
+---
+
+### Editor/Animation - Transition Link Intent + Cancel Contract
+
+❌ WRONG:
+Starting transition linking implicitly on every state right-click and leaving pending-link mode active when users right-click empty canvas or click outside the graph.
+
+✅ CORRECT:
+Start linking only from explicit state context action (`Start Transition Link`) and provide clear cancellation paths (right-click empty canvas while linking, or any click outside the graph canvas).
+
+RULE:
+Graph link creation must be intentional and always cancellable without creating unintended transitions.
+
+---
+
+### Scene/Animation - Standalone Motion Reference Stability Contract
+
+❌ WRONG:
+Authoring animator direct clips and blend-tree points only as transient indices into whichever clip library happened to be bound that frame, which prevents multi-asset character blending and makes standalone action assets unusable outside a single source library.
+
+✅ CORRECT:
+Persist optional animation-asset references per direct clip and blend-tree point, rebuild the per-entity clip library from compatible standalone animation assets before animator evaluation, and resolve authored asset-local clip slots into runtime indices only as a late binding step.
+
+RULE:
+Standalone animation blending must be authored with stable asset-backed motion references; transient clip-library indices are legacy fallback only.
+
+---
+
+### Scene/Animation - Pre-Simulation Source Binding Contract
+
+❌ WRONG:
+Resolving `AnimationPlayerComponent` clip sources and `SkeletalMeshComponent` skeleton pointers only in late render submission paths, after animator/animation systems already updated for the frame.
+
+✅ CORRECT:
+Refresh skeletal animation bindings before simulation (edit-mode animation updates and play-mode fixed ticks) so selected animation assets are available during sampling.
+
+RULE:
+Animation source/skeleton binding must execute before animator/animation system updates; render-time binding alone is not sufficient.
+
+---
+
+### Scene/Animation - Standalone Skeleton Asset Ownership Contract
+
+❌ WRONG:
+Treating the mesh asset or standalone animation asset that happened to provide embedded skeleton bytes as the authoritative skeleton identity, while editor/runtime maintain separate binding code paths and late render submission can overwrite the correct pre-simulation state.
+
+✅ CORRECT:
+Emit/register a standalone `Skeleton` asset for imported skeletal content, persist that skeleton asset as the descriptor dependency for imported mesh/animation artifacts, and resolve `SkeletalMeshComponent` / `AnimationClip::skeletonAssetId` from that dependency through one shared pre-simulation binding path used by both editor and standalone runtime.
+
+RULE:
+Imported skeletal ownership must resolve from the standalone skeleton asset dependency, and skeletal binding logic must live in the shared pre-simulation path instead of editor/runtime-specific render-time rebinding.
+
+---
+
+### Scene/Animation - Shared Binder Runtime Path Resolution Contract
+
+❌ WRONG:
+Moving skeletal mesh/animation binding into shared Scene code but registering/loading descriptor `runtimePath` values verbatim, even though `AssetDescriptor::runtimePath` is project-relative and the old editor/runtime load paths resolved it through the project root first.
+
+✅ CORRECT:
+When the shared skeletal binder registers or requests mesh/animation/skeleton runtime binaries, resolve relative `runtimePath` values against the current project root before calling `AssetRegistry::RegisterAsset(...)` or `AssetLoader::RequestLoad(...)`.
+
+RULE:
+Shared Scene asset-backed binding must preserve project-root runtime-path resolution parity with `AssetManager`; otherwise clips and skeletons can silently fail to load when the process cwd is not the project root.
+
+---
+
+### Asset Registry - Imported Runtime Tag Consistency Contract
+
+❌ WRONG:
+Letting the shared skeletal binder and the editor/runtime render path register the same imported `.gena` runtime path under different asset tag types, which makes `AssetRegistry::RegisterAsset(...)` return a type mismatch for the second caller and silently breaks mesh resolution.
+
+✅ CORRECT:
+All systems that touch the same imported `.gena` runtime path must use the same shared registry tag type.
+
+RULE:
+Imported runtime `.gena` assets must have one shared `AssetRegistry` tag identity across binding, rendering, and any other binary-data consumers.
+
+---
+
+### Scene/Animation - Standalone Helper-Bone Remap Contract
+
+❌ WRONG:
+Rejecting standalone animation assets solely because Assimp FBX helper nodes (`_$AssimpFbx$_PreRotation`, `_$AssimpFbx$_Scaling`, etc.) expanded the imported animation skeleton layout compared with the mesh skeleton layout, even though the real authored bones still match.
+
+✅ CORRECT:
+Keep the mesh skeleton authoritative for skinning and, when standalone animation skeletons differ only by helper-node expansion, remap clip tracks onto the mesh skeleton by canonical bone name with helper tracks filling missing transform components. Missing target bones must fall back to bind pose rather than rejecting the whole standalone clip source.
+
+RULE:
+Standalone animation binding must tolerate Assimp FBX helper-bone expansion and partial track coverage when the authored hierarchy matches after canonicalization.
+
+---
+
+### Asset Pipeline - Animation Action Export Granularity Contract
+
+❌ WRONG:
+Exporting imported mesh animations only as one aggregated standalone animation artifact, which prevents per-action clip selection workflows expected by modern animation authoring.
+
+✅ CORRECT:
+Export standalone animation outputs at clip/action granularity (one Animation asset per imported action) with deterministic sanitized filenames and collision-safe suffixing, while retaining aggregate exports needed for backward compatibility.
+
+RULE:
+Mesh animation import must emit per-action Animation assets and preserve compatibility outputs.
+
+---
+
+### Scene/Animation - Skinned Bind-Pose Fallback Contract
+
+❌ WRONG:
+Treating skinned entities with no active clip as having no valid pose, which suppresses bind-pose skinning/debug output and hides skeleton overlays for authored skeletons that currently have no assigned animation.
+
+✅ CORRECT:
+When a valid skeleton exists but no clip is assigned, build the bind pose through the normal local -> global -> final palette path and keep the skeletal pose valid for rendering/debug inspection.
+
+RULE:
+Absence of an active clip is a bind-pose fallback case, not an invalid-pose case.
+
+---
+
+### Scene/Animation - AnimationPlayer Removal Bind-Pose Contract
+
+❌ WRONG:
+Removing `AnimationPlayerComponent` from an entity with skeletal data without rebuilding the pose palette, leaving the last sampled animation matrices latched in `SkeletalPoseComponent`.
+
+✅ CORRECT:
+When `AnimationPlayerComponent` is removed and a valid skeletal mesh/skeleton still exists, immediately rebuild bind-pose local/global/final matrices into `SkeletalPoseComponent` and keep `poseValid=true`.
+
+RULE:
+Animation player removal must restore bind pose immediately for the same frame.
+
+---
+
+### Scene/Animation - Mesh Skeleton Ownership Contract
+
+❌ WRONG:
+When selecting standalone animation assets, replacing `SkeletalMeshComponent::skeleton` with the animation source skeleton, which changes bind-pose ownership and can break mesh skinning.
+
+✅ CORRECT:
+Keep the mesh skeleton authoritative for skinning. Standalone animation assets may override clip source only when skeleton layouts are compatible.
+
+RULE:
+Standalone animation clip assignment must never transfer skeleton/bind-pose ownership away from the rendered mesh asset.
+
+---
+
+### Runtime/Scene - Startup Scene Animation Component Coverage Contract
+
+❌ WRONG:
+Loading startup scenes through `ModuleManager::LoadStartupSceneToRegistry(...)` while copying only transform/render-light components and omitting skeletal animation components, which silently strips animation authoring state from loaded entities.
+
+✅ CORRECT:
+When startup scenes are loaded into the runtime registry, preserve component coverage parity for animation entities by mapping/copying `SkeletalMeshComponent`, `SkeletalPoseComponent`, `AnimationPlayerComponent`, and `AnimatorComponent`.
+
+RULE:
+Startup scene registry-copy paths must keep animation component coverage in sync with scene serializer output.
+
+---
+
+### Asset Pipeline - Generated `.gena` Type Classification Contract
+
+❌ WRONG:
+Registering generated `.gena` files using extension-only assumptions (for example defaulting all `.gena` artifacts to `Texture`), which hides real asset kinds such as standalone animation outputs.
+
+✅ CORRECT:
+Read and validate `.gena` headers (`magic/version/type`) before registration and map descriptors from the encoded type.
+
+RULE:
+Generated `.gena` artifacts must be typed from file headers, not guessed from extension.
+
+---
+
+### Asset Pipeline - Animation-Only Scene Import Contract
+
+❌ WRONG:
+Rejecting Assimp source scenes before skeletal export just because they contain no triangle geometry, even when the scene has a compatible skeleton hierarchy and animation clips.
+
+✅ CORRECT:
+Allow animation-only source scenes to import through the same pipeline, emit a primary Animation `.gena` output, emit per-action animation assets, and persist descriptor type from the generated file header.
+
+RULE:
+Animation-only source scenes are valid import inputs when skeletal hierarchy + clips can be extracted; geometry is not required for standalone animation assets.
+
+---
+
+### Scene/Animation - Animation Source Asset Persistence Contract
+
+❌ WRONG:
+Allowing Animation Player to select standalone animation assets at runtime/editor UI without serializing the selected source, causing clip source to reset after scene reload.
+
+✅ CORRECT:
+Persist `AnimationPlayerComponent` animation source asset IDs with explicit scene-version gating and backward-compatible suffix parsing.
+
+RULE:
+Any new animation clip-source reference exposed in editor authoring must be scene-serialized with version-safe load fallbacks.
+
+---
+
+### Asset Pipeline - Import Settings Ownership Contract
+
+❌ WRONG:
+Collecting import settings in editor UI/sidecars but overriding them in `AssetImporter::RunImporter` with hard-coded defaults (for example forcing texture/material extraction), causing import behavior to diverge from authored settings.
+
+✅ CORRECT:
+Treat persisted/requested import settings as the authoritative source of importer CLI flags; forward explicit enable/disable switches so runtime behavior matches authored intent.
+
+RULE:
+Asset importer command construction must never silently override user-authored mesh import settings.
+
+---
+
+### Editor/Asset Browser - Import Entry Point Consistency Contract
+
+❌ WRONG:
+Maintaining a separate Asset Browser import path that performs direct file copy + immediate reimport, bypassing editor import options/panel flow.
+
+✅ CORRECT:
+Route Asset Browser import initiation through the same `EditorApp::ImportAssetsToDirectory` workflow used by top-level import actions so importer options and settings UI always appear consistently.
+
+RULE:
+All editor "Import Assets..." entry points must use one shared import workflow that opens importer options before execution.
+
+---
+
+### Editor/UI - Native Dialog Buffer Stack Budget Contract
+
+❌ WRONG:
+Allocating very large temporary file/filter buffers on stack in frequently-called UI paths (for example import context menus), or returning large fixed arrays by value, which can trigger stack probes/overflows in deep call stacks.
+
+✅ CORRECT:
+Use heap-backed buffers (`std::vector<char>`) or in-place fill APIs for large native dialog buffers, and avoid returning large arrays by value.
+
+RULE:
+Editor native file-dialog code must keep large mutable buffers off the stack.
+
+---
+
+### Editor/UI - Native Dialog Helper Parity Contract
+
+❌ WRONG:
+Fixing stack-heavy native dialog buffers in one editor module while keeping duplicate helper implementations elsewhere (for example `EditorApp`) that still return/allocate large fixed arrays.
+
+✅ CORRECT:
+When a native dialog safety fix is applied, audit all call paths and helper duplicates to enforce the same buffer strategy everywhere.
+
+RULE:
+Native dialog helper behavior and stack-safety constraints must be consistent across all editor entry points.
+
+---
+
 ### Editor/Scene - Clone World Component Coverage Contract
 
 ❌ WRONG:
@@ -1228,6 +1527,19 @@ Lua registry references are VM-local and must never be copied across worlds/sess
 
 ### Scripting – Transform Math Compatibility
 
+---
+
+### Editor/UI - Asset Browser Internal Artifact Visibility Contract
+
+❌ WRONG:
+Relying only on parsed extension fields in one scan path, allowing generated artifacts like `.gena`/`.genasset` to slip into Asset Browser listings through alternate listing paths.
+
+✅ CORRECT:
+Apply a deterministic filename-suffix hide rule for `.gena` and `.genasset` in all Asset Browser enumeration paths, and keep a defensive render-time skip for internal artifact entries.
+
+RULE:
+Editor Asset Browser must never display generated `.gena`/`.genasset` artifacts as user-visible source assets.
+
 ❌ WRONG:
 Using `Vec3` compound operators in contexts where GLM template resolution can instantiate incompatible scalar conversions
 
@@ -2045,3 +2357,29 @@ Project the selected gizmo pivot to clip space first and only allow gizmo pre-dr
 
 RULE:
 Transform gizmo interaction must be visibility-gated; off-frustum selected pivots must not drive active gizmo manipulation state
+
+---
+
+### Scene/Animation - Skinning Matrix Order + Quaternion Normalization Contract
+
+❌ WRONG:
+Sampling rotations without explicit normalization, mixing local/global pose spaces, or computing skinning matrices as `inverseBind * global`.
+
+✅ CORRECT:
+For each bone, sample local TRS at time `t` (T/S lerp, quaternion SLERP + normalization), compose local matrix as `T * R * S`, resolve globals via hierarchy (`global[parent] * local[bone]` with parent resolved before child), then compute final palette as `global * inverseBind`.
+
+RULE:
+Skeletal deformation evaluation must preserve strict local->global->final sequencing and normalized quaternion interpolation/composition to prevent unstable rotations and exploding meshes.
+
+---
+
+### Scene/Animation - Import Scale Must Propagate Through Skeletal Translation Space
+
+❌ WRONG:
+Applying mesh import scale only to vertex positions while leaving skeleton bind translations, inverse-bind translation terms, or animation position keys in source-space units.
+
+✅ CORRECT:
+When importing skinned meshes and clips, apply the same mesh import scale to every skeletal translation-space payload that participates in runtime pose reconstruction: bind-local translations, inverse-bind translation terms, and animation position keys.
+
+RULE:
+Skeletal import scale is a translation-space contract, not a mesh-only contract; all bind and animation translation data must stay in the same scaled space as the rendered mesh.

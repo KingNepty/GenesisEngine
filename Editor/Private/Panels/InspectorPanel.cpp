@@ -54,6 +54,78 @@ namespace Genesis::Editor
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+static void LogBoneMatrix(const Mat4x4& matrix)
+{
+    GEN_LOG_INFO(
+        Core::Log::Category::Editor,
+        "[AnimationDebug] First final bone matrix: [(%.4f %.4f %.4f %.4f) (%.4f %.4f %.4f %.4f) (%.4f %.4f %.4f %.4f) (%.4f %.4f %.4f %.4f)]",
+        matrix(0, 0), matrix(0, 1), matrix(0, 2), matrix(0, 3),
+        matrix(1, 0), matrix(1, 1), matrix(1, 2), matrix(1, 3),
+        matrix(2, 0), matrix(2, 1), matrix(2, 2), matrix(2, 3),
+        matrix(3, 0), matrix(3, 1), matrix(3, 2), matrix(3, 3));
+}
+
+static void RestoreEntityBindPose(ECS::Registry& registry, ECS::Entity entity)
+{
+    Scene::SkeletalMeshComponent* skeletalMesh = registry.TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+    if (skeletalMesh == nullptr || skeletalMesh->skeleton == nullptr)
+    {
+        return;
+    }
+
+    if (!registry.HasComponent<Scene::SkeletalPoseComponent>(entity))
+    {
+        registry.AddComponent<Scene::SkeletalPoseComponent>(entity);
+    }
+
+    Scene::SkeletalPoseComponent* skeletalPose = registry.TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+    if (skeletalPose == nullptr)
+    {
+        return;
+    }
+
+    const Scene::Skeleton& skeleton = *skeletalMesh->skeleton;
+    const u32 boneCount = skeleton.BoneCount();
+    if (boneCount == 0)
+    {
+        skeletalPose->poseValid = false;
+        skeletalPose->localPose.clear();
+        skeletalPose->globalPose.clear();
+        skeletalPose->finalBoneMatrices.clear();
+        return;
+    }
+
+    skeletalPose->localPose.resize(boneCount, Mat4x4::Identity());
+    skeletalPose->globalPose.resize(boneCount, Mat4x4::Identity());
+    skeletalPose->finalBoneMatrices.resize(boneCount, Mat4x4::Identity());
+
+    for (u32 boneIndex = 0; boneIndex < boneCount; ++boneIndex)
+    {
+        const Scene::SkeletonBone& bone = skeleton.bones[static_cast<usize>(boneIndex)];
+        skeletalPose->localPose[static_cast<usize>(boneIndex)] = bone.bindLocalTransform.ToMatrix();
+    }
+
+    for (u32 boneIndex = 0; boneIndex < boneCount; ++boneIndex)
+    {
+        const Scene::SkeletonBone& bone = skeleton.bones[static_cast<usize>(boneIndex)];
+        if (bone.parentIndex >= 0 && static_cast<u32>(bone.parentIndex) < boneCount)
+        {
+            skeletalPose->globalPose[static_cast<usize>(boneIndex)] = Mat4x4(
+                skeletalPose->globalPose[static_cast<usize>(bone.parentIndex)]
+                * skeletalPose->localPose[static_cast<usize>(boneIndex)]);
+        }
+        else
+        {
+            skeletalPose->globalPose[static_cast<usize>(boneIndex)] = skeletalPose->localPose[static_cast<usize>(boneIndex)];
+        }
+
+        skeletalPose->finalBoneMatrices[static_cast<usize>(boneIndex)] = Mat4x4(
+            skeletalPose->globalPose[static_cast<usize>(boneIndex)] * bone.inverseBindPose);
+    }
+
+    skeletalPose->poseValid = true;
+}
+
 static const char* kGeometryNames[] =
 {
     "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Grid", "Capsule"
@@ -435,7 +507,16 @@ void ApplyEntityActiveBinding(ECS::Entity entity, ECS::Registry& registry, bool 
 
     static char meshFilter[128] = {};
     static char materialFilter[128] = {};
-    char* filter = EqualsIgnoreCaseAscii(popupId, "PickMeshAssetPopup") ? meshFilter : materialFilter;
+    static char animationFilter[128] = {};
+    char* filter = materialFilter;
+    if (expectedType == Asset::GenaAssetType::Mesh)
+    {
+        filter = meshFilter;
+    }
+    else if (expectedType == Asset::GenaAssetType::Animation)
+    {
+        filter = animationFilter;
+    }
 
     ImGui::InputTextWithHint("##AssetFilter", "Filter assets...", filter, 128);
     ImGui::Separator();
@@ -1232,7 +1313,7 @@ void InspectorPanel::Draw(EditorState& state,
             DrawLightComponent(entity, registry, undoRedo);
             DrawCameraComponent(entity, registry, undoRedo);
             DrawAnimatorComponent(entity, registry, undoRedo);
-            DrawAnimationPlayerComponent(entity, registry, undoRedo);
+            DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
             DrawCharacterControllerComponent(entity, registry, undoRedo);
             DrawOrbitCameraComponent(entity, registry, undoRedo);
             DrawPhysicsBodyComponent(entity, registry, undoRedo);
@@ -2667,7 +2748,8 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
 
 void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
                                                   ECS::Registry& registry,
-                                                  UndoRedoSystem& undoRedo)
+                                                  UndoRedoSystem& undoRedo,
+                                                  const Asset::AssetDatabase* assetDatabase)
 {
     (void)undoRedo;
 
@@ -2682,8 +2764,91 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
         return;
     }
 
+    const Scene::SkeletalMeshComponent* skeletalMesh = registry.TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+    const Scene::SkeletalPoseComponent* skeletalPose = registry.TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+    const i32 maxBoneIndex = (skeletalMesh != nullptr
+        && skeletalMesh->skeleton != nullptr
+        && skeletalMesh->skeleton->BoneCount() > 0)
+        ? static_cast<i32>(skeletalMesh->skeleton->BoneCount()) - 1
+        : -1;
+
     ImGui::Checkbox("Playing", &player->playing);
     ImGui::DragFloat("Speed", &player->speed, 0.01f, -4.0f, 4.0f, "%.2f");
+    ImGui::Checkbox("Freeze Bind Pose", &player->debugFreezeBindPose);
+    ImGui::Checkbox("Draw Skeleton", &player->debugDrawSkeleton);
+
+    i32 debugSoloBoneIndex = player->debugSoloBoneIndex;
+    if (ImGui::InputInt("Solo Bone Index", &debugSoloBoneIndex))
+    {
+        debugSoloBoneIndex = std::max(debugSoloBoneIndex, -1);
+        if (maxBoneIndex >= 0)
+        {
+            debugSoloBoneIndex = std::min(debugSoloBoneIndex, maxBoneIndex);
+        }
+        player->debugSoloBoneIndex = debugSoloBoneIndex;
+    }
+    if (maxBoneIndex >= 0)
+    {
+        ImGui::Text("Skeleton Bones: %d", maxBoneIndex + 1);
+    }
+
+    char assignedAnimationLabel[256] = {};
+    if (!ResolveAssetDisplayName(
+            assetDatabase,
+            player->animationAssetId,
+            assignedAnimationLabel,
+            sizeof(assignedAnimationLabel)))
+    {
+        std::snprintf(assignedAnimationLabel, sizeof(assignedAnimationLabel), "Use Mesh Embedded Clips");
+    }
+
+    ImGui::Button("Animation Source", ImVec2(130.0f, 0.0f));
+    ImGui::SameLine();
+    ImGui::Button(assignedAnimationLabel, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+        {
+            if (payload->DataSize == sizeof(AssetDragDropPayload))
+            {
+                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Animation))
+                {
+                    player->animationAssetId = dropped->assetId;
+                    player->currentClip = nullptr;
+                    player->nextClip = nullptr;
+                    player->currentTime = 0.0f;
+                    player->blendTime = 0.0f;
+                    player->blendDuration = 0.0f;
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    if (DrawAssetPickerDialogButton(
+            "Browse Animation Asset",
+            "PickAnimationAssetPopup",
+            assetDatabase,
+            Asset::GenaAssetType::Animation,
+            player->animationAssetId))
+    {
+        player->currentClip = nullptr;
+        player->nextClip = nullptr;
+        player->currentTime = 0.0f;
+        player->blendTime = 0.0f;
+        player->blendDuration = 0.0f;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear Animation Source"))
+    {
+        player->animationAssetId = Asset::AssetID::Invalid();
+        player->currentClip = nullptr;
+        player->nextClip = nullptr;
+        player->currentTime = 0.0f;
+        player->blendTime = 0.0f;
+        player->blendDuration = 0.0f;
+    }
 
     i32 selectedClipIndex = player->selectedClipIndex;
     if (ImGui::InputInt("Selected Clip Index", &selectedClipIndex))
@@ -2707,9 +2872,23 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
     ImGui::Text("Current Clip: %s", clipName);
     ImGui::Text("Blending: %s", player->IsBlending() ? "yes" : "no");
 
+    if (ImGui::Button("Print First Bone Matrix"))
+    {
+        if (skeletalPose != nullptr && skeletalPose->poseValid && !skeletalPose->finalBoneMatrices.empty())
+        {
+            LogBoneMatrix(skeletalPose->finalBoneMatrices.front());
+        }
+        else
+        {
+            GEN_LOG_WARN(Core::Log::Category::Editor,
+                "[AnimationDebug] Cannot print first bone matrix: skeletal pose is not available yet");
+        }
+    }
+
     ImGui::Spacing();
     if (ImGui::Button("Remove Component##AnimationPlayer"))
     {
+        RestoreEntityBindPose(registry, entity);
         registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
         return;
     }

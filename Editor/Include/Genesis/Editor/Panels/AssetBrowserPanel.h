@@ -94,6 +94,9 @@ public:
     /// @brief Consumes deferred "create prefab from selected entity" request.
     [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
 
+    /// @brief Consumes deferred request to import assets into one directory.
+    [[nodiscard]] bool ConsumeImportAssetsRequest(char* outDirectory, usize outDirectorySize);
+
     /// @brief Returns current thumbnail size used by grid mode.
     [[nodiscard]] f32 GetThumbnailSize() const { return m_thumbnailSize; }
 
@@ -232,6 +235,8 @@ private:
     bool m_requestOpenMaterialEditor = false;
     bool m_requestOpenScene  = false;
     char m_sceneOpenRequestPath[512] = {};
+    bool m_requestImportAssets = false;
+    char m_importRequestDirectory[512] = {};
     bool m_showListView      = false;   ///< false = grid, true = list.
     f32  m_thumbnailSize     = 80.0f;
     Asset::AssetDatabase* m_assetDatabase = nullptr;

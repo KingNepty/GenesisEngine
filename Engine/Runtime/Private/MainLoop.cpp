@@ -33,6 +33,7 @@
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/SkeletalAnimationBinding.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
@@ -1220,6 +1221,7 @@ void MainLoop::Run()
             if (completed > 0)
             {
                 GEN_LOG_INFO(kLogCategory, "[MainLoop] AssetLoader integrated %u completed request(s)", completed);
+                Scene::ClearSkeletalAnimationBindingCaches();
             }
         }
 
@@ -1312,6 +1314,18 @@ void MainLoop::Run()
         // ── Delta time ──────────────────────────────────────────────────
         const f64 dt = platform.GetTimer().DeltaTime();
         const f32 dtF = static_cast<f32>(dt);
+
+        if (m_ctx->registry != nullptr
+            && m_ctx->assetDatabase != nullptr
+            && m_ctx->assetRegistry != nullptr)
+        {
+            Scene::RefreshSkeletalAnimationBindings(
+                *m_ctx->registry,
+                *m_ctx->assetDatabase,
+                *m_ctx->assetRegistry,
+                m_ctx->assetLoader,
+                m_ctx->projectRootPath);
+        }
 
         // ── Fixed update (physics, gameplay) ────────────────────────────
         // Accumulator-based fixed timestep. Caps steps to prevent spiral of death.

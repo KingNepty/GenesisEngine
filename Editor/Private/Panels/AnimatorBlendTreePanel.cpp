@@ -1,6 +1,7 @@
 /// @file AnimatorBlendTreePanel.cpp
 /// @brief Animator blend-tree authoring panel implementation.
 
+#include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Editor/Panels/AnimatorBlendTreePanel.h>
 
 #include <Genesis/Editor/EditorState.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 namespace Genesis::Editor
@@ -19,6 +21,236 @@ namespace Genesis::Editor
 
 namespace
 {
+
+[[nodiscard]] const char* ResolveClipName(const Scene::AnimatorComponent& animator, i32 clipIndex);
+[[nodiscard]] bool DrawClipCombo(const char* label, const Scene::AnimatorComponent& animator, i32& ioClipIndex);
+
+[[nodiscard]] const char* GetFileNameFromPath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return "";
+    }
+
+    const char* lastSlash = std::strrchr(path, '/');
+    const char* lastBackslash = std::strrchr(path, '\\');
+    const char* lastSeparator = lastSlash;
+    if (lastSeparator == nullptr || (lastBackslash != nullptr && lastBackslash > lastSeparator))
+    {
+        lastSeparator = lastBackslash;
+    }
+
+    return (lastSeparator != nullptr) ? (lastSeparator + 1) : path;
+}
+
+[[nodiscard]] bool ResolveAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
+                                           Asset::AssetID id,
+                                           char* outName,
+                                           usize outNameSize)
+{
+    if (outName == nullptr || outNameSize == 0)
+    {
+        return false;
+    }
+
+    outName[0] = '\0';
+    if (assetDatabase == nullptr || !id.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(id);
+    if (descriptor == nullptr)
+    {
+        return false;
+    }
+
+    const char* fileName = GetFileNameFromPath(descriptor->sourcePath);
+    if (fileName == nullptr || fileName[0] == '\0')
+    {
+        return false;
+    }
+
+    std::snprintf(outName, outNameSize, "%s", fileName);
+    return true;
+}
+
+[[nodiscard]] bool ContainsIgnoreCaseAscii(const char* text, const char* needle)
+{
+    if (text == nullptr || needle == nullptr)
+    {
+        return false;
+    }
+
+    const usize textLen = std::strlen(text);
+    const usize needleLen = std::strlen(needle);
+    if (needleLen == 0)
+    {
+        return true;
+    }
+    if (needleLen > textLen)
+    {
+        return false;
+    }
+
+    for (usize i = 0; i <= textLen - needleLen; ++i)
+    {
+        bool match = true;
+        for (usize j = 0; j < needleLen; ++j)
+        {
+            char a = text[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') { a = static_cast<char>(a + 32); }
+            if (b >= 'A' && b <= 'Z') { b = static_cast<char>(b + 32); }
+            if (a != b)
+            {
+                match = false;
+                break;
+            }
+        }
+
+        if (match)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool AssetIdEquals(Asset::AssetID a, Asset::AssetID b)
+{
+    return a.high == b.high && a.low == b.low;
+}
+
+[[nodiscard]] bool DrawAnimationAssetPickerButton(const char* buttonLabel,
+                                                  const char* popupId,
+                                                  const Asset::AssetDatabase* assetDatabase,
+                                                  Asset::AssetID& ioSelectedAssetId)
+{
+    if (ImGui::Button(buttonLabel))
+    {
+        ImGui::OpenPopup(popupId);
+    }
+
+    if (!ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return false;
+    }
+
+    static char animationFilter[128] = {};
+    ImGui::InputTextWithHint("##AnimationAssetFilter", "Filter animation assets...", animationFilter, 128);
+    ImGui::Separator();
+
+    const Asset::AssetDescriptor* descriptors[2048] = {};
+    u32 count = 0;
+    if (assetDatabase != nullptr)
+    {
+        count = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 2048);
+    }
+
+    bool changed = false;
+    ImGui::BeginChild("AnimationAssetPickerList", ImVec2(520.0f, 300.0f), true);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const Asset::AssetDescriptor* descriptor = descriptors[i];
+        if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Animation)
+        {
+            continue;
+        }
+
+        if (animationFilter[0] != '\0' && !ContainsIgnoreCaseAscii(descriptor->sourcePath, animationFilter))
+        {
+            continue;
+        }
+
+        const bool selected = AssetIdEquals(ioSelectedAssetId, descriptor->assetId);
+        if (ImGui::Selectable(descriptor->sourcePath, selected))
+        {
+            ioSelectedAssetId = descriptor->assetId;
+            changed = true;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+
+    if (ImGui::Button("Close"))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+    return changed;
+}
+
+void BuildMotionLabel(const Scene::AnimatorComponent& animator,
+                      const Asset::AssetDatabase* assetDatabase,
+                      Asset::AssetID animationAssetId,
+                      i32 clipIndex,
+                      char* outLabel,
+                      usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    outLabel[0] = '\0';
+    if (animationAssetId.IsValid())
+    {
+        char assetLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, animationAssetId, assetLabel, sizeof(assetLabel)))
+        {
+            std::snprintf(assetLabel, sizeof(assetLabel), "<animation asset>");
+        }
+
+        std::snprintf(outLabel, outLabelSize, "%s [clip %d]", assetLabel, std::max(clipIndex, 0));
+        return;
+    }
+
+    std::snprintf(outLabel, outLabelSize, "%s", ResolveClipName(animator, clipIndex));
+}
+
+[[nodiscard]] bool DrawMotionSelector(const Scene::AnimatorComponent& animator,
+                                      const Asset::AssetDatabase* assetDatabase,
+                                      const char* popupId,
+                                      Asset::AssetID& ioAnimationAssetId,
+                                      i32& ioClipIndex)
+{
+    bool changed = false;
+
+    char sourceLabel[256] = {};
+    BuildMotionLabel(animator, assetDatabase, ioAnimationAssetId, ioClipIndex, sourceLabel, sizeof(sourceLabel));
+    ImGui::Text("Source: %s", sourceLabel);
+    if (DrawAnimationAssetPickerButton("Browse Animation Asset", popupId, assetDatabase, ioAnimationAssetId))
+    {
+        ioClipIndex = std::max(ioClipIndex, 0);
+        changed = true;
+    }
+
+    if (ioAnimationAssetId.IsValid())
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear Animation Asset"))
+        {
+            ioAnimationAssetId = Asset::AssetID::Invalid();
+            changed = true;
+        }
+
+        i32 clipSlot = std::max(ioClipIndex, 0);
+        if (ImGui::InputInt("Clip Slot", &clipSlot))
+        {
+            ioClipIndex = std::max(clipSlot, 0);
+            changed = true;
+        }
+    }
+    else
+    {
+        changed = DrawClipCombo("Clip", animator, ioClipIndex) || changed;
+    }
+
+    return changed;
+}
 
 [[nodiscard]] const char* BlendTreeTypeLabel(Scene::AnimatorBlendTreeType type)
 {
@@ -318,7 +550,10 @@ struct Blend2DBounds
 
 } // namespace
 
-void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, bool* pOpen)
+void AnimatorBlendTreePanel::Draw(EditorState& state,
+                                  ECS::Registry& registry,
+                                  const Asset::AssetDatabase* assetDatabase,
+                                  bool* pOpen)
 {
     if (!ImGui::Begin("Animator Blend Tree", pOpen))
     {
@@ -326,10 +561,19 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
         return;
     }
 
+    DrawContent(state, registry, assetDatabase);
+
+    ImGui::End();
+}
+
+void AnimatorBlendTreePanel::DrawContent(EditorState& state,
+                                         ECS::Registry& registry,
+                                         const Asset::AssetDatabase* assetDatabase)
+{
+
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("Select an entity to edit blend trees.");
-        ImGui::End();
         return;
     }
 
@@ -346,15 +590,12 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
             }
         }
-
-        ImGui::End();
         return;
     }
 
     if (animator->stateMachine.states.empty())
     {
-        ImGui::TextDisabled("No states available. Add states in Animator State Machine panel.");
-        ImGui::End();
+        ImGui::TextDisabled("No states available. Create states in Animation System/Graph.");
         return;
     }
 
@@ -378,7 +619,12 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
     {
         case Scene::AnimatorBlendTreeType::DirectClip:
         {
-            static_cast<void>(DrawClipCombo("Clip", *animator, tree.clipIndex));
+            static_cast<void>(DrawMotionSelector(
+                *animator,
+                assetDatabase,
+                "PickDirectAnimationAsset",
+                tree.clipAssetId,
+                tree.clipIndex));
             break;
         }
         case Scene::AnimatorBlendTreeType::Blend1D:
@@ -393,7 +639,12 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 ImGui::Separator();
                 ImGui::Text("Point %d", i);
                 ImGui::DragFloat("Threshold", &point.threshold, 0.01f, -1000.0f, 1000.0f, "%.3f");
-                static_cast<void>(DrawClipCombo("Clip", *animator, point.clipIndex));
+                static_cast<void>(DrawMotionSelector(
+                    *animator,
+                    assetDatabase,
+                    "PickPoint1DAnimationAsset",
+                    point.animationAssetId,
+                    point.clipIndex));
                 if (ImGui::Button("Remove Point"))
                 {
                     pointToRemove = i;
@@ -529,9 +780,17 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                     }
                     if (ImGui::IsItemHovered())
                     {
+                        char pointLabel[256] = {};
+                        BuildMotionLabel(
+                            *animator,
+                            assetDatabase,
+                            point.animationAssetId,
+                            point.clipIndex,
+                            pointLabel,
+                            sizeof(pointLabel));
                         ImGui::BeginTooltip();
                         ImGui::Text("Threshold: %.3f", point.threshold);
-                        ImGui::Text("Clip: %s", ResolveClipName(*animator, point.clipIndex));
+                        ImGui::Text("Clip: %s", pointLabel);
                         ImGui::EndTooltip();
                     }
                     ImGui::PopID();
@@ -563,7 +822,12 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 ImGui::Separator();
                 ImGui::Text("Point %d", i);
                 ImGui::DragFloat2("Position", &point.position.x, 0.01f, -1000.0f, 1000.0f, "%.3f");
-                static_cast<void>(DrawClipCombo("Clip", *animator, point.clipIndex));
+                static_cast<void>(DrawMotionSelector(
+                    *animator,
+                    assetDatabase,
+                    "PickPoint2DAnimationAsset",
+                    point.animationAssetId,
+                    point.clipIndex));
                 if (ImGui::Button("Remove Point"))
                 {
                     pointToRemove = i;
@@ -675,12 +939,20 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                 {
                     Scene::AnimatorBlendTree2DPoint& point = tree.points2D[static_cast<usize>(i)];
                     const ImVec2 screenPos = pointToScreen(point.position);
+                    char pointLabel[256] = {};
+                    BuildMotionLabel(
+                        *animator,
+                        assetDatabase,
+                        point.animationAssetId,
+                        point.clipIndex,
+                        pointLabel,
+                        sizeof(pointLabel));
 
                     drawList->AddCircleFilled(screenPos, 6.0f, IM_COL32(130, 186, 255, 240));
                     drawList->AddCircle(screenPos, 8.0f, IM_COL32(225, 225, 230, 240), 0, 1.0f);
                     drawList->AddText(ImVec2(screenPos.x + 10.0f, screenPos.y - 9.0f),
                                       IM_COL32(225, 225, 230, 240),
-                                      ResolveClipName(*animator, point.clipIndex));
+                                      pointLabel);
 
                     ImGui::PushID(i);
                     ImGui::SetCursorScreenPos(ImVec2(screenPos.x - 10.0f, screenPos.y - 10.0f));
@@ -693,7 +965,7 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
                     {
                         ImGui::BeginTooltip();
                         ImGui::Text("Position: (%.3f, %.3f)", point.position.x, point.position.y);
-                        ImGui::Text("Clip: %s", ResolveClipName(*animator, point.clipIndex));
+                        ImGui::Text("Clip: %s", pointLabel);
                         ImGui::EndTooltip();
                     }
                     ImGui::PopID();
@@ -740,7 +1012,6 @@ void AnimatorBlendTreePanel::Draw(EditorState& state, ECS::Registry& registry, b
         ImGui::Text("Manual Blend: %s", player->manualBlend ? "yes" : "no");
     }
 
-    ImGui::End();
 }
 
 } // namespace Genesis::Editor

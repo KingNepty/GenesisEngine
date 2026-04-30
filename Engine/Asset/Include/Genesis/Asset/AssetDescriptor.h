@@ -37,7 +37,7 @@ constexpr u32 kMaxAssetDependencies = 16u;
 constexpr char kGnasMagic[4] = {'G', 'N', 'A', 'S'};
 
 /// @brief Current .genasset format version.
-constexpr u32 kGnasVersion = 3u;
+constexpr u32 kGnasVersion = 4u;
 
 // ── Error Codes ──────────────────────────────────────────────────────────────
 

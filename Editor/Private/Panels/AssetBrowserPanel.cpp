@@ -23,8 +23,6 @@
 
 #include <cstring>
 #include <cstdio>
-#include <array>
-#include <vector>
 #include <string>
 #include <filesystem>
 
@@ -384,6 +382,38 @@ void ShowPathInExplorer(const char* path)
            EqualsIgnoreCase(ext, ".genasset");
 }
 
+[[nodiscard]] bool EndsWithIgnoreCase(const char* text, const char* suffix)
+{
+    if (text == nullptr || suffix == nullptr)
+    {
+        return false;
+    }
+
+    const usize textLen = std::strlen(text);
+    const usize suffixLen = std::strlen(suffix);
+    if (suffixLen == 0 || textLen < suffixLen)
+    {
+        return false;
+    }
+
+    const char* start = text + (textLen - suffixLen);
+    for (usize i = 0; i < suffixLen; ++i)
+    {
+        if (ToLowerAscii(start[i]) != ToLowerAscii(suffix[i]))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+[[nodiscard]] bool IsHiddenArtifactFileName(const char* fileName)
+{
+    return EndsWithIgnoreCase(fileName, ".gena") ||
+           EndsWithIgnoreCase(fileName, ".genasset");
+}
+
 [[nodiscard]] bool IsInternalArtifactPath(const char* path)
 {
     if (path == nullptr || path[0] == '\0')
@@ -394,7 +424,9 @@ void ShowPathInExplorer(const char* path)
     return ContainsIgnoreCase(path, "/library/") ||
            ContainsIgnoreCase(path, "\\library\\") ||
            ContainsIgnoreCase(path, "/.genesiscache/") ||
-           ContainsIgnoreCase(path, "\\.genesiscache\\");
+           ContainsIgnoreCase(path, "\\.genesiscache\\") ||
+           EndsWithIgnoreCase(path, ".gena") ||
+           EndsWithIgnoreCase(path, ".genasset");
 }
 
 [[nodiscard]] bool IsInternalDirectoryName(const char* name)
@@ -411,6 +443,8 @@ void ShowPathInExplorer(const char* path)
         case Asset::GenaAssetType::Shader:   return "Shader Asset";
         case Asset::GenaAssetType::Material: return "Material Asset";
         case Asset::GenaAssetType::Scene:    return "Scene Asset";
+        case Asset::GenaAssetType::Animation:return "Animation Asset";
+        case Asset::GenaAssetType::Skeleton: return "Skeleton Asset";
         default:                             return "Asset";
     }
 }
@@ -452,6 +486,8 @@ void ShowPathInExplorer(const char* path)
         case Asset::GenaAssetType::Shader:   return ICON_FA_FILE_CODE;
         case Asset::GenaAssetType::Material: return ICON_FA_LAYER_GROUP;
         case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
+        case Asset::GenaAssetType::Animation:return ICON_FA_PLAY;
+        case Asset::GenaAssetType::Skeleton: return ICON_FA_CIRCLE;
         default:                             return ICON_FA_FILE;
     }
 }
@@ -857,130 +893,6 @@ void QueueReimportForRenamedPath(const std::filesystem::path& newPath,
     }
 }
 
-[[nodiscard]] std::array<char, 65536> BuildDialogFilterBuffer(const char* filter)
-{
-    std::array<char, 65536> out{};
-    if (filter == nullptr)
-    {
-        return out;
-    }
-
-    usize wi = 0;
-    for (usize i = 0; filter[i] != '\0' && wi + 1 < out.size(); ++i)
-    {
-        out[wi++] = (filter[i] == '|') ? '\0' : filter[i];
-    }
-    if (wi < out.size())
-    {
-        out[wi++] = '\0';
-    }
-    if (wi < out.size())
-    {
-        out[wi] = '\0';
-    }
-    return out;
-}
-
-[[nodiscard]] bool OpenImportAssetsDialog(std::vector<std::string>& outPaths)
-{
-#if defined(_WIN32)
-    outPaths.clear();
-
-    std::array<char, 65536> fileBuffer{};
-    std::array<char, 65536> filterBuffer = BuildDialogFilterBuffer(
-        "Supported Assets|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.gltf;*.glb;*.fbx;*.obj;*.dae;*.3ds;*.ply;*.stl;*.x;*.blend;*.gmat|All Files (*.*)|*.*");
-
-    OPENFILENAMEA ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFilter = filterBuffer.data();
-    ofn.lpstrFile = fileBuffer.data();
-    ofn.nMaxFile = static_cast<DWORD>(fileBuffer.size());
-    ofn.lpstrTitle = "Import Assets";
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_EXPLORER | OFN_ALLOWMULTISELECT;
-
-    if (!::GetOpenFileNameA(&ofn))
-    {
-        return false;
-    }
-
-    const char* first = fileBuffer.data();
-    const char* second = first + std::strlen(first) + 1;
-    if (*second == '\0')
-    {
-        std::string selected(first);
-        NormalizeSlashes(selected);
-        outPaths.push_back(selected);
-        return true;
-    }
-
-    const std::string directory(first);
-    const char* it = second;
-    while (*it != '\0')
-    {
-        std::string fullPath = directory;
-        if (!fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\')
-        {
-            fullPath.push_back('/');
-        }
-        fullPath += it;
-        NormalizeSlashes(fullPath);
-        outPaths.push_back(fullPath);
-        it += std::strlen(it) + 1;
-    }
-
-    return !outPaths.empty();
-#else
-    (void)outPaths;
-    return false;
-#endif
-}
-
-[[nodiscard]] bool ImportFilesIntoDirectory(const char* destinationDir,
-                                            const std::vector<std::string>& sourceFiles,
-                                            Asset::AssetImporter* importer)
-{
-    if (destinationDir == nullptr || destinationDir[0] == '\0' || sourceFiles.empty())
-    {
-        return false;
-    }
-
-    std::filesystem::path dstDir(destinationDir);
-    std::error_code ec;
-    std::filesystem::create_directories(dstDir, ec);
-
-    bool importedAny = false;
-    for (const std::string& srcPathStr : sourceFiles)
-    {
-        std::filesystem::path srcPath(srcPathStr);
-        if (!std::filesystem::exists(srcPath, ec))
-        {
-            continue;
-        }
-
-        std::filesystem::path dstPath = dstDir / srcPath.filename();
-        ec.clear();
-        std::filesystem::copy_file(srcPath, dstPath, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec)
-        {
-            continue;
-        }
-
-        importedAny = true;
-        if (importer != nullptr)
-        {
-            std::string normalized = dstPath.string();
-            NormalizeSlashes(normalized);
-            static_cast<void>(importer->RequestReimport(
-                StringView(normalized.c_str()),
-                StringView(),
-                Asset::GenaAssetType::Unknown));
-        }
-    }
-
-    return importedAny;
-}
-
 } // anonymous namespace
 
 void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* database)
@@ -1009,6 +921,8 @@ void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* d
     m_isDragging = false;
     m_requestOpenScene = false;
     m_sceneOpenRequestPath[0] = '\0';
+    m_requestImportAssets = false;
+    m_importRequestDirectory[0] = '\0';
 
     m_assetDatabase = database;
     m_initialized   = true;
@@ -1822,6 +1736,24 @@ bool AssetBrowserPanel::ConsumeCreatePrefabRequest(char* outDirectory, usize out
     return true;
 }
 
+bool AssetBrowserPanel::ConsumeImportAssetsRequest(char* outDirectory, usize outDirectorySize)
+{
+    if (!m_requestImportAssets)
+    {
+        return false;
+    }
+
+    m_requestImportAssets = false;
+    if (outDirectory != nullptr && outDirectorySize > 0)
+    {
+        const usize len = std::strlen(m_importRequestDirectory);
+        const usize copyLen = (len < outDirectorySize - 1) ? len : (outDirectorySize - 1);
+        std::memcpy(outDirectory, m_importRequestDirectory, copyLen);
+        outDirectory[copyLen] = '\0';
+    }
+    return true;
+}
+
 void AssetBrowserPanel::EnsurePreviewSystems(Runtime::EngineContext& ctx)
 {
     if (ctx.renderer == nullptr)
@@ -2071,6 +2003,11 @@ void AssetBrowserPanel::ScanDirectory(StringView path)
                 continue;
             }
 
+            if (!isDirectory && IsHiddenArtifactFileName(findData.cFileName))
+            {
+                continue;
+            }
+
             bool exists = false;
             for (u32 e = 0; e < m_entryCount; ++e)
             {
@@ -2276,6 +2213,11 @@ void AssetBrowserPanel::ScanDirectory(StringView path)
 
                 entry.isDirectory = true;
                 std::snprintf(entry.relativePath, sizeof(entry.relativePath), "%s/%s", currentDirBuf, entry.name);
+                continue;
+            }
+
+            if (IsHiddenArtifactFileName(sub))
+            {
                 continue;
             }
 
@@ -2721,6 +2663,10 @@ void AssetBrowserPanel::DrawContentArea(
         for (u32 i = 0; i < m_entryCount; ++i)
         {
             const auto& entry = m_entries[i];
+            if (entry.isInternalArtifact || entry.isGenaAsset)
+            {
+                continue;
+            }
             if (!MatchesFilter(entry.name, m_searchFilter))
             {
                 continue;
@@ -2744,6 +2690,10 @@ void AssetBrowserPanel::DrawContentArea(
         for (u32 i = 0; i < m_entryCount; ++i)
         {
             const auto& entry = m_entries[i];
+            if (entry.isInternalArtifact || entry.isGenaAsset)
+            {
+                continue;
+            }
             if (!MatchesFilter(entry.name, m_searchFilter))
             {
                 continue;
@@ -3154,14 +3104,8 @@ void AssetBrowserPanel::DrawContextMenu(EditorState& state, Asset::AssetImporter
             ImGui::Separator();
             if (ImGui::MenuItem("Import Assets..."))
             {
-                std::vector<std::string> selectedFiles;
-                if (OpenImportAssetsDialog(selectedFiles))
-                {
-                    if (ImportFilesIntoDirectory(m_currentDir, selectedFiles, importer))
-                    {
-                        m_needsRefresh = true;
-                    }
-                }
+                std::snprintf(m_importRequestDirectory, sizeof(m_importRequestDirectory), "%s", m_currentDir);
+                m_requestImportAssets = true;
             }
             if (ImGui::MenuItem("Import All Source Assets"))
             {
@@ -3260,6 +3204,8 @@ const char* AssetBrowserPanel::GetAssetTypeIcon(Asset::GenaAssetType type)
         case Asset::GenaAssetType::Shader:   return ICON_FA_FILE_CODE;
         case Asset::GenaAssetType::Material: return ICON_FA_LAYER_GROUP;
         case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
+        case Asset::GenaAssetType::Animation:return ICON_FA_PLAY;
+        case Asset::GenaAssetType::Skeleton: return ICON_FA_CIRCLE;
         default:                             return ICON_FA_FILE;
     }
 }
@@ -3273,6 +3219,8 @@ u32 AssetBrowserPanel::GetAssetTypeColor(Asset::GenaAssetType type)
         case Asset::GenaAssetType::Shader:   return IM_COL32(220, 100, 220, 180);
         case Asset::GenaAssetType::Material: return IM_COL32(220, 180, 100, 180);
         case Asset::GenaAssetType::Scene:    return IM_COL32(220, 220, 100, 180);
+        case Asset::GenaAssetType::Animation:return IM_COL32(255, 150, 120, 180);
+        case Asset::GenaAssetType::Skeleton: return IM_COL32(180, 180, 255, 180);
         default:                             return IM_COL32(150, 150, 150, 180);
     }
 }

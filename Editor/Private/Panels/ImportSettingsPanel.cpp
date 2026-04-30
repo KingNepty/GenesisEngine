@@ -100,6 +100,8 @@ bool ImportSettingsPanel::Draw(Asset::AssetImporter* importer, bool* pOpen)
         case Asset::GenaAssetType::Shader:   typeName = "Shader";  break;
         case Asset::GenaAssetType::Material: typeName = "Material"; break;
         case Asset::GenaAssetType::Scene:    typeName = "Scene";   break;
+        case Asset::GenaAssetType::Animation:typeName = "Animation"; break;
+        case Asset::GenaAssetType::Skeleton: typeName = "Skeleton"; break;
         default: break;
     }
     ImGui::Text("Type: %s", typeName);
@@ -158,99 +160,123 @@ bool ImportSettingsPanel::Draw(Asset::AssetImporter* importer, bool* pOpen)
 
 void ImportSettingsPanel::DrawTextureSettings()
 {
-    ImGui::Text("Texture Import Settings");
-    ImGui::Spacing();
-
     auto& tex = m_settings.texture;
 
-    if (ImGui::Checkbox("Generate Mipmaps", &tex.generateMips))
+    if (ImGui::CollapsingHeader("Texture Import", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
+        if (ImGui::Checkbox("Generate Mipmaps", &tex.generateMips))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("sRGB Color Space", &tex.srgb))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Flip Vertically", &tex.flipVertically))
+        {
+            m_dirty = true;
+        }
     }
 
-    if (ImGui::Checkbox("sRGB Color Space", &tex.srgb))
+    if (ImGui::CollapsingHeader("Texture Limits", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
-    }
+        ImGui::Text("Max Resolution (0 = no limit):");
 
-    if (ImGui::Checkbox("Flip Vertically", &tex.flipVertically))
-    {
-        m_dirty = true;
-    }
+        int maxW = static_cast<int>(tex.maxWidth);
+        int maxH = static_cast<int>(tex.maxHeight);
 
-    ImGui::Spacing();
-    ImGui::Text("Max Resolution (0 = no limit):");
+        if (ImGui::InputInt("Max Width", &maxW))
+        {
+            if (maxW < 0) { maxW = 0; }
+            tex.maxWidth = static_cast<u32>(maxW);
+            m_dirty = true;
+        }
 
-    int maxW = static_cast<int>(tex.maxWidth);
-    int maxH = static_cast<int>(tex.maxHeight);
-
-    if (ImGui::InputInt("Max Width", &maxW))
-    {
-        if (maxW < 0) { maxW = 0; }
-        tex.maxWidth = static_cast<u32>(maxW);
-        m_dirty = true;
-    }
-
-    if (ImGui::InputInt("Max Height", &maxH))
-    {
-        if (maxH < 0) { maxH = 0; }
-        tex.maxHeight = static_cast<u32>(maxH);
-        m_dirty = true;
+        if (ImGui::InputInt("Max Height", &maxH))
+        {
+            if (maxH < 0) { maxH = 0; }
+            tex.maxHeight = static_cast<u32>(maxH);
+            m_dirty = true;
+        }
     }
 }
 
 void ImportSettingsPanel::DrawMeshSettings()
 {
-    ImGui::Text("Mesh Import Settings");
-    ImGui::Spacing();
-
     auto& mesh = m_settings.mesh;
 
-    if (ImGui::Checkbox("Generate Normals", &mesh.generateNormals))
+    if (ImGui::CollapsingHeader("Geometry Processing", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
+        if (ImGui::Checkbox("Generate Normals", &mesh.generateNormals))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Generate Tangents", &mesh.generateTangents))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Join Identical Vertices", &mesh.joinIdenticalVerts))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Optimize Meshes", &mesh.optimizeMeshes))
+        {
+            m_dirty = true;
+        }
     }
 
-    if (ImGui::Checkbox("Generate Tangents", &mesh.generateTangents))
+    if (ImGui::CollapsingHeader("Animation and Instancing", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
+        if (ImGui::Checkbox("Import Animations", &mesh.importAnimations))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Combine Meshes (material compaction)", &mesh.combineMeshes))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Preserve Node Instancing Manifest", &mesh.preserveNodeInstancing))
+        {
+            m_dirty = true;
+        }
     }
 
-    if (ImGui::Checkbox("Join Identical Vertices", &mesh.joinIdenticalVerts))
+    if (ImGui::CollapsingHeader("Material Extraction", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
+        if (ImGui::Checkbox("Extract Textures", &mesh.extractTextures))
+        {
+            m_dirty = true;
+        }
+
+        if (ImGui::Checkbox("Extract Materials", &mesh.extractMaterials))
+        {
+            m_dirty = true;
+        }
     }
 
-    if (ImGui::Checkbox("Optimize Meshes", &mesh.optimizeMeshes))
+    if (ImGui::CollapsingHeader("Collision and Scale", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        m_dirty = true;
-    }
+        if (ImGui::Checkbox("Generate Collisions", &mesh.generateCollisions))
+        {
+            m_dirty = true;
+        }
 
-    if (ImGui::Checkbox("Extract Textures", &mesh.extractTextures))
-    {
-        m_dirty = true;
-    }
-
-    if (ImGui::Checkbox("Extract Materials", &mesh.extractMaterials))
-    {
-        m_dirty = true;
-    }
-
-    if (ImGui::Checkbox("Generate Collisions", &mesh.generateCollisions))
-    {
-        m_dirty = true;
+        if (ImGui::DragFloat("Scale Factor", &mesh.scaleFactor, 0.01f, 0.001f, 100.0f, "%.3f"))
+        {
+            m_dirty = true;
+        }
     }
 
     if (mesh.extractMaterials && !mesh.extractTextures)
     {
         mesh.extractTextures = true;
-        m_dirty = true;
-    }
-
-    ImGui::Spacing();
-
-    if (ImGui::DragFloat("Scale Factor", &mesh.scaleFactor, 0.01f, 0.001f, 100.0f, "%.3f"))
-    {
         m_dirty = true;
     }
 }

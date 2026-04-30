@@ -25,7 +25,9 @@ constexpr usize kGenaMinSize = sizeof(GenaHeader) + sizeof(GenaMetadataHeader);
         || type == GenaAssetType::Texture
         || type == GenaAssetType::Shader
         || type == GenaAssetType::Material
-        || type == GenaAssetType::Scene;
+        || type == GenaAssetType::Scene
+        || type == GenaAssetType::Animation
+        || type == GenaAssetType::Skeleton;
 }
 
 [[nodiscard]] bool IsRangeValid(usize offset, usize size, usize totalSize)
@@ -338,6 +340,118 @@ ParseGenaTexture(const GenaDocument& document)
         metadata.pixelDataSize);
 
     return Result<GenaTextureView, GenaReadError>::Ok(view);
+}
+
+[[nodiscard]] Result<GenaAnimationView, GenaReadError>
+ParseGenaAnimation(const GenaDocument& document)
+{
+    if (static_cast<GenaAssetType>(document.header.type) != GenaAssetType::Animation)
+    {
+        return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidType);
+    }
+
+    if (document.typeMetadata.Size() != sizeof(GenaAnimationMetadata))
+    {
+        return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+    }
+
+    GenaAnimationMetadata metadata{};
+    std::memcpy(&metadata, document.typeMetadata.Data(), sizeof(GenaAnimationMetadata));
+
+    if (metadata.skeletonBoneCount > 0)
+    {
+        const usize minimumSkeletonBytes =
+            static_cast<usize>(metadata.skeletonBoneCount) * sizeof(GenaSkeletonBone);
+        if (metadata.skeletonDataSize < minimumSkeletonBytes)
+        {
+            return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+        }
+
+        if (!IsRangeValid(metadata.skeletonDataOffset, metadata.skeletonDataSize, document.payload.Size()))
+        {
+            return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidPayloadRange);
+        }
+    }
+
+    if (metadata.animationClipCount > 0)
+    {
+        const usize minimumAnimationBytes =
+            static_cast<usize>(metadata.animationClipCount) * sizeof(GenaAnimationClip);
+        if (metadata.animationDataSize < minimumAnimationBytes)
+        {
+            return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+        }
+
+        if (!IsRangeValid(metadata.animationDataOffset, metadata.animationDataSize, document.payload.Size()))
+        {
+            return Result<GenaAnimationView, GenaReadError>::Err(GenaReadError::InvalidPayloadRange);
+        }
+    }
+
+    GenaAnimationView view{};
+    view.dependencies = document.dependencies;
+    view.dependencyCount = document.metadata.dependencyCount;
+    view.skeletonBoneCount = metadata.skeletonBoneCount;
+    view.animationClipCount = metadata.animationClipCount;
+
+    if (metadata.skeletonDataSize > 0)
+    {
+        view.skeletonData = Span<const u8>(
+            document.payload.Data() + metadata.skeletonDataOffset,
+            metadata.skeletonDataSize);
+    }
+
+    if (metadata.animationDataSize > 0)
+    {
+        view.animationData = Span<const u8>(
+            document.payload.Data() + metadata.animationDataOffset,
+            metadata.animationDataSize);
+    }
+
+    return Result<GenaAnimationView, GenaReadError>::Ok(view);
+}
+
+[[nodiscard]] Result<GenaSkeletonView, GenaReadError>
+ParseGenaSkeleton(const GenaDocument& document)
+{
+    if (static_cast<GenaAssetType>(document.header.type) != GenaAssetType::Skeleton)
+    {
+        return Result<GenaSkeletonView, GenaReadError>::Err(GenaReadError::InvalidType);
+    }
+
+    if (document.typeMetadata.Size() != sizeof(GenaSkeletonMetadata))
+    {
+        return Result<GenaSkeletonView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+    }
+
+    GenaSkeletonMetadata metadata{};
+    std::memcpy(&metadata, document.typeMetadata.Data(), sizeof(GenaSkeletonMetadata));
+
+    if (metadata.skeletonBoneCount > 0)
+    {
+        const usize minimumSkeletonBytes =
+            static_cast<usize>(metadata.skeletonBoneCount) * sizeof(GenaSkeletonBone);
+        if (metadata.skeletonDataSize < minimumSkeletonBytes)
+        {
+            return Result<GenaSkeletonView, GenaReadError>::Err(GenaReadError::InvalidMetadata);
+        }
+
+        if (!IsRangeValid(metadata.skeletonDataOffset, metadata.skeletonDataSize, document.payload.Size()))
+        {
+            return Result<GenaSkeletonView, GenaReadError>::Err(GenaReadError::InvalidPayloadRange);
+        }
+    }
+
+    GenaSkeletonView view{};
+    view.skeletonBoneCount = metadata.skeletonBoneCount;
+    if (metadata.skeletonDataSize > 0)
+    {
+        view.skeletonData = Span<const u8>(
+            document.payload.Data() + metadata.skeletonDataOffset,
+            metadata.skeletonDataSize);
+    }
+
+    return Result<GenaSkeletonView, GenaReadError>::Ok(view);
 }
 
 [[nodiscard]] Result<GenaDocument, GenaReadError>

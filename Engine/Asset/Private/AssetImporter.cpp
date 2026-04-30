@@ -17,6 +17,7 @@
 
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include <vector>
 
 namespace Genesis::Asset
 {
@@ -113,6 +115,52 @@ static constexpr auto kLogCategory = Core::Log::Category::Asset;
 [[nodiscard]] bool IsMaterialExtension(StringView path)
 {
     return HasExtension(path, ".gmat");
+}
+
+[[nodiscard]] bool IsKnownGenaAssetType(GenaAssetType type)
+{
+    switch (type)
+    {
+        case GenaAssetType::Mesh:
+        case GenaAssetType::Texture:
+        case GenaAssetType::Shader:
+        case GenaAssetType::Material:
+        case GenaAssetType::Scene:
+        case GenaAssetType::Animation:
+        case GenaAssetType::Skeleton:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] GenaAssetType DetectGenaTypeFromFile(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open())
+    {
+        return GenaAssetType::Unknown;
+    }
+
+    GenaHeader header{};
+    file.read(reinterpret_cast<char*>(&header), static_cast<std::streamsize>(sizeof(header)));
+    if (!file.good())
+    {
+        return GenaAssetType::Unknown;
+    }
+
+    if (std::memcmp(header.magic, kGenaMagic, sizeof(kGenaMagic)) != 0)
+    {
+        return GenaAssetType::Unknown;
+    }
+
+    if (header.version != kGenaVersion)
+    {
+        return GenaAssetType::Unknown;
+    }
+
+    const GenaAssetType type = static_cast<GenaAssetType>(header.type);
+    return IsKnownGenaAssetType(type) ? type : GenaAssetType::Unknown;
 }
 
 [[nodiscard]] bool IsAbsolutePath(const char* path)
@@ -470,6 +518,17 @@ u32 AssetImporter::PumpCompleted()
                         if (existing != nullptr)
                         {
                             AssetDescriptor updated = *existing;
+                            GenaAssetType importedOutputType = GenaAssetType::Unknown;
+                            if (updated.runtimePath[0] != '\0')
+                            {
+                                const std::filesystem::path runtimeAbs =
+                                    std::filesystem::path(m_projectRoot) / updated.runtimePath;
+                                importedOutputType = DetectGenaTypeFromFile(runtimeAbs);
+                                if (importedOutputType != GenaAssetType::Unknown)
+                                {
+                                    updated.assetType = importedOutputType;
+                                }
+                            }
 
                             // Recompute source hash against the (now up-to-date) file.
                             char absSource[1024];
@@ -506,9 +565,10 @@ u32 AssetImporter::PumpCompleted()
                     }
                 }
 
-                // Register extracted generated assets for mesh imports so they are selectable
+                // Register extracted generated assets for mesh/animation imports so they are selectable
                 // by AssetID in inspector/material editors.
-                if (req.assetType == GenaAssetType::Mesh && m_database != nullptr && m_projectRoot[0] != '\0')
+                if ((req.assetType == GenaAssetType::Mesh || req.assetType == GenaAssetType::Animation)
+                    && m_database != nullptr && m_projectRoot[0] != '\0')
                 {
                     char relSrc[512] = {};
                     if (MakeRelativeToProjectRoot(
@@ -520,7 +580,9 @@ u32 AssetImporter::PumpCompleted()
                         const AssetDescriptor* meshDesc =
                             m_database->FindBySourcePath(StringView(relSrc, std::strlen(relSrc)));
                         if (meshDesc != nullptr &&
-                            (meshDesc->meshSettings.extractMaterials || meshDesc->meshSettings.extractTextures))
+                            (meshDesc->meshSettings.extractMaterials
+                             || meshDesc->meshSettings.extractTextures
+                             || meshDesc->meshSettings.importAnimations))
                         {
                             std::filesystem::path sourceAbs;
                             if (IsAbsolutePath(req.sourcePath))
@@ -538,6 +600,10 @@ u32 AssetImporter::PumpCompleted()
                                 (SanitizeToken(sourceAbs.stem().string()) + "_extracted");
                             if (std::filesystem::exists(extractedDir, ec) && !ec)
                             {
+                                AssetID extractedSkeletonAssetId = AssetID::Invalid();
+                                std::vector<AssetDescriptor> generatedDescriptors{};
+                                std::vector<std::string> generatedSidecars{};
+
                                 for (const std::filesystem::directory_entry& entry :
                                      std::filesystem::directory_iterator(extractedDir, ec))
                                 {
@@ -547,7 +613,14 @@ u32 AssetImporter::PumpCompleted()
                                     }
 
                                     const std::filesystem::path absPath = entry.path();
-                                    const std::string ext = absPath.extension().string();
+                                    std::string ext = absPath.extension().string();
+                                    for (char& c : ext)
+                                    {
+                                        if (c >= 'A' && c <= 'Z')
+                                        {
+                                            c = static_cast<char>(c + 32);
+                                        }
+                                    }
                                     GenaAssetType generatedType = GenaAssetType::Unknown;
                                     if (ext == ".gmat")
                                     {
@@ -555,7 +628,7 @@ u32 AssetImporter::PumpCompleted()
                                     }
                                     else if (ext == ".gena")
                                     {
-                                        generatedType = GenaAssetType::Texture;
+                                        generatedType = DetectGenaTypeFromFile(absPath);
                                     }
                                     else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg"
                                           || ext == ".tga" || ext == ".bmp")
@@ -607,15 +680,59 @@ u32 AssetImporter::PumpCompleted()
                                         StringView(absString.c_str(), absString.size()));
                                     genDesc.lastImportTime = static_cast<i64>(std::time(nullptr));
 
+                                    if (generatedType == GenaAssetType::Skeleton)
+                                    {
+                                        extractedSkeletonAssetId = genDesc.assetId;
+                                    }
+
                                     char sidecarPath[1200] = {};
                                     std::snprintf(sidecarPath,
                                                   sizeof(sidecarPath),
                                                   "%s/%s.genasset",
                                                   m_projectRoot,
                                                   relGenerated);
+
+                                    generatedDescriptors.push_back(genDesc);
+                                    generatedSidecars.emplace_back(sidecarPath);
+                                }
+
+                                if (extractedSkeletonAssetId.IsValid())
+                                {
+                                    for (AssetDescriptor& genDesc : generatedDescriptors)
+                                    {
+                                        if (genDesc.assetType == GenaAssetType::Animation)
+                                        {
+                                            genDesc.dependencyCount = 1u;
+                                            genDesc.dependencies[0] = extractedSkeletonAssetId;
+                                        }
+                                    }
+                                }
+
+                                for (usize generatedIndex = 0; generatedIndex < generatedDescriptors.size(); ++generatedIndex)
+                                {
+                                    AssetDescriptor& genDesc = generatedDescriptors[generatedIndex];
+                                    const std::string& sidecarPath = generatedSidecars[generatedIndex];
                                     (void)SaveDescriptor(genDesc,
-                                        StringView(sidecarPath, std::strlen(sidecarPath)));
+                                        StringView(sidecarPath.c_str(), sidecarPath.size()));
                                     m_database->RegisterDescriptor(genDesc);
+                                }
+
+                                if (meshDesc != nullptr && extractedSkeletonAssetId.IsValid())
+                                {
+                                    AssetDescriptor updatedMeshDesc = *meshDesc;
+                                    updatedMeshDesc.dependencyCount = 1u;
+                                    updatedMeshDesc.dependencies[0] = extractedSkeletonAssetId;
+
+                                    char sidecarPath[1200] = {};
+                                    std::snprintf(sidecarPath,
+                                                  sizeof(sidecarPath),
+                                                  "%s/%s.genasset",
+                                                  m_projectRoot,
+                                                  relSrc);
+                                    (void)SaveDescriptor(
+                                        updatedMeshDesc,
+                                        StringView(sidecarPath, std::strlen(sidecarPath)));
+                                    m_database->RegisterDescriptor(updatedMeshDesc);
                                 }
                             }
                         }
@@ -898,14 +1015,30 @@ bool AssetImporter::RunImporter(
         typeStr = "texture";
     }
 
-    bool extractTextures = false;
-    bool extractMaterials = false;
+    bool generateNormals = true;
+    bool generateTangents = true;
+    bool joinIdenticalVerts = true;
+    bool optimizeMeshes = true;
+    bool importAnimations = true;
+    bool combineMeshes = true;
+    bool preserveNodeInstancing = false;
+    bool extractTextures = true;
+    bool extractMaterials = true;
+    float scaleFactor = 1.0f;
     if (type == GenaAssetType::Mesh)
     {
         if (importSettings != nullptr)
         {
+            generateNormals = importSettings->mesh.generateNormals;
+            generateTangents = importSettings->mesh.generateTangents;
+            joinIdenticalVerts = importSettings->mesh.joinIdenticalVerts;
+            optimizeMeshes = importSettings->mesh.optimizeMeshes;
+            importAnimations = importSettings->mesh.importAnimations;
+            combineMeshes = importSettings->mesh.combineMeshes;
+            preserveNodeInstancing = importSettings->mesh.preserveNodeInstancing;
             extractTextures = importSettings->mesh.extractTextures;
             extractMaterials = importSettings->mesh.extractMaterials;
+            scaleFactor = importSettings->mesh.scaleFactor;
         }
         else if (m_database != nullptr)
         {
@@ -915,16 +1048,19 @@ bool AssetImporter::RunImporter(
                 if (const AssetDescriptor* desc =
                         m_database->FindBySourcePath(StringView(relSrc, std::strlen(relSrc))))
                 {
+                    generateNormals = desc->meshSettings.generateNormals;
+                    generateTangents = desc->meshSettings.generateTangents;
+                    joinIdenticalVerts = desc->meshSettings.joinIdenticalVerts;
+                    optimizeMeshes = desc->meshSettings.optimizeMeshes;
+                    importAnimations = desc->meshSettings.importAnimations;
+                    combineMeshes = desc->meshSettings.combineMeshes;
+                    preserveNodeInstancing = desc->meshSettings.preserveNodeInstancing;
                     extractTextures = desc->meshSettings.extractTextures;
                     extractMaterials = desc->meshSettings.extractMaterials;
+                    scaleFactor = desc->meshSettings.scaleFactor;
                 }
             }
         }
-
-        // Mesh pipeline policy: always emit extracted materials and textures
-        // when available in the source asset so slot/textures auto-link reliably.
-        extractMaterials = true;
-        extractTextures = true;
     }
 
     if (extractMaterials)
@@ -932,14 +1068,42 @@ bool AssetImporter::RunImporter(
         extractTextures = true;
     }
 
-    char extraArgs[256] = {};
-    if (extractTextures)
+    char extraArgs[1024] = {};
+    auto appendFlag = [&extraArgs](const char* flag)
     {
-        std::strcat(extraArgs, " --extract-textures");
-    }
-    if (extractMaterials)
+        if (flag == nullptr || flag[0] == '\0')
+        {
+            return;
+        }
+
+        const usize current = std::strlen(extraArgs);
+        const usize incoming = std::strlen(flag);
+        if (current + incoming + 1u >= sizeof(extraArgs))
+        {
+            return;
+        }
+
+        std::memcpy(extraArgs + current, flag, incoming + 1u);
+    };
+
+    if (type == GenaAssetType::Mesh)
     {
-        std::strcat(extraArgs, " --extract-materials");
+        appendFlag(generateNormals ? " --generate-normals" : " --no-generate-normals");
+        appendFlag(generateTangents ? " --generate-tangents" : " --no-generate-tangents");
+        appendFlag(joinIdenticalVerts ? " --join-identical-verts" : " --no-join-identical-verts");
+        appendFlag(optimizeMeshes ? " --optimize-meshes" : " --no-optimize-meshes");
+        appendFlag(importAnimations ? " --import-animations" : " --no-import-animations");
+        appendFlag(combineMeshes ? " --combine-meshes" : " --no-combine-meshes");
+        appendFlag(extractTextures ? " --extract-textures" : " --no-extract-textures");
+        appendFlag(extractMaterials ? " --extract-materials" : " --no-extract-materials");
+        if (preserveNodeInstancing)
+        {
+            appendFlag(" --preserve-node-instancing");
+        }
+
+        char scaleArg[64] = {};
+        std::snprintf(scaleArg, sizeof(scaleArg), " --scale %.6f", scaleFactor);
+        appendFlag(scaleArg);
     }
 
     std::snprintf(cmdLine, sizeof(cmdLine),

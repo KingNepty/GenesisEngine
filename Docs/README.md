@@ -226,3 +226,7 @@ If ANY answer is uncertain → NOT DONE
 * Fix root causes, not symptoms
 * Keep changes minimal, but fully correct
 * Maintain senior-level engineering standards at all times
+
+### Editor Panel Readability Rule
+
+When a panel accumulates many independent feature groups, organize them with collapsible trees/headers so users can focus on one area at a time.

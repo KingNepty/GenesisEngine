@@ -30,7 +30,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Asset;
 static constexpr char kGndbMagic[4] = {'G', 'N', 'D', 'B'};
 
 /// @brief Current binary database format version.
-static constexpr u32 kGndbVersion = 1u;
+static constexpr u32 kGndbVersion = 2u;
 
 // ── Shared I/O Helpers ────────────────────────────────────────────────────────
 
@@ -84,10 +84,22 @@ static constexpr u32 kGndbVersion = 1u;
     const u8 mGenTangents = desc.meshSettings.generateTangents   ? 1u : 0u;
     const u8 mJoinVerts   = desc.meshSettings.joinIdenticalVerts  ? 1u : 0u;
     const u8 mOptimize    = desc.meshSettings.optimizeMeshes     ? 1u : 0u;
+    const u8 mExtractTextures = desc.meshSettings.extractTextures ? 1u : 0u;
+    const u8 mExtractMaterials = desc.meshSettings.extractMaterials ? 1u : 0u;
+    const u8 mGenerateCollisions = desc.meshSettings.generateCollisions ? 1u : 0u;
+    const u8 mImportAnimations = desc.meshSettings.importAnimations ? 1u : 0u;
+    const u8 mCombineMeshes = desc.meshSettings.combineMeshes ? 1u : 0u;
+    const u8 mPreserveNodeInstancing = desc.meshSettings.preserveNodeInstancing ? 1u : 0u;
     ok = ok && WriteBytes(f, &mGenNormals,  sizeof(mGenNormals));
     ok = ok && WriteBytes(f, &mGenTangents, sizeof(mGenTangents));
     ok = ok && WriteBytes(f, &mJoinVerts,   sizeof(mJoinVerts));
     ok = ok && WriteBytes(f, &mOptimize,    sizeof(mOptimize));
+    ok = ok && WriteBytes(f, &mExtractTextures, sizeof(mExtractTextures));
+    ok = ok && WriteBytes(f, &mExtractMaterials, sizeof(mExtractMaterials));
+    ok = ok && WriteBytes(f, &mGenerateCollisions, sizeof(mGenerateCollisions));
+    ok = ok && WriteBytes(f, &mImportAnimations, sizeof(mImportAnimations));
+    ok = ok && WriteBytes(f, &mCombineMeshes, sizeof(mCombineMeshes));
+    ok = ok && WriteBytes(f, &mPreserveNodeInstancing, sizeof(mPreserveNodeInstancing));
     ok = ok && WriteBytes(f, &desc.meshSettings.scaleFactor, sizeof(desc.meshSettings.scaleFactor));
 
     for (u32 i = 0u; i < depCount; ++i)
@@ -103,7 +115,7 @@ static constexpr u32 kGndbVersion = 1u;
 }
 
 /// @brief Reads all descriptor fields from `f` into `desc`.
-[[nodiscard]] bool ReadDescriptorBody(FILE* f, AssetDescriptor& desc)
+[[nodiscard]] bool ReadDescriptorBody(FILE* f, AssetDescriptor& desc, u32 version)
 {
     bool ok = true;
 
@@ -145,15 +157,32 @@ static constexpr u32 kGndbVersion = 1u;
     desc.textureSettings.flipVertically  = (texFlipV   != 0u);
 
     u8 mGenNormals = 0u, mGenTangents = 0u, mJoinVerts = 0u, mOptimize = 0u;
+    u8 mExtractTextures = 1u, mExtractMaterials = 1u, mGenerateCollisions = 0u;
+    u8 mImportAnimations = 1u, mCombineMeshes = 1u, mPreserveNodeInstancing = 0u;
     ok = ok && ReadBytes(f, &mGenNormals,  sizeof(mGenNormals));
     ok = ok && ReadBytes(f, &mGenTangents, sizeof(mGenTangents));
     ok = ok && ReadBytes(f, &mJoinVerts,   sizeof(mJoinVerts));
     ok = ok && ReadBytes(f, &mOptimize,    sizeof(mOptimize));
+    if (version >= 2u)
+    {
+        ok = ok && ReadBytes(f, &mExtractTextures, sizeof(mExtractTextures));
+        ok = ok && ReadBytes(f, &mExtractMaterials, sizeof(mExtractMaterials));
+        ok = ok && ReadBytes(f, &mGenerateCollisions, sizeof(mGenerateCollisions));
+        ok = ok && ReadBytes(f, &mImportAnimations, sizeof(mImportAnimations));
+        ok = ok && ReadBytes(f, &mCombineMeshes, sizeof(mCombineMeshes));
+        ok = ok && ReadBytes(f, &mPreserveNodeInstancing, sizeof(mPreserveNodeInstancing));
+    }
     ok = ok && ReadBytes(f, &desc.meshSettings.scaleFactor, sizeof(desc.meshSettings.scaleFactor));
     desc.meshSettings.generateNormals    = (mGenNormals  != 0u);
     desc.meshSettings.generateTangents   = (mGenTangents != 0u);
     desc.meshSettings.joinIdenticalVerts  = (mJoinVerts   != 0u);
     desc.meshSettings.optimizeMeshes     = (mOptimize    != 0u);
+    desc.meshSettings.extractTextures = (mExtractTextures != 0u);
+    desc.meshSettings.extractMaterials = (mExtractMaterials != 0u);
+    desc.meshSettings.generateCollisions = (mGenerateCollisions != 0u);
+    desc.meshSettings.importAnimations = (mImportAnimations != 0u);
+    desc.meshSettings.combineMeshes = (mCombineMeshes != 0u);
+    desc.meshSettings.preserveNodeInstancing = (mPreserveNodeInstancing != 0u);
 
     desc.dependencyCount = depCount;
     for (u32 i = 0u; i < depCount; ++i)
@@ -658,7 +687,7 @@ Result<void, AssetDatabaseError> AssetDatabase::Load(StringView dbPath)
     for (u32 i = 0u; i < count; ++i)
     {
         AssetDescriptor desc{};
-        if (!ReadDescriptorBody(f, desc))
+        if (!ReadDescriptorBody(f, desc, version))
         {
             std::fclose(f);
             GEN_LOG_WARN(kLogCategory,

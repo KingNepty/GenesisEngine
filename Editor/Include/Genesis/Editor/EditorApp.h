@@ -184,6 +184,9 @@ private:
     /// @brief Imports one or more external assets into destination directory.
     bool ImportAssetsToDirectory(const std::filesystem::path& destinationDirectory);
 
+    /// @brief Draws modal import options for pending batch imports.
+    void DrawImportOptionsModal();
+
     /// @brief Resolves a material albedo texture AssetID to a renderer bindless slot.
     [[nodiscard]] u32 ResolveMaterialTextureIndex(const Scene::MaterialComponent& material,
                                                   Render::Renderer& renderer);
@@ -263,9 +266,7 @@ private:
     bool m_showConsolePanel = true;
     bool m_showAssetBrowserPanel = true;
     bool m_showMaterialEditorPanel = true;
-    bool m_showAnimationGraphPanel = true;
-    bool m_showAnimatorStateMachinePanel = true;
-    bool m_showAnimatorBlendTreePanel = true;
+    bool m_showAnimationSystemPanel = true;
     bool m_showRenderSettingsPanel = true;
     bool m_showPostProcessSettingsPanel = true;
     bool m_showImportSettingsPanel = true;
@@ -313,6 +314,12 @@ private:
     std::filesystem::path m_EditorSettingsPath;
 
     std::string m_cachedProjectRootStr; ///< Cached m_ProjectRoot.string() to avoid per-frame heap allocs.
+
+    // Deferred batch import modal state.
+    bool m_openImportOptionsModalNextFrame = false;
+    std::filesystem::path m_pendingImportDestination;
+    std::vector<std::string> m_pendingImportSourceFiles;
+    Asset::ImportSettings m_pendingImportSettings{};
 
     EditorCameraState m_defaultSceneCameraState{};
     bool m_hasDefaultSceneCameraState = false;

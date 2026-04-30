@@ -39,7 +39,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 48u;
+static constexpr unsigned int kCurrentSceneVersion = 50u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -263,7 +263,20 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
     return true;
 }
 
+[[nodiscard]] bool ParseNextUInt64(const char*& cursor, unsigned long long& outValue)
+{
+    int chars = 0;
+    if (std::sscanf(cursor, " %llu%n", &outValue, &chars) != 1 || chars <= 0)
+    {
+        return false;
+    }
+
+    cursor += static_cast<usize>(chars);
+    return true;
+}
+
 [[nodiscard]] bool ParseAnimatorGraphToken(const char* tokenStart,
+                                           unsigned int sceneVersion,
                                            AnimatorComponent& outAnimator,
                                            int& outCharsConsumed)
 {
@@ -328,18 +341,32 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
         unsigned int loop = 1u;
         unsigned int treeTypeRaw = 0u;
         int clipIndex = -1;
+        unsigned long long clipAssetIdHigh = 0ull;
+        unsigned long long clipAssetIdLow = 0ull;
         char parameterXToken[512] = {};
         char parameterYToken[512] = {};
         unsigned int points1DCount = 0u;
 
-        if (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
-            || !ParseNextFloat(cursor, speedMultiplier)
-            || !ParseNextUInt(cursor, loop)
-            || !ParseNextUInt(cursor, treeTypeRaw)
-            || !ParseNextInt(cursor, clipIndex)
-            || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
-            || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
-            || !ParseNextUInt(cursor, points1DCount))
+        const bool parsedStateHeader = (sceneVersion >= 50u)
+            ? (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+                || !ParseNextFloat(cursor, speedMultiplier)
+                || !ParseNextUInt(cursor, loop)
+                || !ParseNextUInt(cursor, treeTypeRaw)
+                || !ParseNextInt(cursor, clipIndex)
+                || !ParseNextUInt64(cursor, clipAssetIdHigh)
+                || !ParseNextUInt64(cursor, clipAssetIdLow)
+                || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+                || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+                || !ParseNextUInt(cursor, points1DCount))
+            : (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+                || !ParseNextFloat(cursor, speedMultiplier)
+                || !ParseNextUInt(cursor, loop)
+                || !ParseNextUInt(cursor, treeTypeRaw)
+                || !ParseNextInt(cursor, clipIndex)
+                || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+                || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+                || !ParseNextUInt(cursor, points1DCount));
+        if (parsedStateHeader)
         {
             return false;
         }
@@ -351,6 +378,9 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
         state.blendTree.type = static_cast<AnimatorBlendTreeType>(
             std::min(treeTypeRaw, static_cast<unsigned int>(AnimatorBlendTreeType::Blend2D)));
         state.blendTree.clipIndex = clipIndex;
+        state.blendTree.clipAssetId = Asset::AssetID{
+            static_cast<u64>(clipAssetIdHigh),
+            static_cast<u64>(clipAssetIdLow)};
         state.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
         state.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
 
@@ -358,13 +388,24 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
         {
             AnimatorBlendTree1DPoint point{};
             int pointClipIndex = -1;
-            if (!ParseNextFloat(cursor, point.threshold)
-                || !ParseNextInt(cursor, pointClipIndex))
+            unsigned long long pointAssetIdHigh = 0ull;
+            unsigned long long pointAssetIdLow = 0ull;
+            const bool parsedPoint = (sceneVersion >= 50u)
+                ? (!ParseNextFloat(cursor, point.threshold)
+                    || !ParseNextInt(cursor, pointClipIndex)
+                    || !ParseNextUInt64(cursor, pointAssetIdHigh)
+                    || !ParseNextUInt64(cursor, pointAssetIdLow))
+                : (!ParseNextFloat(cursor, point.threshold)
+                    || !ParseNextInt(cursor, pointClipIndex));
+            if (parsedPoint)
             {
                 return false;
             }
 
             point.clipIndex = pointClipIndex;
+            point.animationAssetId = Asset::AssetID{
+                static_cast<u64>(pointAssetIdHigh),
+                static_cast<u64>(pointAssetIdLow)};
             state.blendTree.points1D.push_back(point);
         }
 
@@ -378,14 +419,26 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
         {
             AnimatorBlendTree2DPoint point{};
             int pointClipIndex = -1;
-            if (!ParseNextFloat(cursor, point.position.x)
-                || !ParseNextFloat(cursor, point.position.y)
-                || !ParseNextInt(cursor, pointClipIndex))
+            unsigned long long pointAssetIdHigh = 0ull;
+            unsigned long long pointAssetIdLow = 0ull;
+            const bool parsedPoint = (sceneVersion >= 50u)
+                ? (!ParseNextFloat(cursor, point.position.x)
+                    || !ParseNextFloat(cursor, point.position.y)
+                    || !ParseNextInt(cursor, pointClipIndex)
+                    || !ParseNextUInt64(cursor, pointAssetIdHigh)
+                    || !ParseNextUInt64(cursor, pointAssetIdLow))
+                : (!ParseNextFloat(cursor, point.position.x)
+                    || !ParseNextFloat(cursor, point.position.y)
+                    || !ParseNextInt(cursor, pointClipIndex));
+            if (parsedPoint)
             {
                 return false;
             }
 
             point.clipIndex = pointClipIndex;
+            point.animationAssetId = Asset::AssetID{
+                static_cast<u64>(pointAssetIdHigh),
+                static_cast<u64>(pointAssetIdLow)};
             state.blendTree.points2D.push_back(point);
         }
 
@@ -527,12 +580,14 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
         std::snprintf(
             line + stateStart,
             lineSize - stateStart,
-            " %s %.9g %u %u %d %s %s %u",
+            " %s %.9g %u %u %d %llu %llu %s %s %u",
             stateNameToken,
             state.speedMultiplier,
             state.loop ? 1u : 0u,
             static_cast<u32>(state.blendTree.type),
             state.blendTree.clipIndex,
+            static_cast<unsigned long long>(state.blendTree.clipAssetId.high),
+            static_cast<unsigned long long>(state.blendTree.clipAssetId.low),
             parameterXToken,
             parameterYToken,
             static_cast<u32>(state.blendTree.points1D.size()));
@@ -543,9 +598,11 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
             std::snprintf(
                 line + pointStart,
                 lineSize - pointStart,
-                " %.9g %d",
+                " %.9g %d %llu %llu",
                 point.threshold,
-                point.clipIndex);
+                point.clipIndex,
+                static_cast<unsigned long long>(point.animationAssetId.high),
+                static_cast<unsigned long long>(point.animationAssetId.low));
         }
 
         const usize points2Start = std::strlen(line);
@@ -561,10 +618,12 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
             std::snprintf(
                 line + pointStart,
                 lineSize - pointStart,
-                " %.9g %.9g %d",
+                " %.9g %.9g %d %llu %llu",
                 point.position.x,
                 point.position.y,
-                point.clipIndex);
+                point.clipIndex,
+                static_cast<unsigned long long>(point.animationAssetId.high),
+                static_cast<unsigned long long>(point.animationAssetId.low));
         }
     }
 
@@ -1756,7 +1815,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + animStart,
             sizeof(line) - animStart,
-            " AN %u %u %u %u %u %.9g %d %.9g",
+            " AN %u %u %u %u %u %.9g %d %.9g %llu %llu",
             rec.hasSkeletalMesh ? 1u : 0u,
             rec.hasSkeletalPose ? 1u : 0u,
             rec.hasAnimator ? 1u : 0u,
@@ -1764,7 +1823,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             ap.playing ? 1u : 0u,
             ap.speed,
             ap.selectedClipIndex,
-            ap.currentTime);
+            ap.currentTime,
+            static_cast<unsigned long long>(ap.animationAssetId.high),
+            static_cast<unsigned long long>(ap.animationAssetId.low));
 
         if (rec.hasAnimator)
         {
@@ -2181,6 +2242,8 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         f32 animationSpeed = 1.0f;
         int animationClipIndex = 0;
         f32 animationCurrentTime = 0.0f;
+        unsigned long long animationAssetIdHigh = 0ull;
+        unsigned long long animationAssetIdLow = 0ull;
         int charsRead = 0;
 
         int parsed = 0;
@@ -3310,7 +3373,22 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                         }
 
                                         int animChars = 0;
-                                        const int animParsed = (sceneVersion >= 46u)
+                                        const int animParsed = (sceneVersion >= 49u)
+                                            ? std::sscanf(
+                                                animSuffix,
+                                                "AN %u %u %u %u %u %f %d %f %llu %llu%n",
+                                                &hasSkeletalMesh,
+                                                &hasSkeletalPose,
+                                                &hasAnimator,
+                                                &hasAnimationPlayer,
+                                                &animationPlaying,
+                                                &animationSpeed,
+                                                &animationClipIndex,
+                                                &animationCurrentTime,
+                                                &animationAssetIdHigh,
+                                                &animationAssetIdLow,
+                                                &animChars)
+                                            : ((sceneVersion >= 46u)
                                             ? std::sscanf(
                                                 animSuffix,
                                                 "AN %u %u %u %u %u %f %d %f%n",
@@ -3344,10 +3422,12 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                 &animationPlaying,
                                                 &animationSpeed,
                                                 &animationClipIndex,
-                                                &animationCurrentTime));
-                                        const bool animParsedOk = (sceneVersion >= 46u)
+                                                &animationCurrentTime)));
+                                        const bool animParsedOk = (sceneVersion >= 49u)
+                                            ? (animParsed == 10)
+                                            : ((sceneVersion >= 46u)
                                             ? (animParsed == 8)
-                                            : (animParsed == 7);
+                                            : (animParsed == 7));
                                         if (animParsedOk)
                                         {
                                             rec.hasSkeletalMesh = (hasSkeletalMesh != 0u);
@@ -3358,6 +3438,12 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                             rec.animationPlayer.speed = animationSpeed;
                                             rec.animationPlayer.selectedClipIndex = std::max(animationClipIndex, 0);
                                             rec.animationPlayer.currentTime = std::max(animationCurrentTime, 0.0f);
+                                            rec.animationPlayer.animationAssetId =
+                                                (sceneVersion >= 49u)
+                                                ? Asset::AssetID{
+                                                    static_cast<u64>(animationAssetIdHigh),
+                                                    static_cast<u64>(animationAssetIdLow)}
+                                                : Asset::AssetID::Invalid();
                                             rec.animationPlayer.currentClip = nullptr;
                                             rec.animationPlayer.nextClip = nullptr;
                                             rec.animationPlayer.blendDuration = 0.0f;
@@ -3377,7 +3463,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                                                 {
                                                     AnimatorComponent parsedAnimator{};
                                                     int agChars = 0;
-                                                    if (ParseAnimatorGraphToken(extraSuffix, parsedAnimator, agChars))
+                                                    if (ParseAnimatorGraphToken(extraSuffix, sceneVersion, parsedAnimator, agChars))
                                                     {
                                                         rec.hasAnimator = true;
                                                         rec.animator = static_cast<AnimatorComponent&&>(parsedAnimator);

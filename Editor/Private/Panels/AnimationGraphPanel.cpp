@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,137 @@ namespace
 
     ImGui::EndCombo();
     return changed;
+}
+
+[[nodiscard]] bool DrawStateIndexCombo(const char* label,
+                                       i32& ioIndex,
+                                       const std::vector<Scene::AnimatorState>& states,
+                                       bool allowAnyState)
+{
+    const char* preview = "<invalid>";
+    if (allowAnyState && ioIndex == -1)
+    {
+        preview = "Any State";
+    }
+    else
+    {
+        preview = ResolveStateName(states, ioIndex);
+    }
+
+    if (!ImGui::BeginCombo(label, preview))
+    {
+        return false;
+    }
+
+    bool changed = false;
+    if (allowAnyState)
+    {
+        const bool selectedAny = (ioIndex == -1);
+        if (ImGui::Selectable("Any State", selectedAny))
+        {
+            ioIndex = -1;
+            changed = true;
+        }
+        if (selectedAny)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+    }
+
+    for (i32 i = 0; i < static_cast<i32>(states.size()); ++i)
+    {
+        char stateLabel[192]{};
+        const Scene::AnimatorState& state = states[static_cast<usize>(i)];
+        if (state.name.empty())
+        {
+            std::snprintf(stateLabel, sizeof(stateLabel), "State %d", i);
+        }
+        else
+        {
+            std::snprintf(stateLabel, sizeof(stateLabel), "%d: %s", i, state.name.c_str());
+        }
+
+        const bool selected = (ioIndex == i);
+        if (ImGui::Selectable(stateLabel, selected))
+        {
+            ioIndex = i;
+            changed = true;
+        }
+        if (selected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+    }
+
+    ImGui::EndCombo();
+    return changed;
+}
+
+[[nodiscard]] bool DrawParameterNameCombo(const char* label,
+                                          std::string& ioName,
+                                          const Scene::AnimatorComponent& animator)
+{
+    const char* preview = ioName.empty() ? "<none>" : ioName.c_str();
+    if (!ImGui::BeginCombo(label, preview))
+    {
+        return false;
+    }
+
+    bool changed = false;
+    const bool noneSelected = ioName.empty();
+    if (ImGui::Selectable("<none>", noneSelected))
+    {
+        ioName.clear();
+        changed = true;
+    }
+    if (noneSelected)
+    {
+        ImGui::SetItemDefaultFocus();
+    }
+
+    for (const Scene::AnimatorParameter& parameter : animator.parameters)
+    {
+        const bool selected = (parameter.name == ioName);
+        if (ImGui::Selectable(parameter.name.c_str(), selected))
+        {
+            ioName = parameter.name;
+            changed = true;
+        }
+        if (selected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+    }
+
+    ImGui::EndCombo();
+    return changed;
+}
+
+[[nodiscard]] std::string BuildUniqueParameterName(const Scene::AnimatorComponent& animator)
+{
+    i32 suffix = static_cast<i32>(animator.parameters.size());
+    while (true)
+    {
+        char candidate[64]{};
+        std::snprintf(candidate, sizeof(candidate), "Param%d", suffix);
+
+        bool found = false;
+        for (const Scene::AnimatorParameter& parameter : animator.parameters)
+        {
+            if (parameter.name == candidate)
+            {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+        {
+            return std::string(candidate);
+        }
+
+        ++suffix;
+    }
 }
 
 [[nodiscard]] ImVec2 GraphToScreen(const Vec2& graphPosition,
@@ -292,20 +424,153 @@ void RemoveStateAndFixTransitions(Scene::AnimatorComponent& animator, i32 remove
     return count;
 }
 
+[[nodiscard]] std::string BuildUniqueStateName(const Scene::AnimatorComponent& animator)
+{
+    i32 suffix = static_cast<i32>(animator.stateMachine.states.size());
+    while (true)
+    {
+        char candidate[64]{};
+        std::snprintf(candidate, sizeof(candidate), "State%d", suffix);
+
+        bool found = false;
+        for (const Scene::AnimatorState& state : animator.stateMachine.states)
+        {
+            if (state.name == candidate)
+            {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+        {
+            return std::string(candidate);
+        }
+
+        ++suffix;
+    }
+}
+
+void AddState(Scene::AnimatorComponent& animator,
+              Scene::AnimatorBlendTreeType blendTreeType,
+              const Vec2& graphPosition,
+              std::vector<Vec2>& stateNodePositions,
+              i32& ioSelectedStateIndex)
+{
+    Scene::AnimatorState newState{};
+    newState.name = BuildUniqueStateName(animator);
+    newState.speedMultiplier = 1.0f;
+    newState.loop = true;
+    newState.blendTree.type = blendTreeType;
+
+    animator.stateMachine.states.push_back(std::move(newState));
+
+    stateNodePositions.push_back(graphPosition);
+    ioSelectedStateIndex = static_cast<i32>(animator.stateMachine.states.size()) - 1;
+}
+
+[[nodiscard]] ImVec2 CubicBezierPoint(const ImVec2& p0,
+                                      const ImVec2& p1,
+                                      const ImVec2& p2,
+                                      const ImVec2& p3,
+                                      f32 t)
+{
+    const f32 u = 1.0f - t;
+    const f32 tt = t * t;
+    const f32 uu = u * u;
+    const f32 uuu = uu * u;
+    const f32 ttt = tt * t;
+
+    return ImVec2(
+        (uuu * p0.x) + (3.0f * uu * t * p1.x) + (3.0f * u * tt * p2.x) + (ttt * p3.x),
+        (uuu * p0.y) + (3.0f * uu * t * p1.y) + (3.0f * u * tt * p2.y) + (ttt * p3.y));
+}
+
+[[nodiscard]] f32 DistanceSquaredPointToSegment(const ImVec2& point, const ImVec2& segmentA, const ImVec2& segmentB)
+{
+    const f32 abX = segmentB.x - segmentA.x;
+    const f32 abY = segmentB.y - segmentA.y;
+    const f32 apX = point.x - segmentA.x;
+    const f32 apY = point.y - segmentA.y;
+    const f32 abLenSqr = (abX * abX) + (abY * abY);
+    if (abLenSqr <= 1e-6f)
+    {
+        const f32 dx = point.x - segmentA.x;
+        const f32 dy = point.y - segmentA.y;
+        return (dx * dx) + (dy * dy);
+    }
+
+    const f32 t = std::clamp(((apX * abX) + (apY * abY)) / abLenSqr, 0.0f, 1.0f);
+    const f32 closestX = segmentA.x + (abX * t);
+    const f32 closestY = segmentA.y + (abY * t);
+    const f32 dx = point.x - closestX;
+    const f32 dy = point.y - closestY;
+    return (dx * dx) + (dy * dy);
+}
+
+[[nodiscard]] f32 DistanceSquaredPointToBezier(const ImVec2& point,
+                                               const ImVec2& p0,
+                                               const ImVec2& p1,
+                                               const ImVec2& p2,
+                                               const ImVec2& p3)
+{
+    f32 minDistanceSqr = std::numeric_limits<f32>::max();
+    ImVec2 previous = p0;
+    constexpr i32 kSamples = 24;
+    for (i32 sample = 1; sample <= kSamples; ++sample)
+    {
+        const f32 t = static_cast<f32>(sample) / static_cast<f32>(kSamples);
+        const ImVec2 current = CubicBezierPoint(p0, p1, p2, p3, t);
+        minDistanceSqr = std::min(minDistanceSqr, DistanceSquaredPointToSegment(point, previous, current));
+        previous = current;
+    }
+
+    return minDistanceSqr;
+}
+
+void DrawArrowHead(ImDrawList* drawList,
+                   const ImVec2& tip,
+                   const ImVec2& tangentDirection,
+                   ImU32 color,
+                   f32 scale)
+{
+    const f32 tangentLength = std::sqrt((tangentDirection.x * tangentDirection.x)
+                                        + (tangentDirection.y * tangentDirection.y));
+    if (tangentLength <= 1e-6f)
+    {
+        return;
+    }
+
+    const ImVec2 direction = ImVec2(tangentDirection.x / tangentLength, tangentDirection.y / tangentLength);
+    const ImVec2 normal = ImVec2(-direction.y, direction.x);
+
+    const ImVec2 back = ImVec2(tip.x - direction.x * (8.0f * scale), tip.y - direction.y * (8.0f * scale));
+    const ImVec2 left = ImVec2(back.x + normal.x * (4.5f * scale), back.y + normal.y * (4.5f * scale));
+    const ImVec2 right = ImVec2(back.x - normal.x * (4.5f * scale), back.y - normal.y * (4.5f * scale));
+    drawList->AddTriangleFilled(tip, left, right, color);
+}
+
 } // namespace
 
 void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool* pOpen)
 {
-    if (!ImGui::Begin("Animation Graph", pOpen))
+    if (!ImGui::Begin("Animation System", pOpen))
     {
         ImGui::End();
         return;
     }
 
+    DrawContent(state, registry);
+
+    ImGui::End();
+}
+
+void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registry)
+{
+
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
-        ImGui::TextDisabled("Select an entity to view its animation graph.");
-        ImGui::End();
+        ImGui::TextDisabled("Select an entity to edit animation state graph data.");
         return;
     }
 
@@ -314,7 +579,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
     if (animator == nullptr)
     {
         ImGui::TextDisabled("Selected entity has no AnimatorComponent.");
-        if (ImGui::Button("Add Animator Component##AnimationGraph"))
+        if (ImGui::Button("Add Animator Component##AnimationSystem"))
         {
             registry.AddComponent<Scene::AnimatorComponent>(entity);
             if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
@@ -322,15 +587,6 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                 registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
             }
         }
-
-        ImGui::End();
-        return;
-    }
-
-    if (animator->stateMachine.states.empty())
-    {
-        ImGui::TextDisabled("No states available. Add states in Animator State Machine panel.");
-        ImGui::End();
         return;
     }
 
@@ -345,9 +601,23 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
         m_canvasZoom = 1.0f;
         m_pendingTransitionFromState = -2;
         m_selectedStateIndex = 0;
+        m_selectedTransitionIndex = -1;
     }
 
-    m_selectedStateIndex = std::clamp(m_selectedStateIndex, 0, static_cast<i32>(animator->stateMachine.states.size()) - 1);
+    if (animator->stateMachine.states.empty())
+    {
+        m_selectedStateIndex = 0;
+        m_selectedTransitionIndex = -1;
+    }
+    else
+    {
+        m_selectedStateIndex = std::clamp(m_selectedStateIndex, 0, static_cast<i32>(animator->stateMachine.states.size()) - 1);
+    }
+
+    if (m_selectedTransitionIndex >= static_cast<i32>(animator->stateMachine.transitions.size()))
+    {
+        m_selectedTransitionIndex = -1;
+    }
 
     const i32 runtimeStateIndex = animator->initialized ? animator->currentStateIndex : -1;
     ImGui::Text("States: %u   Transitions: %u", static_cast<u32>(animator->stateMachine.states.size()), static_cast<u32>(animator->stateMachine.transitions.size()));
@@ -360,7 +630,20 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
         ImGui::TextDisabled("Runtime State: <not initialized>");
     }
 
-    static_cast<void>(DrawStateCombo("Focus State", m_selectedStateIndex, animator->stateMachine.states));
+    if (!animator->stateMachine.states.empty())
+    {
+        i32 entryStateIndex = animator->stateMachine.defaultStateIndex;
+        if (DrawStateIndexCombo("Entry State", entryStateIndex, animator->stateMachine.states, false))
+        {
+            animator->stateMachine.defaultStateIndex = entryStateIndex;
+        }
+
+        static_cast<void>(DrawStateCombo("Focus State", m_selectedStateIndex, animator->stateMachine.states));
+    }
+    else
+    {
+        ImGui::TextDisabled("No states yet. Right-click the graph canvas to create one.");
+    }
 
     if (m_pendingTransitionFromState != -2)
     {
@@ -383,15 +666,21 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
     }
 
     const float graphHeight = std::max(220.0f, std::min(380.0f, ImGui::GetContentRegionAvail().y * 0.6f));
-    if (ImGui::BeginChild("AnimationGraphCanvas", ImVec2(0.0f, graphHeight), true, ImGuiWindowFlags_NoScrollbar))
+    if (ImGui::BeginChild("AnimationGraphCanvas",
+                          ImVec2(0.0f, graphHeight),
+                          true,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
     {
         const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
         const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 canvasMax = ImVec2(canvasOrigin.x + canvasSize.x, canvasOrigin.y + canvasSize.y);
 
-        ImGui::InvisibleButton("AnimationGraphCanvasSurface", canvasSize);
-        const bool canvasHovered = ImGui::IsItemHovered();
+        ImGui::SetCursorScreenPos(canvasOrigin);
+        ImGui::Dummy(canvasSize);
+        const bool canvasHovered =
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+            && ImGui::IsMouseHoveringRect(canvasOrigin, canvasMax, true);
 
         ImGuiIO& io = ImGui::GetIO();
         if (canvasHovered && io.MouseWheel != 0.0f)
@@ -408,22 +697,6 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
         {
             m_canvasPan.x += io.MouseDelta.x / std::max(0.001f, m_canvasZoom);
             m_canvasPan.y += io.MouseDelta.y / std::max(0.001f, m_canvasZoom);
-        }
-
-        if (ImGui::BeginPopupContextWindow("AnimationGraphCanvasContext", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
-        {
-            if (ImGui::MenuItem("Reset Graph View"))
-            {
-                m_canvasPan = Vec2::Zero();
-                m_canvasZoom = 1.0f;
-            }
-
-            if (ImGui::MenuItem("Cancel Pending Transition", nullptr, false, m_pendingTransitionFromState != -2))
-            {
-                m_pendingTransitionFromState = -2;
-            }
-
-            ImGui::EndPopup();
         }
 
         const float nodeWidth = 180.0f;
@@ -480,16 +753,73 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
             }
         }
 
-        i32 anyStateLane = 0;
-        for (const Scene::AnimatorTransition& transition : animator->stateMachine.transitions)
+        const Vec2 entryNodeGraphPos(-220.0f, 30.0f);
+        Vec2 exitNodeGraphPos(220.0f, 30.0f);
+        if (!m_stateNodePositions.empty())
         {
+            f32 maxStateX = m_stateNodePositions.front().x;
+            for (const Vec2& statePos : m_stateNodePositions)
+            {
+                maxStateX = std::max(maxStateX, statePos.x);
+            }
+
+            exitNodeGraphPos.x = maxStateX + nodeWidth + 130.0f;
+        }
+
+        const ImVec2 entryNodeMin = GraphToScreen(entryNodeGraphPos, canvasOrigin, m_canvasPan, m_canvasZoom);
+        const ImVec2 entryNodeMax = ImVec2(entryNodeMin.x + 110.0f * m_canvasZoom, entryNodeMin.y + 46.0f * m_canvasZoom);
+        drawList->AddRectFilled(entryNodeMin, entryNodeMax, IM_COL32(52, 62, 84, 230), 5.0f);
+        drawList->AddRect(entryNodeMin, entryNodeMax, IM_COL32(190, 210, 255, 240), 5.0f, 0, 2.0f);
+        drawList->AddText(ImVec2(entryNodeMin.x + 14.0f, entryNodeMin.y + 13.0f), IM_COL32(235, 240, 255, 255), "Entry");
+
+        const ImVec2 exitNodeMin = GraphToScreen(exitNodeGraphPos, canvasOrigin, m_canvasPan, m_canvasZoom);
+        const ImVec2 exitNodeMax = ImVec2(exitNodeMin.x + 100.0f * m_canvasZoom, exitNodeMin.y + 46.0f * m_canvasZoom);
+        drawList->AddRectFilled(exitNodeMin, exitNodeMax, IM_COL32(72, 54, 56, 230), 5.0f);
+        drawList->AddRect(exitNodeMin, exitNodeMax, IM_COL32(255, 196, 170, 240), 5.0f, 0, 2.0f);
+        drawList->AddText(ImVec2(exitNodeMin.x + 22.0f, exitNodeMin.y + 13.0f), IM_COL32(255, 236, 220, 255), "Exit");
+
+        if (!animator->stateMachine.states.empty()
+            && animator->stateMachine.defaultStateIndex >= 0
+            && static_cast<usize>(animator->stateMachine.defaultStateIndex) < m_stateNodePositions.size())
+        {
+            const Vec2& defaultStatePos = m_stateNodePositions[static_cast<usize>(animator->stateMachine.defaultStateIndex)];
+            const ImVec2 start = ImVec2(entryNodeMax.x, (entryNodeMin.y + entryNodeMax.y) * 0.5f);
+            const ImVec2 end = GraphToScreen(
+                Vec2(defaultStatePos.x, defaultStatePos.y + nodeHeight * 0.5f),
+                canvasOrigin,
+                m_canvasPan,
+                m_canvasZoom);
+            const f32 tangent = 70.0f * m_canvasZoom;
+            const ImVec2 cp1 = ImVec2(start.x + tangent, start.y);
+            const ImVec2 cp2 = ImVec2(end.x - tangent, end.y);
+            const ImU32 entryEdgeColor = IM_COL32(238, 214, 125, 225);
+            drawList->AddBezierCubic(start, cp1, cp2, end, entryEdgeColor, 2.0f);
+            DrawArrowHead(drawList, end, ImVec2(end.x - cp2.x, end.y - cp2.y), entryEdgeColor, m_canvasZoom);
+        }
+
+        struct EdgeGeometry
+        {
+            i32 transitionIndex = -1;
+            ImVec2 start{};
+            ImVec2 cp1{};
+            ImVec2 cp2{};
+            ImVec2 end{};
+        };
+
+        std::vector<EdgeGeometry> edgeGeometries{};
+        edgeGeometries.reserve(animator->stateMachine.transitions.size());
+
+        i32 anyStateLane = 0;
+        for (i32 transitionIndex = 0; transitionIndex < static_cast<i32>(animator->stateMachine.transitions.size()); ++transitionIndex)
+        {
+            const Scene::AnimatorTransition& transition = animator->stateMachine.transitions[static_cast<usize>(transitionIndex)];
             if (transition.toStateIndex < 0 || static_cast<usize>(transition.toStateIndex) >= m_stateNodePositions.size())
             {
                 continue;
             }
 
             ImVec2 start = GraphToScreen(
-                Vec2(-24.0f, 28.0f + static_cast<float>(anyStateLane) * 18.0f),
+                Vec2(entryNodeGraphPos.x + 110.0f, entryNodeGraphPos.y + 23.0f + static_cast<f32>(anyStateLane) * 18.0f),
                 canvasOrigin,
                 m_canvasPan,
                 m_canvasZoom);
@@ -521,21 +851,38 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                 animator->transitioning
                 && transition.fromStateIndex == animator->sourceStateIndex
                 && transition.toStateIndex == animator->targetStateIndex;
+            const bool isSelectedEdge = (m_selectedTransitionIndex == transitionIndex);
 
             ImU32 edgeColor = transition.canInterrupt ? IM_COL32(245, 207, 90, 220) : IM_COL32(120, 182, 255, 220);
             if (isActiveEdge)
             {
                 edgeColor = IM_COL32(125, 255, 180, 245);
             }
-            drawList->AddBezierCubic(start, cp1, cp2, end, edgeColor, 2.0f);
+            if (isSelectedEdge)
+            {
+                edgeColor = IM_COL32(255, 145, 108, 250);
+            }
+
+            drawList->AddBezierCubic(start, cp1, cp2, end, edgeColor, isSelectedEdge ? 3.0f : 2.0f);
+            DrawArrowHead(drawList, end, ImVec2(end.x - cp2.x, end.y - cp2.y), edgeColor, m_canvasZoom);
 
             char edgeLabel[64]{};
             std::snprintf(edgeLabel, sizeof(edgeLabel), "%.2fs | %u", transition.duration, static_cast<u32>(transition.conditions.size()));
             const ImVec2 labelPos = ImVec2((cp1.x + cp2.x) * 0.5f - 14.0f, (cp1.y + cp2.y) * 0.5f - 8.0f);
             drawList->AddText(labelPos, IM_COL32(230, 230, 230, 220), edgeLabel);
+
+            EdgeGeometry edge{};
+            edge.transitionIndex = transitionIndex;
+            edge.start = start;
+            edge.cp1 = cp1;
+            edge.cp2 = cp2;
+            edge.end = end;
+            edgeGeometries.push_back(edge);
         }
 
         i32 deleteStateIndex = -1;
+        bool clickedStateNode = false;
+        bool hoveredStateNode = false;
         const f32 transitionAlpha =
             (animator->transitioning && animator->transitionDuration > 0.0f)
                 ? std::clamp(animator->transitionTime / animator->transitionDuration, 0.0f, 1.0f)
@@ -577,7 +924,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
 
             if (isDefault)
             {
-                drawList->AddText(ImVec2(nodeMin.x + 8.0f, nodeMin.y + 50.0f), IM_COL32(246, 210, 120, 255), "Default");
+                drawList->AddText(ImVec2(nodeMin.x + 8.0f, nodeMin.y + 50.0f), IM_COL32(246, 210, 120, 255), "Entry");
             }
 
             if (animator->transitioning && animator->transitionDuration > 0.0f)
@@ -615,8 +962,10 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
 
             ImGui::PushID(i);
             ImGui::SetCursorScreenPos(nodeMin);
-            if (ImGui::InvisibleButton("AnimationGraphStateNode", nodeSize))
+            static_cast<void>(ImGui::InvisibleButton("AnimationGraphStateNode", nodeSize));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
             {
+                clickedStateNode = true;
                 if (m_pendingTransitionFromState != -2 && m_pendingTransitionFromState != i)
                 {
                     if (!TransitionExists(*animator, m_pendingTransitionFromState, i))
@@ -635,6 +984,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                 }
 
                 m_selectedStateIndex = i;
+                m_selectedTransitionIndex = -1;
             }
 
             if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f))
@@ -645,9 +995,11 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
 
             if (ImGui::BeginPopupContextItem("AnimationGraphStateNodeContext"))
             {
-                if (ImGui::MenuItem("Create Transition From This State"))
+                if (ImGui::MenuItem("Start Transition Link"))
                 {
                     m_pendingTransitionFromState = i;
+                    m_selectedStateIndex = i;
+                    m_selectedTransitionIndex = -1;
                 }
 
                 if (ImGui::MenuItem("Create Transition From Any State"))
@@ -655,7 +1007,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                     m_pendingTransitionFromState = -1;
                 }
 
-                if (ImGui::MenuItem("Set As Default"))
+                if (ImGui::MenuItem("Set As Entry State"))
                 {
                     animator->stateMachine.defaultStateIndex = i;
                 }
@@ -670,6 +1022,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
 
             if (ImGui::IsItemHovered())
             {
+                hoveredStateNode = true;
                 ImGui::BeginTooltip();
                 ImGui::Text("State: %s", ResolveStateName(animator->stateMachine.states, i));
                 ImGui::Text("Outgoing: %d", CountOutgoingTransitions(*animator, i));
@@ -682,6 +1035,105 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                 ImGui::EndTooltip();
             }
             ImGui::PopID();
+        }
+
+        if (canvasHovered
+            && !hoveredStateNode
+            && ImGui::IsMouseClicked(ImGuiMouseButton_Right)
+            && m_pendingTransitionFromState != -2)
+        {
+            m_pendingTransitionFromState = -2;
+        }
+        else if (canvasHovered && !hoveredStateNode && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        {
+            m_canvasContextSpawnGraphPos =
+                ScreenToGraph(io.MousePos, canvasOrigin, m_canvasPan, m_canvasZoom);
+            ImGui::OpenPopup("AnimationGraphCanvasContext");
+        }
+
+        if (m_pendingTransitionFromState != -2
+            && !canvasHovered
+            && (ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+                || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
+        {
+            m_pendingTransitionFromState = -2;
+        }
+
+        if (ImGui::BeginPopup("AnimationGraphCanvasContext"))
+        {
+            if (ImGui::BeginMenu("Create State"))
+            {
+                if (ImGui::MenuItem("Direct Clip"))
+                {
+                    AddState(*animator,
+                             Scene::AnimatorBlendTreeType::DirectClip,
+                             m_canvasContextSpawnGraphPos,
+                             m_stateNodePositions,
+                             m_selectedStateIndex);
+                }
+                if (ImGui::MenuItem("Blend 1D"))
+                {
+                    AddState(*animator,
+                             Scene::AnimatorBlendTreeType::Blend1D,
+                             m_canvasContextSpawnGraphPos,
+                             m_stateNodePositions,
+                             m_selectedStateIndex);
+                }
+                if (ImGui::MenuItem("Blend 2D"))
+                {
+                    AddState(*animator,
+                             Scene::AnimatorBlendTreeType::Blend2D,
+                             m_canvasContextSpawnGraphPos,
+                             m_stateNodePositions,
+                             m_selectedStateIndex);
+                }
+
+                ImGui::EndMenu();
+            }
+
+            ImGui::Separator();
+            if (ImGui::MenuItem("Reset Graph View"))
+            {
+                m_canvasPan = Vec2::Zero();
+                m_canvasZoom = 1.0f;
+            }
+
+            if (ImGui::MenuItem("Cancel Pending Transition", nullptr, false, m_pendingTransitionFromState != -2))
+            {
+                m_pendingTransitionFromState = -2;
+            }
+
+            ImGui::EndPopup();
+        }
+
+        if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !clickedStateNode)
+        {
+            i32 bestTransitionIndex = -1;
+            f32 bestDistanceSqr = std::numeric_limits<f32>::max();
+            for (const EdgeGeometry& edge : edgeGeometries)
+            {
+                const f32 distanceSqr = DistanceSquaredPointToBezier(
+                    io.MousePos,
+                    edge.start,
+                    edge.cp1,
+                    edge.cp2,
+                    edge.end);
+                if (distanceSqr < bestDistanceSqr)
+                {
+                    bestDistanceSqr = distanceSqr;
+                    bestTransitionIndex = edge.transitionIndex;
+                }
+            }
+
+            const f32 pickThreshold = 10.0f * m_canvasZoom;
+            if (bestTransitionIndex >= 0 && bestDistanceSqr <= (pickThreshold * pickThreshold))
+            {
+                m_selectedTransitionIndex = bestTransitionIndex;
+            }
+            else
+            {
+                m_selectedTransitionIndex = -1;
+            }
         }
 
         if (deleteStateIndex >= 0)
@@ -708,6 +1160,8 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                                0,
                                static_cast<i32>(animator->stateMachine.states.size()) - 1);
             }
+
+            m_selectedTransitionIndex = -1;
         }
 
         if (CountAnyStateTransitions(*animator) > 0)
@@ -718,150 +1172,433 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
                 "Any State");
         }
 
+        if (m_pendingTransitionFromState != -2)
+        {
+            ImVec2 previewStart = ImVec2(entryNodeMax.x, (entryNodeMin.y + entryNodeMax.y) * 0.5f);
+            if (m_pendingTransitionFromState >= 0
+                && static_cast<usize>(m_pendingTransitionFromState) < m_stateNodePositions.size())
+            {
+                const Vec2& fromPos = m_stateNodePositions[static_cast<usize>(m_pendingTransitionFromState)];
+                previewStart = GraphToScreen(
+                    Vec2(fromPos.x + nodeWidth, fromPos.y + nodeHeight * 0.5f),
+                    canvasOrigin,
+                    m_canvasPan,
+                    m_canvasZoom);
+            }
+
+            const ImVec2 previewEnd = io.MousePos;
+            const f32 previewTangent = 80.0f * m_canvasZoom;
+            const ImVec2 previewCp1 = ImVec2(previewStart.x + previewTangent, previewStart.y);
+            const ImVec2 previewCp2 = ImVec2(previewEnd.x - previewTangent, previewEnd.y);
+            const ImU32 previewColor = IM_COL32(245, 198, 92, 235);
+
+            drawList->AddBezierCubic(previewStart, previewCp1, previewCp2, previewEnd, previewColor, 2.5f);
+            DrawArrowHead(
+                drawList,
+                previewEnd,
+                ImVec2(previewEnd.x - previewCp2.x, previewEnd.y - previewCp2.y),
+                previewColor,
+                m_canvasZoom);
+
+            drawList->AddText(
+                ImVec2(previewEnd.x + 10.0f, previewEnd.y - 18.0f),
+                IM_COL32(245, 230, 175, 240),
+                "Select target state");
+        }
+
+        drawList->AddText(
+            ImVec2(canvasOrigin.x + 8.0f, canvasMax.y - 22.0f),
+            IM_COL32(195, 195, 205, 210),
+            "Right-click state -> Start Transition Link. Left-click target to create transition.");
+
         drawList->PopClipRect();
     }
     ImGui::EndChild();
 
+    ImGui::Spacing();
+    ImGui::SeparatorText("Graph Details");
+
+    if (ImGui::CollapsingHeader("State Machine Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        i32 parameterToRemove = -1;
+        for (i32 i = 0; i < static_cast<i32>(animator->parameters.size()); ++i)
+        {
+            Scene::AnimatorParameter& parameter = animator->parameters[static_cast<usize>(i)];
+            ImGui::PushID(i);
+
+            char headerLabel[128]{};
+            std::snprintf(headerLabel,
+                          sizeof(headerLabel),
+                          "%s (%s)",
+                          parameter.name.empty() ? "<unnamed>" : parameter.name.c_str(),
+                          ParameterTypeLabel(parameter.type));
+
+            if (ImGui::TreeNodeEx("##AnimationGraphParameterNode", ImGuiTreeNodeFlags_None, "%s", headerLabel))
+            {
+                char nameBuffer[128]{};
+                std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
+                if (ImGui::InputText("Name##AnimationGraphParameter", nameBuffer, sizeof(nameBuffer)))
+                {
+                    parameter.name = nameBuffer;
+                }
+
+                int type = static_cast<int>(parameter.type);
+                if (ImGui::Combo("Type##AnimationGraphParameter", &type, "Float\0Int\0Bool\0Trigger\0"))
+                {
+                    parameter.type = static_cast<Scene::AnimatorParameterType>(std::clamp(type, 0, 3));
+                }
+
+                switch (parameter.type)
+                {
+                    case Scene::AnimatorParameterType::Float:
+                        ImGui::DragFloat("Float Value##AnimationGraphParameter", &parameter.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                        break;
+                    case Scene::AnimatorParameterType::Int:
+                        ImGui::InputInt("Int Value##AnimationGraphParameter", &parameter.intValue);
+                        break;
+                    case Scene::AnimatorParameterType::Bool:
+                        ImGui::Checkbox("Bool Value##AnimationGraphParameter", &parameter.boolValue);
+                        break;
+                    case Scene::AnimatorParameterType::Trigger:
+                        ImGui::Checkbox("Armed##AnimationGraphParameter", &parameter.triggerArmed);
+                        ImGui::SameLine();
+                        if (ImGui::Button("Fire##AnimationGraphParameter"))
+                        {
+                            parameter.triggerArmed = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+
+                if (ImGui::Button("Remove Parameter##AnimationGraph"))
+                {
+                    parameterToRemove = i;
+                }
+
+                ImGui::TreePop();
+            }
+
+            ImGui::PopID();
+        }
+
+        if (parameterToRemove >= 0)
+        {
+            animator->parameters.erase(animator->parameters.begin() + parameterToRemove);
+        }
+
+        if (ImGui::Button("Add Parameter##AnimationGraph"))
+        {
+            Scene::AnimatorParameter parameter{};
+            parameter.name = BuildUniqueParameterName(*animator);
+            parameter.type = Scene::AnimatorParameterType::Float;
+            animator->parameters.push_back(parameter);
+        }
+    }
+
     if (animator->stateMachine.states.empty())
     {
-        ImGui::TextDisabled("No states remain. Add states in Animator State Machine panel.");
-        ImGui::End();
+        ImGui::TextDisabled("No states remain. Create one from the graph context menu.");
         return;
     }
 
     Scene::AnimatorState& selectedState = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
 
-    ImGui::SeparatorText("State Details");
-    char stateNameBuffer[128]{};
-    std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", selectedState.name.c_str());
-    if (ImGui::InputText("State Name##AnimationGraph", stateNameBuffer, sizeof(stateNameBuffer)))
+    if (ImGui::CollapsingHeader("State Details", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        selectedState.name = stateNameBuffer;
-    }
-
-    ImGui::DragFloat("Speed Multiplier##AnimationGraph", &selectedState.speedMultiplier, 0.01f, 0.0f, 10.0f, "%.3f");
-    ImGui::Checkbox("Loop##AnimationGraph", &selectedState.loop);
-
-    if (ImGui::Button("Set As Default##AnimationGraph"))
-    {
-        animator->stateMachine.defaultStateIndex = m_selectedStateIndex;
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Reset Runtime State##AnimationGraph"))
-    {
-        animator->initialized = false;
-        animator->transitioning = false;
-        animator->currentStateIndex = -1;
-        animator->sourceStateIndex = -1;
-        animator->targetStateIndex = -1;
-        animator->stateTime = 0.0f;
-        animator->transitionTime = 0.0f;
-        animator->transitionDuration = 0.0f;
-    }
-
-    ImGui::SeparatorText("Transitions For Focus State");
-    bool foundTransition = false;
-    i32 removeTransitionIndex = -1;
-    for (i32 i = 0; i < static_cast<i32>(animator->stateMachine.transitions.size()); ++i)
-    {
-        const Scene::AnimatorTransition& transition = animator->stateMachine.transitions[static_cast<usize>(i)];
-        if (transition.fromStateIndex != m_selectedStateIndex && transition.fromStateIndex != -1)
+        char stateNameBuffer[128]{};
+        std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", selectedState.name.c_str());
+        if (ImGui::InputText("State Name##AnimationGraph", stateNameBuffer, sizeof(stateNameBuffer)))
         {
-            continue;
+            selectedState.name = stateNameBuffer;
         }
 
-        ImGui::PushID(i);
-        char line[256]{};
-        std::snprintf(
-            line,
-            sizeof(line),
-            "%s -> %s | %.2fs | Conditions: %u",
-            transition.fromStateIndex == -1 ? "Any" : ResolveStateName(animator->stateMachine.states, transition.fromStateIndex),
-            ResolveStateName(animator->stateMachine.states, transition.toStateIndex),
-            transition.duration,
-            static_cast<u32>(transition.conditions.size()));
-        ImGui::BulletText("%s", line);
+        ImGui::DragFloat("Speed Multiplier##AnimationGraph", &selectedState.speedMultiplier, 0.01f, 0.0f, 10.0f, "%.3f");
+        ImGui::Checkbox("Loop##AnimationGraph", &selectedState.loop);
+
+        if (ImGui::Button("Set As Entry State##AnimationGraph"))
+        {
+            animator->stateMachine.defaultStateIndex = m_selectedStateIndex;
+        }
+
         ImGui::SameLine();
-        if (ImGui::SmallButton("Remove##TransitionLine"))
+        if (ImGui::Button("Reset Runtime State##AnimationGraph"))
         {
-            removeTransitionIndex = i;
+            animator->initialized = false;
+            animator->transitioning = false;
+            animator->currentStateIndex = -1;
+            animator->sourceStateIndex = -1;
+            animator->targetStateIndex = -1;
+            animator->stateTime = 0.0f;
+            animator->transitionTime = 0.0f;
+            animator->transitionDuration = 0.0f;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Selected Transition", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (m_selectedTransitionIndex < 0
+            || static_cast<usize>(m_selectedTransitionIndex) >= animator->stateMachine.transitions.size())
+        {
+            ImGui::TextDisabled("Select a transition arrow in the graph to edit it.");
+        }
+        else
+        {
+            Scene::AnimatorTransition& selectedTransition =
+                animator->stateMachine.transitions[static_cast<usize>(m_selectedTransitionIndex)];
+
+        const char* fromLabel = (selectedTransition.fromStateIndex == -1)
+            ? "Entry/Any State"
+            : ResolveStateName(animator->stateMachine.states, selectedTransition.fromStateIndex);
+        const char* toLabel = ResolveStateName(animator->stateMachine.states, selectedTransition.toStateIndex);
+        ImGui::Text("%s -> %s", fromLabel, toLabel);
+
+        static_cast<void>(DrawStateIndexCombo("From##SelectedTransition", selectedTransition.fromStateIndex, animator->stateMachine.states, true));
+        static_cast<void>(DrawStateIndexCombo("To##SelectedTransition", selectedTransition.toStateIndex, animator->stateMachine.states, false));
+
+        if (selectedTransition.toStateIndex < 0)
+        {
+            selectedTransition.toStateIndex = 0;
+        }
+        selectedTransition.toStateIndex =
+            std::clamp(selectedTransition.toStateIndex, 0, static_cast<i32>(animator->stateMachine.states.size()) - 1);
+
+        ImGui::DragFloat("Duration##SelectedTransition", &selectedTransition.duration, 0.01f, 0.0f, 5.0f, "%.3f");
+        selectedTransition.duration = std::max(selectedTransition.duration, 0.0f);
+        ImGui::Checkbox("Has Exit Time##SelectedTransition", &selectedTransition.hasExitTime);
+        if (selectedTransition.hasExitTime)
+        {
+            ImGui::DragFloat("Exit Time##SelectedTransition", &selectedTransition.exitTime, 0.01f, 0.0f, 1.0f, "%.3f");
+            selectedTransition.exitTime = std::clamp(selectedTransition.exitTime, 0.0f, 1.0f);
+        }
+        ImGui::Checkbox("Can Interrupt##SelectedTransition", &selectedTransition.canInterrupt);
+
+        ImGui::SeparatorText("Conditions");
+        i32 conditionToRemove = -1;
+        for (i32 conditionIndex = 0;
+             conditionIndex < static_cast<i32>(selectedTransition.conditions.size());
+             ++conditionIndex)
+        {
+            Scene::AnimatorCondition& condition = selectedTransition.conditions[static_cast<usize>(conditionIndex)];
+            ImGui::PushID(conditionIndex);
+
+            static_cast<void>(DrawParameterNameCombo("Parameter##SelectedTransition", condition.parameter, *animator));
+
+            int op = static_cast<int>(condition.op);
+            if (ImGui::Combo("Op##SelectedTransition", &op, "Greater\0Less\0Equal\0Not Equal\0True\0False\0"))
+            {
+                condition.op = static_cast<Scene::AnimatorConditionOp>(std::clamp(op, 0, 5));
+            }
+
+            const Scene::AnimatorParameter* parameter = FindParameterByName(*animator, condition.parameter);
+            const Scene::AnimatorParameterType parameterType =
+                (parameter != nullptr) ? parameter->type : Scene::AnimatorParameterType::Float;
+
+            if (condition.op == Scene::AnimatorConditionOp::Greater
+                || condition.op == Scene::AnimatorConditionOp::Less)
+            {
+                if (parameterType == Scene::AnimatorParameterType::Int)
+                {
+                    ImGui::InputInt("Value##SelectedTransition", &condition.intValue);
+                }
+                else
+                {
+                    ImGui::DragFloat("Value##SelectedTransition", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                }
+            }
+            else if (condition.op == Scene::AnimatorConditionOp::Equal
+                     || condition.op == Scene::AnimatorConditionOp::NotEqual)
+            {
+                switch (parameterType)
+                {
+                    case Scene::AnimatorParameterType::Int:
+                        ImGui::InputInt("Value##SelectedTransition", &condition.intValue);
+                        break;
+                    case Scene::AnimatorParameterType::Bool:
+                    case Scene::AnimatorParameterType::Trigger:
+                        ImGui::Checkbox("Value##SelectedTransition", &condition.boolValue);
+                        break;
+                    case Scene::AnimatorParameterType::Float:
+                    default:
+                        ImGui::DragFloat("Value##SelectedTransition", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                        break;
+                }
+            }
+
+            if (ImGui::Button("Remove Condition##SelectedTransition"))
+            {
+                conditionToRemove = conditionIndex;
+            }
+
+            ImGui::Separator();
+            ImGui::PopID();
         }
 
-        ImGui::PopID();
-        foundTransition = true;
-    }
-
-    if (removeTransitionIndex >= 0 && static_cast<usize>(removeTransitionIndex) < animator->stateMachine.transitions.size())
-    {
-        animator->stateMachine.transitions.erase(animator->stateMachine.transitions.begin() + removeTransitionIndex);
-    }
-
-    if (!foundTransition)
-    {
-        ImGui::TextDisabled("No transitions from this state.");
-    }
-
-    ImGui::SeparatorText("Live Parameters");
-    if (animator->parameters.empty())
-    {
-        ImGui::TextDisabled("No animator parameters configured.");
-    }
-    else
-    {
-        for (i32 i = 0; i < static_cast<i32>(animator->parameters.size()); ++i)
+        if (conditionToRemove >= 0)
         {
-            Scene::AnimatorParameter& parameter = animator->parameters[static_cast<usize>(i)];
-            const char* parameterName = parameter.name.empty() ? "<unnamed>" : parameter.name.c_str();
+            selectedTransition.conditions.erase(selectedTransition.conditions.begin() + conditionToRemove);
+        }
+
+        if (ImGui::Button("Add Condition##SelectedTransition"))
+        {
+            Scene::AnimatorCondition condition{};
+            if (!animator->parameters.empty())
+            {
+                condition.parameter = animator->parameters.front().name;
+            }
+            condition.op = Scene::AnimatorConditionOp::Equal;
+            condition.floatValue = 0.0f;
+            selectedTransition.conditions.push_back(condition);
+        }
+
+        const Scene::AnimatorState* fromState = nullptr;
+        if (selectedTransition.fromStateIndex >= 0
+            && static_cast<usize>(selectedTransition.fromStateIndex) < animator->stateMachine.states.size())
+        {
+            fromState = &animator->stateMachine.states[static_cast<usize>(selectedTransition.fromStateIndex)];
+        }
+
+        const Scene::AnimatorState* toState = nullptr;
+        if (selectedTransition.toStateIndex >= 0
+            && static_cast<usize>(selectedTransition.toStateIndex) < animator->stateMachine.states.size())
+        {
+            toState = &animator->stateMachine.states[static_cast<usize>(selectedTransition.toStateIndex)];
+        }
+
+        ImGui::SeparatorText("Blend Tree Parameters");
+        if (fromState != nullptr)
+        {
+            ImGui::Text("From Type: %s", BlendTreeTypeLabel(fromState->blendTree.type));
+            ImGui::Text("From Param X: %s", fromState->blendTree.parameterX.empty() ? "<none>" : fromState->blendTree.parameterX.c_str());
+            ImGui::Text("From Param Y: %s", fromState->blendTree.parameterY.empty() ? "<none>" : fromState->blendTree.parameterY.c_str());
+        }
+        else
+        {
+            ImGui::TextDisabled("From: Entry/Any State (no blend tree state payload).");
+        }
+
+        if (toState != nullptr)
+        {
+            ImGui::Text("To Type: %s", BlendTreeTypeLabel(toState->blendTree.type));
+            ImGui::Text("To Param X: %s", toState->blendTree.parameterX.empty() ? "<none>" : toState->blendTree.parameterX.c_str());
+            ImGui::Text("To Param Y: %s", toState->blendTree.parameterY.empty() ? "<none>" : toState->blendTree.parameterY.c_str());
+        }
+
+            if (ImGui::SmallButton("Remove Selected Transition"))
+            {
+                animator->stateMachine.transitions.erase(
+                    animator->stateMachine.transitions.begin() + m_selectedTransitionIndex);
+                m_selectedTransitionIndex = -1;
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Transitions For Focus State", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool foundTransition = false;
+        i32 removeTransitionIndex = -1;
+        for (i32 i = 0; i < static_cast<i32>(animator->stateMachine.transitions.size()); ++i)
+        {
+            const Scene::AnimatorTransition& transition = animator->stateMachine.transitions[static_cast<usize>(i)];
+            if (transition.fromStateIndex != m_selectedStateIndex && transition.fromStateIndex != -1)
+            {
+                continue;
+            }
 
             ImGui::PushID(i);
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("%s (%s)", parameterName, ParameterTypeLabel(parameter.type));
+            char line[256]{};
+            std::snprintf(
+                line,
+                sizeof(line),
+                "%s -> %s | %.2fs | Conditions: %u",
+                transition.fromStateIndex == -1 ? "Any" : ResolveStateName(animator->stateMachine.states, transition.fromStateIndex),
+                ResolveStateName(animator->stateMachine.states, transition.toStateIndex),
+                transition.duration,
+                static_cast<u32>(transition.conditions.size()));
+            ImGui::BulletText("%s", line);
             ImGui::SameLine();
-
-            switch (parameter.type)
+            if (ImGui::SmallButton("Remove##TransitionLine"))
             {
-                case Scene::AnimatorParameterType::Float:
-                    ImGui::SetNextItemWidth(220.0f);
-                    static_cast<void>(ImGui::DragFloat("##LiveFloat", &parameter.floatValue, 0.01f, -1000.0f, 1000.0f, "%.3f"));
-                    break;
-                case Scene::AnimatorParameterType::Int:
-                    ImGui::SetNextItemWidth(220.0f);
-                    static_cast<void>(ImGui::DragInt("##LiveInt", &parameter.intValue, 1.0f, -1000, 1000));
-                    break;
-                case Scene::AnimatorParameterType::Bool:
-                    static_cast<void>(ImGui::Checkbox("##LiveBool", &parameter.boolValue));
-                    break;
-                case Scene::AnimatorParameterType::Trigger:
-                {
-                    if (ImGui::Button("Arm Trigger##LiveTrigger"))
-                    {
-                        parameter.triggerArmed = true;
-                    }
-                    ImGui::SameLine();
-                    ImGui::TextDisabled(parameter.triggerArmed ? "armed" : "idle");
-                    break;
-                }
-                default:
-                    break;
+                removeTransitionIndex = i;
             }
 
             ImGui::PopID();
+            foundTransition = true;
+        }
+
+        if (removeTransitionIndex >= 0 && static_cast<usize>(removeTransitionIndex) < animator->stateMachine.transitions.size())
+        {
+            animator->stateMachine.transitions.erase(animator->stateMachine.transitions.begin() + removeTransitionIndex);
+        }
+
+        if (!foundTransition)
+        {
+            ImGui::TextDisabled("No transitions from this state.");
         }
     }
 
-    ImGui::SeparatorText("Blend Parameter Probe");
-    f32 blendProbe = 0.0f;
-    if (TryGetNumericParameterValue(*animator, selectedState.blendTree.parameterX, blendProbe))
+    if (ImGui::CollapsingHeader("Parameter Values (Live)", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        ImGui::Text("%s = %.3f", selectedState.blendTree.parameterX.c_str(), blendProbe);
-    }
-    else if (!selectedState.blendTree.parameterX.empty())
-    {
-        ImGui::TextDisabled("%s parameter not available for runtime probe.", selectedState.blendTree.parameterX.c_str());
+        if (animator->parameters.empty())
+        {
+            ImGui::TextDisabled("No animator parameters configured.");
+        }
+        else
+        {
+            for (i32 i = 0; i < static_cast<i32>(animator->parameters.size()); ++i)
+            {
+                Scene::AnimatorParameter& parameter = animator->parameters[static_cast<usize>(i)];
+                const char* parameterName = parameter.name.empty() ? "<unnamed>" : parameter.name.c_str();
+
+                ImGui::PushID(i);
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("%s (%s)", parameterName, ParameterTypeLabel(parameter.type));
+                ImGui::SameLine();
+
+                switch (parameter.type)
+                {
+                    case Scene::AnimatorParameterType::Float:
+                        ImGui::SetNextItemWidth(220.0f);
+                        static_cast<void>(ImGui::DragFloat("##LiveFloat", &parameter.floatValue, 0.01f, -1000.0f, 1000.0f, "%.3f"));
+                        break;
+                    case Scene::AnimatorParameterType::Int:
+                        ImGui::SetNextItemWidth(220.0f);
+                        static_cast<void>(ImGui::DragInt("##LiveInt", &parameter.intValue, 1.0f, -1000, 1000));
+                        break;
+                    case Scene::AnimatorParameterType::Bool:
+                        static_cast<void>(ImGui::Checkbox("##LiveBool", &parameter.boolValue));
+                        break;
+                    case Scene::AnimatorParameterType::Trigger:
+                    {
+                        if (ImGui::Button("Arm Trigger##LiveTrigger"))
+                        {
+                            parameter.triggerArmed = true;
+                        }
+                        ImGui::SameLine();
+                        ImGui::TextDisabled(parameter.triggerArmed ? "armed" : "idle");
+                        break;
+                    }
+                    default:
+                        break;
+                }
+
+                ImGui::PopID();
+            }
+        }
     }
 
-    ImGui::End();
+    if (ImGui::CollapsingHeader("Blend Parameter Probe", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        f32 blendProbe = 0.0f;
+        if (TryGetNumericParameterValue(*animator, selectedState.blendTree.parameterX, blendProbe))
+        {
+            ImGui::Text("%s = %.3f", selectedState.blendTree.parameterX.c_str(), blendProbe);
+        }
+        else if (!selectedState.blendTree.parameterX.empty())
+        {
+            ImGui::TextDisabled("%s parameter not available for runtime probe.", selectedState.blendTree.parameterX.c_str());
+        }
+    }
 }
 
 } // namespace Genesis::Editor

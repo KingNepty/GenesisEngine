@@ -17,6 +17,7 @@ public:
     ~AnimatorStateMachinePanel() = default;
 
     void Draw(EditorState& state, ECS::Registry& registry, bool* pOpen = nullptr);
+    void DrawContent(EditorState& state, ECS::Registry& registry);
 };
 
 } // namespace Genesis::Editor
