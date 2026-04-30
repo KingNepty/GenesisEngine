@@ -17,6 +17,32 @@ Animation authoring UX must stay graph-centric and fused; avoid reintroducing de
 
 ---
 
+### Editor/Animation - Controller Source Persistence Contract
+
+❌ WRONG:
+Allowing Animation System authoring changes (parameters/state graph) to live only in entity runtime/editor component state while linked controller source assets (`.ganimator`) are never written during save flows.
+
+✅ CORRECT:
+When an animator references a valid `controllerAssetId`, scene-save flow must resolve that controller source path from `AssetDatabase` and persist the serialized animator graph payload to the linked `.ganimator` file.
+
+RULE:
+Animator controller-authoring data linked by `controllerAssetId` must be persisted to `.ganimator` during scene save to keep source assets and scene references in sync.
+
+---
+
+### Editor/Animation - Standalone Controller Editing Visibility Contract
+
+❌ WRONG:
+Keeping Animation System authoring data visibility tied only to `state.selectedEntity` + `AnimatorComponent`, so double-clicking a `.ganimator` opens the panel but does not expose its parameters/graph unless an entity is also selected.
+
+✅ CORRECT:
+Animation System must support a standalone controller-asset mode that loads `.ganimator` payloads directly, allows save back to source, and provides an explicit switch back to selected-entity animator editing.
+
+RULE:
+Animator source assets opened from Asset Browser must be fully editable without entity-selection dependency.
+
+---
+
 ### Editor/Animation - Canvas Context Popup Trigger Contract
 
 ❌ WRONG:
@@ -1639,6 +1665,19 @@ Emit an explicit scene-open request from Asset Browser double-click (list/grid p
 
 RULE:
 Asset Browser interactions that affect application state must bridge panel-to-app via explicit consume requests, and user-tuned panel settings must be serialized through editor settings.
+
+---
+
+### Editor/UI - Asset Browser Source-Asset Activation Contract
+
+❌ WRONG:
+Implementing source-asset activation in only one Asset Browser view path (list or grid), or wiring activation only to one item hit area (for example icon-only in grid) while users can also double-click the label/row.
+
+✅ CORRECT:
+Handle source-asset activation only inside list/grid double-click branches, with icon/label (grid) and icon/row (list) parity, then bridge panel-to-app actions through explicit consume requests consumed by `EditorApp` (for example Material Editor or Animation System open requests).
+
+RULE:
+Source-asset activation must be explicit, double-click gated, and behaviorally identical across Asset Browser list/grid views.
 
 ---
 

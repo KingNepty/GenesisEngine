@@ -8,6 +8,7 @@
 genesis_add_module(
     NAME Scene
     SOURCES
+        Private/AnimatorSource.cpp
         Private/AnimatorSystem.cpp
         Private/AnimationSystem.cpp
         Private/SkeletalAnimationBinding.cpp
@@ -20,6 +21,7 @@ genesis_add_module(
         Private/SceneSerializer.cpp
         Private/SceneManager.cpp
     HEADERS
+        Include/Genesis/Scene/AnimatorSource.h
         Include/Genesis/Scene/ActiveComponent.h
         Include/Genesis/Scene/AnimatorSystem.h
         Include/Genesis/Scene/AnimationSystem.h

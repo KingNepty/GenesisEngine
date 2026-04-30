@@ -31,6 +31,7 @@ enum class GenaAssetType : u32
     Scene    = 5,
     Animation = 6,
     Skeleton = 7,
+    Animator = 8,
 };
 
 /// @brief Optional texture pixel format metadata for imported textures.

@@ -59,6 +59,7 @@
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/MaterialSource.h>
+#include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
@@ -1921,6 +1922,69 @@ void NormalizeSlashes(std::string& path)
             c = '/';
         }
     }
+}
+
+[[nodiscard]] bool SaveLinkedAnimatorControllerSources(ECS::Registry& registry,
+                                                       const Asset::AssetDatabase* assetDatabase,
+                                                       const char* projectRoot)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0')
+    {
+        return true;
+    }
+
+    bool allSaved = true;
+    std::vector<Asset::AssetID> savedControllerIds{};
+
+    ECS::Query<ECS::Read<Scene::AnimatorComponent>> animatorQuery(registry);
+    animatorQuery.ForEach([&](const Scene::AnimatorComponent& animator)
+    {
+        if (!animator.controllerAssetId.IsValid())
+        {
+            return;
+        }
+
+        for (const Asset::AssetID& savedId : savedControllerIds)
+        {
+            if (savedId == animator.controllerAssetId)
+            {
+                return;
+            }
+        }
+
+        char sourcePath[1024] = {};
+        if (!Scene::ResolveAnimatorSourcePath(assetDatabase,
+                                              projectRoot,
+                                              animator.controllerAssetId,
+                                              sourcePath,
+                                              sizeof(sourcePath)))
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[EditorApp] Failed to resolve animator source for controller %llu:%llu",
+                         static_cast<unsigned long long>(animator.controllerAssetId.high),
+                         static_cast<unsigned long long>(animator.controllerAssetId.low));
+            allSaved = false;
+            savedControllerIds.push_back(animator.controllerAssetId);
+            return;
+        }
+
+        if (!Scene::SaveAnimatorToGanimator(sourcePath, animator))
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[EditorApp] Failed to save animator source asset: %s",
+                         sourcePath);
+            allSaved = false;
+            savedControllerIds.push_back(animator.controllerAssetId);
+            return;
+        }
+
+        GEN_LOG_INFO(kLogCategory,
+                     "[EditorApp] Saved animator source asset: %s",
+                     sourcePath);
+        savedControllerIds.push_back(animator.controllerAssetId);
+    });
+
+    return allSaved;
 }
 
 [[nodiscard]] std::string MakePrefabSafeName(const char* rawName)
@@ -5128,6 +5192,24 @@ void EditorApp::RunFrame()
                     m_showMaterialEditorPanel = true;
                 }
 
+                if (m_assetBrowserPanel.ConsumeOpenAnimationSystemRequest())
+                {
+                    StringView selectedAnimatorPath = m_assetBrowserPanel.GetSelectedAssetPath();
+                    if (!selectedAnimatorPath.IsEmpty())
+                    {
+                        if (!m_animationGraphPanel.OpenAnimatorAssetFromPath(
+                                selectedAnimatorPath.Data(),
+                                m_cachedProjectRootStr.c_str()))
+                        {
+                            GEN_LOG_WARN(kLogCategory,
+                                         "[EditorApp] Failed to open animator source asset: %.*s",
+                                         static_cast<int>(selectedAnimatorPath.Length()),
+                                         selectedAnimatorPath.Data());
+                        }
+                    }
+                    m_showAnimationSystemPanel = true;
+                }
+
                 char sceneToOpen[512] = {};
                 if (m_assetBrowserPanel.ConsumeOpenSceneRequest(sceneToOpen, sizeof(sceneToOpen)))
                 {
@@ -6733,6 +6815,12 @@ bool EditorApp::SaveSceneToPath(const char* scenePath)
     {
         GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to save scene: %s", scenePath);
         return false;
+    }
+
+    if (!SaveLinkedAnimatorControllerSources(src, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Scene saved, but one or more linked animator source assets failed to save.");
     }
 
     m_currentScenePath = scenePath;

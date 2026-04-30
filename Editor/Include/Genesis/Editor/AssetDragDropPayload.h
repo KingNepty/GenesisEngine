@@ -27,6 +27,7 @@ struct AssetDragDropPayload
         case Asset::GenaAssetType::Material:
         case Asset::GenaAssetType::Scene:
         case Asset::GenaAssetType::Animation:
+        case Asset::GenaAssetType::Animator:
             return true;
         default:
             return false;

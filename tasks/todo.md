@@ -1,3 +1,63 @@
+# TODO - Animation System Standalone .ganimator Editing Mode (2026-04-30)
+
+## Plan
+- [x] Add `.ganimator` source loader utility so Animation System can hydrate authoring data without requiring an entity selection.
+- [x] Add standalone asset-edit mode in `AnimationGraphPanel` (open/save `.ganimator`, switch back to selected-entity animator).
+- [x] Route Asset Browser animator activation to open the selected `.ganimator` directly in Animation System.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Added `LoadAnimatorFromGanimator(...)` in `Scene::AnimatorSource` and reused the same AG payload contract used for source writes.
+- `AnimationGraphPanel` now supports standalone `.ganimator` mode opened from Asset Browser, including in-panel `Save .ganimator` and `Use Selected Entity Animator` controls.
+- `EditorApp` now resolves selected animator source path on Asset Browser double-click and calls `OpenAnimatorAssetFromPath(...)` before showing Animation System.
+- Result: animator parameters/state graph are visible and editable directly from `.ganimator` assets, without selecting an entity that has an animator component.
+- Validation: touched-file diagnostics are clean and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animator Source Persistence on Scene Save (2026-04-30)
+
+## Plan
+- [x] Confirm `.ganimator` source files are not currently written from Animation System authoring changes.
+- [x] Add engine-owned animator source writer utility for controller asset source-path resolution and graph serialization output.
+- [x] Hook scene save flow to persist linked controller assets (`controllerAssetId`) into their `.ganimator` source files.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Added `Scene::AnimatorSource` helpers for resolving animator source paths from `AssetDatabase` and writing controller graph payloads to `.ganimator`.
+- Added scene-save bridge in `EditorApp::SaveSceneToPath(...)` that scans animator components, deduplicates by controller asset ID, and writes linked `.ganimator` source files.
+- Result: animator parameters authored in Animation System are now persisted into linked `.ganimator` files when the scene is saved.
+- Validation: touched-file diagnostics are clean and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animator Asset Double-Click Activation + Scene Persistence Verification (2026-04-30)
+
+## Plan
+- [x] Verify Asset Browser `.ganimator` activation path from both list and grid views.
+- [x] Fix activation hit-area parity so double-click works reliably from expected tile/row UI regions.
+- [x] Verify animator controller asset references remain serialized/deserialized with scene save/load.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Refactored Asset Browser entry activation into a shared double-click handler (`HandleEntryDoubleClicked(...)`) to avoid branch drift.
+- Grid mode now opens entries when double-clicking either icon or label, not icon only.
+- List mode now recognizes icon and row double-click activation consistently.
+- Verified scene persistence path already stores/loads animator controller asset references via animator `AR` token (`AppendAnimatorControllerToken` / `ParseAnimatorControllerToken`) under scene version gates.
+- Validation: `get_errors` clean for touched files and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
+# TODO - Animator Source Asset Workflow (2026-04-30)
+
+## Plan
+- [x] Add a dedicated Animator source-asset type (`.ganimator`) so Animator controller references are reusable across entities.
+- [x] Add `Asset Browser -> Create -> Animator` authoring action that creates a template `.ganimator` source file and requests import-side registration.
+- [x] Add Animator source-asset activation behavior: double-click in list/grid opens the fused Animation System panel.
+- [x] Replace raw Animator controller ID fields in Inspector with an Animator asset slot (readable name, drag-drop assign, clear).
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Added `GenaAssetType::Animator` and importer-side `.ganimator` detection; Animator source assets are now classified explicitly and treated as source-only import pass-through entries.
+- Added Asset Browser mappings for Animator source entries (type label/icon/color/extension detect), plus `Create -> Animator` template-file generation (`NewAnimator*.ganimator`) and descriptor registration via reimport request.
+- Added explicit panel-to-app open request bridging for Animator source entries: double-click now emits an open-Animation-System request consumed in `EditorApp`.
+- Updated Animator component inspector UI to expose an `Animator Asset` field with asset display name, `Asset Drag` payload acceptance for Animator type, and a clear action.
+- Validation: `get_errors` reported no diagnostics in touched files and `Build_CMakeTools` succeeded for `GenesisEditor`.
+
 # TODO - Transition Link Cancellation + Blend Tree Collapsible Follow-Up (2026-04-30)
 
 ## Plan

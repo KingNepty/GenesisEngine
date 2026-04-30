@@ -1312,7 +1312,7 @@ void InspectorPanel::Draw(EditorState& state,
                               pShowMaterialEditor);
             DrawLightComponent(entity, registry, undoRedo);
             DrawCameraComponent(entity, registry, undoRedo);
-            DrawAnimatorComponent(entity, registry, undoRedo);
+            DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase);
             DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
             DrawCharacterControllerComponent(entity, registry, undoRedo);
             DrawOrbitCameraComponent(entity, registry, undoRedo);
@@ -2896,7 +2896,8 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
 
 void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
                                            ECS::Registry& registry,
-                                           UndoRedoSystem& undoRedo)
+                                           UndoRedoSystem& undoRedo,
+                                           const Asset::AssetDatabase* assetDatabase)
 {
     (void)undoRedo;
 
@@ -2928,16 +2929,46 @@ void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
     ImGui::Text("Current State Index: %d", animator->currentStateIndex);
     ImGui::Text("Transitioning: %s", animator->transitioning ? "yes" : "no");
 
-    ImGui::SeparatorText("Controller Asset Reference");
-    u64 controllerHigh = animator->controllerAssetId.high;
-    u64 controllerLow = animator->controllerAssetId.low;
-    if (ImGui::InputScalar("Controller Asset High", ImGuiDataType_U64, &controllerHigh)
-        || ImGui::InputScalar("Controller Asset Low", ImGuiDataType_U64, &controllerLow))
+    ImGui::SeparatorText("Animator File");
+    char animatorAssetLabel[192] = "<none>";
+    if (animator->controllerAssetId.IsValid())
     {
-        animator->controllerAssetId = Asset::AssetID{controllerHigh, controllerLow};
+        if (!ResolveAssetDisplayName(assetDatabase,
+                                     animator->controllerAssetId,
+                                     animatorAssetLabel,
+                                     sizeof(animatorAssetLabel)))
+        {
+            std::snprintf(animatorAssetLabel,
+                          sizeof(animatorAssetLabel),
+                          "AssetID %llu:%llu",
+                          static_cast<unsigned long long>(animator->controllerAssetId.high),
+                          static_cast<unsigned long long>(animator->controllerAssetId.low));
+        }
     }
 
-    if (ImGui::Button("Clear Controller Asset##Animator"))
+    ImGui::SetNextItemWidth(300.0f);
+    static_cast<void>(ImGui::InputText("Animator Asset##Animator",
+                                       animatorAssetLabel,
+                                       sizeof(animatorAssetLabel),
+                                       ImGuiInputTextFlags_ReadOnly));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+        {
+            if (payload->DataSize == sizeof(AssetDragDropPayload))
+            {
+                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Animator))
+                {
+                    animator->controllerAssetId = dropped->assetId;
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Clear##AnimatorAsset"))
     {
         animator->controllerAssetId = Asset::AssetID::Invalid();
     }

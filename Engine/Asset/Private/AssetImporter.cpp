@@ -117,6 +117,11 @@ static constexpr auto kLogCategory = Core::Log::Category::Asset;
     return HasExtension(path, ".gmat");
 }
 
+[[nodiscard]] bool IsAnimatorExtension(StringView path)
+{
+    return HasExtension(path, ".ganimator");
+}
+
 [[nodiscard]] bool IsKnownGenaAssetType(GenaAssetType type)
 {
     switch (type)
@@ -794,6 +799,10 @@ GenaAssetType AssetImporter::DetectAssetType(StringView path)
     {
         return GenaAssetType::Material;
     }
+    if (IsAnimatorExtension(path))
+    {
+        return GenaAssetType::Animator;
+    }
     return GenaAssetType::Unknown;
 }
 
@@ -1000,6 +1009,12 @@ bool AssetImporter::RunImporter(
     GenaAssetType type,
     const ImportSettings* importSettings)
 {
+    if (type == GenaAssetType::Material || type == GenaAssetType::Animator)
+    {
+        // Source-authored logical assets do not require GenesisImporter conversion.
+        return true;
+    }
+
     if (m_importerPath[0] == '\0')
     {
         GEN_LOG_ERROR(kLogCategory, "[AssetImporter] Importer path not set");

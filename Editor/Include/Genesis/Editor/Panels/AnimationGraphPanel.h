@@ -5,6 +5,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Vec2.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <vector>
 
@@ -20,6 +21,10 @@ class AnimationGraphPanel
 public:
     AnimationGraphPanel() = default;
     ~AnimationGraphPanel() = default;
+
+    [[nodiscard]] bool OpenAnimatorAssetFromPath(const char* assetPath,
+                                                 const char* projectRoot);
+    void UseSelectedEntityAnimator();
 
     void Draw(EditorState& state, ECS::Registry& registry, bool* pOpen = nullptr);
     void DrawContent(EditorState& state, ECS::Registry& registry);
@@ -37,6 +42,10 @@ private:
     i32 m_pendingTransitionFromState = -2;
     i32 m_selectedStateIndex = 0;
     i32 m_selectedTransitionIndex = -1;
+
+    bool m_hasStandaloneAnimator = false;
+    char m_standaloneAnimatorPath[1024] = {};
+    Scene::AnimatorComponent m_standaloneAnimator{};
 };
 
 } // namespace Genesis::Editor

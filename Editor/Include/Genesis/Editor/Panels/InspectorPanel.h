@@ -75,7 +75,8 @@ private:
 
     void DrawAnimatorComponent(ECS::Entity entity,
                                ECS::Registry& registry,
-                               UndoRedoSystem& undoRedo);
+                               UndoRedoSystem& undoRedo,
+                               const Asset::AssetDatabase* assetDatabase);
 
     void DrawCharacterControllerComponent(ECS::Entity entity,
                                           ECS::Registry& registry,

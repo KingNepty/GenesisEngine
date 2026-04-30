@@ -3,8 +3,11 @@
 
 #include <Genesis/Editor/Panels/AnimationGraphPanel.h>
 
+#include <Genesis/Core/Log/Log.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/ECS/Registry.h>
+#include <Genesis/Platform/FileSystem.h>
+#include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <imgui.h>
@@ -21,6 +24,25 @@ namespace Genesis::Editor
 
 namespace
 {
+
+
+static constexpr auto kLogCategory = Core::Log::Category::Editor;
+
+[[nodiscard]] bool IsAbsolutePath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return false;
+    }
+
+    if (path[0] == '/' || path[0] == '\\')
+    {
+        return true;
+    }
+
+    return (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
+        && path[1] == ':');
+}
 
 [[nodiscard]] const char* ResolveStateName(const std::vector<Scene::AnimatorState>& states, i32 index)
 {
@@ -565,37 +587,118 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
     ImGui::End();
 }
 
+bool AnimationGraphPanel::OpenAnimatorAssetFromPath(const char* assetPath,
+                                                     const char* projectRoot)
+{
+    if (assetPath == nullptr || assetPath[0] == '\0')
+    {
+        return false;
+    }
+
+    char resolvedPath[1024] = {};
+    if (IsAbsolutePath(assetPath))
+    {
+        std::snprintf(resolvedPath, sizeof(resolvedPath), "%s", assetPath);
+    }
+    else if (projectRoot != nullptr && projectRoot[0] != '\0')
+    {
+        std::snprintf(resolvedPath, sizeof(resolvedPath), "%s/%s", projectRoot, assetPath);
+    }
+    else
+    {
+        return false;
+    }
+
+    if (!Platform::FileExists(StringView(resolvedPath)))
+    {
+        return false;
+    }
+
+    Scene::AnimatorComponent loaded{};
+    if (!Scene::LoadAnimatorFromGanimator(resolvedPath, loaded))
+    {
+        return false;
+    }
+
+    m_standaloneAnimator = static_cast<Scene::AnimatorComponent&&>(loaded);
+    std::snprintf(m_standaloneAnimatorPath, sizeof(m_standaloneAnimatorPath), "%s", resolvedPath);
+    m_hasStandaloneAnimator = true;
+    return true;
+}
+
+void AnimationGraphPanel::UseSelectedEntityAnimator()
+{
+    m_hasStandaloneAnimator = false;
+    m_standaloneAnimatorPath[0] = '\0';
+}
+
 void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registry)
 {
-
-    if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
+    ECS::Entity entity{};
+    Scene::AnimatorComponent* animator = nullptr;
+    if (m_hasStandaloneAnimator)
     {
-        ImGui::TextDisabled("Select an entity to edit animation state graph data.");
-        return;
-    }
+        ImGui::TextDisabled("Editing .ganimator from Asset Browser");
+        ImGui::TextWrapped("%s", m_standaloneAnimatorPath);
 
-    const ECS::Entity entity = state.selectedEntity;
-    Scene::AnimatorComponent* animator = registry.TryGetComponent<Scene::AnimatorComponent>(entity);
-    if (animator == nullptr)
-    {
-        ImGui::TextDisabled("Selected entity has no AnimatorComponent.");
-        if (ImGui::Button("Add Animator Component##AnimationSystem"))
+        if (ImGui::Button("Save .ganimator##AnimationSystem"))
         {
-            registry.AddComponent<Scene::AnimatorComponent>(entity);
-            if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+            if (Scene::SaveAnimatorToGanimator(m_standaloneAnimatorPath, m_standaloneAnimator))
             {
-                registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+                GEN_LOG_INFO(kLogCategory,
+                             "[AnimationSystem] Saved animator source file: %s",
+                             m_standaloneAnimatorPath);
+            }
+            else
+            {
+                GEN_LOG_WARN(kLogCategory,
+                             "[AnimationSystem] Failed to save animator source file: %s",
+                             m_standaloneAnimatorPath);
             }
         }
-        return;
+
+        ImGui::SameLine();
+        if (ImGui::Button("Use Selected Entity Animator##AnimationSystem"))
+        {
+            UseSelectedEntityAnimator();
+        }
+        ImGui::Separator();
+
+        animator = &m_standaloneAnimator;
+    }
+    else
+    {
+        if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
+        {
+            ImGui::TextDisabled("Select an entity or open a .ganimator asset to edit animation state graph data.");
+            return;
+        }
+
+        entity = state.selectedEntity;
+        animator = registry.TryGetComponent<Scene::AnimatorComponent>(entity);
+        if (animator == nullptr)
+        {
+            ImGui::TextDisabled("Selected entity has no AnimatorComponent.");
+            if (ImGui::Button("Add Animator Component##AnimationSystem"))
+            {
+                registry.AddComponent<Scene::AnimatorComponent>(entity);
+                if (!registry.HasComponent<Scene::AnimationPlayerComponent>(entity))
+                {
+                    registry.AddComponent<Scene::AnimationPlayerComponent>(entity);
+                }
+            }
+            return;
+        }
     }
 
+    const u32 ownerIndex = m_hasStandaloneAnimator ? 0xFFFFFFFEu : entity.index;
+    const u32 ownerGeneration = m_hasStandaloneAnimator ? 0xFFFFFFFEu : entity.generation;
     const bool ownerChanged =
-        m_layoutOwnerIndex != entity.index || m_layoutOwnerGeneration != entity.generation;
+        m_layoutOwnerIndex != ownerIndex || m_layoutOwnerGeneration != ownerGeneration;
     if (ownerChanged)
     {
-        m_layoutOwnerIndex = entity.index;
-        m_layoutOwnerGeneration = entity.generation;
+        m_layoutOwnerIndex = ownerIndex;
+        m_layoutOwnerGeneration = ownerGeneration;
         m_stateNodePositions.clear();
         m_canvasPan = Vec2::Zero();
         m_canvasZoom = 1.0f;

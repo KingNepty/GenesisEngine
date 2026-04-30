@@ -91,6 +91,9 @@ public:
     /// @brief Consumes pending request to open a scene file by absolute/relative path.
     [[nodiscard]] bool ConsumeOpenSceneRequest(char* outScenePath, usize outScenePathSize);
 
+    /// @brief Consumes pending request to open Animation System from an animator asset activation.
+    [[nodiscard]] bool ConsumeOpenAnimationSystemRequest();
+
     /// @brief Consumes deferred "create prefab from selected entity" request.
     [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
 
@@ -191,6 +194,9 @@ private:
     /// @brief Handles click/selection interaction for one entry.
     void HandleEntryPressed(const AssetBrowserEntry& entry, bool ctrlHeld);
 
+    /// @brief Handles double-click activation for one entry.
+    void HandleEntryDoubleClicked(const AssetBrowserEntry& entry);
+
     /// @brief Moves one or many drag source paths to destination directory.
     bool TryMoveDraggedSelectionToDirectory(const char* draggedSourcePath,
                                             const char* destinationDirectory,
@@ -234,6 +240,7 @@ private:
     bool m_initialized       = false;
     bool m_requestOpenMaterialEditor = false;
     bool m_requestOpenScene  = false;
+    bool m_requestOpenAnimationSystem = false;
     char m_sceneOpenRequestPath[512] = {};
     bool m_requestImportAssets = false;
     char m_importRequestDirectory[512] = {};

@@ -153,6 +153,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
            std::strcmp(ext, ".tga")  == 0 ||
            std::strcmp(ext, ".bmp")  == 0 ||
            std::strcmp(ext, ".gmat") == 0 ||
+           std::strcmp(ext, ".ganimator") == 0 ||
            std::strcmp(ext, ".gltf") == 0 ||
            std::strcmp(ext, ".glb")  == 0 ||
            std::strcmp(ext, ".fbx")  == 0 ||
@@ -166,6 +167,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
            std::strcmp(ext, ".gfab") == 0 ||
            std::strcmp(ext, ".lua")  == 0;
 }
+
 
 [[nodiscard]] bool IsPrefabExtension(const char* ext)
 {
@@ -337,6 +339,14 @@ void NormalizePathSlashes(char* path)
             EqualsIgnoreCase(entry.extension, ".genscene"));
 }
 
+[[nodiscard]] bool IsAnimatorSourceEntry(const AssetBrowserEntry& entry)
+{
+    return !entry.isDirectory
+        && entry.isSourceAsset
+        && (entry.assetType == Asset::GenaAssetType::Animator
+            || EqualsIgnoreCase(entry.extension, ".ganimator"));
+}
+
 void ShowPathInExplorer(const char* path)
 {
 #ifdef _WIN32
@@ -445,6 +455,7 @@ void ShowPathInExplorer(const char* path)
         case Asset::GenaAssetType::Scene:    return "Scene Asset";
         case Asset::GenaAssetType::Animation:return "Animation Asset";
         case Asset::GenaAssetType::Skeleton: return "Skeleton Asset";
+        case Asset::GenaAssetType::Animator: return "Animator Asset";
         default:                             return "Asset";
     }
 }
@@ -488,6 +499,7 @@ void ShowPathInExplorer(const char* path)
         case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
         case Asset::GenaAssetType::Animation:return ICON_FA_PLAY;
         case Asset::GenaAssetType::Skeleton: return ICON_FA_CIRCLE;
+        case Asset::GenaAssetType::Animator: return ICON_FA_GEAR;
         default:                             return ICON_FA_FILE;
     }
 }
@@ -694,6 +706,10 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
     {
         return Asset::GenaAssetType::Scene;
     }
+    if (std::strcmp(ext, ".ganimator") == 0)
+    {
+        return Asset::GenaAssetType::Animator;
+    }
 
     return Asset::GenaAssetType::Unknown;
 }
@@ -757,6 +773,61 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
     }
 
     GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create material: no available name");
+    return false;
+}
+
+[[nodiscard]] bool CreateAnimatorSourceAsset(const char* currentDir, Asset::AssetImporter* importer)
+{
+    if (currentDir == nullptr || currentDir[0] == '\0')
+    {
+        return false;
+    }
+
+    static constexpr const char* kAnimatorTemplate =
+        "GENESIS_GANIMATOR 1\n"
+        "# Animator controller source asset\n";
+
+    char fileName[64] = {};
+    char filePath[1024] = {};
+
+    for (u32 i = 0; i < 1000; ++i)
+    {
+        if (i == 0)
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewAnimator.ganimator");
+        }
+        else
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewAnimator_%03u.ganimator", i);
+        }
+
+        std::snprintf(filePath, sizeof(filePath), "%s/%s", currentDir, fileName);
+        if (!Platform::FileExists(StringView(filePath)))
+        {
+            auto writeResult = Platform::WriteFileText(
+                StringView(filePath),
+                StringView(kAnimatorTemplate));
+
+            if (writeResult.IsError())
+            {
+                GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create animator: %s", filePath);
+                return false;
+            }
+
+            if (importer != nullptr)
+            {
+                static_cast<void>(importer->RequestReimport(
+                    StringView(filePath),
+                    StringView(),
+                    Asset::GenaAssetType::Animator));
+            }
+
+            GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Created animator: %s", filePath);
+            return true;
+        }
+    }
+
+    GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create animator: no available name");
     return false;
 }
 
@@ -919,7 +990,9 @@ void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* d
     m_selectedEntryCount = 0;
     m_dragPath[0] = '\0';
     m_isDragging = false;
+    m_requestOpenMaterialEditor = false;
     m_requestOpenScene = false;
+    m_requestOpenAnimationSystem = false;
     m_sceneOpenRequestPath[0] = '\0';
     m_requestImportAssets = false;
     m_importRequestDirectory[0] = '\0';
@@ -930,6 +1003,13 @@ void AssetBrowserPanel::Initialize(StringView assetRoot, Asset::AssetDatabase* d
     InvalidatePreviewCaches();
 
     GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Initialized with root: %s", m_assetRoot);
+}
+
+bool AssetBrowserPanel::ConsumeOpenAnimationSystemRequest()
+{
+    const bool requested = m_requestOpenAnimationSystem;
+    m_requestOpenAnimationSystem = false;
+    return requested;
 }
 
 void AssetBrowserPanel::Draw(
@@ -1585,6 +1665,34 @@ void AssetBrowserPanel::HandleEntryPressed(const AssetBrowserEntry& entry, bool 
     }
 
     SelectSinglePath(entry.relativePath);
+}
+
+void AssetBrowserPanel::HandleEntryDoubleClicked(const AssetBrowserEntry& entry)
+{
+    if (entry.isDirectory)
+    {
+        std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
+        m_needsRefresh = true;
+        return;
+    }
+
+    SelectSinglePath(entry.relativePath);
+    if (IsGmatSourceEntry(entry))
+    {
+        m_requestOpenMaterialEditor = true;
+    }
+    else if (IsAnimatorSourceEntry(entry))
+    {
+        m_requestOpenAnimationSystem = true;
+    }
+    else if (IsSceneSourceEntry(entry))
+    {
+        std::snprintf(m_sceneOpenRequestPath,
+                      sizeof(m_sceneOpenRequestPath),
+                      "%s",
+                      entry.relativePath);
+        m_requestOpenScene = true;
+    }
 }
 
 bool AssetBrowserPanel::TryMoveDraggedSelectionToDirectory(const char* draggedSourcePath,
@@ -2752,31 +2860,7 @@ void AssetBrowserPanel::DrawContentArea(
                 const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
                 HandleEntryPressed(entry, ctrlHeld);
             }
-
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
-            {
-                if (entry.isDirectory)
-                {
-                    std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
-                    m_needsRefresh = true;
-                }
-                else
-                {
-                    SelectSinglePath(entry.relativePath);
-                    if (IsGmatSourceEntry(entry))
-                    {
-                        m_requestOpenMaterialEditor = true;
-                    }
-                    else if (IsSceneSourceEntry(entry))
-                    {
-                        std::snprintf(m_sceneOpenRequestPath,
-                                      sizeof(m_sceneOpenRequestPath),
-                                      "%s",
-                                      entry.relativePath);
-                        m_requestOpenScene = true;
-                    }
-                }
-            }
+            const bool iconDoubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
 
             DrawEntryContextMenu(entry, importer);
 
@@ -2871,6 +2955,11 @@ void AssetBrowserPanel::DrawContentArea(
             }
 
             ImGui::TextWrapped("%s", truncName);
+            const bool labelDoubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+            if (iconDoubleClicked || labelDoubleClicked)
+            {
+                HandleEntryDoubleClicked(entry);
+            }
             ImGui::EndGroup();
 
             ImGui::PopID();
@@ -2915,6 +3004,7 @@ void AssetBrowserPanel::DrawAssetEntry(
             ImGui::TextUnformatted(GetEntryFontAwesomeIcon(entry));
         }
     }
+    const bool iconDoubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
     ImGui::SameLine();
 
     if (ImGui::Selectable(displayName,
@@ -2925,29 +3015,9 @@ void AssetBrowserPanel::DrawAssetEntry(
         HandleEntryPressed(entry, ctrlHeld);
     }
 
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
+    if (iconDoubleClicked || (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)))
     {
-        if (entry.isDirectory)
-        {
-            std::memcpy(m_currentDir, entry.relativePath, std::strlen(entry.relativePath) + 1);
-            m_needsRefresh = true;
-        }
-        else
-        {
-            SelectSinglePath(entry.relativePath);
-            if (IsGmatSourceEntry(entry))
-            {
-                m_requestOpenMaterialEditor = true;
-            }
-            else if (IsSceneSourceEntry(entry))
-            {
-                std::snprintf(m_sceneOpenRequestPath,
-                              sizeof(m_sceneOpenRequestPath),
-                              "%s",
-                              entry.relativePath);
-                m_requestOpenScene = true;
-            }
-        }
+        HandleEntryDoubleClicked(entry);
     }
 
     // Drag source for asset browser internal move operations plus logical asset consumers.
@@ -3081,6 +3151,14 @@ void AssetBrowserPanel::DrawContextMenu(EditorState& state, Asset::AssetImporter
                 }
             }
 
+            if (ImGui::MenuItem("Animator"))
+            {
+                if (CreateAnimatorSourceAsset(m_currentDir, importer))
+                {
+                    m_needsRefresh = true;
+                }
+            }
+
             const bool canCreatePrefab = state.HasSelection();
             if (!canCreatePrefab)
             {
@@ -3206,6 +3284,7 @@ const char* AssetBrowserPanel::GetAssetTypeIcon(Asset::GenaAssetType type)
         case Asset::GenaAssetType::Scene:    return ICON_FA_FILE_LINES;
         case Asset::GenaAssetType::Animation:return ICON_FA_PLAY;
         case Asset::GenaAssetType::Skeleton: return ICON_FA_CIRCLE;
+        case Asset::GenaAssetType::Animator: return ICON_FA_GEAR;
         default:                             return ICON_FA_FILE;
     }
 }
@@ -3221,6 +3300,7 @@ u32 AssetBrowserPanel::GetAssetTypeColor(Asset::GenaAssetType type)
         case Asset::GenaAssetType::Scene:    return IM_COL32(220, 220, 100, 180);
         case Asset::GenaAssetType::Animation:return IM_COL32(255, 150, 120, 180);
         case Asset::GenaAssetType::Skeleton: return IM_COL32(180, 180, 255, 180);
+        case Asset::GenaAssetType::Animator: return IM_COL32(170, 200, 255, 180);
         default:                             return IM_COL32(150, 150, 150, 180);
     }
 }
