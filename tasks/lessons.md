@@ -905,6 +905,19 @@ Orbit-camera follow/collision/lag math must be world-space authoritative with ex
 
 ---
 
+### Gameplay/Camera - Orbit Fallback Pivot + Render Pose Contract
+
+❌ WRONG:
+Moving a single-entity orbit camera owner to the resolved camera world position instead of keeping it at the orbit pivot, or rebuilding play-mode orbit camera view from `TransformComponent::worldMatrix` after gameplay writes already produced the authoritative `CameraComponent` pose. This can surface as the camera rotating around itself and authored orbit distance appearing ineffective even though orbit state is updating.
+
+✅ CORRECT:
+Keep the entity that owns `OrbitCameraComponent` at the pivot for every runtime path, including single-entity fallback rigs, and for orbit-controlled play cameras prefer the resolved `CameraComponent` pose during render extraction rather than stale transform world matrices. The orbit owner remains the pivot/root, while the camera pose itself comes from the resolved orbit result.
+
+RULE:
+Orbit pivot authority always belongs to the `OrbitCameraComponent` owner, and play-mode render extraction must not override an orbit camera's resolved component pose with lagging transform hierarchy state
+
+---
+
 ### Gameplay/Camera - Orbit Self-Collision Exclusion Contract
 
 ❌ WRONG:

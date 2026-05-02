@@ -1,3 +1,24 @@
+# TODO - Orbit Camera Pivot Authority + Play Render Pose Regression Fix (2026-05-02)
+
+## Plan
+- [x] Review orbit runtime and play-mode render extraction to identify why orbit rigs self-rotate and ignore effective distance.
+- [x] Fix orbit runtime so single-entity fallback keeps the orbit owner at the pivot instead of moving it to camera position.
+- [x] Fix editor play-mode render extraction so orbit-controlled cameras use the resolved `CameraComponent` pose instead of stale transform world matrices.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Root cause 1: `OrbitCameraSystem` single-entity fallback wrote the orbit owner transform to `orbit.currentPosition` instead of the pivot, so the rig effectively rotated around the camera itself.
+- Root cause 2: editor play-mode camera extraction rebuilt runtime camera pose from `TransformComponent::worldMatrix`, which can lag gameplay orbit writes and visually override the resolved orbit pose even when `CameraComponent` already contains the correct camera position/orientation.
+- Fix in `Engine/Physics/Private/OrbitCameraSystem.cpp`:
+	- restored orbit pivot authority to the entity owning `OrbitCameraComponent` for all paths,
+	- kept single-entity fallback support, but now the shared entity transform stays at pivot while `CameraComponent` carries the actual orbit-resolved camera pose.
+- Fix in `Editor/Private/EditorApp.cpp`:
+	- detect orbit-controlled active cameras by walking parent chain to an `OrbitCameraComponent`,
+	- for orbit-controlled cameras, use authored/runtime `CameraComponent` pose directly during play rendering instead of rebuilding from transform world matrices.
+- Validation:
+	- `get_errors` reports no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded for `GenesisEditor`.
+
 # TODO - Inspector Transform Rotation Euler Feedback Stabilization (2026-05-02)
 
 ## Plan

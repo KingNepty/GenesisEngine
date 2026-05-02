@@ -186,6 +186,33 @@ static std::unordered_map<u64, ParticleEmitterRuntimeState> s_particleEmitterRun
     return (static_cast<u64>(entity.generation) << 32ull) | static_cast<u64>(entity.index);
 }
 
+[[nodiscard]] static ECS::Entity FindAttachedOrbitCameraEntity(ECS::Registry& registry, ECS::Entity child)
+{
+    if (!child.IsValid())
+    {
+        return ECS::Entity::Invalid();
+    }
+
+    ECS::Entity current = child;
+    for (i32 depth = 0; depth < 256 && current.IsValid(); ++depth)
+    {
+        if (registry.TryGetComponent<Gameplay::OrbitCameraComponent>(current) != nullptr)
+        {
+            return current;
+        }
+
+        const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(current);
+        if (transform == nullptr || !transform->parent.IsValid() || transform->parent == current)
+        {
+            break;
+        }
+
+        current = transform->parent;
+    }
+
+    return ECS::Entity::Invalid();
+}
+
 [[nodiscard]] static u32 HashParticleSeed(u32 value)
 {
     value ^= value >> 16u;
@@ -3977,13 +4004,18 @@ void EditorApp::RunFrame()
                 }
 
                 runtimeCamera = camComponent.camera;
-                runtimeCamera.position = tx.worldMatrix.GetTranslation();
 
-                const Vec3 forward = tx.worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
-                const Vec3 up = tx.worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
-                if (forward.LengthSquared() > kEpsilon && up.LengthSquared() > kEpsilon)
+                const ECS::Entity orbitEntity = FindAttachedOrbitCameraEntity(*ctx.registry, entity);
+                if (!orbitEntity.IsValid())
                 {
-                    runtimeCamera.LookAt(runtimeCamera.position + forward, up);
+                    runtimeCamera.position = tx.worldMatrix.GetTranslation();
+
+                    const Vec3 forward = tx.worldMatrix.TransformDirection(Vec3::Forward()).NormalizedSafe();
+                    const Vec3 up = tx.worldMatrix.TransformDirection(Vec3::Up()).NormalizedSafe();
+                    if (forward.LengthSquared() > kEpsilon && up.LengthSquared() > kEpsilon)
+                    {
+                        runtimeCamera.LookAt(runtimeCamera.position + forward, up);
+                    }
                 }
 
                 renderCamera = &runtimeCamera;

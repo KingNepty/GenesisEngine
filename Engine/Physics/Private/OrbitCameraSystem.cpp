@@ -318,6 +318,13 @@ static void BuildOrbitChildCameraLookup(ECS::Registry& registry,
     return (it != orbitChildCameraByParent.end()) ? it->second : ECS::Entity::Invalid();
 }
 
+[[nodiscard]] static Vec3 ResolveOrbitPivotPosition(ECS::Registry& registry,
+                                                    ECS::Entity orbitEntity)
+{
+    const Mat4x4 orbitWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(registry, orbitEntity);
+    return orbitWorldMatrix.GetTranslation();
+}
+
 static void ApplyWorldPoseToDirectOrbitChild(Scene::TransformComponent& childTransform,
                                              const Vec3& parentWorldPosition,
                                              const Quat& parentWorldOrientation,
@@ -342,9 +349,6 @@ void OrbitCameraSystem::OnBeginPlay(Gameplay::GameplayWorld& world)
         return;
     }
 
-    std::unordered_map<u64, ECS::Entity> orbitChildCameraByParent;
-    BuildOrbitChildCameraLookup(*registry, orbitChildCameraByParent);
-
     ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<Gameplay::OrbitCameraComponent>> query(*registry);
     query.ForEachWithEntity([&](ECS::Entity orbitEntity,
                                 Scene::TransformComponent& transform,
@@ -352,8 +356,7 @@ void OrbitCameraSystem::OnBeginPlay(Gameplay::GameplayWorld& world)
     {
         SanitizeOrbitSettings(orbit);
 
-        const Mat4x4 orbitWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(*registry, orbitEntity);
-        const Vec3 pivotPosition = orbitWorldMatrix.GetTranslation();
+        const Vec3 pivotPosition = ResolveOrbitPivotPosition(*registry, orbitEntity);
 
         // Keep authored orbit yaw/pitch as the single source of truth.
         orbit.currentPosition = ComputeDesiredPosition(pivotPosition, orbit.distance, orbit.pitch, orbit.yaw);
@@ -382,14 +385,22 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
                                 Scene::TransformComponent& orbitTransform,
                                 Gameplay::OrbitCameraComponent& orbit)
     {
-        const ECS::Entity childCameraEntity = ResolveOrbitChildCameraEntity(orbitChildCameraByParent, orbitEntity);
+        const ECS::Entity resolvedChildCameraEntity =
+            ResolveOrbitChildCameraEntity(orbitChildCameraByParent, orbitEntity);
+        const bool useSingleEntityCameraFallback =
+            !resolvedChildCameraEntity.IsValid()
+            && registry->TryGetComponent<Scene::CameraComponent>(orbitEntity) != nullptr;
+        const ECS::Entity childCameraEntity = useSingleEntityCameraFallback
+            ? orbitEntity
+            : resolvedChildCameraEntity;
         if (!childCameraEntity.IsValid())
         {
             return;
         }
 
-        Scene::TransformComponent* childTransform =
-            registry->TryGetComponent<Scene::TransformComponent>(childCameraEntity);
+        Scene::TransformComponent* childTransform = useSingleEntityCameraFallback
+            ? &orbitTransform
+            : registry->TryGetComponent<Scene::TransformComponent>(childCameraEntity);
         Scene::CameraComponent* childCamera =
             registry->TryGetComponent<Scene::CameraComponent>(childCameraEntity);
         if (childTransform == nullptr || childCamera == nullptr)
@@ -445,8 +456,7 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
             lookSmoothing.smoothedLookDeltaY = 0.0f;
         }
 
-        const Mat4x4 orbitWorldMatrix = ResolveWorldMatrixFromLocalHierarchy(*registry, orbitEntity);
-        const Vec3 pivotPosition = orbitWorldMatrix.GetTranslation();
+        const Vec3 pivotPosition = ResolveOrbitPivotPosition(*registry, orbitEntity);
         const Quat orbitRotation = Quat::FromEuler(DegToRad(orbit.pitch), DegToRad(orbit.yaw), 0.0f);
         Vec3 desiredPosition = ComputeDesiredPosition(pivotPosition, orbit.distance, orbit.pitch, orbit.yaw);
 
@@ -476,29 +486,36 @@ void OrbitCameraSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
             orbit.currentPosition = desiredPosition;
         }
 
-        ApplyWorldPoseToTransform(*registry, orbitEntity, orbitTransform, pivotPosition, orbitRotation);
-
         Scene::Camera cameraPose = childCamera->camera;
         cameraPose.position = orbit.currentPosition;
         cameraPose.orientation = orbitRotation;
 
-        if (childTransform->parent == orbitEntity)
+        if (useSingleEntityCameraFallback)
         {
-            ApplyWorldPoseToDirectOrbitChild(
-                *childTransform,
-                pivotPosition,
-                orbitRotation,
-                orbit.currentPosition,
-                cameraPose.orientation);
+            ApplyWorldPoseToTransform(*registry, orbitEntity, orbitTransform, pivotPosition, orbitRotation);
         }
         else
         {
-            ApplyWorldPoseToTransform(
-                *registry,
-                childCameraEntity,
-                *childTransform,
-                orbit.currentPosition,
-                cameraPose.orientation);
+            ApplyWorldPoseToTransform(*registry, orbitEntity, orbitTransform, pivotPosition, orbitRotation);
+
+            if (childTransform->parent == orbitEntity)
+            {
+                ApplyWorldPoseToDirectOrbitChild(
+                    *childTransform,
+                    pivotPosition,
+                    orbitRotation,
+                    orbit.currentPosition,
+                    cameraPose.orientation);
+            }
+            else
+            {
+                ApplyWorldPoseToTransform(
+                    *registry,
+                    childCameraEntity,
+                    *childTransform,
+                    orbit.currentPosition,
+                    cameraPose.orientation);
+            }
         }
 
         childCamera->camera.position = orbit.currentPosition;
