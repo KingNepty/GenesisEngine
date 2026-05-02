@@ -22,6 +22,7 @@
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
+#include <Genesis/Runtime/LuaScriptSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Core/Math/Vec3.h>
@@ -1599,6 +1600,75 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
     static Vec3 dragStartPos  = Vec3::Zero();
     static Quat dragStartRot  = Quat::Identity();
     static Vec3 dragStartScl  = Vec3::One();
+    static ECS::Entity cachedRotationEntity = ECS::Entity::Invalid();
+    static Quat cachedRotationQuat = Quat::Identity();
+    static Vec3 cachedRotationEulerDeg = Vec3::Zero();
+
+    auto normalizeDegrees = [](f32 degrees) -> f32
+    {
+        f32 normalized = std::fmod(degrees + 180.0f, 360.0f);
+        if (normalized < 0.0f)
+        {
+            normalized += 360.0f;
+        }
+        return normalized - 180.0f;
+    };
+
+    auto wrappedDeltaDegrees = [&](f32 from, f32 to) -> f32
+    {
+        return normalizeDegrees(to - from);
+    };
+
+    auto eulerDistance = [&](Vec3 a, Vec3 b) -> f32
+    {
+        const f32 dx = wrappedDeltaDegrees(a.x, b.x);
+        const f32 dy = wrappedDeltaDegrees(a.y, b.y);
+        const f32 dz = wrappedDeltaDegrees(a.z, b.z);
+        return std::fabs(dx) + std::fabs(dy) + std::fabs(dz);
+    };
+
+    auto syncCachedRotationFromTransform = [&]()
+    {
+        f32 pitch = 0.0f;
+        f32 yaw   = 0.0f;
+        f32 roll  = 0.0f;
+        xform->localRotation.ToEuler(pitch, yaw, roll);
+
+        const Vec3 primaryEulerDeg(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+
+        // Equivalent XYZ representation: (x + 180, 180 - y, z + 180).
+        // Prefer the one that preserves continuity (same entity) and avoids
+        // unnecessary cross-axis spill for isolated axis rotations.
+        Vec3 alternateEulerDeg(
+            normalizeDegrees(primaryEulerDeg.x + 180.0f),
+            normalizeDegrees(180.0f - primaryEulerDeg.y),
+            normalizeDegrees(primaryEulerDeg.z + 180.0f));
+
+        if (cachedRotationEntity == entity)
+        {
+            const f32 primaryDistance = eulerDistance(cachedRotationEulerDeg, primaryEulerDeg);
+            const f32 alternateDistance = eulerDistance(cachedRotationEulerDeg, alternateEulerDeg);
+            cachedRotationEulerDeg = (alternateDistance < primaryDistance)
+                ? alternateEulerDeg
+                : primaryEulerDeg;
+        }
+        else
+        {
+            const f32 primarySpill = std::fabs(primaryEulerDeg.x) + std::fabs(primaryEulerDeg.z);
+            const f32 alternateSpill = std::fabs(alternateEulerDeg.x) + std::fabs(alternateEulerDeg.z);
+            cachedRotationEulerDeg = (alternateSpill < primarySpill)
+                ? alternateEulerDeg
+                : primaryEulerDeg;
+        }
+
+        cachedRotationQuat = xform->localRotation;
+        cachedRotationEntity = entity;
+    };
+
+    if (cachedRotationEntity != entity)
+    {
+        syncCachedRotationFromTransform();
+    }
 
     // ── Position ────────────────────────────────────────────────────────
     Vec3 pos = xform->localPosition;
@@ -1622,17 +1692,44 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
     }
 
     // ── Rotation (euler degrees) ────────────────────────────────────────
-    f32 pitch = 0.0f;
-    f32 yaw   = 0.0f;
-    f32 roll  = 0.0f;
-    xform->localRotation.ToEuler(pitch, yaw, roll);
+    if (!xform->localRotation.ApproxEqual(cachedRotationQuat, kSmallEpsilon))
+    {
+        syncCachedRotationFromTransform();
+    }
 
-    Vec3 eulerDeg(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+    Vec3 eulerDeg = cachedRotationEulerDeg;
     if (ImGui::DragFloat3("Rotation", &eulerDeg.x, 0.5f))
     {
-        Quat newRot = Quat::FromEuler(
-            DegToRad(eulerDeg.x), DegToRad(eulerDeg.y), DegToRad(eulerDeg.z));
+        const f32 deltaPitchDeg = eulerDeg.x - cachedRotationEulerDeg.x;
+        const f32 deltaYawDeg   = eulerDeg.y - cachedRotationEulerDeg.y;
+        const f32 deltaRollDeg  = eulerDeg.z - cachedRotationEulerDeg.z;
+
+        cachedRotationEulerDeg = eulerDeg;
+
+        Quat newRot = xform->localRotation;
+
+        if (std::fabs(deltaYawDeg) > kSmallEpsilon)
+        {
+            // Apply yaw around world up so yaw direction remains stable near pitch singularities.
+            const Quat deltaYaw = Quat::FromAxisAngle(Vec3::Up(), DegToRad(deltaYawDeg));
+            newRot = Quat(deltaYaw * newRot);
+        }
+
+        if (std::fabs(deltaPitchDeg) > kSmallEpsilon)
+        {
+            const Quat deltaPitch = Quat::FromAxisAngle(Vec3::Right(), DegToRad(deltaPitchDeg));
+            newRot = Quat(newRot * deltaPitch);
+        }
+
+        if (std::fabs(deltaRollDeg) > kSmallEpsilon)
+        {
+            const Quat deltaRoll = Quat::FromAxisAngle(Vec3::Forward(), DegToRad(deltaRollDeg));
+            newRot = Quat(newRot * deltaRoll);
+        }
+
+        newRot = newRot.Normalized();
         xform->localRotation = newRot;
+        cachedRotationQuat = newRot;
         xform->dirty = true;
     }
     if (ImGui::IsItemActivated())
@@ -3823,6 +3920,9 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
 
             resetRuntimeState(scriptSlot);
             scriptSlot.numericState.clear();
+            scriptSlot.privateNumericState.clear();
+            scriptSlot.publicAnimatorAssets.clear();
+            scriptSlot.editorVariablesDiscovered = false;
             return true;
         };
 
@@ -3879,6 +3979,15 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
             scriptSlot.scriptPath.clear();
             resetRuntimeState(scriptSlot);
             scriptSlot.numericState.clear();
+            scriptSlot.privateNumericState.clear();
+            scriptSlot.publicAnimatorAssets.clear();
+            scriptSlot.editorVariablesDiscovered = false;
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh Variables") && !scriptSlot.scriptPath.empty())
+        {
+            scriptSlot.editorVariablesDiscovered = false;
         }
 
         ImGui::SameLine();
@@ -3888,6 +3997,12 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
             removedAnyScript = true;
             ImGui::PopID();
             break;
+        }
+
+        if (!scriptSlot.scriptPath.empty() && !scriptSlot.editorVariablesDiscovered)
+        {
+            static_cast<void>(Runtime::LuaScriptSystem::DiscoverScriptVariables(scriptSlot.scriptPath, scriptSlot));
+            scriptSlot.editorVariablesDiscovered = true;
         }
 
         ImGui::Text("Loaded: %s", scriptSlot.loaded ? "yes" : "no");
@@ -3911,6 +4026,114 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
         else
         {
             ImGui::TextDisabled("No public variables discovered yet.");
+        }
+
+        if (!scriptSlot.publicAnimatorAssets.empty())
+        {
+            if (ImGui::TreeNode("Public Animator Assets"))
+            {
+                for (auto& [name, pathValue] : scriptSlot.publicAnimatorAssets)
+                {
+                    ImGui::PushID(name.c_str());
+                    ImGui::TextUnformatted(name.c_str());
+
+                    char pathBuffer[1024] = {};
+                    std::snprintf(pathBuffer, sizeof(pathBuffer), "%s", pathValue.c_str());
+                    NormalizePathSlashes(pathBuffer);
+                    ImGui::InputText("Path", pathBuffer, sizeof(pathBuffer), ImGuiInputTextFlags_ReadOnly);
+
+                    const char* dropText = pathValue.empty()
+                        ? "Drop .ganimator asset from Asset Browser"
+                        : "Drop .ganimator asset to replace";
+                    ImGui::Button(dropText, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+                    if (ImGui::BeginDragDropTarget())
+                    {
+                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
+                        {
+                            if (payload->DataSize == sizeof(AssetDragDropPayload))
+                            {
+                                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+                                if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Animator))
+                                {
+                                    const char* droppedPath = nullptr;
+                                    if (assetDatabase != nullptr && dropped->assetId.IsValid())
+                                    {
+                                        if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(dropped->assetId))
+                                        {
+                                            if (descriptor->sourcePath[0] != '\0')
+                                            {
+                                                droppedPath = descriptor->sourcePath;
+                                            }
+                                        }
+                                    }
+
+                                    if (droppedPath == nullptr && dropped->runtimePath[0] != '\0')
+                                    {
+                                        droppedPath = dropped->runtimePath;
+                                    }
+
+                                    if (droppedPath != nullptr)
+                                    {
+                                        char relativePath[1024] = {};
+                                        if (IsAbsolutePath(droppedPath)
+                                            && TryMakeProjectRelativePath(projectRoot,
+                                                                          droppedPath,
+                                                                          relativePath,
+                                                                          sizeof(relativePath)))
+                                        {
+                                            pathValue = relativePath;
+                                        }
+                                        else
+                                        {
+                                            pathValue = droppedPath;
+                                        }
+
+                                        for (char& c : pathValue)
+                                        {
+                                            if (c == '\\')
+                                            {
+                                                c = '/';
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+
+                    if (!pathValue.empty())
+                    {
+                        if (ImGui::Button("Clear Animator"))
+                        {
+                            pathValue.clear();
+                        }
+                    }
+
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("No public animator variables discovered yet.");
+        }
+
+        if (!scriptSlot.privateNumericState.empty())
+        {
+            if (ImGui::TreeNode("Private Variables"))
+            {
+                for (const auto& [name, value] : scriptSlot.privateNumericState)
+                {
+                    ImGui::Text("%s = %.4f", name.c_str(), static_cast<double>(value));
+                }
+                ImGui::TreePop();
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("No private variables discovered yet.");
         }
 
         ImGui::PopID();

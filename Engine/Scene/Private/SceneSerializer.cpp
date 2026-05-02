@@ -39,7 +39,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 50u;
+static constexpr unsigned int kCurrentSceneVersion = 51u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -255,6 +255,18 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
 {
     int chars = 0;
     if (std::sscanf(cursor, " %f%n", &outValue, &chars) != 1 || chars <= 0)
+    {
+        return false;
+    }
+
+    cursor += static_cast<usize>(chars);
+    return true;
+}
+
+[[nodiscard]] bool ParseNextDouble(const char*& cursor, double& outValue)
+{
+    int chars = 0;
+    if (std::sscanf(cursor, " %lf%n", &outValue, &chars) != 1 || chars <= 0)
     {
         return false;
     }
@@ -1921,6 +1933,97 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 : script.scripts[scriptIndex].scriptPath.c_str();
             const usize tokenStart = std::strlen(line);
             std::snprintf(line + tokenStart, sizeof(line) - tokenStart, " %s", token);
+        }
+
+        const usize scriptValuesStart = std::strlen(line);
+        std::snprintf(
+            line + scriptValuesStart,
+            sizeof(line) - scriptValuesStart,
+            " SCV %u",
+            scriptCount);
+        for (u32 scriptIndex = 0; scriptIndex < scriptCount; ++scriptIndex)
+        {
+            const Gameplay::ScriptComponent::ScriptInstance& scriptEntry = script.scripts[scriptIndex];
+
+            auto appendNumericMap = [&](const std::unordered_map<std::string, f64>& valueMap)
+            {
+                std::vector<std::pair<std::string, f64>> sortedValues{};
+                sortedValues.reserve(valueMap.size());
+                for (const auto& [name, value] : valueMap)
+                {
+                    sortedValues.emplace_back(name, value);
+                }
+
+                std::sort(
+                    sortedValues.begin(),
+                    sortedValues.end(),
+                    [](const std::pair<std::string, f64>& a, const std::pair<std::string, f64>& b)
+                    {
+                        return a.first < b.first;
+                    });
+
+                const usize valueCountStart = std::strlen(line);
+                std::snprintf(
+                    line + valueCountStart,
+                    sizeof(line) - valueCountStart,
+                    " %u",
+                    static_cast<unsigned int>(sortedValues.size()));
+
+                for (const auto& [name, value] : sortedValues)
+                {
+                    char nameToken[1024] = {};
+                    EncodeAnimatorStringToken(name, nameToken, sizeof(nameToken));
+
+                    const usize valueStart = std::strlen(line);
+                    std::snprintf(
+                        line + valueStart,
+                        sizeof(line) - valueStart,
+                        " %s %.17g",
+                        nameToken,
+                        static_cast<double>(value));
+                }
+            };
+
+            appendNumericMap(scriptEntry.numericState);
+            appendNumericMap(scriptEntry.privateNumericState);
+
+            std::vector<std::pair<std::string, std::string>> sortedAnimatorValues{};
+            sortedAnimatorValues.reserve(scriptEntry.publicAnimatorAssets.size());
+            for (const auto& [name, pathValue] : scriptEntry.publicAnimatorAssets)
+            {
+                sortedAnimatorValues.emplace_back(name, pathValue);
+            }
+
+            std::sort(
+                sortedAnimatorValues.begin(),
+                sortedAnimatorValues.end(),
+                [](const std::pair<std::string, std::string>& a, const std::pair<std::string, std::string>& b)
+                {
+                    return a.first < b.first;
+                });
+
+            const usize animatorValueCountStart = std::strlen(line);
+            std::snprintf(
+                line + animatorValueCountStart,
+                sizeof(line) - animatorValueCountStart,
+                " %u",
+                static_cast<unsigned int>(sortedAnimatorValues.size()));
+
+            for (const auto& [name, pathValue] : sortedAnimatorValues)
+            {
+                char nameToken[1024] = {};
+                char pathToken[2048] = {};
+                EncodeAnimatorStringToken(name, nameToken, sizeof(nameToken));
+                EncodeAnimatorStringToken(pathValue, pathToken, sizeof(pathToken));
+
+                const usize valueStart = std::strlen(line);
+                std::snprintf(
+                    line + valueStart,
+                    sizeof(line) - valueStart,
+                    " %s %s",
+                    nameToken,
+                    pathToken);
+            }
         }
 
         const usize uvStart = std::strlen(line);
@@ -4570,6 +4673,113 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     }
 
                     rec.hasScript = (scriptCount > 0u) || rec.hasScript;
+                }
+            }
+        }
+
+        if (sceneVersion >= 51u)
+        {
+            const char* scriptValuesSuffix = std::strstr(line, " SCV ");
+            if (scriptValuesSuffix != nullptr)
+            {
+                unsigned int scriptCount = 0u;
+                int consumed = 0;
+                if (std::sscanf(scriptValuesSuffix, " SCV %u%n", &scriptCount, &consumed) == 1)
+                {
+                    if (rec.script.scripts.size() < static_cast<usize>(scriptCount))
+                    {
+                        rec.script.scripts.resize(static_cast<usize>(scriptCount));
+                    }
+
+                    const char* cursor = scriptValuesSuffix + consumed;
+                    bool parseSucceeded = true;
+
+                    for (unsigned int scriptIndex = 0u; scriptIndex < scriptCount; ++scriptIndex)
+                    {
+                        if (static_cast<usize>(scriptIndex) >= rec.script.scripts.size())
+                        {
+                            parseSucceeded = false;
+                            break;
+                        }
+
+                        Gameplay::ScriptComponent::ScriptInstance& scriptEntry =
+                            rec.script.scripts[static_cast<usize>(scriptIndex)];
+                        scriptEntry.numericState.clear();
+                        scriptEntry.privateNumericState.clear();
+                        scriptEntry.publicAnimatorAssets.clear();
+
+                        auto parseNumericMap = [&](std::unordered_map<std::string, f64>& outMap) -> bool
+                        {
+                            unsigned int valueCount = 0u;
+                            if (!ParseNextUInt(cursor, valueCount))
+                            {
+                                return false;
+                            }
+
+                            for (unsigned int valueIndex = 0u; valueIndex < valueCount; ++valueIndex)
+                            {
+                                char nameToken[1024] = {};
+                                double value = 0.0;
+                                if (!ParseNextToken(cursor, nameToken, sizeof(nameToken))
+                                    || !ParseNextDouble(cursor, value))
+                                {
+                                    return false;
+                                }
+
+                                const std::string decodedName = DecodeAnimatorStringToken(nameToken);
+                                if (!decodedName.empty())
+                                {
+                                    outMap[decodedName] = static_cast<f64>(value);
+                                }
+                            }
+
+                            return true;
+                        };
+
+                        if (!parseNumericMap(scriptEntry.numericState)
+                            || !parseNumericMap(scriptEntry.privateNumericState))
+                        {
+                            parseSucceeded = false;
+                            break;
+                        }
+
+                        unsigned int animatorValueCount = 0u;
+                        if (!ParseNextUInt(cursor, animatorValueCount))
+                        {
+                            parseSucceeded = false;
+                            break;
+                        }
+
+                        for (unsigned int valueIndex = 0u; valueIndex < animatorValueCount; ++valueIndex)
+                        {
+                            char nameToken[1024] = {};
+                            char pathToken[2048] = {};
+                            if (!ParseNextToken(cursor, nameToken, sizeof(nameToken))
+                                || !ParseNextToken(cursor, pathToken, sizeof(pathToken)))
+                            {
+                                parseSucceeded = false;
+                                break;
+                            }
+
+                            const std::string decodedName = DecodeAnimatorStringToken(nameToken);
+                            if (decodedName.empty())
+                            {
+                                continue;
+                            }
+
+                            scriptEntry.publicAnimatorAssets[decodedName] = DecodeAnimatorStringToken(pathToken);
+                        }
+
+                        if (!parseSucceeded)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (parseSucceeded)
+                    {
+                        rec.hasScript = (scriptCount > 0u) || rec.hasScript;
+                    }
                 }
             }
         }

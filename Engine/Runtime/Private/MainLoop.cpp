@@ -1174,8 +1174,23 @@ void MainLoop::Run()
 
     GEN_LOG_INFO(kLogCategory, "[MainLoop] Entering main loop");
 
-    const f64 fixedDt      = m_ctx->config->fixedTimestep;
-    const u32 maxFixedSteps = m_ctx->config->maxFixedStepsPerFrame;
+    const f64 configuredFixedDt = (m_ctx != nullptr && m_ctx->config != nullptr)
+        ? m_ctx->config->fixedTimestep
+        : (1.0 / 60.0);
+    const u32 configuredMaxFixedSteps = (m_ctx != nullptr && m_ctx->config != nullptr)
+        ? m_ctx->config->maxFixedStepsPerFrame
+        : 5u;
+    const f64 fixedDt = (configuredFixedDt > 0.0) ? configuredFixedDt : (1.0 / 60.0);
+    const u32 maxFixedSteps = (configuredMaxFixedSteps > 0u) ? configuredMaxFixedSteps : 1u;
+
+    if (configuredFixedDt <= 0.0 || configuredMaxFixedSteps == 0u)
+    {
+        GEN_LOG_WARN(
+            kLogCategory,
+            "[MainLoop] Invalid fixed-step config detected (fixedTimestep=%.6f, maxFixedStepsPerFrame=%u). Using safe defaults.",
+            configuredFixedDt,
+            configuredMaxFixedSteps);
+    }
 
     Platform::Platform& platform  = *m_ctx->platform;
     Render::Renderer&   renderer  = *m_ctx->renderer;

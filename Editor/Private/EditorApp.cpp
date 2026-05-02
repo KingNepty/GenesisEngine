@@ -3864,8 +3864,25 @@ void EditorApp::RunFrame()
     // ── Fixed update (ECS scheduler — only in play mode) ────────────────
     if (m_state.mode == EditorMode::Play)
     {
-        const f64 fixedDt       = ctx.config->fixedTimestep;
-        const u32 maxFixedSteps = ctx.config->maxFixedStepsPerFrame;
+        const f64 configuredFixedDt = (ctx.config != nullptr) ? ctx.config->fixedTimestep : (1.0 / 60.0);
+        const u32 configuredMaxFixedSteps = (ctx.config != nullptr) ? ctx.config->maxFixedStepsPerFrame : 5u;
+        const f64 fixedDt = (configuredFixedDt > 0.0) ? configuredFixedDt : (1.0 / 60.0);
+        const u32 maxFixedSteps = (configuredMaxFixedSteps > 0u) ? configuredMaxFixedSteps : 1u;
+
+        if (configuredFixedDt <= 0.0 || configuredMaxFixedSteps == 0u)
+        {
+            static bool s_loggedInvalidFixedStepConfig = false;
+            if (!s_loggedInvalidFixedStepConfig)
+            {
+                GEN_LOG_WARN(
+                    kLogCategory,
+                    "[EditorApp] Invalid fixed-step config detected (fixedTimestep=%.6f, maxFixedStepsPerFrame=%u). Using safe defaults.",
+                    configuredFixedDt,
+                    configuredMaxFixedSteps);
+                s_loggedInvalidFixedStepConfig = true;
+            }
+        }
+
         if (m_state.simClockState == SimulationClockState::Playing)
         {
             m_playFixedAccumulator += dt;

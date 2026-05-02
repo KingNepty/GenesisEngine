@@ -9,6 +9,8 @@
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Gameplay/GameplayEventQueue.h>
 #include <Genesis/Gameplay/InputActionRuntime.h>
+#include <Genesis/Scene/AnimatorSource.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Platform/Input.h>
 #include <Genesis/Physics/PhysicsQueries.h>
@@ -151,6 +153,201 @@ static void PushFunctionWithSelf(lua_State* L, LuaScriptSystem* self, const char
     lua_setfield(L, -2, name);
 }
 
+static void MergeNumericTableDefaults(lua_State* L,
+                                      int tableIndex,
+                                      const char* fieldName,
+                                      std::unordered_map<std::string, f64>& ioState)
+{
+    const int absTableIndex = lua_absindex(L, tableIndex);
+    lua_getfield(L, absTableIndex, fieldName);
+    if (lua_istable(L, -1) == 0)
+    {
+        lua_pop(L, 1);
+        return;
+    }
+
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        if (lua_isstring(L, -2) != 0 && lua_isnumber(L, -1) != 0)
+        {
+            size_t keyLength = 0;
+            const char* key = lua_tolstring(L, -2, &keyLength);
+            if (key != nullptr && keyLength > 0)
+            {
+                const std::string keyString(key, keyLength);
+                if (ioState.find(keyString) == ioState.end())
+                {
+                    ioState.emplace(keyString, static_cast<f64>(lua_tonumber(L, -1)));
+                }
+            }
+        }
+
+        lua_pop(L, 1);
+    }
+
+    lua_pop(L, 1);
+}
+
+static void MergeAnimatorAssetTableDefaults(
+    lua_State* L,
+    int tableIndex,
+    const char* fieldName,
+    std::unordered_map<std::string, std::string>& ioState)
+{
+    const int absTableIndex = lua_absindex(L, tableIndex);
+    lua_getfield(L, absTableIndex, fieldName);
+    if (lua_istable(L, -1) == 0)
+    {
+        lua_pop(L, 1);
+        return;
+    }
+
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        if (lua_isstring(L, -2) != 0)
+        {
+            size_t keyLength = 0;
+            const char* key = lua_tolstring(L, -2, &keyLength);
+            if (key != nullptr && keyLength > 0)
+            {
+                const std::string keyString(key, keyLength);
+                const std::string pathValue = LuaValueToString(L, -1);
+                auto [it, inserted] = ioState.emplace(keyString, pathValue);
+                if (!inserted && it->second.empty() && !pathValue.empty())
+                {
+                    it->second = pathValue;
+                }
+            }
+        }
+
+        lua_pop(L, 1);
+    }
+
+    lua_pop(L, 1);
+}
+
+static void MergeScriptDefaultsFromTable(lua_State* L,
+                                         int tableIndex,
+                                         Gameplay::ScriptComponent::ScriptInstance& script)
+{
+    MergeNumericTableDefaults(L, tableIndex, "Public", script.numericState);
+    MergeNumericTableDefaults(L, tableIndex, "Private", script.privateNumericState);
+    MergeAnimatorAssetTableDefaults(L, tableIndex, "PublicAnimators", script.publicAnimatorAssets);
+}
+
+[[nodiscard]] static Gameplay::ScriptComponent::ScriptInstance* ResolveScriptInstance(
+    ECS::Registry* registry,
+    ECS::Entity entity,
+    Gameplay::ScriptComponent::ScriptInstance* activeScript,
+    ECS::Entity activeEntity)
+{
+    if (registry == nullptr)
+    {
+        return nullptr;
+    }
+
+    Gameplay::ScriptComponent* scriptComponent = registry->TryGetComponent<Gameplay::ScriptComponent>(entity);
+    if (scriptComponent == nullptr)
+    {
+        return nullptr;
+    }
+
+    if (activeScript != nullptr && activeEntity == entity)
+    {
+        return activeScript;
+    }
+
+    if (scriptComponent->scripts.empty())
+    {
+        return nullptr;
+    }
+
+    return &scriptComponent->scripts[0];
+}
+
+[[nodiscard]] static Scene::AnimatorParameter* FindAnimatorParameter(
+    Scene::AnimatorComponent& animator,
+    const std::string& name)
+{
+    for (Scene::AnimatorParameter& parameter : animator.parameters)
+    {
+        if (parameter.name == name)
+        {
+            return &parameter;
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] static const Scene::AnimatorParameter* FindAnimatorParameter(
+    const Scene::AnimatorComponent& animator,
+    const std::string& name)
+{
+    for (const Scene::AnimatorParameter& parameter : animator.parameters)
+    {
+        if (parameter.name == name)
+        {
+            return &parameter;
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] static f32 AnimatorParameterToFloat(const Scene::AnimatorParameter& parameter)
+{
+    switch (parameter.type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            return parameter.floatValue;
+        case Scene::AnimatorParameterType::Int:
+            return static_cast<f32>(parameter.intValue);
+        case Scene::AnimatorParameterType::Bool:
+            return parameter.boolValue ? 1.0f : 0.0f;
+        case Scene::AnimatorParameterType::Trigger:
+            return parameter.triggerArmed ? 1.0f : 0.0f;
+    }
+
+    return 0.0f;
+}
+
+[[nodiscard]] static i32 AnimatorParameterToInt(const Scene::AnimatorParameter& parameter)
+{
+    switch (parameter.type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            return static_cast<i32>(parameter.floatValue);
+        case Scene::AnimatorParameterType::Int:
+            return parameter.intValue;
+        case Scene::AnimatorParameterType::Bool:
+            return parameter.boolValue ? 1 : 0;
+        case Scene::AnimatorParameterType::Trigger:
+            return parameter.triggerArmed ? 1 : 0;
+    }
+
+    return 0;
+}
+
+[[nodiscard]] static bool AnimatorParameterToBool(const Scene::AnimatorParameter& parameter)
+{
+    switch (parameter.type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            return parameter.floatValue != 0.0f;
+        case Scene::AnimatorParameterType::Int:
+            return parameter.intValue != 0;
+        case Scene::AnimatorParameterType::Bool:
+            return parameter.boolValue;
+        case Scene::AnimatorParameterType::Trigger:
+            return parameter.triggerArmed;
+    }
+
+    return false;
+}
+
 [[nodiscard]] std::string ResolveScriptPathForRead(const std::string& path)
 {
     if (path.empty())
@@ -255,6 +452,70 @@ void LuaScriptSystem::OnUpdate(Gameplay::GameplayWorld& world, f32 dt)
     DispatchEvents(world, deferredEvents.Data(), deferredEvents.Size());
 }
 
+bool LuaScriptSystem::DiscoverScriptVariables(const std::string& scriptPath,
+                                              Gameplay::ScriptComponent::ScriptInstance& script)
+{
+    const std::string resolvedPath = ResolveScriptPathForRead(scriptPath);
+    const char* loadPath = scriptPath.c_str();
+    if (!resolvedPath.empty())
+    {
+        loadPath = resolvedPath.c_str();
+    }
+
+    if (loadPath == nullptr || loadPath[0] == '\0')
+    {
+        return false;
+    }
+
+    lua_State* discoverState = luaL_newstate();
+    if (discoverState == nullptr)
+    {
+        return false;
+    }
+
+    luaL_requiref(discoverState, "_G", luaopen_base, 1);
+    lua_pop(discoverState, 1);
+    luaL_requiref(discoverState, LUA_TABLIBNAME, luaopen_table, 1);
+    lua_pop(discoverState, 1);
+    luaL_requiref(discoverState, LUA_STRLIBNAME, luaopen_string, 1);
+    lua_pop(discoverState, 1);
+    luaL_requiref(discoverState, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(discoverState, 1);
+
+    lua_pushcfunction(discoverState, &LuaScriptSystem::Lua_Hash);
+    lua_setglobal(discoverState, "Hash");
+
+    const int loadResult = luaL_loadfile(discoverState, loadPath);
+    if (loadResult != LUA_OK)
+    {
+        lua_close(discoverState);
+        return false;
+    }
+
+    const int runResult = lua_pcall(discoverState, 0, 1, 0);
+    if (runResult != LUA_OK)
+    {
+        lua_close(discoverState);
+        return false;
+    }
+
+    const bool returnedModuleTable = (lua_istable(discoverState, -1) != 0);
+    if (returnedModuleTable)
+    {
+        MergeScriptDefaultsFromTable(discoverState, -1, script);
+    }
+    else
+    {
+        lua_pushglobaltable(discoverState);
+        MergeScriptDefaultsFromTable(discoverState, -1, script);
+        lua_pop(discoverState, 1);
+    }
+
+    lua_pop(discoverState, 1);
+    lua_close(discoverState);
+    return true;
+}
+
 void LuaScriptSystem::InitializeLua(Gameplay::GameplayWorld& world)
 {
     (void)world;
@@ -314,6 +575,7 @@ void LuaScriptSystem::ShutdownLua(Gameplay::GameplayWorld& world)
                 script.loaded = false;
                 script.createdCalled = false;
                 script.lastWriteTimeToken = 0;
+                script.privateNumericState.clear();
             }
         });
     }
@@ -358,8 +620,25 @@ void LuaScriptSystem::RegisterBindings()
     lua_newtable(m_lua);
     PushFunctionWithSelf(m_lua, this, "SetScriptDriven", &LuaScriptSystem::Lua_CharacterControllerSetScriptDriven);
     PushFunctionWithSelf(m_lua, this, "SetMoveInput", &LuaScriptSystem::Lua_CharacterControllerSetMoveInput);
+    PushFunctionWithSelf(m_lua, this, "SetMoveSpeed", &LuaScriptSystem::Lua_CharacterControllerSetMoveSpeed);
+    PushFunctionWithSelf(m_lua, this, "SetJumpImpulse", &LuaScriptSystem::Lua_CharacterControllerSetJumpImpulse);
     PushFunctionWithSelf(m_lua, this, "Jump", &LuaScriptSystem::Lua_CharacterControllerJump);
     lua_setglobal(m_lua, "CharacterController");
+
+    lua_newtable(m_lua);
+    PushFunctionWithSelf(m_lua, this, "SetFloat", &LuaScriptSystem::Lua_AnimatorSetFloat);
+    PushFunctionWithSelf(m_lua, this, "SetInt", &LuaScriptSystem::Lua_AnimatorSetInt);
+    PushFunctionWithSelf(m_lua, this, "SetBool", &LuaScriptSystem::Lua_AnimatorSetBool);
+    PushFunctionWithSelf(m_lua, this, "SetTrigger", &LuaScriptSystem::Lua_AnimatorSetTrigger);
+    PushFunctionWithSelf(m_lua, this, "GetFloat", &LuaScriptSystem::Lua_AnimatorGetFloat);
+    PushFunctionWithSelf(m_lua, this, "GetInt", &LuaScriptSystem::Lua_AnimatorGetInt);
+    PushFunctionWithSelf(m_lua, this, "GetBool", &LuaScriptSystem::Lua_AnimatorGetBool);
+    PushFunctionWithSelf(
+        m_lua,
+        this,
+        "ApplyControllerFromPublic",
+        &LuaScriptSystem::Lua_AnimatorApplyControllerFromPublic);
+    lua_setglobal(m_lua, "Animator");
 
     lua_newtable(m_lua);
     PushFunctionWithSelf(m_lua, this, "HasComponent", &LuaScriptSystem::Lua_ECSHasComponent);
@@ -388,6 +667,10 @@ void LuaScriptSystem::RegisterBindings()
     lua_newtable(m_lua);
     PushFunctionWithSelf(m_lua, this, "GetNumber", &LuaScriptSystem::Lua_ScriptGetNumber);
     PushFunctionWithSelf(m_lua, this, "SetNumber", &LuaScriptSystem::Lua_ScriptSetNumber);
+    PushFunctionWithSelf(m_lua, this, "GetPublicNumber", &LuaScriptSystem::Lua_ScriptGetPublicNumber);
+    PushFunctionWithSelf(m_lua, this, "SetPublicNumber", &LuaScriptSystem::Lua_ScriptSetPublicNumber);
+    PushFunctionWithSelf(m_lua, this, "GetPrivateNumber", &LuaScriptSystem::Lua_ScriptGetPrivateNumber);
+    PushFunctionWithSelf(m_lua, this, "SetPrivateNumber", &LuaScriptSystem::Lua_ScriptSetPrivateNumber);
     lua_setglobal(m_lua, "Script");
 
     lua_pushlightuserdata(m_lua, this);
@@ -500,7 +783,8 @@ void LuaScriptSystem::FlushPendingControllerIntents(ECS::Registry& registry)
         Gameplay::CharacterControllerComponent* controller =
             registry.TryGetComponent<Gameplay::CharacterControllerComponent>(entity);
         if (controller == nullptr &&
-            (pending.hasScriptDriven || pending.hasMoveInput || pending.jumpRequested))
+            (pending.hasScriptDriven || pending.hasMoveInput || pending.hasMoveSpeed || pending.hasJumpImpulse ||
+             pending.jumpRequested))
         {
             controller = &registry.AddComponent<Gameplay::CharacterControllerComponent>(entity);
         }
@@ -527,6 +811,16 @@ void LuaScriptSystem::FlushPendingControllerIntents(ECS::Registry& registry)
             controller->scriptMoveForward = pending.moveForward;
             controller->scriptMoveRight = pending.moveRight;
             controller->scriptMoveInputSubmitted = true;
+        }
+
+        if (pending.hasMoveSpeed)
+        {
+            controller->moveSpeed = std::max(0.0f, pending.moveSpeed);
+        }
+
+        if (pending.hasJumpImpulse)
+        {
+            controller->jumpVelocity = std::max(0.0f, pending.jumpImpulse);
         }
 
         if (pending.jumpRequested)
@@ -701,10 +995,22 @@ bool LuaScriptSystem::LoadScriptChunk(Gameplay::ScriptComponent::ScriptInstance&
     script.onUpdateRef = loadFunction("OnUpdate");
     script.onEventRef = loadFunction("OnEvent");
 
+    if (returnedModuleTable)
+    {
+        MergeScriptDefaultsFromTable(m_lua, -1, script);
+    }
+    else
+    {
+        lua_pushglobaltable(m_lua);
+        MergeScriptDefaultsFromTable(m_lua, -1, script);
+        lua_pop(m_lua, 1);
+    }
+
     lua_pop(m_lua, 1);
 
     script.loaded = true;
     script.createdCalled = false;
+    script.editorVariablesDiscovered = true;
     return true;
 }
 
@@ -1372,6 +1678,68 @@ int LuaScriptSystem::Lua_CharacterControllerSetMoveInput(lua_State* L)
     return 0;
 }
 
+int LuaScriptSystem::Lua_CharacterControllerSetMoveSpeed(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const f32 moveSpeed = std::max(0.0f, static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 2), 0.0)));
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::CharacterControllerComponent* controller = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::CharacterControllerComponent>(entity)
+        : nullptr;
+    if (controller == nullptr)
+    {
+        PendingControllerIntent& pending = self->m_pendingControllerIntents[PackEntity(entity)];
+        pending.hasMoveSpeed = true;
+        pending.moveSpeed = moveSpeed;
+        return 0;
+    }
+
+    controller->moveSpeed = moveSpeed;
+    return 0;
+}
+
+int LuaScriptSystem::Lua_CharacterControllerSetJumpImpulse(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const f32 jumpImpulse = std::max(0.0f, static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 2), 0.0)));
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::CharacterControllerComponent* controller = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::CharacterControllerComponent>(entity)
+        : nullptr;
+    if (controller == nullptr)
+    {
+        PendingControllerIntent& pending = self->m_pendingControllerIntents[PackEntity(entity)];
+        pending.hasJumpImpulse = true;
+        pending.jumpImpulse = jumpImpulse;
+        return 0;
+    }
+
+    controller->jumpVelocity = jumpImpulse;
+    return 0;
+}
+
 int LuaScriptSystem::Lua_CharacterControllerJump(lua_State* L)
 {
     LuaScriptSystem* self = GetSelf(L);
@@ -1399,6 +1767,415 @@ int LuaScriptSystem::Lua_CharacterControllerJump(lua_State* L)
 
     controller->scriptJumpRequested = true;
     return 0;
+}
+
+int LuaScriptSystem::Lua_AnimatorSetFloat(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        return 0;
+    }
+
+    const f32 value = static_cast<f32>(luaL_optnumber(L, ResolveArgIndex(L, 3), 0.0));
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        return 0;
+    }
+
+    Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    if (parameter == nullptr)
+    {
+        return 0;
+    }
+
+    switch (parameter->type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            parameter->floatValue = value;
+            break;
+        case Scene::AnimatorParameterType::Int:
+            parameter->intValue = static_cast<i32>(value);
+            break;
+        case Scene::AnimatorParameterType::Bool:
+            parameter->boolValue = (value != 0.0f);
+            break;
+        case Scene::AnimatorParameterType::Trigger:
+            parameter->triggerArmed = (value != 0.0f);
+            break;
+    }
+
+    return 0;
+}
+
+int LuaScriptSystem::Lua_AnimatorSetInt(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        return 0;
+    }
+
+    const i32 value = static_cast<i32>(luaL_optinteger(L, ResolveArgIndex(L, 3), 0));
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        return 0;
+    }
+
+    Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    if (parameter == nullptr)
+    {
+        return 0;
+    }
+
+    switch (parameter->type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            parameter->floatValue = static_cast<f32>(value);
+            break;
+        case Scene::AnimatorParameterType::Int:
+            parameter->intValue = value;
+            break;
+        case Scene::AnimatorParameterType::Bool:
+            parameter->boolValue = (value != 0);
+            break;
+        case Scene::AnimatorParameterType::Trigger:
+            parameter->triggerArmed = (value != 0);
+            break;
+    }
+
+    return 0;
+}
+
+int LuaScriptSystem::Lua_AnimatorSetBool(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        return 0;
+    }
+
+    const bool value = (lua_toboolean(L, ResolveArgIndex(L, 3)) != 0);
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        return 0;
+    }
+
+    Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    if (parameter == nullptr)
+    {
+        return 0;
+    }
+
+    switch (parameter->type)
+    {
+        case Scene::AnimatorParameterType::Float:
+            parameter->floatValue = value ? 1.0f : 0.0f;
+            break;
+        case Scene::AnimatorParameterType::Int:
+            parameter->intValue = value ? 1 : 0;
+            break;
+        case Scene::AnimatorParameterType::Bool:
+            parameter->boolValue = value;
+            break;
+        case Scene::AnimatorParameterType::Trigger:
+            parameter->triggerArmed = value;
+            break;
+    }
+
+    return 0;
+}
+
+int LuaScriptSystem::Lua_AnimatorSetTrigger(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        return 0;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        return 0;
+    }
+
+    Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    if (parameter == nullptr)
+    {
+        return 0;
+    }
+
+    if (parameter->type == Scene::AnimatorParameterType::Trigger)
+    {
+        parameter->triggerArmed = true;
+    }
+    else if (parameter->type == Scene::AnimatorParameterType::Bool)
+    {
+        parameter->boolValue = true;
+    }
+
+    return 0;
+}
+
+int LuaScriptSystem::Lua_AnimatorGetFloat(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    const Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    const Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    lua_pushnumber(L, static_cast<lua_Number>((parameter != nullptr) ? AnimatorParameterToFloat(*parameter) : 0.0f));
+    return 1;
+}
+
+int LuaScriptSystem::Lua_AnimatorGetInt(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    const Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+
+    const Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    lua_pushinteger(L, static_cast<lua_Integer>((parameter != nullptr) ? AnimatorParameterToInt(*parameter) : 0));
+    return 1;
+}
+
+int LuaScriptSystem::Lua_AnimatorGetBool(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    const std::string parameterName = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (parameterName.empty())
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    const Scene::AnimatorComponent* animator = (registry != nullptr)
+        ? registry->TryGetComponent<Scene::AnimatorComponent>(entity)
+        : nullptr;
+    if (animator == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    const Scene::AnimatorParameter* parameter = FindAnimatorParameter(*animator, parameterName);
+    lua_pushboolean(L, (parameter != nullptr && AnimatorParameterToBool(*parameter)) ? 1 : 0);
+    return 1;
+}
+
+int LuaScriptSystem::Lua_AnimatorApplyControllerFromPublic(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    const std::string key = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (key.empty())
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::ScriptComponent::ScriptInstance* script = ResolveScriptInstance(
+        registry,
+        entity,
+        self->m_activeScript,
+        self->m_activeScriptEntity);
+    if (script == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    const auto pathIt = script->publicAnimatorAssets.find(key);
+    if (pathIt == script->publicAnimatorAssets.end() || pathIt->second.empty())
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    const std::string resolvedPath = ResolveScriptPathForRead(pathIt->second);
+    const char* sourcePath = pathIt->second.c_str();
+    if (!resolvedPath.empty())
+    {
+        sourcePath = resolvedPath.c_str();
+    }
+
+    if (sourcePath == nullptr || sourcePath[0] == '\0')
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    Scene::AnimatorComponent loadedAnimator{};
+    if (!Scene::LoadAnimatorFromGanimator(sourcePath, loadedAnimator))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    if (registry == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    Scene::AnimatorComponent* animator = registry->TryGetComponent<Scene::AnimatorComponent>(entity);
+    if (animator == nullptr)
+    {
+        animator = &registry->AddComponent<Scene::AnimatorComponent>(entity);
+    }
+
+    *animator = loadedAnimator;
+
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 int LuaScriptSystem::Lua_ECSHasComponent(lua_State* L)
@@ -1834,6 +2611,16 @@ int LuaScriptSystem::Lua_WorldOverlapSphere(lua_State* L)
 
 int LuaScriptSystem::Lua_ScriptGetNumber(lua_State* L)
 {
+    return Lua_ScriptGetPublicNumber(L);
+}
+
+int LuaScriptSystem::Lua_ScriptSetNumber(lua_State* L)
+{
+    return Lua_ScriptSetPublicNumber(L);
+}
+
+int LuaScriptSystem::Lua_ScriptGetPublicNumber(lua_State* L)
+{
     LuaScriptSystem* self = GetSelf(L);
     if (self == nullptr || self->m_world == nullptr)
     {
@@ -1886,7 +2673,7 @@ int LuaScriptSystem::Lua_ScriptGetNumber(lua_State* L)
     return 1;
 }
 
-int LuaScriptSystem::Lua_ScriptSetNumber(lua_State* L)
+int LuaScriptSystem::Lua_ScriptSetPublicNumber(lua_State* L)
 {
     LuaScriptSystem* self = GetSelf(L);
     if (self == nullptr || self->m_world == nullptr)
@@ -1933,6 +2720,110 @@ int LuaScriptSystem::Lua_ScriptSetNumber(lua_State* L)
     }
 
     script->numericState[key] = value;
+    return 0;
+}
+
+int LuaScriptSystem::Lua_ScriptGetPrivateNumber(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    const std::string key = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (key.empty())
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::ScriptComponent* scriptComponent = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::ScriptComponent>(entity)
+        : nullptr;
+    if (scriptComponent == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    Gameplay::ScriptComponent::ScriptInstance* script = nullptr;
+    if (self->m_activeScript != nullptr && self->m_activeScriptEntity == entity)
+    {
+        script = self->m_activeScript;
+    }
+    else if (!scriptComponent->scripts.empty())
+    {
+        script = &scriptComponent->scripts[0];
+    }
+
+    if (script == nullptr)
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+
+    const auto it = script->privateNumericState.find(key);
+    lua_pushnumber(L, static_cast<lua_Number>((it != script->privateNumericState.end()) ? it->second : 0.0));
+    return 1;
+}
+
+int LuaScriptSystem::Lua_ScriptSetPrivateNumber(lua_State* L)
+{
+    LuaScriptSystem* self = GetSelf(L);
+    if (self == nullptr || self->m_world == nullptr)
+    {
+        return 0;
+    }
+
+    ECS::Entity entity = ECS::Entity::Invalid();
+    if (!self->ReadEntityArg(L, ResolveArgIndex(L, 1), entity))
+    {
+        return 0;
+    }
+
+    const std::string key = LuaValueToString(L, ResolveArgIndex(L, 2));
+    if (key.empty())
+    {
+        return 0;
+    }
+
+    const f64 value = static_cast<f64>(luaL_optnumber(L, ResolveArgIndex(L, 3), 0.0));
+
+    ECS::Registry* registry = self->m_world->GetRegistry();
+    Gameplay::ScriptComponent* scriptComponent = (registry != nullptr)
+        ? registry->TryGetComponent<Gameplay::ScriptComponent>(entity)
+        : nullptr;
+    if (scriptComponent == nullptr)
+    {
+        return 0;
+    }
+
+    Gameplay::ScriptComponent::ScriptInstance* script = nullptr;
+    if (self->m_activeScript != nullptr && self->m_activeScriptEntity == entity)
+    {
+        script = self->m_activeScript;
+    }
+    else if (!scriptComponent->scripts.empty())
+    {
+        script = &scriptComponent->scripts[0];
+    }
+
+    if (script == nullptr)
+    {
+        return 0;
+    }
+
+    script->privateNumericState[key] = value;
     return 0;
 }
 

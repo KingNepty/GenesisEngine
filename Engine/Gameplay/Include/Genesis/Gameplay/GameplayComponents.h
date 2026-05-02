@@ -242,8 +242,11 @@ struct ScriptComponent
         u64 lastWriteTimeToken = 0;
         bool loaded = false;
         bool createdCalled = false;
+        bool editorVariablesDiscovered = false;
 
         std::unordered_map<std::string, f64> numericState{};
+        std::unordered_map<std::string, f64> privateNumericState{};
+        std::unordered_map<std::string, std::string> publicAnimatorAssets{};
     };
 
     std::vector<ScriptInstance> scripts{};

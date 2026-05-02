@@ -17,6 +17,36 @@ Animation authoring UX must stay graph-centric and fused; avoid reintroducing de
 
 ---
 
+### Editor/Transform - Inspector Rotation Euler Feedback Contract
+
+❌ WRONG:
+Decomposing entity transform quaternions to Euler every inspector frame, then recomposing while the same rotation field is being edited.
+
+✅ CORRECT:
+Cache inspector Euler values for the active entity while the rotation widget is being edited, only resync cached Euler from quaternion when selection changes or rotation is externally modified, and apply user edits as quaternion deltas (not absolute Euler recomposition). Keep yaw delta on a stable up axis to avoid high-angle direction inversion.
+
+When converting quaternion back to Inspector Euler display, evaluate equivalent Euler representations and choose a continuity-preserving / low-cross-axis-spill representation so single-axis intent (for example yaw-only 180 deg) does not surface as large values on unrelated axes.
+
+RULE:
+Inspector transform rotation editing must avoid per-frame quaternion->Euler->quaternion feedback loops and absolute Euler writeback near singularities; use cached Euler display + quaternion delta writes with stable yaw-axis handling.
+
+Inspector Euler display must preserve axis intent across equivalent Euler solutions; avoid presenting mathematically equivalent but misleading axis-spill triples for single-axis rotations.
+
+---
+
+### Runtime/Editor Scripting - Public Animator Variable Exposure Contract
+
+❌ WRONG:
+Exposing Lua script variables only after Play-mode runtime load, keeping animator controller references outside script variable channels, or failing to persist script-authored variable overrides in scene serialization.
+
+✅ CORRECT:
+Support edit-mode script-variable discovery from Lua module defaults (`Public`/`Private`/`PublicAnimators`) in Inspector, allow `.ganimator` drag-drop assignment into script public animator variables, and persist per-script public/private numeric plus public animator path maps in scene save/load.
+
+RULE:
+Lua script authoring variables must be visible and editable in Inspector outside Play mode, and all script-variable channels must round-trip through scene serialization.
+
+---
+
 ### Editor/Animation - Controller Source Persistence Contract
 
 ❌ WRONG:
@@ -1600,6 +1630,19 @@ Iterate every `ScriptComponent::ScriptInstance` in runtime tick/event paths, sce
 
 RULE:
 When script authoring is multi-slot, all runtime and editor data paths must process every script slot consistently
+
+---
+
+### Scripting – Public/Private Numeric Variable Channel Contract
+
+❌ WRONG:
+Mixing script-authored public and private numeric variables in one shared map, exposing internal/private runtime variables as editable inspector fields, or binding `Script.Get/Set*` calls to the wrong script slot.
+
+✅ CORRECT:
+Keep separate per-slot maps for public and private numeric variables, expose only public values as editable inspector controls, keep private values non-editable/read-only, and resolve all variable access against the active executing script slot.
+
+RULE:
+Lua numeric variable channels must preserve per-script-slot isolation and privacy boundaries (`public` editable, `private` runtime-owned).
 
 ---
 

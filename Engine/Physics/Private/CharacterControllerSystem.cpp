@@ -52,6 +52,7 @@ static constexpr f32 kPlayCameraLookSmoothingSharpness = 22.0f;
 static constexpr f32 kDefaultPlayCameraPitchLimit = DegToRad(85.0f);
 static constexpr f32 kCharacterFacingRotationSharpness = 14.0f;
 static constexpr f32 kRotationDebugLogYawThreshold = DegToRad(0.01f);
+static constexpr bool kEnableCharacterControllerTraceLogs = false;
 static UniformGridBroadphase s_characterQueryBroadphase{};
 
 struct ActivePlayCameraInputBasis
@@ -483,7 +484,7 @@ static void ApplyMouseLookToActivePlayCamera(
 
 #if defined(_DEBUG)
     const bool hasAppliedLookDelta = (std::fabs(yawDelta) > kEpsilon) || (std::fabs(pitchDelta) > kEpsilon);
-    if (hasMouseSampleMotion || hasAppliedLookDelta)
+    if (kEnableCharacterControllerTraceLogs && (hasMouseSampleMotion || hasAppliedLookDelta))
     {
         GEN_LOG_INFO(
             kLogCategory,
@@ -775,7 +776,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     (prevCamIt != s_lastLoggedCameraYaw.end()) ? prevCamIt->second : activeCameraWorldYaw;
                 const bool logCameraPreserve =
                     std::fabs(NormalizeYawRadians(activeCameraWorldYaw - prevLoggedCamYaw)) >= kRotationDebugLogYawThreshold;
-                if (logCameraPreserve)
+                if (kEnableCharacterControllerTraceLogs && logCameraPreserve)
                 {
                     GEN_LOG_INFO(
                         kLogCategory,
@@ -1100,7 +1101,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     const u64 groundHitSignature =
                         GroundMemoryKey(hit.entity) ^ (isWalkableSurface ? (1ull << 63u) : 0ull);
                     u64& lastGroundHitSignature = s_lastGroundHitLogSignature[controllerMemoryKey];
-                    if (lastGroundHitSignature != groundHitSignature)
+                    if (kEnableCharacterControllerTraceLogs && lastGroundHitSignature != groundHitSignature)
                     {
                         GEN_LOG_INFO(
                             kLogCategory,

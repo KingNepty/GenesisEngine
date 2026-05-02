@@ -44,6 +44,9 @@ public:
     void OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt) override;
     void OnUpdate(Gameplay::GameplayWorld& world, f32 dt) override;
 
+    static bool DiscoverScriptVariables(const std::string& scriptPath,
+                                        Gameplay::ScriptComponent::ScriptInstance& script);
+
 private:
     static constexpr i32 kLuaNoRef = -2;
 
@@ -101,7 +104,18 @@ private:
 
     static int Lua_CharacterControllerSetScriptDriven(lua_State* L);
     static int Lua_CharacterControllerSetMoveInput(lua_State* L);
+    static int Lua_CharacterControllerSetMoveSpeed(lua_State* L);
+    static int Lua_CharacterControllerSetJumpImpulse(lua_State* L);
     static int Lua_CharacterControllerJump(lua_State* L);
+
+    static int Lua_AnimatorSetFloat(lua_State* L);
+    static int Lua_AnimatorSetInt(lua_State* L);
+    static int Lua_AnimatorSetBool(lua_State* L);
+    static int Lua_AnimatorSetTrigger(lua_State* L);
+    static int Lua_AnimatorGetFloat(lua_State* L);
+    static int Lua_AnimatorGetInt(lua_State* L);
+    static int Lua_AnimatorGetBool(lua_State* L);
+    static int Lua_AnimatorApplyControllerFromPublic(lua_State* L);
 
     static int Lua_ECSHasComponent(lua_State* L);
     static int Lua_ECSGetComponent(lua_State* L);
@@ -121,6 +135,10 @@ private:
 
     static int Lua_ScriptGetNumber(lua_State* L);
     static int Lua_ScriptSetNumber(lua_State* L);
+    static int Lua_ScriptGetPublicNumber(lua_State* L);
+    static int Lua_ScriptSetPublicNumber(lua_State* L);
+    static int Lua_ScriptGetPrivateNumber(lua_State* L);
+    static int Lua_ScriptSetPrivateNumber(lua_State* L);
 
     static int Lua_Hash(lua_State* L);
 
@@ -137,6 +155,10 @@ private:
         bool hasMoveInput = false;
         f32 moveForward = 0.0f;
         f32 moveRight = 0.0f;
+        bool hasMoveSpeed = false;
+        f32 moveSpeed = 0.0f;
+        bool hasJumpImpulse = false;
+        f32 jumpImpulse = 0.0f;
         bool jumpRequested = false;
     };
 

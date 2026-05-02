@@ -1,3 +1,107 @@
+# TODO - Inspector Transform Rotation Euler Feedback Stabilization (2026-05-02)
+
+## Plan
+- [x] Analyze entity transform rotation edit path for quaternion/euler feedback that can cause gimbal-like jitter.
+- [x] Patch inspector rotation editing so Euler values are cached during active edits and only resynced from quaternion on external rotation changes.
+- [x] Validate touched-file diagnostics and run a `GenesisEditor` build.
+
+## Review
+- Root cause: `InspectorPanel::DrawTransformComponent(...)` decomposed `localRotation` to Euler every frame, then recomposed on drag. Near singular Euler poses this creates unstable feedback/snap behavior that feels like gimbal lock.
+- Fix: added per-entity cached rotation edit state in Inspector (`cachedRotationEntity`, `cachedRotationQuat`, `cachedRotationEulerDeg`) and a sync helper.
+- Follow-up fix: switched Inspector rotation writes from absolute Euler recomposition to delta-based quaternion application. Yaw delta is applied around world up, while pitch/roll deltas are applied in local space. This removes high-angle yaw direction inversion.
+- Follow-up fix 2: when syncing quaternion back to Inspector Euler display, compute equivalent Euler representations and select the stable one (continuity-aware for same entity; low cross-axis spill for fresh selection). This keeps pure yaw cases like 180 deg from showing as X/Z = +/-180 with Y near 0.
+- Behavior now:
+	- Euler decomposition occurs when selection changes or transform rotation is changed externally.
+	- During active inspector edits, rotation uses cached Euler values without per-frame quaternion->Euler roundtrips.
+	- Rotation writes use quaternion deltas derived from user input deltas (not absolute Euler reconstruction).
+	- Euler display sync chooses the equivalent representation that preserves intuitive axis ownership and continuity.
+- Validation:
+	- `get_errors` reports no diagnostics in `Editor/Private/Panels/InspectorPanel.cpp`.
+		- `build-genesiseditor` succeeds (Debug target).
+
+# TODO - Lua Animator Public Variables + Edit-Mode Exposure (2026-04-30)
+
+## Plan
+- [x] Expose Lua script-authored variables in Inspector without entering Play mode.
+- [x] Add script public animator variable channel with Inspector drag-drop support for `.ganimator` assets.
+- [x] Add Lua Animator API surface for parameter sync and controller application from script public variables.
+- [x] Persist script variable maps (public/private numeric + public animator paths) in scene save/load.
+- [x] Update sample player script to drive animator speed from Lua speed variable.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Added `ScriptInstance` authoring/runtime fields for edit-mode discovery state and public animator variables (`publicAnimatorAssets`).
+- Added `LuaScriptSystem::DiscoverScriptVariables(...)` for editor-time `Public`/`Private`/`PublicAnimators` discovery.
+- Added Lua `Animator` bindings:
+	- `SetFloat`, `SetInt`, `SetBool`, `SetTrigger`
+	- `GetFloat`, `GetInt`, `GetBool`
+	- `ApplyControllerFromPublic`
+- Updated Script Inspector to:
+	- discover script variables outside Play mode,
+	- display `Public Animator Assets`,
+	- accept `.ganimator` drag-drop into script public animator slots.
+- Added scene serializer `SCV` payload (scene version `51`) for per-script:
+	- public numeric variables,
+	- private numeric variables,
+	- public animator path variables.
+- Updated `ProjectAssets/Scripts/player.lua` to:
+	- declare `PublicAnimators.locomotion`,
+	- apply controller via `Animator:ApplyControllerFromPublic(...)` on create,
+	- drive animator `Speed` parameter from movement input magnitude * public `speed`.
+- Validation:
+	- `get_errors` clean for touched files.
+	- `Build_CMakeTools` succeeded for `GenesisEditor` (result code `0`).
+
+# TODO - Player Lua Public Speed + Jump Impulse Variables (2026-04-30)
+
+## Plan
+- [x] Add public script variables in `ProjectAssets/Scripts/player.lua` for movement speed and jump impulse.
+- [x] Ensure both values drive runtime character-controller behavior from Lua.
+- [x] Validate touched-file diagnostics and `GenesisEditor` build.
+
+## Review
+- Updated `player.lua` public variables to:
+	- `speed`
+	- `jumpImpulse`
+- Added Lua CharacterController bindings:
+	- `CharacterController:SetMoveSpeed(entity, speed)`
+	- `CharacterController:SetJumpImpulse(entity, jumpImpulse)`
+- Wired the script update loop to read public values and apply them each frame before submitting move input/jump.
+- Validation:
+	- `get_errors` clean for touched runtime files.
+	- `Build_CMakeTools` succeeded for `GenesisEditor` (result code `0`).
+
+# TODO - Lua Script Public/Private Variable Channels (2026-04-30)
+
+## Plan
+- [x] Inspect existing Lua script variable flow (`Script.GetNumber/SetNumber`, script slot state, inspector exposure) and keep multi-slot isolation intact.
+- [x] Add explicit public/private script numeric variable channels in runtime data + Lua API while preserving backward compatibility for existing scripts.
+- [x] Add module-table default discovery (`Public`/`Private`) during script load without breaking legacy global-callback scripts.
+- [x] Update Script inspector presentation so public variables remain editable and private variables are non-editable/read-only.
+- [x] Update scripting docs and validate touched-file diagnostics + `GenesisEditor` build.
+
+## Review
+- Added `privateNumericState` to `Gameplay::ScriptComponent::ScriptInstance` while keeping existing `numericState` as the public channel.
+- Extended Lua `Script` bindings with explicit APIs:
+	- `GetPublicNumber` / `SetPublicNumber`
+	- `GetPrivateNumber` / `SetPrivateNumber`
+	- Legacy `GetNumber` / `SetNumber` remain and now forward to the public channel for compatibility.
+- `LuaScriptSystem::LoadScriptChunk(...)` now discovers numeric defaults from returned module tables:
+	- `Public = { ... }` seeds public defaults.
+	- `Private = { ... }` seeds private defaults.
+	- Existing authored/runtime overrides are preserved (defaults only fill missing keys).
+- Private state is cleared on end play, keeping private variables runtime-session scoped.
+- Updated Script inspector UI:
+	- Public variables remain editable under `Public Variables`.
+	- Private variables are shown under `Private Variables` as read-only values.
+- Updated sample script (`ProjectAssets/Scripts/player.lua`) to demonstrate module-table `Public`/`Private` authoring plus explicit public/private API calls.
+- Updated docs:
+	- `Docs/IMPLEMENTED_FEATURES.md`
+	- `Docs/FEATURE_LOCATIONS.md`
+- Validation:
+	- `get_errors` reported no diagnostics in touched C++ files.
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (result code `0`).
+
 # TODO - Animation System Standalone .ganimator Editing Mode (2026-04-30)
 
 ## Plan
