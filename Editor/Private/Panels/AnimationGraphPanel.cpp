@@ -148,6 +148,14 @@ static constexpr i32 kOutputPoseStateIndex = -2;
         }
     }
 
+    for (const Scene::PoseSourceNode& node : animationGraphAsset.poseSourceNodes)
+    {
+        if (node.nodeId == id || node.poseOutputPinId == id)
+        {
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -203,6 +211,48 @@ static constexpr i32 kOutputPoseStateIndex = -2;
     }
 
     return "State Graph";
+}
+
+[[nodiscard]] std::string BuildUniquePoseSourceLabel(const Scene::AnimationGraphAsset& animationGraphAsset,
+                                                    Scene::AnimatorBlendTreeType blendTreeType)
+{
+    const char* baseLabel = BlendTreeTypeLabel(blendTreeType);
+    for (u32 suffix = 1u; suffix < 10000u; ++suffix)
+    {
+        char candidate[64] = {};
+        std::snprintf(candidate, sizeof(candidate), "%s %u", baseLabel, static_cast<unsigned int>(suffix));
+
+        bool exists = false;
+        for (const Scene::NodeGraph& graph : animationGraphAsset.graphAsset.graphs)
+        {
+            if (graph.name == candidate)
+            {
+                exists = true;
+                break;
+            }
+
+            for (const Scene::GraphNode& node : graph.nodes)
+            {
+                if (node.name == candidate)
+                {
+                    exists = true;
+                    break;
+                }
+            }
+
+            if (exists)
+            {
+                break;
+            }
+        }
+
+        if (!exists)
+        {
+            return std::string(candidate);
+        }
+    }
+
+    return std::string(baseLabel);
 }
 
 [[nodiscard]] bool HasGraphNodeAtPosition(const Scene::NodeGraph& graph, const Vec2& position)
@@ -680,7 +730,6 @@ void RemoveStateAndFixTransitions(Scene::AnimatorComponent& animator, i32 remove
 }
 
 void AddState(Scene::AnimatorComponent& animator,
-              Scene::AnimatorBlendTreeType blendTreeType,
               const Vec2& graphPosition,
               std::vector<Vec2>& stateNodePositions,
               i32& ioSelectedStateIndex)
@@ -689,12 +738,130 @@ void AddState(Scene::AnimatorComponent& animator,
     newState.name = BuildUniqueStateName(animator);
     newState.speedMultiplier = 1.0f;
     newState.loop = true;
-    newState.blendTree.type = blendTreeType;
 
     animator.stateMachine.states.push_back(std::move(newState));
 
     stateNodePositions.push_back(graphPosition);
     ioSelectedStateIndex = static_cast<i32>(animator.stateMachine.states.size()) - 1;
+}
+
+void EnsureStateMotionGraph(Scene::AnimationGraphAsset& animationGraphAsset,
+                            Scene::AnimatorState& state,
+                            const std::string& graphName)
+{
+    if (state.motionGraphId.IsValid()
+        && animationGraphAsset.graphAsset.FindGraph(state.motionGraphId) != nullptr)
+    {
+        Scene::NodeGraph* graph = animationGraphAsset.graphAsset.FindGraph(state.motionGraphId);
+        if (graph != nullptr)
+        {
+            graph->name = graphName;
+        }
+        return;
+    }
+
+    state.motionGraphId = GenerateUniqueGraphAssetId(animationGraphAsset);
+
+    Scene::OutputPoseNode outputPoseNode{};
+    outputPoseNode.nodeId = GenerateUniqueGraphAssetId(animationGraphAsset);
+    outputPoseNode.poseInputPinId = GenerateUniqueGraphAssetId(animationGraphAsset);
+
+    Scene::NodeGraph motionGraph{};
+    motionGraph.id = state.motionGraphId;
+    motionGraph.name = graphName;
+    motionGraph.nodes.push_back(Scene::BuildOutputPoseGraphNode(outputPoseNode));
+
+    animationGraphAsset.graphAsset.graphs.push_back(static_cast<Scene::NodeGraph&&>(motionGraph));
+    animationGraphAsset.outputPoseNodes.push_back(static_cast<Scene::OutputPoseNode&&>(outputPoseNode));
+}
+
+void RemoveStateMotionGraph(Scene::AnimationGraphAsset& animationGraphAsset,
+                            const Scene::AnimatorState& state)
+{
+    if (!state.motionGraphId.IsValid())
+    {
+        return;
+    }
+
+    Scene::NodeGraph* graph = animationGraphAsset.graphAsset.FindGraph(state.motionGraphId);
+    if (graph != nullptr)
+    {
+        for (const Scene::GraphNode& node : graph->nodes)
+        {
+            if (node.type == Scene::OutputPoseNode::kTypeName)
+            {
+                animationGraphAsset.outputPoseNodes.erase(
+                    std::remove_if(
+                        animationGraphAsset.outputPoseNodes.begin(),
+                        animationGraphAsset.outputPoseNodes.end(),
+                        [&node](const Scene::OutputPoseNode& outputPoseNode)
+                        {
+                            return outputPoseNode.nodeId == node.id;
+                        }),
+                    animationGraphAsset.outputPoseNodes.end());
+            }
+            else if (node.type == Scene::StateGraphNode::kTypeName)
+            {
+                animationGraphAsset.stateGraphNodes.erase(
+                    std::remove_if(
+                        animationGraphAsset.stateGraphNodes.begin(),
+                        animationGraphAsset.stateGraphNodes.end(),
+                        [&node](const Scene::StateGraphNode& stateGraphNode)
+                        {
+                            return stateGraphNode.nodeId == node.id;
+                        }),
+                    animationGraphAsset.stateGraphNodes.end());
+            }
+            else if (Scene::IsPoseSourceNodeType(node.type))
+            {
+                animationGraphAsset.poseSourceNodes.erase(
+                    std::remove_if(
+                        animationGraphAsset.poseSourceNodes.begin(),
+                        animationGraphAsset.poseSourceNodes.end(),
+                        [&node](const Scene::PoseSourceNode& poseSourceNode)
+                        {
+                            return poseSourceNode.nodeId == node.id;
+                        }),
+                    animationGraphAsset.poseSourceNodes.end());
+            }
+        }
+    }
+
+    animationGraphAsset.graphAsset.graphs.erase(
+        std::remove_if(
+            animationGraphAsset.graphAsset.graphs.begin(),
+            animationGraphAsset.graphAsset.graphs.end(),
+            [&state](const Scene::NodeGraph& graphToCheck)
+            {
+                return graphToCheck.id == state.motionGraphId;
+            }),
+        animationGraphAsset.graphAsset.graphs.end());
+}
+
+[[nodiscard]] Scene::StateGraphNode* FindOwningStateGraphNodeForMotionGraph(Scene::AnimationGraphAsset& animationGraphAsset,
+                                                                             Asset::AssetID graphId,
+                                                                             i32* outStateIndex)
+{
+    for (Scene::StateGraphNode& stateGraphNode : animationGraphAsset.stateGraphNodes)
+    {
+        for (i32 stateIndex = 0; stateIndex < static_cast<i32>(stateGraphNode.stateMachine.states.size()); ++stateIndex)
+        {
+            if (stateGraphNode.stateMachine.states[static_cast<usize>(stateIndex)].motionGraphId == graphId)
+            {
+                if (outStateIndex != nullptr)
+                {
+                    *outStateIndex = stateIndex;
+                }
+                return &stateGraphNode;
+            }
+        }
+    }
+
+    if (outStateIndex != nullptr)
+    {
+        *outStateIndex = -1;
+    }
+    return nullptr;
 }
 
 [[nodiscard]] ImVec2 CubicBezierPoint(const ImVec2& p0,
@@ -963,13 +1130,28 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
         }
     }
 
+    i32 activeMotionGraphStateIndex = -1;
+    Scene::StateGraphNode* activeMotionGraphOwner = nullptr;
+    if (activeGraph != nullptr && activeStateGraphNode == nullptr && activeGraph->id != rootGraphId)
+    {
+        activeMotionGraphOwner = FindOwningStateGraphNodeForMotionGraph(
+            animator->graphAsset,
+            activeGraph->id,
+            &activeMotionGraphStateIndex);
+    }
+
     const bool editingStateGraphView = (activeStateGraphNode != nullptr);
+    const bool editingMotionGraphView = (activeMotionGraphOwner != nullptr && activeMotionGraphStateIndex >= 0);
 
     if (ImGui::CollapsingHeader("Node Graph", ImGuiTreeNodeFlags_DefaultOpen))
     {
         if (editingStateGraphView)
         {
             ImGui::TextDisabled("State Graph subgraph view. Use breadcrumb to return to root graph.");
+        }
+        else if (editingMotionGraphView)
+        {
+            ImGui::TextDisabled("State motion graph view. Connect a pose node to Output Pose to emit animation.");
         }
         else
         {
@@ -1069,6 +1251,83 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                         }
                     });
 
+                m_nodeGraphEditor.SetCreateStateCallback(
+                    [&](GraphCreateStateType stateType, const Vec2& graphPosition)
+                    {
+                        Scene::NodeGraph* mutableGraph = animator->graphAsset.graphAsset.FindGraph(activeGraph->id);
+                        if (mutableGraph == nullptr)
+                        {
+                            return;
+                        }
+
+                        Scene::AnimatorBlendTreeType blendTreeType = Scene::AnimatorBlendTreeType::DirectClip;
+                        switch (stateType)
+                        {
+                            case GraphCreateStateType::DirectClip: blendTreeType = Scene::AnimatorBlendTreeType::DirectClip; break;
+                            case GraphCreateStateType::Blend1D: blendTreeType = Scene::AnimatorBlendTreeType::Blend1D; break;
+                            case GraphCreateStateType::Blend2D: blendTreeType = Scene::AnimatorBlendTreeType::Blend2D; break;
+                            default: break;
+                        }
+
+                        Scene::PoseSourceNode poseSourceNode{};
+                        poseSourceNode.nodeId = GenerateUniqueGraphAssetId(animator->graphAsset);
+                        poseSourceNode.poseOutputPinId = GenerateUniqueGraphAssetId(animator->graphAsset);
+                        poseSourceNode.blendTree.type = blendTreeType;
+                        poseSourceNode.name = BuildUniquePoseSourceLabel(animator->graphAsset, blendTreeType);
+
+                        Scene::GraphNode graphNode = Scene::BuildPoseSourceGraphNode(poseSourceNode);
+
+                        Vec2 placement = graphPosition;
+                        for (u32 i = 0u; i < 32u && HasGraphNodeAtPosition(*mutableGraph, placement); ++i)
+                        {
+                            placement.x += 36.0f;
+                            placement.y += 26.0f;
+                        }
+                        graphNode.position = placement;
+
+                        mutableGraph->nodes.push_back(static_cast<Scene::GraphNode&&>(graphNode));
+                        animator->graphAsset.poseSourceNodes.push_back(static_cast<Scene::PoseSourceNode&&>(poseSourceNode));
+
+                        Asset::AssetID outputInputPinId = Asset::AssetID::Invalid();
+                        for (const Scene::GraphNode& node : mutableGraph->nodes)
+                        {
+                            if (node.type != Scene::OutputPoseNode::kTypeName)
+                            {
+                                continue;
+                            }
+
+                            if (!node.inputs.empty())
+                            {
+                                outputInputPinId = node.inputs[0].id;
+                            }
+                            break;
+                        }
+
+                        if (outputInputPinId.IsValid())
+                        {
+                            bool alreadyLinked = false;
+                            for (const Scene::GraphLink& link : mutableGraph->links)
+                            {
+                                if (link.inputPinId == outputInputPinId)
+                                {
+                                    alreadyLinked = true;
+                                    break;
+                                }
+                            }
+
+                            if (!alreadyLinked)
+                            {
+                                const bool linkAdded = mutableGraph->AddLink(
+                                    poseSourceNode.poseOutputPinId,
+                                    outputInputPinId);
+                                (void)linkAdded;
+                            }
+                        }
+
+                        m_nodeGraphEditorState.selectedNodes.clear();
+                        m_nodeGraphEditorState.selectedNodes.insert(poseSourceNode.nodeId);
+                    });
+
                 m_nodeGraphEditor.SetCreateStateGraphCallback(
                     [&](const Vec2& graphPosition)
                     {
@@ -1076,8 +1335,6 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                         stateGraphNode.nodeId = GenerateUniqueGraphAssetId(animator->graphAsset);
                         stateGraphNode.poseOutputPinId = GenerateUniqueGraphAssetId(animator->graphAsset);
                         stateGraphNode.subGraphId = GenerateUniqueGraphAssetId(animator->graphAsset);
-
-                        // New subgraphs should start independent instead of mirroring the currently edited legacy machine.
                         stateGraphNode.stateMachine = Scene::AnimatorStateMachine{};
 
                         const std::string uniqueStateGraphName = BuildUniqueStateGraphLabel(animator->graphAsset);
@@ -1101,9 +1358,18 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
 
                         mutableGraph->nodes.push_back(static_cast<Scene::GraphNode&&>(graphNode));
 
-                        if (!animator->graphAsset.outputPoseNodes.empty())
+                        Asset::AssetID outputInputPinId = Asset::AssetID::Invalid();
+                        for (const Scene::GraphNode& node : mutableGraph->nodes)
                         {
-                            const Asset::AssetID outputInputPinId = animator->graphAsset.outputPoseNodes[0].poseInputPinId;
+                            if (node.type == Scene::OutputPoseNode::kTypeName && !node.inputs.empty())
+                            {
+                                outputInputPinId = node.inputs[0].id;
+                                break;
+                            }
+                        }
+
+                        if (outputInputPinId.IsValid())
+                        {
                             bool alreadyLinked = false;
                             for (const Scene::GraphLink& link : mutableGraph->links)
                             {
@@ -1161,7 +1427,9 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
 
                         if (sanitizedName.empty())
                         {
-                            sanitizedName = "State Graph";
+                            sanitizedName = (node->type == Scene::StateGraphNode::kTypeName)
+                                ? "State Graph"
+                                : "State";
                         }
 
                         node->name = sanitizedName;
@@ -1178,6 +1446,12 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                             {
                                 subGraph->name = sanitizedName;
                             }
+                            return;
+                        }
+
+                        if (Scene::PoseSourceNode* poseSourceNode = animator->graphAsset.FindPoseSourceNode(nodeId))
+                        {
+                            poseSourceNode->name = sanitizedName;
                         }
                     });
 
@@ -1197,6 +1471,7 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                         }
 
                         const Asset::AssetID subGraphId = node->subGraphId;
+                        const std::string nodeType = node->type;
                         const bool removed = mutableGraph->RemoveNode(nodeId);
                         if (!removed)
                         {
@@ -1217,6 +1492,20 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                                 animator->graphAsset.stateGraphNodes.end());
 
                             pendingDeletedSubGraphs.push_back(subGraphId);
+                            return;
+                        }
+
+                        if (Scene::IsPoseSourceNodeType(nodeType))
+                        {
+                            animator->graphAsset.poseSourceNodes.erase(
+                                std::remove_if(
+                                    animator->graphAsset.poseSourceNodes.begin(),
+                                    animator->graphAsset.poseSourceNodes.end(),
+                                    [nodeId](const Scene::PoseSourceNode& poseSourceNode)
+                                    {
+                                        return poseSourceNode.nodeId == nodeId;
+                                    }),
+                                animator->graphAsset.poseSourceNodes.end());
                         }
                     });
 
@@ -1571,7 +1860,7 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
             drawList->AddText(
                 ImVec2(nodeMin.x + 8.0f, nodeMin.y + 26.0f),
                 IM_COL32(175, 190, 215, 220),
-                BlendTreeTypeLabel(node.blendTree.type));
+                node.motionGraphId.IsValid() ? "Motion Graph" : BlendTreeTypeLabel(node.blendTree.type));
 
             // Subtitle: clip name for DirectClip, parameter name for blend states
             {
@@ -1675,6 +1964,16 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                 m_stateNodePositions[static_cast<usize>(i)].y += io.MouseDelta.y / std::max(0.001f, m_canvasZoom);
             }
 
+            if (ImGui::IsItemHovered()
+                && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)
+                && node.motionGraphId.IsValid()
+                && animator->graphAsset.graphAsset.FindGraph(node.motionGraphId) != nullptr)
+            {
+                m_graphBreadcrumb.push_back(node.motionGraphId);
+                m_selectedTransitionIndex = -1;
+                m_pendingTransitionFromState = -2;
+            }
+
             if (ImGui::BeginPopupContextItem("AnimationGraphStateNodeContext"))
             {
                 if (ImGui::MenuItem("Start Transition Link"))
@@ -1725,6 +2024,11 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
                 ImGui::Text("State: %s", ResolveStateName(animator->stateMachine.states, i));
                 ImGui::Text("Outgoing: %d", CountOutgoingTransitions(*animator, i));
                 ImGui::Text("Incoming: %d", CountIncomingTransitions(*animator, i));
+                if (node.motionGraphId.IsValid())
+                {
+                    ImGui::Separator();
+                    ImGui::TextUnformatted("Double-click to edit the state's motion graph.");
+                }
                 if (m_pendingTransitionFromState != -2)
                 {
                     ImGui::Separator();
@@ -1761,51 +2065,27 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
 
         if (ImGui::BeginPopup("AnimationGraphCanvasContext"))
         {
-            if (ImGui::BeginMenu("Create State"))
+            if (ImGui::MenuItem("Create State"))
             {
-                if (ImGui::MenuItem("Direct Clip"))
-                {
-                    AddState(*animator,
-                             Scene::AnimatorBlendTreeType::DirectClip,
-                             m_canvasContextSpawnGraphPos,
-                             m_stateNodePositions,
-                             m_selectedStateIndex);
-                }
-                if (ImGui::MenuItem("Blend 1D"))
-                {
-                    AddState(*animator,
-                             Scene::AnimatorBlendTreeType::Blend1D,
-                             m_canvasContextSpawnGraphPos,
-                             m_stateNodePositions,
-                             m_selectedStateIndex);
-                }
-                if (ImGui::MenuItem("Blend 2D"))
-                {
-                    AddState(*animator,
-                             Scene::AnimatorBlendTreeType::Blend2D,
-                             m_canvasContextSpawnGraphPos,
-                             m_stateNodePositions,
-                             m_selectedStateIndex);
-                }
+                AddState(*animator,
+                         m_canvasContextSpawnGraphPos,
+                         m_stateNodePositions,
+                         m_selectedStateIndex);
 
-                ImGui::EndMenu();
+                if (m_selectedStateIndex >= 0
+                    && static_cast<usize>(m_selectedStateIndex) < animator->stateMachine.states.size())
+                {
+                    Scene::AnimatorState& newState = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
+                    EnsureStateMotionGraph(animator->graphAsset, newState, newState.name);
+                }
             }
 
-            ImGui::Separator();
-            if (ImGui::MenuItem("Reset Graph View"))
+            const bool canCreateTransition = !animator->stateMachine.states.empty()
+                && m_selectedStateIndex >= 0
+                && static_cast<usize>(m_selectedStateIndex) < animator->stateMachine.states.size();
+            if (ImGui::MenuItem("Create Transition Link", nullptr, false, canCreateTransition))
             {
-                m_canvasPan = Vec2::Zero();
-                m_canvasZoom = 1.0f;
-            }
-
-            if (ImGui::MenuItem("Create Any State Transition"))
-            {
-                m_pendingTransitionFromState = -1;
-            }
-
-            if (ImGui::MenuItem("Cancel Pending Transition", nullptr, false, m_pendingTransitionFromState != -2))
-            {
-                m_pendingTransitionFromState = -2;
+                m_pendingTransitionFromState = m_selectedStateIndex;
             }
 
             ImGui::EndPopup();
@@ -1846,6 +2126,12 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
 
         if (deleteStateIndex >= 0)
         {
+            if (static_cast<usize>(deleteStateIndex) < animator->stateMachine.states.size())
+            {
+                RemoveStateMotionGraph(
+                    animator->graphAsset,
+                    animator->stateMachine.states[static_cast<usize>(deleteStateIndex)]);
+            }
             RemoveStateAndFixTransitions(*animator, deleteStateIndex);
             if (static_cast<usize>(deleteStateIndex) < m_stateNodePositions.size())
             {
@@ -1959,9 +2245,13 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
     ImGui::Spacing();
 
     // â”€â”€â”€ Inspector strip: shows selected state or selected transition â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    if (!editingStateGraphView)
+    if (editingMotionGraphView)
     {
-        ImGui::TextDisabled("Double-click a State Graph node in the root graph to edit its state machine.");
+        ImGui::TextDisabled("Right-click the canvas to create Direct Clip / Blend nodes. Connect one to Output Pose to drive this state.");
+    }
+    else if (!editingStateGraphView)
+    {
+        ImGui::TextDisabled("Double-click a State Graph node in the root graph to edit its state machine, or connect a pose node directly to Output Pose.");
     }
     else if (hasSelectedTransition)
     {
@@ -2179,7 +2469,7 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
     ImGui::TextUnformatted(headerBuf);
     ImGui::PopStyleColor();
     ImGui::SameLine();
-    ImGui::TextDisabled("[%s]", BlendTreeTypeLabel(s.blendTree.type));
+    ImGui::TextDisabled("[%s]", s.motionGraphId.IsValid() ? "Motion Graph" : BlendTreeTypeLabel(s.blendTree.type));
     ImGui::Separator();
 
     // ── Name / Speed / Loop ───────────────────────────────────────────────────
@@ -2189,6 +2479,13 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
     if (ImGui::InputText("##StateNameStrip", nameBuf, sizeof(nameBuf)))
     {
         s.name = nameBuf;
+        if (s.motionGraphId.IsValid())
+        {
+            if (Scene::NodeGraph* graph = animator.graphAsset.graphAsset.FindGraph(s.motionGraphId))
+            {
+                graph->name = s.name;
+            }
+        }
     }
     ImGui::SameLine(0, 6);
     ImGui::SetNextItemWidth(68.0f);
@@ -2214,29 +2511,43 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
         animator.transitionDuration = 0.0f;
     }
 
-    // ── Blend tree type selector ──────────────────────────────────────────────
-    int btype = static_cast<int>(s.blendTree.type);
-    ImGui::SetNextItemWidth(110.0f);
-    if (ImGui::Combo("##BlendTypeStrip", &btype, "Direct Clip\0Blend 1D\0Blend 2D\0"))
+    // ── Blend tree type selector / motion graph entry ────────────────────────
+    if (s.motionGraphId.IsValid())
     {
-        s.blendTree.type = static_cast<Scene::AnimatorBlendTreeType>(std::clamp(btype, 0, 2));
+        if (ImGui::SmallButton("Open State Graph##StateStrip"))
+        {
+            m_graphBreadcrumb.push_back(s.motionGraphId);
+            m_selectedTransitionIndex = -1;
+            m_pendingTransitionFromState = -2;
+        }
+        ImGui::SameLine(0, 8);
+        ImGui::TextDisabled("Graph-authored state. Connect a pose node to Output Pose inside the subgraph.");
     }
-    if (s.blendTree.type != Scene::AnimatorBlendTreeType::DirectClip
-        && !s.blendTree.parameterX.empty())
+    else
     {
-        ImGui::SameLine();
-        ImGui::TextDisabled("X: %s", s.blendTree.parameterX.c_str());
-    }
-    if (s.blendTree.type == Scene::AnimatorBlendTreeType::Blend2D
-        && !s.blendTree.parameterY.empty())
-    {
-        ImGui::SameLine();
-        ImGui::TextDisabled("Y: %s", s.blendTree.parameterY.c_str());
-    }
-    if (s.blendTree.type != Scene::AnimatorBlendTreeType::DirectClip)
-    {
-        ImGui::SameLine();
-        ImGui::TextDisabled("(edit in Blend Tree panel)");
+        int btype = static_cast<int>(s.blendTree.type);
+        ImGui::SetNextItemWidth(110.0f);
+        if (ImGui::Combo("##BlendTypeStrip", &btype, "Direct Clip\0Blend 1D\0Blend 2D\0"))
+        {
+            s.blendTree.type = static_cast<Scene::AnimatorBlendTreeType>(std::clamp(btype, 0, 2));
+        }
+        if (s.blendTree.type != Scene::AnimatorBlendTreeType::DirectClip
+            && !s.blendTree.parameterX.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("X: %s", s.blendTree.parameterX.c_str());
+        }
+        if (s.blendTree.type == Scene::AnimatorBlendTreeType::Blend2D
+            && !s.blendTree.parameterY.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Y: %s", s.blendTree.parameterY.c_str());
+        }
+        if (s.blendTree.type != Scene::AnimatorBlendTreeType::DirectClip)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(edit in Blend Tree panel)");
+        }
     }
 
     // ── Outgoing transitions compact list ──────────────────────────────────────

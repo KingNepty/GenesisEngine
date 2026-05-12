@@ -13,15 +13,24 @@
 namespace Genesis::Editor
 {
 
+enum class GraphCreateStateType : u8
+{
+    DirectClip = 0,
+    Blend1D,
+    Blend2D,
+};
+
 class GraphEditor
 {
 public:
     using NodeDoubleClickCallback = std::function<void(Asset::AssetID nodeId)>;
+    using CreateStateCallback = std::function<void(GraphCreateStateType stateType, const Vec2& graphPosition)>;
     using CreateStateGraphCallback = std::function<void(const Vec2& graphPosition)>;
     using RenameNodeCallback = std::function<void(Asset::AssetID nodeId, const std::string& newName)>;
     using DeleteNodeCallback = std::function<void(Asset::AssetID nodeId)>;
 
     void SetNodeDoubleClickCallback(NodeDoubleClickCallback callback);
+    void SetCreateStateCallback(CreateStateCallback callback);
     void SetCreateStateGraphCallback(CreateStateGraphCallback callback);
     void SetRenameNodeCallback(RenameNodeCallback callback);
     void SetDeleteNodeCallback(DeleteNodeCallback callback);
@@ -70,6 +79,7 @@ private:
 
 private:
     NodeDoubleClickCallback m_onNodeDoubleClick{};
+    CreateStateCallback m_onCreateState{};
     CreateStateGraphCallback m_onCreateStateGraph{};
     RenameNodeCallback m_onRenameNode{};
     DeleteNodeCallback m_onDeleteNode{};

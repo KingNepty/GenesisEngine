@@ -1,3 +1,41 @@
+# TODO - Nested State Graph Runtime Instances (2026-05-12)
+
+## Plan
+- [x] Add persistent runtime state storage for nested `StateGraphNode` instances keyed by node ID.
+- [x] Refactor animator graph evaluation so any graph `Output Pose` can resolve either a pose-source node or a `StateGraphNode`, recursively.
+- [x] Re-enable `Create State Graph` in motion graphs once runtime execution exists for nested state-machine nodes.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then update lessons/task review.
+
+## Review
+- Added persistent nested runtime instances in `AnimatorComponent`, keyed by `StateGraphNode::nodeId`, so motion graphs can execute nested state machines without reusing the root animator runtime fields.
+- Motion-graph evaluation now resolves `Output Pose` links to either a pose-source node or a nested `StateGraphNode`, recursively, while guarding against runaway self-recursion.
+- Nested compiled state-machine caches now invalidate with the global animator graph layout hash, including authored nested state-machine contents, so graph edits rebuild the correct runtime state.
+- The Animation System panel now exposes `Create State Graph` on motion-graph canvases because nested state-machine execution is available at runtime.
+- Validation:
+	- `get_errors` reported no diagnostics in touched code files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Scalable Animation Graph Authoring Flow (2026-05-12)
+
+## Plan
+- [x] Extend animation graph data so reusable pose-source nodes (`Direct Clip`, `Blend 1D`, `Blend 2D`) can live in root graphs and nested motion subgraphs.
+- [x] Add per-state motion subgraph ownership so `Create State` inside a state machine creates a renamable nested graph with its own `Output Pose`.
+- [x] Update Animation System panel routing and context menus:
+	- root graph / motion subgraph canvas: `Create State -> Direct Clip, Blend 1D, Blend 2D`, `Reset Graph View`, `Create State Graph`
+	- state-machine canvas: only `Create State` and transition-link actions.
+- [x] Update runtime evaluation to resolve root output and per-state output through graph-backed pose sources, while preserving legacy blend-tree fallback for existing assets.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression lesson and implemented feature update if behavior lands cleanly.
+
+## Review
+- Added graph-backed `PoseSourceNode` authoring/runtime data for `Direct Clip`, `Blend 1D`, and `Blend 2D`, including `.ganimator` persistence for their authored blend-tree payload.
+- `Create State` in the state-machine canvas now creates a renamable owned motion subgraph with its own `Output Pose`; double-clicking the state opens that motion graph.
+- Root graph and motion graph canvases now share the generic graph-editor menu for pose-source creation and graph-view reset, while the state-machine canvas only exposes state creation and transition-link intent.
+- Runtime now supports direct root-graph pose output from a pose-source node and state output sampling from an owned motion graph, while keeping legacy inline blend-tree data as fallback for older assets.
+- Follow-up completed in the next task: motion graphs can now create and execute nested `StateGraphNode` subgraphs as well.
+- Validation:
+	- `get_errors` reported no diagnostics in touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Animation Graph Canvas Wheel Ownership Follow-up (2026-05-12)
 
 ## Plan

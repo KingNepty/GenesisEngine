@@ -21,6 +21,7 @@ namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Core;
 static constexpr i32 kOutputPoseStateIndex = -2;
+static constexpr u32 kMaxNestedStateGraphDepth = 16u;
 
 struct EvaluatedState
 {
@@ -37,6 +38,33 @@ struct TransitionCandidate
     const AnimatorCompiledTransition* transition = nullptr;
     i32                               toStateIndex = -1;
 };
+
+struct StateMachineRuntimeRefs
+{
+    i32& currentStateIndex;
+    i32& sourceStateIndex;
+    i32& targetStateIndex;
+    f32& stateTime;
+    f32& transitionTime;
+    f32& transitionDuration;
+    bool& transitioning;
+    bool& initialized;
+};
+
+[[nodiscard]] static const AnimationClip* ResolveClipByIndex(const AnimatorComponent& animator, i32 clipIndex);
+[[nodiscard]] static Asset::AssetID ResolveOutputPoseInputPin(const NodeGraph& graph);
+[[nodiscard]] static i32 DominantClipIndex(i32 clipA, i32 clipB, f32 alpha);
+[[nodiscard]] static i32 ResolveClipIndexByPointer(const AnimatorComponent& animator, const AnimationClip* clip);
+[[nodiscard]] static bool EvaluateCondition(const AnimatorComponent& animator,
+                                            const AnimatorCompiledCondition& condition);
+static void ConsumeTriggerParameters(AnimatorComponent& animator,
+                                     const AnimatorCompiledTransition& transition);
+[[nodiscard]] static EvaluatedState EvaluateState(AnimatorComponent& animator,
+                                                  const AnimatorCompiledStateMachine& compiledStateMachine,
+                                                  i32 stateIndex,
+                                                  f32 deltaTime,
+                                                  u64 updateGeneration,
+                                                  u32 recursionDepth);
 
 [[nodiscard]] static i32 ClampStateIndex(i32 index, i32 count)
 {
@@ -63,28 +91,23 @@ struct TransitionCandidate
     return false;
 }
 
-[[nodiscard]] static const StateGraphNode* ResolveConnectedStateGraphNode(const AnimatorComponent& animator)
+[[nodiscard]] static const StateGraphNode* ResolveConnectedStateGraphNode(const AnimatorComponent& animator,
+                                                                          const NodeGraph& graph)
 {
-    const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
-    if (rootGraph == nullptr || animator.graphAsset.outputPoseNodes.empty())
-    {
-        return nullptr;
-    }
-
-    const Asset::AssetID outputPoseInputPin = animator.graphAsset.outputPoseNodes[0].poseInputPinId;
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
     if (!outputPoseInputPin.IsValid())
     {
         return nullptr;
     }
 
-    for (const GraphLink& link : rootGraph->links)
+    for (const GraphLink& link : graph.links)
     {
         if (link.inputPinId != outputPoseInputPin)
         {
             continue;
         }
 
-        for (const GraphNode& graphNode : rootGraph->nodes)
+        for (const GraphNode& graphNode : graph.nodes)
         {
             for (const GraphPin& outputPin : graphNode.outputs)
             {
@@ -99,9 +122,75 @@ struct TransitionCandidate
     return nullptr;
 }
 
+[[nodiscard]] static const StateGraphNode* ResolveConnectedRootStateGraphNode(const AnimatorComponent& animator)
+{
+    const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
+    if (rootGraph == nullptr)
+    {
+        return nullptr;
+    }
+
+    return ResolveConnectedStateGraphNode(animator, *rootGraph);
+}
+
+[[nodiscard]] static Asset::AssetID ResolveOutputPoseInputPin(const NodeGraph& graph)
+{
+    for (const GraphNode& node : graph.nodes)
+    {
+        if (node.type == OutputPoseNode::kTypeName && !node.inputs.empty())
+        {
+            return node.inputs[0].id;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
+[[nodiscard]] static const PoseSourceNode* ResolveConnectedPoseSourceNode(const AnimatorComponent& animator,
+                                                                          const NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const GraphNode& graphNode : graph.nodes)
+        {
+            for (const GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindPoseSourceNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] static const PoseSourceNode* ResolveConnectedRootPoseSourceNode(const AnimatorComponent& animator)
+{
+    const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
+    if (rootGraph == nullptr)
+    {
+        return nullptr;
+    }
+
+    return ResolveConnectedPoseSourceNode(animator, *rootGraph);
+}
+
 [[nodiscard]] static const AnimatorStateMachine* ResolveRootStateMachine(const AnimatorComponent& animator)
 {
-    if (const StateGraphNode* node = ResolveConnectedStateGraphNode(animator))
+    if (const StateGraphNode* node = ResolveConnectedRootStateGraphNode(animator))
     {
         return &node->stateMachine;
     }
@@ -252,61 +341,143 @@ struct TransitionCandidate
 
     if (rootStateMachine != nullptr)
     {
-        hash = HashCombine(hash, static_cast<u64>(rootStateMachine->defaultStateIndex));
-        hash = HashCombine(hash, static_cast<u64>(rootStateMachine->states.size()));
-        for (const AnimatorState& state : rootStateMachine->states)
+        auto hashBlendTree = [](u64 currentHash, const AnimatorBlendTree& tree)
         {
-            hash = HashCombine(hash, HashFloatBits(state.speedMultiplier));
-            hash = HashCombine(hash, state.loop ? 1ull : 0ull);
+            currentHash = HashCombine(currentHash, static_cast<u64>(tree.type));
+            currentHash = HashCombine(currentHash, tree.clipAssetId.high);
+            currentHash = HashCombine(currentHash, tree.clipAssetId.low);
+            currentHash = HashCombine(currentHash, static_cast<u64>(tree.clipIndex));
+            currentHash = HashCombine(currentHash, HashStringFNV1a(tree.parameterX));
+            currentHash = HashCombine(currentHash, HashStringFNV1a(tree.parameterY));
 
-            const AnimatorBlendTree& tree = state.blendTree;
-            hash = HashCombine(hash, static_cast<u64>(tree.type));
-            hash = HashCombine(hash, tree.clipAssetId.high);
-            hash = HashCombine(hash, tree.clipAssetId.low);
-            hash = HashCombine(hash, static_cast<u64>(tree.clipIndex));
-            hash = HashCombine(hash, HashStringFNV1a(tree.parameterX));
-            hash = HashCombine(hash, HashStringFNV1a(tree.parameterY));
-
-            hash = HashCombine(hash, static_cast<u64>(tree.points1D.size()));
+            currentHash = HashCombine(currentHash, static_cast<u64>(tree.points1D.size()));
             for (const AnimatorBlendTree1DPoint& point : tree.points1D)
             {
-                hash = HashCombine(hash, HashFloatBits(point.threshold));
-                hash = HashCombine(hash, point.animationAssetId.high);
-                hash = HashCombine(hash, point.animationAssetId.low);
-                hash = HashCombine(hash, static_cast<u64>(point.clipIndex));
+                currentHash = HashCombine(currentHash, HashFloatBits(point.threshold));
+                currentHash = HashCombine(currentHash, point.animationAssetId.high);
+                currentHash = HashCombine(currentHash, point.animationAssetId.low);
+                currentHash = HashCombine(currentHash, static_cast<u64>(point.clipIndex));
             }
 
-            hash = HashCombine(hash, static_cast<u64>(tree.points2D.size()));
+            currentHash = HashCombine(currentHash, static_cast<u64>(tree.points2D.size()));
             for (const AnimatorBlendTree2DPoint& point : tree.points2D)
             {
-                hash = HashCombine(hash, HashFloatBits(point.position.x));
-                hash = HashCombine(hash, HashFloatBits(point.position.y));
-                hash = HashCombine(hash, point.animationAssetId.high);
-                hash = HashCombine(hash, point.animationAssetId.low);
-                hash = HashCombine(hash, static_cast<u64>(point.clipIndex));
+                currentHash = HashCombine(currentHash, HashFloatBits(point.position.x));
+                currentHash = HashCombine(currentHash, HashFloatBits(point.position.y));
+                currentHash = HashCombine(currentHash, point.animationAssetId.high);
+                currentHash = HashCombine(currentHash, point.animationAssetId.low);
+                currentHash = HashCombine(currentHash, static_cast<u64>(point.clipIndex));
+            }
+
+            return currentHash;
+        };
+
+        auto hashStateMachine = [&hashBlendTree](u64 currentHash, const AnimatorStateMachine& stateMachine)
+        {
+            currentHash = HashCombine(currentHash, static_cast<u64>(stateMachine.defaultStateIndex));
+            currentHash = HashCombine(currentHash, static_cast<u64>(stateMachine.states.size()));
+            for (const AnimatorState& state : stateMachine.states)
+            {
+                currentHash = HashCombine(currentHash, state.motionGraphId.high);
+                currentHash = HashCombine(currentHash, state.motionGraphId.low);
+                currentHash = HashCombine(currentHash, HashFloatBits(state.speedMultiplier));
+                currentHash = HashCombine(currentHash, state.loop ? 1ull : 0ull);
+                currentHash = hashBlendTree(currentHash, state.blendTree);
+            }
+
+            currentHash = HashCombine(currentHash, static_cast<u64>(stateMachine.transitions.size()));
+            for (const AnimatorTransition& transition : stateMachine.transitions)
+            {
+                currentHash = HashCombine(currentHash, static_cast<u64>(transition.fromStateIndex));
+                currentHash = HashCombine(currentHash, static_cast<u64>(transition.toStateIndex));
+                currentHash = HashCombine(currentHash, HashFloatBits(transition.duration));
+                currentHash = HashCombine(currentHash, transition.hasExitTime ? 1ull : 0ull);
+                currentHash = HashCombine(currentHash, HashFloatBits(transition.exitTime));
+                currentHash = HashCombine(currentHash, transition.canInterrupt ? 1ull : 0ull);
+
+                currentHash = HashCombine(currentHash, static_cast<u64>(transition.conditions.size()));
+                for (const AnimatorCondition& condition : transition.conditions)
+                {
+                    currentHash = HashCombine(currentHash, HashStringFNV1a(condition.parameter));
+                    currentHash = HashCombine(currentHash, static_cast<u64>(condition.op));
+                    currentHash = HashCombine(currentHash, HashFloatBits(condition.floatValue));
+                    currentHash = HashCombine(currentHash, static_cast<u64>(condition.intValue));
+                    currentHash = HashCombine(currentHash, condition.boolValue ? 1ull : 0ull);
+                }
+            }
+
+            return currentHash;
+        };
+
+        hash = hashStateMachine(hash, *rootStateMachine);
+    }
+
+    hash = HashCombine(hash, static_cast<u64>(animator.graphAsset.stateGraphNodes.size()));
+    for (const StateGraphNode& node : animator.graphAsset.stateGraphNodes)
+    {
+        hash = HashCombine(hash, node.nodeId.high);
+        hash = HashCombine(hash, node.nodeId.low);
+        hash = HashCombine(hash, node.subGraphId.high);
+        hash = HashCombine(hash, node.subGraphId.low);
+        hash = HashCombine(hash, HashStringFNV1a(node.name));
+
+        u64 stateMachineHash = HashCombine(0x9b05688c2b3e6c1full, static_cast<u64>(node.stateMachine.defaultStateIndex));
+        stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(node.stateMachine.states.size()));
+        for (const AnimatorState& state : node.stateMachine.states)
+        {
+            stateMachineHash = HashCombine(stateMachineHash, state.motionGraphId.high);
+            stateMachineHash = HashCombine(stateMachineHash, state.motionGraphId.low);
+            stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(state.speedMultiplier));
+            stateMachineHash = HashCombine(stateMachineHash, state.loop ? 1ull : 0ull);
+
+            const AnimatorBlendTree& tree = state.blendTree;
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(tree.type));
+            stateMachineHash = HashCombine(stateMachineHash, tree.clipAssetId.high);
+            stateMachineHash = HashCombine(stateMachineHash, tree.clipAssetId.low);
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(tree.clipIndex));
+            stateMachineHash = HashCombine(stateMachineHash, HashStringFNV1a(tree.parameterX));
+            stateMachineHash = HashCombine(stateMachineHash, HashStringFNV1a(tree.parameterY));
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(tree.points1D.size()));
+            for (const AnimatorBlendTree1DPoint& point : tree.points1D)
+            {
+                stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(point.threshold));
+                stateMachineHash = HashCombine(stateMachineHash, point.animationAssetId.high);
+                stateMachineHash = HashCombine(stateMachineHash, point.animationAssetId.low);
+                stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(point.clipIndex));
+            }
+
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(tree.points2D.size()));
+            for (const AnimatorBlendTree2DPoint& point : tree.points2D)
+            {
+                stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(point.position.x));
+                stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(point.position.y));
+                stateMachineHash = HashCombine(stateMachineHash, point.animationAssetId.high);
+                stateMachineHash = HashCombine(stateMachineHash, point.animationAssetId.low);
+                stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(point.clipIndex));
             }
         }
 
-        hash = HashCombine(hash, static_cast<u64>(rootStateMachine->transitions.size()));
-        for (const AnimatorTransition& transition : rootStateMachine->transitions)
+        stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(node.stateMachine.transitions.size()));
+        for (const AnimatorTransition& transition : node.stateMachine.transitions)
         {
-            hash = HashCombine(hash, static_cast<u64>(transition.fromStateIndex));
-            hash = HashCombine(hash, static_cast<u64>(transition.toStateIndex));
-            hash = HashCombine(hash, HashFloatBits(transition.duration));
-            hash = HashCombine(hash, transition.hasExitTime ? 1ull : 0ull);
-            hash = HashCombine(hash, HashFloatBits(transition.exitTime));
-            hash = HashCombine(hash, transition.canInterrupt ? 1ull : 0ull);
-
-            hash = HashCombine(hash, static_cast<u64>(transition.conditions.size()));
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(transition.fromStateIndex));
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(transition.toStateIndex));
+            stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(transition.duration));
+            stateMachineHash = HashCombine(stateMachineHash, transition.hasExitTime ? 1ull : 0ull);
+            stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(transition.exitTime));
+            stateMachineHash = HashCombine(stateMachineHash, transition.canInterrupt ? 1ull : 0ull);
+            stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(transition.conditions.size()));
             for (const AnimatorCondition& condition : transition.conditions)
             {
-                hash = HashCombine(hash, HashStringFNV1a(condition.parameter));
-                hash = HashCombine(hash, static_cast<u64>(condition.op));
-                hash = HashCombine(hash, HashFloatBits(condition.floatValue));
-                hash = HashCombine(hash, static_cast<u64>(condition.intValue));
-                hash = HashCombine(hash, condition.boolValue ? 1ull : 0ull);
+                stateMachineHash = HashCombine(stateMachineHash, HashStringFNV1a(condition.parameter));
+                stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(condition.op));
+                stateMachineHash = HashCombine(stateMachineHash, HashFloatBits(condition.floatValue));
+                stateMachineHash = HashCombine(stateMachineHash, static_cast<u64>(condition.intValue));
+                stateMachineHash = HashCombine(stateMachineHash, condition.boolValue ? 1ull : 0ull);
             }
         }
+
+        hash = HashCombine(hash, stateMachineHash);
     }
 
     hash = HashCombine(hash, static_cast<u64>(animator.layers.size()));
@@ -322,6 +493,21 @@ struct TransitionCandidate
         {
             hash = HashCombine(hash, static_cast<u64>(boneIndex));
         }
+    }
+
+    hash = HashCombine(hash, static_cast<u64>(animator.graphAsset.poseSourceNodes.size()));
+    for (const PoseSourceNode& node : animator.graphAsset.poseSourceNodes)
+    {
+        hash = HashCombine(hash, node.nodeId.high);
+        hash = HashCombine(hash, node.nodeId.low);
+        hash = HashCombine(hash, static_cast<u64>(node.blendTree.type));
+        hash = HashCombine(hash, static_cast<u64>(node.blendTree.clipIndex));
+        hash = HashCombine(hash, node.blendTree.clipAssetId.high);
+        hash = HashCombine(hash, node.blendTree.clipAssetId.low);
+        hash = HashCombine(hash, HashStringFNV1a(node.blendTree.parameterX));
+        hash = HashCombine(hash, HashStringFNV1a(node.blendTree.parameterY));
+        hash = HashCombine(hash, static_cast<u64>(node.blendTree.points1D.size()));
+        hash = HashCombine(hash, static_cast<u64>(node.blendTree.points2D.size()));
     }
 
     return hash;
@@ -443,40 +629,53 @@ static void BuildCompiledBlendTree2DCache(AnimatorCompiledBlendTree& tree)
     }
 }
 
-static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
+static void ResetCompiledStateMachine(AnimatorCompiledStateMachine& compiledStateMachine)
 {
-    const AnimatorStateMachine* rootStateMachine = ResolveRootStateMachine(animator);
-    if (rootStateMachine == nullptr)
-    {
-        animator.compiledStateMachine.states.clear();
-        animator.compiledStateMachine.transitions.clear();
-        animator.compiledStateMachine.defaultStateIndex = 0;
-        animator.compiledLayers.clear();
-        animator.compiledStateMachineLayoutHash = ComputeAnimatorGraphLayoutHash(animator);
-        return;
-    }
+    compiledStateMachine.states.clear();
+    compiledStateMachine.transitions.clear();
+    compiledStateMachine.defaultStateIndex = 0;
+}
 
-    const u64 layoutHash = ComputeAnimatorGraphLayoutHash(animator);
-    if (animator.compiledStateMachineLayoutHash == layoutHash
-        && animator.compiledStateMachine.states.size() == rootStateMachine->states.size()
-        && animator.compiledStateMachine.transitions.size() == rootStateMachine->transitions.size()
-        && animator.compiledLayers.size() == animator.layers.size())
-    {
-        return;
-    }
+static void ResetStateMachineRuntime(StateMachineRuntimeRefs runtime)
+{
+    runtime.currentStateIndex = -1;
+    runtime.sourceStateIndex = -1;
+    runtime.targetStateIndex = -1;
+    runtime.stateTime = 0.0f;
+    runtime.transitionTime = 0.0f;
+    runtime.transitionDuration = 0.0f;
+    runtime.transitioning = false;
+    runtime.initialized = false;
+}
 
+[[nodiscard]] static StateMachineRuntimeRefs BindStateMachineRuntime(AnimatorStateGraphRuntimeInstance& runtimeInstance)
+{
+    return StateMachineRuntimeRefs{
+        runtimeInstance.currentStateIndex,
+        runtimeInstance.sourceStateIndex,
+        runtimeInstance.targetStateIndex,
+        runtimeInstance.stateTime,
+        runtimeInstance.transitionTime,
+        runtimeInstance.transitionDuration,
+        runtimeInstance.transitioning,
+        runtimeInstance.initialized};
+}
+
+static void BuildCompiledStateMachine(const AnimatorComponent& animator,
+                                      const AnimatorStateMachine& stateMachine,
+                                      AnimatorCompiledStateMachine& compiled)
+{
     EnsureParameterLookupCache(animator);
 
-    AnimatorCompiledStateMachine compiled{};
-    std::vector<AnimatorCompiledLayer> compiledLayers{};
-    compiled.defaultStateIndex = rootStateMachine->defaultStateIndex;
-    compiled.states.reserve(rootStateMachine->states.size());
-    compiled.transitions.reserve(rootStateMachine->transitions.size());
-    compiledLayers.reserve(animator.layers.size());
+    ResetCompiledStateMachine(compiled);
+    compiled.defaultStateIndex = stateMachine.defaultStateIndex;
+    compiled.states.reserve(stateMachine.states.size());
+    compiled.transitions.reserve(stateMachine.transitions.size());
 
-    for (const AnimatorState& state : rootStateMachine->states)
+    for (const AnimatorState& state : stateMachine.states)
     {
         AnimatorCompiledState compiledState{};
+        compiledState.motionGraphId = state.motionGraphId;
         compiledState.speedMultiplier = std::max(state.speedMultiplier, 0.0f);
         compiledState.loop = state.loop;
 
@@ -509,7 +708,7 @@ static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
         compiled.states.push_back(static_cast<AnimatorCompiledState&&>(compiledState));
     }
 
-    for (const AnimatorTransition& transition : rootStateMachine->transitions)
+    for (const AnimatorTransition& transition : stateMachine.transitions)
     {
         AnimatorCompiledTransition compiledTransition{};
         compiledTransition.fromStateIndex = transition.fromStateIndex;
@@ -534,6 +733,25 @@ static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
         compiled.transitions.push_back(static_cast<AnimatorCompiledTransition&&>(compiledTransition));
     }
 
+    if (compiled.states.empty())
+    {
+        compiled.defaultStateIndex = 0;
+    }
+    else
+    {
+        compiled.defaultStateIndex = std::clamp(
+            compiled.defaultStateIndex,
+            0,
+            static_cast<i32>(compiled.states.size()) - 1);
+    }
+}
+
+static void BuildCompiledLayers(const AnimatorComponent& animator,
+                                std::vector<AnimatorCompiledLayer>& compiledLayers)
+{
+    compiledLayers.clear();
+    compiledLayers.reserve(animator.layers.size());
+
     for (const AnimatorLayer& layer : animator.layers)
     {
         AnimatorCompiledLayer compiledLayer{};
@@ -557,22 +775,602 @@ static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
 
         compiledLayers.push_back(static_cast<AnimatorCompiledLayer&&>(compiledLayer));
     }
+}
 
-    if (compiled.states.empty())
+static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
+{
+    const AnimatorStateMachine* rootStateMachine = ResolveRootStateMachine(animator);
+    if (rootStateMachine == nullptr)
     {
-        compiled.defaultStateIndex = 0;
-    }
-    else
-    {
-        compiled.defaultStateIndex = std::clamp(
-            compiled.defaultStateIndex,
-            0,
-            static_cast<i32>(compiled.states.size()) - 1);
+        ResetCompiledStateMachine(animator.compiledStateMachine);
+        animator.compiledLayers.clear();
+        animator.compiledStateMachineLayoutHash = ComputeAnimatorGraphLayoutHash(animator);
+        return;
     }
 
-    animator.compiledStateMachine = static_cast<AnimatorCompiledStateMachine&&>(compiled);
-    animator.compiledLayers = static_cast<std::vector<AnimatorCompiledLayer>&&>(compiledLayers);
+    const u64 layoutHash = ComputeAnimatorGraphLayoutHash(animator);
+    if (animator.compiledStateMachineLayoutHash == layoutHash
+        && animator.compiledStateMachine.states.size() == rootStateMachine->states.size()
+        && animator.compiledStateMachine.transitions.size() == rootStateMachine->transitions.size()
+        && animator.compiledLayers.size() == animator.layers.size())
+    {
+        return;
+    }
+
+    BuildCompiledStateMachine(animator, *rootStateMachine, animator.compiledStateMachine);
+    BuildCompiledLayers(animator, animator.compiledLayers);
     animator.compiledStateMachineLayoutHash = layoutHash;
+}
+
+[[nodiscard]] static f32 ResolveNumericParameterByName(const AnimatorComponent& animator,
+                                                       std::string_view parameterName)
+{
+    if (parameterName.empty())
+    {
+        return 0.0f;
+    }
+
+    for (const AnimatorParameter& parameter : animator.parameters)
+    {
+        if (parameter.name != parameterName)
+        {
+            continue;
+        }
+
+        switch (parameter.type)
+        {
+            case AnimatorParameterType::Float: return parameter.floatValue;
+            case AnimatorParameterType::Int: return static_cast<f32>(parameter.intValue);
+            case AnimatorParameterType::Bool: return parameter.boolValue ? 1.0f : 0.0f;
+            case AnimatorParameterType::Trigger: return parameter.triggerArmed ? 1.0f : 0.0f;
+            default: return 0.0f;
+        }
+    }
+
+    return 0.0f;
+}
+
+[[nodiscard]] static EvaluatedState EvaluateAuthoredBlendTree(const AnimatorComponent& animator,
+                                                              const AnimatorBlendTree& tree,
+                                                              f32 speedMultiplier,
+                                                              bool loop)
+{
+    EvaluatedState result{};
+    result.speedMultiplier = std::max(speedMultiplier, 0.0f);
+    result.loop = loop;
+
+    switch (tree.type)
+    {
+        case AnimatorBlendTreeType::DirectClip:
+        {
+            const i32 resolvedClipIndex = ResolveClipIndexByAssetReference(animator, tree.clipAssetId, tree.clipIndex);
+            result.clipA = ResolveClipByIndex(animator, resolvedClipIndex);
+            return result;
+        }
+        case AnimatorBlendTreeType::Blend1D:
+        {
+            if (tree.points1D.empty())
+            {
+                return result;
+            }
+
+            auto resolvePointClip = [&animator](const AnimatorBlendTree1DPoint& point)
+            {
+                return ResolveClipByIndex(
+                    animator,
+                    ResolveClipIndexByAssetReference(animator, point.animationAssetId, point.clipIndex));
+            };
+
+            if (tree.points1D.size() == 1)
+            {
+                result.clipA = resolvePointClip(tree.points1D[0]);
+                return result;
+            }
+
+            const f32 x = ResolveNumericParameterByName(animator, tree.parameterX);
+            const AnimatorBlendTree1DPoint* lower = &tree.points1D.front();
+            const AnimatorBlendTree1DPoint* upper = &tree.points1D.back();
+
+            if (x <= lower->threshold)
+            {
+                result.clipA = resolvePointClip(*lower);
+                return result;
+            }
+            if (x >= upper->threshold)
+            {
+                result.clipA = resolvePointClip(*upper);
+                return result;
+            }
+
+            for (usize i = 0; i + 1 < tree.points1D.size(); ++i)
+            {
+                const AnimatorBlendTree1DPoint& a = tree.points1D[i];
+                const AnimatorBlendTree1DPoint& b = tree.points1D[i + 1];
+                if (x >= a.threshold && x <= b.threshold)
+                {
+                    lower = &a;
+                    upper = &b;
+                    break;
+                }
+            }
+
+            const f32 denom = std::max(upper->threshold - lower->threshold, 1e-6f);
+            result.alpha = std::clamp((x - lower->threshold) / denom, 0.0f, 1.0f);
+            result.clipA = resolvePointClip(*lower);
+            result.clipB = resolvePointClip(*upper);
+            result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr && result.clipA != result.clipB);
+            if (!result.manualBlend)
+            {
+                result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
+                result.clipB = nullptr;
+                result.alpha = 0.0f;
+            }
+            return result;
+        }
+        case AnimatorBlendTreeType::Blend2D:
+        {
+            if (tree.points2D.empty())
+            {
+                return result;
+            }
+
+            if (tree.points2D.size() == 1)
+            {
+                const i32 resolvedClipIndex = ResolveClipIndexByAssetReference(
+                    animator,
+                    tree.points2D[0].animationAssetId,
+                    tree.points2D[0].clipIndex);
+                result.clipA = ResolveClipByIndex(animator, resolvedClipIndex);
+                return result;
+            }
+
+            const Vec2 sample(ResolveNumericParameterByName(animator, tree.parameterX),
+                              ResolveNumericParameterByName(animator, tree.parameterY));
+
+            struct WeightedClip
+            {
+                i32 clipIndex = -1;
+                f32 weight = 0.0f;
+            };
+
+            std::vector<WeightedClip> weights{};
+            weights.reserve(tree.points2D.size());
+            for (const AnimatorBlendTree2DPoint& point : tree.points2D)
+            {
+                const i32 resolvedClipIndex = ResolveClipIndexByAssetReference(
+                    animator,
+                    point.animationAssetId,
+                    point.clipIndex);
+                if (resolvedClipIndex < 0)
+                {
+                    continue;
+                }
+
+                const f32 distSqr = std::max(sample.DistanceSquared(point.position), 1e-8f);
+                const f32 weight = 1.0f / distSqr;
+
+                bool merged = false;
+                for (WeightedClip& weightedClip : weights)
+                {
+                    if (weightedClip.clipIndex == resolvedClipIndex)
+                    {
+                        weightedClip.weight += weight;
+                        merged = true;
+                        break;
+                    }
+                }
+
+                if (!merged)
+                {
+                    WeightedClip weightedClip{};
+                    weightedClip.clipIndex = resolvedClipIndex;
+                    weightedClip.weight = weight;
+                    weights.push_back(weightedClip);
+                }
+            }
+
+            if (weights.empty())
+            {
+                return result;
+            }
+
+            std::sort(weights.begin(), weights.end(), [](const WeightedClip& a, const WeightedClip& b)
+            {
+                return a.weight > b.weight;
+            });
+
+            result.clipA = ResolveClipByIndex(animator, weights[0].clipIndex);
+            if (weights.size() == 1u)
+            {
+                return result;
+            }
+
+            result.clipB = ResolveClipByIndex(animator, weights[1].clipIndex);
+            result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr && result.clipA != result.clipB);
+            if (!result.manualBlend)
+            {
+                result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
+                result.clipB = nullptr;
+                return result;
+            }
+
+            const f32 denom = std::max(weights[0].weight + weights[1].weight, 1e-6f);
+            result.alpha = std::clamp(weights[1].weight / denom, 0.0f, 1.0f);
+            return result;
+        }
+        default:
+            return result;
+    }
+}
+
+[[nodiscard]] static AnimatorStateGraphRuntimeInstance* FindStateGraphRuntimeInstance(AnimatorComponent& animator,
+                                                                                      Asset::AssetID nodeId)
+{
+    for (AnimatorStateGraphRuntimeInstance& runtimeInstance : animator.stateGraphRuntimeInstances)
+    {
+        if (runtimeInstance.nodeId == nodeId)
+        {
+            return &runtimeInstance;
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] static AnimatorStateGraphRuntimeInstance& EnsureStateGraphRuntimeInstance(AnimatorComponent& animator,
+                                                                                        Asset::AssetID nodeId)
+{
+    if (AnimatorStateGraphRuntimeInstance* existing = FindStateGraphRuntimeInstance(animator, nodeId))
+    {
+        return *existing;
+    }
+
+    AnimatorStateGraphRuntimeInstance runtimeInstance{};
+    runtimeInstance.nodeId = nodeId;
+    animator.stateGraphRuntimeInstances.push_back(static_cast<AnimatorStateGraphRuntimeInstance&&>(runtimeInstance));
+    return animator.stateGraphRuntimeInstances.back();
+}
+
+static void EnsureCompiledStateGraphRuntimeInstance(AnimatorComponent& animator,
+                                                    const AnimatorStateMachine& stateMachine,
+                                                    AnimatorStateGraphRuntimeInstance& runtimeInstance)
+{
+    const u64 layoutHash = ComputeAnimatorGraphLayoutHash(animator);
+    if (runtimeInstance.compiledStateMachineLayoutHash == layoutHash
+        && runtimeInstance.compiledStateMachine.states.size() == stateMachine.states.size()
+        && runtimeInstance.compiledStateMachine.transitions.size() == stateMachine.transitions.size())
+    {
+        return;
+    }
+
+    BuildCompiledStateMachine(animator, stateMachine, runtimeInstance.compiledStateMachine);
+    runtimeInstance.compiledStateMachineLayoutHash = layoutHash;
+    ResetStateMachineRuntime(BindStateMachineRuntime(runtimeInstance));
+    runtimeInstance.lastEvaluationGeneration = 0ull;
+}
+
+[[nodiscard]] static f32 ComputeExitNormalizedTime(f32 stateTime, const EvaluatedState& activeState)
+{
+    if (activeState.clipA == nullptr)
+    {
+        return 0.0f;
+    }
+
+    const f32 duration = std::max(activeState.clipA->duration, 0.0f);
+    if (duration <= 1e-6f)
+    {
+        return 0.0f;
+    }
+
+    if (activeState.loop)
+    {
+        const f32 wrapped = std::fmod(std::max(stateTime, 0.0f), duration);
+        return wrapped / duration;
+    }
+
+    return std::clamp(std::max(stateTime, 0.0f) / duration, 0.0f, 1.0f);
+}
+
+[[nodiscard]] static TransitionCandidate SelectTransitionCandidate(
+    const AnimatorComponent& animator,
+    const EvaluatedState& activeState,
+    const AnimatorCompiledStateMachine& compiledStateMachine,
+    i32 stateCount,
+    bool isTransitioning,
+    i32 currentStateIndex,
+    i32 targetStateIndex,
+    f32 stateTime)
+{
+    TransitionCandidate candidate{};
+
+    for (i32 pass = 0; pass < 2; ++pass)
+    {
+        const bool evaluateAnyState = (pass == 1);
+
+        for (const AnimatorCompiledTransition& transition : compiledStateMachine.transitions)
+        {
+            const bool isAnyStateTransition = (transition.fromStateIndex == -1);
+            if (isAnyStateTransition != evaluateAnyState)
+            {
+                continue;
+            }
+
+            if (!isAnyStateTransition && transition.fromStateIndex != currentStateIndex)
+            {
+                continue;
+            }
+
+            if (isTransitioning && !transition.canInterrupt)
+            {
+                continue;
+            }
+
+            const i32 toIndex = ClampStateIndex(transition.toStateIndex, stateCount);
+            if (toIndex < 0)
+            {
+                continue;
+            }
+
+            if (isTransitioning && toIndex == targetStateIndex)
+            {
+                continue;
+            }
+
+            if (transition.hasExitTime)
+            {
+                const f32 normalizedTime = ComputeExitNormalizedTime(stateTime, activeState);
+                if (normalizedTime < std::clamp(transition.exitTime, 0.0f, 1.0f))
+                {
+                    continue;
+                }
+            }
+
+            bool conditionsPassed = true;
+            for (const AnimatorCompiledCondition& condition : transition.conditions)
+            {
+                if (!EvaluateCondition(animator, condition))
+                {
+                    conditionsPassed = false;
+                    break;
+                }
+            }
+
+            if (!conditionsPassed)
+            {
+                continue;
+            }
+
+            candidate.transition = &transition;
+            candidate.toStateIndex = toIndex;
+            return candidate;
+        }
+    }
+
+    return candidate;
+}
+
+[[nodiscard]] static EvaluatedState EvaluateStateGraphRuntimeInstance(AnimatorComponent& animator,
+                                                                      AnimatorStateGraphRuntimeInstance& runtimeInstance,
+                                                                      f32 deltaTime,
+                                                                      u64 updateGeneration,
+                                                                      u32 recursionDepth)
+{
+    EvaluatedState result{};
+    if (recursionDepth >= kMaxNestedStateGraphDepth)
+    {
+        return result;
+    }
+
+    const AnimatorCompiledStateMachine& compiledStateMachine = runtimeInstance.compiledStateMachine;
+    if (compiledStateMachine.states.empty())
+    {
+        return result;
+    }
+
+    StateMachineRuntimeRefs runtime = BindStateMachineRuntime(runtimeInstance);
+    const i32 stateCount = static_cast<i32>(compiledStateMachine.states.size());
+
+    if (runtimeInstance.lastEvaluationGeneration != updateGeneration)
+    {
+        if (!runtime.initialized)
+        {
+            runtime.currentStateIndex = ClampStateIndex(compiledStateMachine.defaultStateIndex, stateCount);
+            if (runtime.currentStateIndex < 0)
+            {
+                runtime.currentStateIndex = 0;
+            }
+
+            runtime.stateTime = 0.0f;
+            runtime.transitioning = false;
+            runtime.transitionTime = 0.0f;
+            runtime.transitionDuration = 0.0f;
+            runtime.sourceStateIndex = runtime.currentStateIndex;
+            runtime.targetStateIndex = runtime.currentStateIndex;
+            runtime.initialized = true;
+        }
+
+        runtime.currentStateIndex = ClampStateIndex(runtime.currentStateIndex, stateCount);
+        if (runtime.currentStateIndex < 0)
+        {
+            return result;
+        }
+
+        const EvaluatedState activeState = EvaluateState(
+            animator,
+            compiledStateMachine,
+            runtime.currentStateIndex,
+            deltaTime,
+            updateGeneration,
+            recursionDepth + 1u);
+
+        const TransitionCandidate candidate = SelectTransitionCandidate(
+            animator,
+            activeState,
+            compiledStateMachine,
+            stateCount,
+            runtime.transitioning,
+            runtime.currentStateIndex,
+            runtime.targetStateIndex,
+            runtime.stateTime);
+        if (candidate.transition != nullptr)
+        {
+            const AnimatorCompiledTransition& transition = *candidate.transition;
+            const i32 toIndex = candidate.toStateIndex;
+
+            if (transition.duration <= 0.0f)
+            {
+                runtime.currentStateIndex = toIndex;
+                runtime.stateTime = 0.0f;
+                runtime.transitioning = false;
+                runtime.transitionTime = 0.0f;
+                runtime.transitionDuration = 0.0f;
+                runtime.sourceStateIndex = runtime.currentStateIndex;
+                runtime.targetStateIndex = runtime.currentStateIndex;
+            }
+            else
+            {
+                runtime.sourceStateIndex = runtime.currentStateIndex;
+                runtime.targetStateIndex = toIndex;
+                runtime.transitionDuration = transition.duration;
+                runtime.transitionTime = 0.0f;
+                runtime.transitioning = true;
+            }
+
+            ConsumeTriggerParameters(animator, transition);
+        }
+
+        const f32 speedMultiplier = std::max(activeState.speedMultiplier, 0.0f);
+        runtime.stateTime += deltaTime * speedMultiplier;
+
+        if (runtime.transitioning)
+        {
+            runtime.transitionTime += deltaTime;
+            if (runtime.transitionTime >= runtime.transitionDuration)
+            {
+                runtime.currentStateIndex = ClampStateIndex(runtime.targetStateIndex, stateCount);
+                if (runtime.currentStateIndex < 0)
+                {
+                    runtime.currentStateIndex = 0;
+                }
+                runtime.stateTime = 0.0f;
+                runtime.transitioning = false;
+                runtime.transitionTime = 0.0f;
+                runtime.transitionDuration = 0.0f;
+                runtime.sourceStateIndex = runtime.currentStateIndex;
+                runtime.targetStateIndex = runtime.currentStateIndex;
+            }
+        }
+
+        runtimeInstance.lastEvaluationGeneration = updateGeneration;
+    }
+
+    if (runtime.transitioning)
+    {
+        const EvaluatedState sourceState = EvaluateState(
+            animator,
+            compiledStateMachine,
+            runtime.sourceStateIndex,
+            deltaTime,
+            updateGeneration,
+            recursionDepth + 1u);
+        const EvaluatedState targetState = EvaluateState(
+            animator,
+            compiledStateMachine,
+            runtime.targetStateIndex,
+            deltaTime,
+            updateGeneration,
+            recursionDepth + 1u);
+
+        const i32 sourcePrimary = DominantClipIndex(
+            ResolveClipIndexByPointer(animator, sourceState.clipA),
+            ResolveClipIndexByPointer(animator, sourceState.clipB),
+            sourceState.alpha);
+        const i32 targetPrimary = DominantClipIndex(
+            ResolveClipIndexByPointer(animator, targetState.clipA),
+            ResolveClipIndexByPointer(animator, targetState.clipB),
+            targetState.alpha);
+
+        const AnimationClip* sourceClip = ResolveClipByIndex(animator, sourcePrimary);
+        const AnimationClip* targetClip = ResolveClipByIndex(animator, targetPrimary);
+        if (sourceClip == nullptr)
+        {
+            sourceClip = targetClip;
+        }
+
+        result.speedMultiplier = std::max(sourceState.speedMultiplier, 0.0f);
+        result.loop = sourceState.loop && targetState.loop;
+        result.clipA = sourceClip;
+        result.clipB = (sourceClip != targetClip) ? targetClip : nullptr;
+        result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr);
+        result.alpha = result.manualBlend
+            ? std::clamp(runtime.transitionTime / std::max(runtime.transitionDuration, 1e-6f), 0.0f, 1.0f)
+            : 0.0f;
+        if (!result.manualBlend)
+        {
+            result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
+            result.clipB = nullptr;
+            result.alpha = 0.0f;
+        }
+
+        return result;
+    }
+
+    return EvaluateState(
+        animator,
+        compiledStateMachine,
+        runtime.currentStateIndex,
+        deltaTime,
+        updateGeneration,
+        recursionDepth + 1u);
+}
+
+[[nodiscard]] static EvaluatedState EvaluateMotionGraph(AnimatorComponent& animator,
+                                                        Asset::AssetID motionGraphId,
+                                                        f32 speedMultiplier,
+                                                        bool loop,
+                                                        f32 deltaTime,
+                                                        u64 updateGeneration,
+                                                        u32 recursionDepth)
+{
+    EvaluatedState result{};
+    result.speedMultiplier = std::max(speedMultiplier, 0.0f);
+    result.loop = loop;
+
+    if (recursionDepth >= kMaxNestedStateGraphDepth)
+    {
+        return result;
+    }
+
+    const NodeGraph* motionGraph = animator.graphAsset.graphAsset.FindGraph(motionGraphId);
+    if (motionGraph == nullptr)
+    {
+        return result;
+    }
+
+    if (const PoseSourceNode* poseSourceNode = ResolveConnectedPoseSourceNode(animator, *motionGraph))
+    {
+        return EvaluateAuthoredBlendTree(animator, poseSourceNode->blendTree, speedMultiplier, loop);
+    }
+
+    const StateGraphNode* stateGraphNode = ResolveConnectedStateGraphNode(animator, *motionGraph);
+    if (stateGraphNode == nullptr)
+    {
+        return result;
+    }
+
+    AnimatorStateGraphRuntimeInstance& runtimeInstance = EnsureStateGraphRuntimeInstance(animator, stateGraphNode->nodeId);
+    EnsureCompiledStateGraphRuntimeInstance(animator, stateGraphNode->stateMachine, runtimeInstance);
+
+    EvaluatedState nestedResult = EvaluateStateGraphRuntimeInstance(
+        animator,
+        runtimeInstance,
+        deltaTime,
+        updateGeneration,
+        recursionDepth + 1u);
+
+    nestedResult.speedMultiplier *= std::max(speedMultiplier, 0.0f);
+    nestedResult.loop = nestedResult.loop && loop;
+    return nestedResult;
 }
 
 [[nodiscard]] static const AnimatorParameter* FindParameterByIndex(const AnimatorComponent& animator, i32 index)
@@ -779,9 +1577,12 @@ static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlaye
 }
 
 [[nodiscard]] static EvaluatedState EvaluateState(
-    const AnimatorComponent& animator,
+    AnimatorComponent& animator,
     const AnimatorCompiledStateMachine& compiledStateMachine,
-    i32 stateIndex)
+    i32 stateIndex,
+    f32 deltaTime,
+    u64 updateGeneration,
+    u32 recursionDepth)
 {
     EvaluatedState result{};
     const i32 stateCount = static_cast<i32>(compiledStateMachine.states.size());
@@ -805,6 +1606,18 @@ static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlaye
     const AnimatorCompiledState& state = compiledStateMachine.states[static_cast<usize>(clampedStateIndex)];
     result.speedMultiplier = std::max(state.speedMultiplier, 0.0f);
     result.loop = state.loop;
+
+    if (state.motionGraphId.IsValid())
+    {
+        return EvaluateMotionGraph(
+            animator,
+            state.motionGraphId,
+            result.speedMultiplier,
+            result.loop,
+            deltaTime,
+            updateGeneration,
+            recursionDepth + 1u);
+    }
 
     const AnimatorCompiledBlendTree& tree = state.blendTree;
     switch (tree.type)
@@ -986,107 +1799,6 @@ static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlaye
     }
 }
 
-[[nodiscard]] static f32 ComputeExitNormalizedTime(const AnimationPlayerComponent& player, const EvaluatedState& activeState)
-{
-    if (player.currentClip == nullptr)
-    {
-        return 0.0f;
-    }
-
-    const f32 duration = std::max(player.currentClip->duration, 0.0f);
-    if (duration <= 1e-6f)
-    {
-        return 0.0f;
-    }
-
-    if (activeState.loop)
-    {
-        const f32 wrapped = std::fmod(std::max(player.currentTime, 0.0f), duration);
-        return wrapped / duration;
-    }
-
-    return std::clamp(std::max(player.currentTime, 0.0f) / duration, 0.0f, 1.0f);
-}
-
-[[nodiscard]] static TransitionCandidate SelectTransitionCandidate(
-    const AnimatorComponent& animator,
-    const AnimationPlayerComponent& player,
-    const EvaluatedState& activeState,
-    const AnimatorCompiledStateMachine& compiledStateMachine,
-    i32 stateCount,
-    bool isTransitioning)
-{
-    TransitionCandidate candidate{};
-
-    // Deterministic priority: evaluate state-local transitions first, then Any State.
-    for (i32 pass = 0; pass < 2; ++pass)
-    {
-        const bool evaluateAnyState = (pass == 1);
-
-        for (const AnimatorCompiledTransition& transition : compiledStateMachine.transitions)
-        {
-            const bool isAnyStateTransition = (transition.fromStateIndex == -1);
-            if (isAnyStateTransition != evaluateAnyState)
-            {
-                continue;
-            }
-
-            if (!isAnyStateTransition && transition.fromStateIndex != animator.currentStateIndex)
-            {
-                continue;
-            }
-
-            // While cross-fading, only transitions explicitly authored as interruptible can fire.
-            if (isTransitioning && !transition.canInterrupt)
-            {
-                continue;
-            }
-
-            const i32 toIndex = ClampStateIndex(transition.toStateIndex, stateCount);
-            if (toIndex < 0)
-            {
-                continue;
-            }
-
-            // Prevent identical interrupt transitions from resetting blend progress every frame.
-            if (isTransitioning && toIndex == animator.targetStateIndex)
-            {
-                continue;
-            }
-
-            if (transition.hasExitTime)
-            {
-                const f32 normalizedTime = ComputeExitNormalizedTime(player, activeState);
-                if (normalizedTime < std::clamp(transition.exitTime, 0.0f, 1.0f))
-                {
-                    continue;
-                }
-            }
-
-            bool conditionsPassed = true;
-            for (const AnimatorCompiledCondition& condition : transition.conditions)
-            {
-                if (!EvaluateCondition(animator, condition))
-                {
-                    conditionsPassed = false;
-                    break;
-                }
-            }
-
-            if (!conditionsPassed)
-            {
-                continue;
-            }
-
-            candidate.transition = &transition;
-            candidate.toStateIndex = toIndex;
-            return candidate;
-        }
-    }
-
-    return candidate;
-}
-
 } // namespace
 
 AnimatorSystem::AnimatorSystem()
@@ -1118,15 +1830,42 @@ void AnimatorSystem::Update(
 
     query.ForEach([deltaTime](AnimatorComponent& animator, AnimationPlayerComponent& player)
     {
+        ++animator.runtimeEvaluationGeneration;
+        const u64 updateGeneration = animator.runtimeEvaluationGeneration;
+
         const AnimatorStateMachine* rootStateMachine = ResolveRootStateMachine(animator);
         if (rootStateMachine == nullptr)
         {
+            if (const PoseSourceNode* rootPoseSourceNode = ResolveConnectedRootPoseSourceNode(animator))
+            {
+                const EvaluatedState evaluated = EvaluateAuthoredBlendTree(
+                    animator,
+                    rootPoseSourceNode->blendTree,
+                    1.0f,
+                    true);
+
+                player.speed = std::max(evaluated.speedMultiplier, 0.0f);
+                player.currentClip = evaluated.clipA;
+                player.nextClip = evaluated.manualBlend ? evaluated.clipB : nullptr;
+                player.blendDuration = evaluated.manualBlend ? 1.0f : 0.0f;
+                player.blendTime = evaluated.manualBlend ? std::clamp(evaluated.alpha, 0.0f, 1.0f) : 0.0f;
+                player.manualBlend = evaluated.manualBlend;
+                player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
+
+                animator.initialized = false;
+                ResetCompiledStateMachine(animator.compiledStateMachine);
+                animator.compiledLayers.clear();
+                animator.compiledStateMachineLayoutHash = 0ull;
+                animator.stateGraphRuntimeInstances.clear();
+                UpdateLayerSamples(animator, player);
+                return;
+            }
+
             animator.initialized = false;
-            animator.compiledStateMachine.states.clear();
-            animator.compiledStateMachine.transitions.clear();
-            animator.compiledStateMachine.defaultStateIndex = 0;
+            ResetCompiledStateMachine(animator.compiledStateMachine);
             animator.compiledLayers.clear();
             animator.compiledStateMachineLayoutHash = 0ull;
+            animator.stateGraphRuntimeInstances.clear();
             player.layerSamples.clear();
             return;
         }
@@ -1145,21 +1884,19 @@ void AnimatorSystem::Update(
                 player.selectedClipIndex = std::max(rootClipNode->clipIndex, 0);
 
                 animator.initialized = false;
-                animator.compiledStateMachine.states.clear();
-                animator.compiledStateMachine.transitions.clear();
-                animator.compiledStateMachine.defaultStateIndex = 0;
+                ResetCompiledStateMachine(animator.compiledStateMachine);
                 animator.compiledLayers.clear();
                 animator.compiledStateMachineLayoutHash = 0ull;
+                animator.stateGraphRuntimeInstances.clear();
                 UpdateLayerSamples(animator, player);
                 return;
             }
 
             animator.initialized = false;
-            animator.compiledStateMachine.states.clear();
-            animator.compiledStateMachine.transitions.clear();
-            animator.compiledStateMachine.defaultStateIndex = 0;
+            ResetCompiledStateMachine(animator.compiledStateMachine);
             animator.compiledLayers.clear();
             animator.compiledStateMachineLayoutHash = 0ull;
+            animator.stateGraphRuntimeInstances.clear();
             player.layerSamples.clear();
             return;
         }
@@ -1200,15 +1937,23 @@ void AnimatorSystem::Update(
             return;
         }
 
-        const EvaluatedState activeState = EvaluateState(animator, compiledStateMachine, animator.currentStateIndex);
+        const EvaluatedState activeState = EvaluateState(
+            animator,
+            compiledStateMachine,
+            animator.currentStateIndex,
+            deltaTime,
+            updateGeneration,
+            0u);
 
         const TransitionCandidate candidate = SelectTransitionCandidate(
             animator,
-            player,
             activeState,
             compiledStateMachine,
             stateCount,
-            animator.transitioning);
+            animator.transitioning,
+            animator.currentStateIndex,
+            animator.targetStateIndex,
+            animator.stateTime);
         if (candidate.transition != nullptr)
         {
             const AnimatorCompiledTransition& transition = *candidate.transition;
@@ -1260,8 +2005,20 @@ void AnimatorSystem::Update(
 
         if (animator.transitioning)
         {
-            const EvaluatedState sourceState = EvaluateState(animator, compiledStateMachine, animator.sourceStateIndex);
-            const EvaluatedState targetState = EvaluateState(animator, compiledStateMachine, animator.targetStateIndex);
+            const EvaluatedState sourceState = EvaluateState(
+                animator,
+                compiledStateMachine,
+                animator.sourceStateIndex,
+                deltaTime,
+                updateGeneration,
+                0u);
+            const EvaluatedState targetState = EvaluateState(
+                animator,
+                compiledStateMachine,
+                animator.targetStateIndex,
+                deltaTime,
+                updateGeneration,
+                0u);
 
             const i32 sourcePrimary = DominantClipIndex(
                 ResolveClipIndexByPointer(animator, sourceState.clipA),
@@ -1289,7 +2046,13 @@ void AnimatorSystem::Update(
             return;
         }
 
-        const EvaluatedState evaluated = EvaluateState(animator, compiledStateMachine, animator.currentStateIndex);
+        const EvaluatedState evaluated = EvaluateState(
+            animator,
+            compiledStateMachine,
+            animator.currentStateIndex,
+            deltaTime,
+            updateGeneration,
+            0u);
         if (evaluated.clipA == nullptr)
         {
             player.currentClip = nullptr;

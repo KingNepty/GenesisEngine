@@ -42,6 +42,11 @@ void GraphEditor::SetNodeDoubleClickCallback(NodeDoubleClickCallback callback)
     m_onNodeDoubleClick = static_cast<NodeDoubleClickCallback&&>(callback);
 }
 
+void GraphEditor::SetCreateStateCallback(CreateStateCallback callback)
+{
+    m_onCreateState = static_cast<CreateStateCallback&&>(callback);
+}
+
 void GraphEditor::SetCreateStateGraphCallback(CreateStateGraphCallback callback)
 {
     m_onCreateStateGraph = static_cast<CreateStateGraphCallback&&>(callback);
@@ -359,8 +364,34 @@ void GraphEditor::Draw(Scene::NodeGraph& graph, GraphEditorState& state)
 
     if (ImGui::BeginPopup("canvas_context"))
     {
-        const bool enabled = static_cast<bool>(m_onCreateStateGraph);
-        if (ImGui::MenuItem("Create State Graph", nullptr, false, enabled) && m_onCreateStateGraph)
+        if (ImGui::BeginMenu("Create State"))
+        {
+            const bool canCreateState = static_cast<bool>(m_onCreateState);
+            if (ImGui::MenuItem("Direct Clip", nullptr, false, canCreateState) && m_onCreateState)
+            {
+                m_onCreateState(GraphCreateStateType::DirectClip, state.contextMenuGraphPosition);
+            }
+            if (ImGui::MenuItem("Blend 1D", nullptr, false, canCreateState) && m_onCreateState)
+            {
+                m_onCreateState(GraphCreateStateType::Blend1D, state.contextMenuGraphPosition);
+            }
+            if (ImGui::MenuItem("Blend 2D", nullptr, false, canCreateState) && m_onCreateState)
+            {
+                m_onCreateState(GraphCreateStateType::Blend2D, state.contextMenuGraphPosition);
+            }
+
+            ImGui::EndMenu();
+        }
+
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset Graph View"))
+        {
+            state.panOffset = ImVec2(0.0f, 0.0f);
+            state.zoom = 1.0f;
+        }
+
+        const bool canCreateStateGraph = static_cast<bool>(m_onCreateStateGraph);
+        if (ImGui::MenuItem("Create State Graph", nullptr, false, canCreateStateGraph) && m_onCreateStateGraph)
         {
             m_onCreateStateGraph(state.contextMenuGraphPosition);
         }

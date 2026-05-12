@@ -457,6 +457,7 @@ struct AnimatorState
 {
     std::string      name{};
     AnimatorBlendTree blendTree{};
+    Asset::AssetID   motionGraphId = Asset::AssetID::Invalid();
     f32              speedMultiplier = 1.0f;
     bool             loop = true;
 };
@@ -531,6 +532,18 @@ struct OutputPoseNode
     Asset::AssetID poseInputPinId = Asset::AssetID::Invalid();
 };
 
+struct PoseSourceNode
+{
+    static constexpr const char* kDirectClipTypeName = "DirectClipNode";
+    static constexpr const char* kBlend1DTypeName = "Blend1DNode";
+    static constexpr const char* kBlend2DTypeName = "Blend2DNode";
+
+    Asset::AssetID    nodeId = Asset::AssetID::Invalid();
+    Asset::AssetID    poseOutputPinId = Asset::AssetID::Invalid();
+    std::string       name{};
+    AnimatorBlendTree blendTree{};
+};
+
 struct StateGraphNode
 {
     static constexpr const char* kTypeName = "StateGraphNode";
@@ -546,6 +559,7 @@ struct AnimationGraphAsset
 {
     GraphAsset                  graphAsset{};
     std::vector<OutputPoseNode> outputPoseNodes{};
+    std::vector<PoseSourceNode> poseSourceNodes{};
     std::vector<StateGraphNode> stateGraphNodes{};
 
     [[nodiscard]] OutputPoseNode* FindOutputPoseNode(Asset::AssetID nodeId)
@@ -599,7 +613,66 @@ struct AnimationGraphAsset
 
         return nullptr;
     }
+
+    [[nodiscard]] PoseSourceNode* FindPoseSourceNode(Asset::AssetID nodeId)
+    {
+        for (PoseSourceNode& node : poseSourceNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
+
+    [[nodiscard]] const PoseSourceNode* FindPoseSourceNode(Asset::AssetID nodeId) const
+    {
+        for (const PoseSourceNode& node : poseSourceNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
 };
+
+[[nodiscard]] inline const char* PoseSourceNodeTypeName(AnimatorBlendTreeType type)
+{
+    switch (type)
+    {
+        case AnimatorBlendTreeType::DirectClip: return PoseSourceNode::kDirectClipTypeName;
+        case AnimatorBlendTreeType::Blend1D: return PoseSourceNode::kBlend1DTypeName;
+        case AnimatorBlendTreeType::Blend2D: return PoseSourceNode::kBlend2DTypeName;
+        default: return PoseSourceNode::kDirectClipTypeName;
+    }
+}
+
+[[nodiscard]] inline bool IsPoseSourceNodeType(const std::string& type)
+{
+    return type == PoseSourceNode::kDirectClipTypeName
+        || type == PoseSourceNode::kBlend1DTypeName
+        || type == PoseSourceNode::kBlend2DTypeName;
+}
+
+[[nodiscard]] inline AnimatorBlendTreeType PoseSourceBlendTreeTypeFromNodeType(const std::string& type)
+{
+    if (type == PoseSourceNode::kBlend1DTypeName)
+    {
+        return AnimatorBlendTreeType::Blend1D;
+    }
+
+    if (type == PoseSourceNode::kBlend2DTypeName)
+    {
+        return AnimatorBlendTreeType::Blend2D;
+    }
+
+    return AnimatorBlendTreeType::DirectClip;
+}
 
 struct AnimationGraphInstance
 {
@@ -639,6 +712,26 @@ struct AnimationGraphInstance
 
     GraphPin outputPin{};
     outputPin.id = stateGraphNode.poseOutputPinId;
+    outputPin.name = "Pose";
+    outputPin.direction = PinDirection::Output;
+    outputPin.type = PinType::Pose;
+    outputPin.nodeId = graphNode.id;
+    graphNode.outputs.push_back(static_cast<GraphPin&&>(outputPin));
+
+    return graphNode;
+}
+
+[[nodiscard]] inline GraphNode BuildPoseSourceGraphNode(const PoseSourceNode& poseSourceNode)
+{
+    GraphNode graphNode{};
+    graphNode.id = poseSourceNode.nodeId;
+    graphNode.type = PoseSourceNodeTypeName(poseSourceNode.blendTree.type);
+    graphNode.name = poseSourceNode.name.empty() ? "State" : poseSourceNode.name;
+    graphNode.position = Vec2(300.0f, 180.0f);
+    graphNode.size = Vec2(240.0f, 94.0f);
+
+    GraphPin outputPin{};
+    outputPin.id = poseSourceNode.poseOutputPinId;
     outputPin.name = "Pose";
     outputPin.direction = PinDirection::Output;
     outputPin.type = PinType::Pose;
@@ -878,6 +971,7 @@ struct AnimatorCompiledBlendTree
 struct AnimatorCompiledState
 {
     AnimatorCompiledBlendTree blendTree{};
+    Asset::AssetID            motionGraphId = Asset::AssetID::Invalid();
     f32                       speedMultiplier = 1.0f;
     bool                      loop = true;
 };
@@ -887,6 +981,23 @@ struct AnimatorCompiledStateMachine
     std::vector<AnimatorCompiledState>      states{};
     std::vector<AnimatorCompiledTransition> transitions{};
     i32                                     defaultStateIndex = 0;
+};
+
+struct AnimatorStateGraphRuntimeInstance
+{
+    Asset::AssetID             nodeId = Asset::AssetID::Invalid();
+    AnimatorCompiledStateMachine compiledStateMachine{};
+    u64                        compiledStateMachineLayoutHash = 0ull;
+    u64                        lastEvaluationGeneration = 0ull;
+
+    i32  currentStateIndex = -1;
+    i32  sourceStateIndex = -1;
+    i32  targetStateIndex = -1;
+    f32  stateTime = 0.0f;
+    f32  transitionTime = 0.0f;
+    f32  transitionDuration = 0.0f;
+    bool transitioning = false;
+    bool initialized = false;
 };
 
 struct AnimatorComponent
@@ -910,6 +1021,8 @@ struct AnimatorComponent
     mutable AnimatorCompiledStateMachine compiledStateMachine{};
     mutable u64                          compiledStateMachineLayoutHash = 0ull;
     mutable std::vector<AnimatorCompiledLayer> compiledLayers{};
+    std::vector<AnimatorStateGraphRuntimeInstance> stateGraphRuntimeInstances{};
+    u64                                             runtimeEvaluationGeneration = 0ull;
 
     // Clip pointers are authored by mesh/asset integration code each frame.
     std::vector<const AnimationClip*> clipLibrary{};

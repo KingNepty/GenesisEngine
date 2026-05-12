@@ -134,6 +134,19 @@ State Graph rename must live in the authoritative animation graph data model, no
 
 ---
 
+### Editor/Animation - Graph Authored State Motion Contract
+
+❌ WRONG:
+Restricting root graph output to `StateGraphNode` only and storing every state's motion inline in the state-machine record, which prevents direct root-pose authoring and blocks Unreal-style per-state motion graphs.
+
+✅ CORRECT:
+Support reusable graph-backed pose-source nodes (`Direct Clip`, `Blend 1D`, `Blend 2D`) in generic graph canvases, and let `Create State` allocate a nested motion graph with its own `Output Pose`. Preserve inline state blend-tree data only as compatibility fallback for older assets that do not own a motion graph yet.
+
+RULE:
+Root animation output and authored state motion should resolve through graph-owned pose nodes when present; flat per-state blend-tree payloads are compatibility fallback, not the primary authoring path.
+
+---
+
 ### Editor/Transform - Inspector Rotation Euler Feedback Contract
 
 ❌ WRONG:
@@ -278,6 +291,19 @@ Always ensure graph defaults include a root `Output Pose`, seed/connect a `State
 
 RULE:
 Graph-backed animator evaluation and persistence must keep root output-link validity and legacy state-machine parity, so older payload paths remain stable while NodeGraph ownership becomes authoritative.
+
+---
+
+### Scene/Animation - Nested State Graph Runtime Ownership Contract
+
+❌ WRONG:
+Allowing motion graphs to author nested `StateGraphNode` outputs without giving each nested node its own persistent runtime state and cache invalidation path, which makes nested state machines share the root animator runtime fields or keep stale compiled transition data after graph edits.
+
+✅ CORRECT:
+Store per-node nested runtime instances keyed by `StateGraphNode::nodeId`, advance each nested machine at most once per animator update, and invalidate nested compiled caches when the authored graph layout hash changes, including nested state-machine contents.
+
+RULE:
+Nested state graphs must own isolated runtime state and layout-hash invalidation before authoring exposes them inside motion graphs.
 
 ---
 

@@ -21,6 +21,7 @@ namespace
 static constexpr const char* kGanimatorHeaderPrefix = "GENESIS_GANIMATOR";
 static constexpr u32 kGanimatorVersionLegacy = 1u;
 static constexpr u32 kGanimatorVersionNodeGraph = 3u;
+static constexpr u32 kGanimatorVersionStateMotionGraphs = 4u;
 
 [[nodiscard]] bool IsAbsolutePath(const char* path)
 {
@@ -47,6 +48,8 @@ void PrepareAnimatorForSerialization(AnimatorComponent& animator)
     animator.compiledStateMachine.defaultStateIndex = 0;
     animator.compiledLayers.clear();
     animator.compiledStateMachineLayoutHash = 0ull;
+    animator.stateGraphRuntimeInstances.clear();
+    animator.runtimeEvaluationGeneration = 0ull;
     animator.clipLibrary.clear();
     animator.currentStateIndex = -1;
     animator.sourceStateIndex = -1;
@@ -281,7 +284,10 @@ void AppendAssetIdToken(char* line, usize lineSize, Asset::AssetID assetId)
 
 void RebuildAnimationGraphNodeCaches(AnimationGraphAsset& graphAsset)
 {
+    const std::vector<PoseSourceNode> previousPoseSourceNodes = graphAsset.poseSourceNodes;
+
     graphAsset.outputPoseNodes.clear();
+    graphAsset.poseSourceNodes.clear();
     graphAsset.stateGraphNodes.clear();
 
     for (const NodeGraph& graph : graphAsset.graphAsset.graphs)
@@ -342,6 +348,44 @@ void RebuildAnimationGraphNodeCaches(AnimationGraphAsset& graphAsset)
                 }
 
                 graphAsset.stateGraphNodes.push_back(static_cast<StateGraphNode&&>(stateGraph));
+                continue;
+            }
+
+            if (IsPoseSourceNodeType(node.type))
+            {
+                PoseSourceNode poseSource{};
+                poseSource.nodeId = node.id;
+                poseSource.name = node.name;
+                poseSource.blendTree.type = PoseSourceBlendTreeTypeFromNodeType(node.type);
+                for (const PoseSourceNode& previousPoseSource : previousPoseSourceNodes)
+                {
+                    if (previousPoseSource.nodeId == node.id)
+                    {
+                        poseSource.blendTree = previousPoseSource.blendTree;
+                        break;
+                    }
+                }
+                poseSource.blendTree.type = PoseSourceBlendTreeTypeFromNodeType(node.type);
+                if (poseSource.name.empty())
+                {
+                    poseSource.name = "State";
+                }
+
+                for (const GraphPin& pin : node.outputs)
+                {
+                    if (pin.direction == PinDirection::Output && pin.type == PinType::Pose)
+                    {
+                        poseSource.poseOutputPinId = pin.id;
+                        break;
+                    }
+                }
+
+                if (!poseSource.poseOutputPinId.IsValid())
+                {
+                    poseSource.poseOutputPinId = GenerateGraphId();
+                }
+
+                graphAsset.poseSourceNodes.push_back(static_cast<PoseSourceNode&&>(poseSource));
             }
         }
     }
@@ -567,6 +611,92 @@ void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
                 node.outputs.push_back(static_cast<GraphPin&&>(pin));
             }
 
+            if (formatVersion >= kGanimatorVersionStateMotionGraphs && IsPoseSourceNodeType(node.type))
+            {
+                PoseSourceNode poseSource{};
+                poseSource.nodeId = node.id;
+                poseSource.name = node.name;
+                poseSource.blendTree.type = PoseSourceBlendTreeTypeFromNodeType(node.type);
+                if (!node.outputs.empty())
+                {
+                    poseSource.poseOutputPinId = node.outputs[0].id;
+                }
+
+                int clipIndex = -1;
+                unsigned long long clipAssetIdHigh = 0ull;
+                unsigned long long clipAssetIdLow = 0ull;
+                char parameterXToken[512] = {};
+                char parameterYToken[512] = {};
+                unsigned int points1DCount = 0u;
+                if (!ParseNextInt(cursor, clipIndex)
+                    || !ParseNextUInt64(cursor, clipAssetIdHigh)
+                    || !ParseNextUInt64(cursor, clipAssetIdLow)
+                    || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+                    || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+                    || !ParseNextUInt(cursor, points1DCount))
+                {
+                    return false;
+                }
+
+                poseSource.blendTree.clipIndex = clipIndex;
+                poseSource.blendTree.clipAssetId = Asset::AssetID{
+                    static_cast<u64>(clipAssetIdHigh),
+                    static_cast<u64>(clipAssetIdLow)};
+                poseSource.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
+                poseSource.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
+
+                for (u32 pointIndex = 0u; pointIndex < points1DCount; ++pointIndex)
+                {
+                    AnimatorBlendTree1DPoint point{};
+                    int pointClipIndex = -1;
+                    unsigned long long pointAssetIdHigh = 0ull;
+                    unsigned long long pointAssetIdLow = 0ull;
+                    if (!ParseNextFloat(cursor, point.threshold)
+                        || !ParseNextInt(cursor, pointClipIndex)
+                        || !ParseNextUInt64(cursor, pointAssetIdHigh)
+                        || !ParseNextUInt64(cursor, pointAssetIdLow))
+                    {
+                        return false;
+                    }
+
+                    point.clipIndex = pointClipIndex;
+                    point.animationAssetId = Asset::AssetID{
+                        static_cast<u64>(pointAssetIdHigh),
+                        static_cast<u64>(pointAssetIdLow)};
+                    poseSource.blendTree.points1D.push_back(point);
+                }
+
+                unsigned int points2DCount = 0u;
+                if (!ParseNextUInt(cursor, points2DCount))
+                {
+                    return false;
+                }
+
+                for (u32 pointIndex = 0u; pointIndex < points2DCount; ++pointIndex)
+                {
+                    AnimatorBlendTree2DPoint point{};
+                    int pointClipIndex = -1;
+                    unsigned long long pointAssetIdHigh = 0ull;
+                    unsigned long long pointAssetIdLow = 0ull;
+                    if (!ParseNextFloat(cursor, point.position.x)
+                        || !ParseNextFloat(cursor, point.position.y)
+                        || !ParseNextInt(cursor, pointClipIndex)
+                        || !ParseNextUInt64(cursor, pointAssetIdHigh)
+                        || !ParseNextUInt64(cursor, pointAssetIdLow))
+                    {
+                        return false;
+                    }
+
+                    point.clipIndex = pointClipIndex;
+                    point.animationAssetId = Asset::AssetID{
+                        static_cast<u64>(pointAssetIdHigh),
+                        static_cast<u64>(pointAssetIdLow)};
+                    poseSource.blendTree.points2D.push_back(point);
+                }
+
+                parsedAsset.poseSourceNodes.push_back(static_cast<PoseSourceNode&&>(poseSource));
+            }
+
             graph.nodes.push_back(static_cast<GraphNode&&>(node));
         }
 
@@ -687,6 +817,60 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
                     static_cast<unsigned int>(output.direction),
                     static_cast<unsigned int>(output.type));
             }
+
+            if (const PoseSourceNode* poseSourceNode = graphAsset.FindPoseSourceNode(node.id))
+            {
+                char parameterXToken[512] = {};
+                char parameterYToken[512] = {};
+                EncodeAnimatorStringToken(poseSourceNode->blendTree.parameterX, parameterXToken, sizeof(parameterXToken));
+                EncodeAnimatorStringToken(poseSourceNode->blendTree.parameterY, parameterYToken, sizeof(parameterYToken));
+
+                const usize poseDataStart = std::strlen(line);
+                std::snprintf(
+                    line + poseDataStart,
+                    lineSize - poseDataStart,
+                    " %d %llu %llu %s %s %u",
+                    poseSourceNode->blendTree.clipIndex,
+                    static_cast<unsigned long long>(poseSourceNode->blendTree.clipAssetId.high),
+                    static_cast<unsigned long long>(poseSourceNode->blendTree.clipAssetId.low),
+                    parameterXToken,
+                    parameterYToken,
+                    static_cast<unsigned int>(poseSourceNode->blendTree.points1D.size()));
+
+                for (const AnimatorBlendTree1DPoint& point : poseSourceNode->blendTree.points1D)
+                {
+                    const usize pointStart = std::strlen(line);
+                    std::snprintf(
+                        line + pointStart,
+                        lineSize - pointStart,
+                        " %.9g %d %llu %llu",
+                        point.threshold,
+                        point.clipIndex,
+                        static_cast<unsigned long long>(point.animationAssetId.high),
+                        static_cast<unsigned long long>(point.animationAssetId.low));
+                }
+
+                const usize points2Start = std::strlen(line);
+                std::snprintf(
+                    line + points2Start,
+                    lineSize - points2Start,
+                    " %u",
+                    static_cast<unsigned int>(poseSourceNode->blendTree.points2D.size()));
+
+                for (const AnimatorBlendTree2DPoint& point : poseSourceNode->blendTree.points2D)
+                {
+                    const usize pointStart = std::strlen(line);
+                    std::snprintf(
+                        line + pointStart,
+                        lineSize - pointStart,
+                        " %.9g %.9g %d %llu %llu",
+                        point.position.x,
+                        point.position.y,
+                        point.clipIndex,
+                        static_cast<unsigned long long>(point.animationAssetId.high),
+                        static_cast<unsigned long long>(point.animationAssetId.low));
+                }
+            }
         }
 
         for (const GraphLink& link : graph.links)
@@ -699,6 +883,7 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
 }
 
 [[nodiscard]] bool ParseAnimatorGraphToken(const char* tokenStart,
+                                           u32 formatVersion,
                                            AnimatorComponent& outAnimator,
                                            int& outCharsConsumed)
 {
@@ -760,6 +945,7 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
     for (u32 stateIndex = 0u; stateIndex < static_cast<u32>(stateCount); ++stateIndex)
     {
         char stateNameToken[512] = {};
+        Asset::AssetID motionGraphId = Asset::AssetID::Invalid();
         float speedMultiplier = 1.0f;
         unsigned int loop = 1u;
         unsigned int treeTypeRaw = 0u;
@@ -771,6 +957,7 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
         unsigned int points1DCount = 0u;
 
         if (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+            || (formatVersion >= kGanimatorVersionStateMotionGraphs && !ParseNextAssetId(cursor, motionGraphId))
             || !ParseNextFloat(cursor, speedMultiplier)
             || !ParseNextUInt(cursor, loop)
             || !ParseNextUInt(cursor, treeTypeRaw)
@@ -786,6 +973,7 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
 
         AnimatorState state{};
         state.name = DecodeAnimatorStringToken(stateNameToken);
+        state.motionGraphId = motionGraphId;
         state.speedMultiplier = speedMultiplier;
         state.loop = (loop != 0u);
         state.blendTree.type = static_cast<AnimatorBlendTreeType>(
@@ -984,8 +1172,15 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
         std::snprintf(
             line + stateStart,
             lineSize - stateStart,
-            " %s %.9g %u %u %d %llu %llu %s %s %u",
-            stateNameToken,
+            " %s",
+            stateNameToken);
+        AppendAssetIdToken(line, lineSize, state.motionGraphId);
+
+        const usize stateDataStart = std::strlen(line);
+        std::snprintf(
+            line + stateDataStart,
+            lineSize - stateDataStart,
+            " %.9g %u %u %d %llu %llu %s %s %u",
             state.speedMultiplier,
             state.loop ? 1u : 0u,
             static_cast<u32>(state.blendTree.type),
@@ -1218,7 +1413,7 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
         return false;
     }
 
-    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionNodeGraph);
+    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionStateMotionGraphs);
     const int graphResult = std::fprintf(file, "%s\n", graphLine);
     const int nodeGraphResult = std::fprintf(file, "%s\n", nodeGraphLine);
     std::fclose(file);
@@ -1290,7 +1485,7 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
             && std::isspace(static_cast<unsigned char>(cursor[2])) != 0)
         {
             int charsConsumed = 0;
-            if (!ParseAnimatorGraphToken(cursor, parsedAnimator, charsConsumed))
+            if (!ParseAnimatorGraphToken(cursor, parsedVersion, parsedAnimator, charsConsumed))
             {
                 std::fclose(file);
                 return false;
