@@ -10,6 +10,7 @@
 #include <Genesis/Core/Math/Vec2.h>
 #include <Genesis/Core/Math/Vec3.h>
 #include <Genesis/Core/Math/Vec4.h>
+#include <Genesis/Scene/NodeGraph.h>
 
 #include <algorithm>
 #include <cmath>
@@ -522,6 +523,151 @@ struct AnimationGraph
     }
 };
 
+struct OutputPoseNode
+{
+    static constexpr const char* kTypeName = "OutputPoseNode";
+
+    Asset::AssetID nodeId = Asset::AssetID::Invalid();
+    Asset::AssetID poseInputPinId = Asset::AssetID::Invalid();
+};
+
+struct StateGraphNode
+{
+    static constexpr const char* kTypeName = "StateGraphNode";
+
+    Asset::AssetID       nodeId = Asset::AssetID::Invalid();
+    Asset::AssetID       poseOutputPinId = Asset::AssetID::Invalid();
+    Asset::AssetID       subGraphId = Asset::AssetID::Invalid();
+    std::string          name{};
+    AnimatorStateMachine stateMachine{};
+};
+
+struct AnimationGraphAsset
+{
+    GraphAsset                  graphAsset{};
+    std::vector<OutputPoseNode> outputPoseNodes{};
+    std::vector<StateGraphNode> stateGraphNodes{};
+
+    [[nodiscard]] OutputPoseNode* FindOutputPoseNode(Asset::AssetID nodeId)
+    {
+        for (OutputPoseNode& node : outputPoseNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
+
+    [[nodiscard]] const OutputPoseNode* FindOutputPoseNode(Asset::AssetID nodeId) const
+    {
+        for (const OutputPoseNode& node : outputPoseNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
+
+    [[nodiscard]] StateGraphNode* FindStateGraphNode(Asset::AssetID nodeId)
+    {
+        for (StateGraphNode& node : stateGraphNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
+
+    [[nodiscard]] const StateGraphNode* FindStateGraphNode(Asset::AssetID nodeId) const
+    {
+        for (const StateGraphNode& node : stateGraphNodes)
+        {
+            if (node.nodeId == nodeId)
+            {
+                return &node;
+            }
+        }
+
+        return nullptr;
+    }
+};
+
+struct AnimationGraphInstance
+{
+    GraphInstance graphInstance{};
+};
+
+[[nodiscard]] inline GraphNode BuildOutputPoseGraphNode(const OutputPoseNode& outputPoseNode)
+{
+    GraphNode graphNode{};
+    graphNode.id = outputPoseNode.nodeId;
+    graphNode.type = OutputPoseNode::kTypeName;
+    graphNode.name = "Output Pose";
+    graphNode.position = Vec2(640.0f, 180.0f);
+    graphNode.size = Vec2(220.0f, 94.0f);
+    graphNode.deletable = false;
+
+    GraphPin inputPin{};
+    inputPin.id = outputPoseNode.poseInputPinId;
+    inputPin.name = "Pose";
+    inputPin.direction = PinDirection::Input;
+    inputPin.type = PinType::Pose;
+    inputPin.nodeId = graphNode.id;
+    graphNode.inputs.push_back(static_cast<GraphPin&&>(inputPin));
+
+    return graphNode;
+}
+
+[[nodiscard]] inline GraphNode BuildStateGraphGraphNode(const StateGraphNode& stateGraphNode)
+{
+    GraphNode graphNode{};
+    graphNode.id = stateGraphNode.nodeId;
+    graphNode.type = StateGraphNode::kTypeName;
+    graphNode.name = stateGraphNode.name.empty() ? "State Graph" : stateGraphNode.name;
+    graphNode.position = Vec2(300.0f, 180.0f);
+    graphNode.size = Vec2(240.0f, 94.0f);
+    graphNode.subGraphId = stateGraphNode.subGraphId;
+
+    GraphPin outputPin{};
+    outputPin.id = stateGraphNode.poseOutputPinId;
+    outputPin.name = "Pose";
+    outputPin.direction = PinDirection::Output;
+    outputPin.type = PinType::Pose;
+    outputPin.nodeId = graphNode.id;
+    graphNode.outputs.push_back(static_cast<GraphPin&&>(outputPin));
+
+    return graphNode;
+}
+
+[[nodiscard]] inline AnimationGraphAsset CreateDefaultAnimationGraphAsset()
+{
+    AnimationGraphAsset asset{};
+
+    NodeGraph mainGraph{};
+    mainGraph.id = GenerateGraphId();
+    mainGraph.name = "Main Graph";
+
+    OutputPoseNode outputPoseNode{};
+    outputPoseNode.nodeId = GenerateGraphId();
+    outputPoseNode.poseInputPinId = GenerateGraphId();
+    mainGraph.nodes.push_back(BuildOutputPoseGraphNode(outputPoseNode));
+
+    asset.graphAsset.rootGraphId = mainGraph.id;
+    asset.graphAsset.graphs.push_back(static_cast<NodeGraph&&>(mainGraph));
+    asset.outputPoseNodes.push_back(static_cast<OutputPoseNode&&>(outputPoseNode));
+
+    return asset;
+}
+
 [[nodiscard]] inline bool SampleAnimationClipPose(
     const AnimationClip& clip,
     const Skeleton& skeleton,
@@ -745,6 +891,9 @@ struct AnimatorCompiledStateMachine
 
 struct AnimatorComponent
 {
+    AnimationGraphAsset graphAsset = CreateDefaultAnimationGraphAsset();
+    AnimationGraphInstance graphInstance{};
+
     AnimationGraph graph{};
     AnimatorStateMachine stateMachine{};
     std::vector<AnimatorParameter> parameters{};

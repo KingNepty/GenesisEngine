@@ -106,6 +106,7 @@ void PrepareAnimatorForSerialization(AnimatorComponent& animator)
     animator.transitionDuration = 0.0f;
     animator.transitioning = false;
     animator.initialized = false;
+    animator.graphInstance.graphInstance.rootGraphId = animator.graphAsset.graphAsset.rootGraphId;
 }
 
 [[nodiscard]] u8 HexNibbleValue(char c)

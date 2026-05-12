@@ -1951,6 +1951,40 @@ void NormalizeSlashes(std::string& path)
     }
 }
 
+[[nodiscard]] bool HydrateLinkedAnimatorControllers(ECS::Registry& registry,
+                                                    const Asset::AssetDatabase* assetDatabase,
+                                                    const char* projectRoot)
+{
+    if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0')
+    {
+        return true;
+    }
+
+    bool allHydrated = true;
+    ECS::Query<ECS::Write<Scene::AnimatorComponent>> animatorQuery(registry);
+    animatorQuery.ForEach([&](Scene::AnimatorComponent& animator)
+    {
+        if (!animator.controllerAssetId.IsValid() || !Scene::IsAnimatorAuthoringEmpty(animator))
+        {
+            return;
+        }
+
+        if (!Scene::HydrateAnimatorFromControllerAsset(assetDatabase,
+                                                       projectRoot,
+                                                       animator,
+                                                       true))
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[EditorApp] Failed to hydrate linked animator controller %llu:%llu",
+                         static_cast<unsigned long long>(animator.controllerAssetId.high),
+                         static_cast<unsigned long long>(animator.controllerAssetId.low));
+            allHydrated = false;
+        }
+    });
+
+    return allHydrated;
+}
+
 [[nodiscard]] bool SaveLinkedAnimatorControllerSources(ECS::Registry& registry,
                                                        const Asset::AssetDatabase* assetDatabase,
                                                        const char* projectRoot)
@@ -5151,7 +5185,20 @@ void EditorApp::RunFrame()
 
                         if (ImGui::CollapsingHeader("Blend Tree Details", ImGuiTreeNodeFlags_DefaultOpen))
                         {
-                            m_animatorBlendTreePanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
+                            Scene::AnimatorComponent* standaloneAnimator =
+                                m_animationGraphPanel.GetStandaloneAnimatorMutable();
+                            if (standaloneAnimator != nullptr)
+                            {
+                                m_animatorBlendTreePanel.DrawContent(
+                                    *standaloneAnimator,
+                                    ECS::Entity::Invalid(),
+                                    *ctx.registry,
+                                    m_assetDatabase);
+                            }
+                            else
+                            {
+                                m_animatorBlendTreePanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
+                            }
                         }
                     }
                     ImGui::End();
@@ -6785,6 +6832,12 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
     EnsureSceneSettingsEntities(dst);
 
+    if (!HydrateLinkedAnimatorControllers(dst, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Scene opened, but one or more linked animator controllers failed to hydrate.");
+    }
+
     m_state.ClearSelection();
     m_selectionSystem.Clear();
     m_subMeshProxyStore.Clear();
@@ -6858,6 +6911,12 @@ bool EditorApp::SaveSceneToPath(const char* scenePath)
     ECS::Registry& dst = tempWorld.GetRegistry();
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
 
+    if (!HydrateLinkedAnimatorControllers(dst, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Scene save is proceeding with one or more linked animator controllers unresolved.");
+    }
+
     Scene::SceneSerializer serializer(m_ctx->systemAllocator);
     auto result = serializer.SaveWorld(tempWorld, StringView(scenePath));
     if (result.IsError())
@@ -6866,7 +6925,7 @@ bool EditorApp::SaveSceneToPath(const char* scenePath)
         return false;
     }
 
-    if (!SaveLinkedAnimatorControllerSources(src, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    if (!SaveLinkedAnimatorControllerSources(dst, m_assetDatabase, m_cachedProjectRootStr.c_str()))
     {
         GEN_LOG_WARN(kLogCategory,
                      "[EditorApp] Scene saved, but one or more linked animator source assets failed to save.");
@@ -6958,6 +7017,14 @@ bool EditorApp::CreatePrefabFromSelectedEntity(const std::filesystem::path& dest
     Scene::World prefabWorld(m_ctx->systemAllocator, "PrefabSaveWorld");
     CopyEntitySubtreeToRegistry(sourceRegistry, m_state.selectedEntity, prefabWorld.GetRegistry(), m_ctx->systemAllocator);
 
+    if (!HydrateLinkedAnimatorControllers(prefabWorld.GetRegistry(),
+                                          m_assetDatabase,
+                                          m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Prefab save is proceeding with one or more linked animator controllers unresolved.");
+    }
+
     Scene::SceneSerializer serializer(m_ctx->systemAllocator);
     const std::string prefabPathString = prefabPath.generic_string();
     auto result = serializer.SaveWorld(prefabWorld, StringView(prefabPathString.c_str()));
@@ -6965,6 +7032,14 @@ bool EditorApp::CreatePrefabFromSelectedEntity(const std::filesystem::path& dest
     {
         GEN_LOG_ERROR(kLogCategory, "[EditorApp] Failed to save prefab: %s", prefabPathString.c_str());
         return false;
+    }
+
+    if (!SaveLinkedAnimatorControllerSources(prefabWorld.GetRegistry(),
+                                             m_assetDatabase,
+                                             m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Prefab saved, but one or more linked animator source assets failed to save.");
     }
 
     m_assetBrowserPanel.Refresh();

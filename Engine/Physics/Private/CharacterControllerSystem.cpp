@@ -536,6 +536,16 @@ static void ApplyMouseLookToActivePlayCamera(
     return centerPosition - Vec3::Up() * feetToCenter;
 }
 
+[[nodiscard]] static Vec3 ComputeCharacterCenterOffset(
+    const Scene::TransformComponent& transform,
+    const PhysicsColliderComponent& collider)
+{
+    // Keep the character sweep center aligned with the authored collider offset
+    // after local rotation/scale are applied.
+    const Mat4x4 localShapeTransform = Mat4x4::TRS(Vec3::Zero(), transform.localRotation, transform.localScale);
+    return localShapeTransform.TransformPoint(collider.centerOffset);
+}
+
 [[nodiscard]] static bool SweepForDisplacement(
     ECS::Registry& registry,
     const PhysicsColliderComponent& collider,
@@ -706,8 +716,9 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
         const f32 feetToCenter = ComputeFeetToCenterOffset(collider);
         const Vec3 up = Vec3::Up();
-        Vec3 position = FeetFromCenter(tx.localPosition, feetToCenter);
-        Vec3 center = CenterFromFeet(position, feetToCenter);
+        const Vec3 initialCenterOffset = ComputeCharacterCenterOffset(tx, collider);
+        Vec3 center = tx.localPosition + initialCenterOffset;
+        Vec3 position = FeetFromCenter(center, feetToCenter);
 
         const PhysicsQueryFilter collisionFilter{
             .mask = 0xFFFFFFFFu,
@@ -1270,7 +1281,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             }
         }
 
-        tx.localPosition = center;
+        const Vec3 finalCenterOffset = ComputeCharacterCenterOffset(tx, collider);
+        tx.localPosition = center - finalCenterOffset;
         tx.dirty = true;
         controller.grounded = finalGrounded;
 

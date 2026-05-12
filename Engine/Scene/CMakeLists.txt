@@ -8,6 +8,7 @@
 genesis_add_module(
     NAME Scene
     SOURCES
+        Private/NodeGraph.cpp
         Private/AnimatorSource.cpp
         Private/AnimatorSystem.cpp
         Private/AnimationSystem.cpp
@@ -21,6 +22,7 @@ genesis_add_module(
         Private/SceneSerializer.cpp
         Private/SceneManager.cpp
     HEADERS
+        Include/Genesis/Scene/NodeGraph.h
         Include/Genesis/Scene/AnimatorSource.h
         Include/Genesis/Scene/ActiveComponent.h
         Include/Genesis/Scene/AnimatorSystem.h

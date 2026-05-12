@@ -20,6 +20,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Core;
+static constexpr i32 kOutputPoseStateIndex = -2;
 
 struct EvaluatedState
 {
@@ -46,8 +47,65 @@ struct TransitionCandidate
     return std::clamp(index, 0, count - 1);
 }
 
+[[nodiscard]] static bool HasStateOutputPoseLink(
+    const AnimatorCompiledStateMachine& compiledStateMachine,
+    i32 stateIndex)
+{
+    for (const AnimatorCompiledTransition& transition : compiledStateMachine.transitions)
+    {
+        if (transition.fromStateIndex == stateIndex
+            && transition.toStateIndex == kOutputPoseStateIndex)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] static const StateGraphNode* ResolveConnectedStateGraphNode(const AnimatorComponent& animator)
+{
+    const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
+    if (rootGraph == nullptr || animator.graphAsset.outputPoseNodes.empty())
+    {
+        return nullptr;
+    }
+
+    const Asset::AssetID outputPoseInputPin = animator.graphAsset.outputPoseNodes[0].poseInputPinId;
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const GraphLink& link : rootGraph->links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const GraphNode& graphNode : rootGraph->nodes)
+        {
+            for (const GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindStateGraphNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 [[nodiscard]] static const AnimatorStateMachine* ResolveRootStateMachine(const AnimatorComponent& animator)
 {
+    if (const StateGraphNode* node = ResolveConnectedStateGraphNode(animator))
+    {
+        return &node->stateMachine;
+    }
+
     if (const StateMachineNode* node = animator.graph.GetRootStateMachineNode())
     {
         return &node->stateMachine;
@@ -172,6 +230,16 @@ struct TransitionCandidate
     hash = HashCombine(hash, ComputeClipLibrarySignature(animator));
     hash = HashCombine(hash, animator.controllerAssetId.high);
     hash = HashCombine(hash, animator.controllerAssetId.low);
+    hash = HashCombine(hash, animator.graphAsset.graphAsset.rootGraphId.high);
+    hash = HashCombine(hash, animator.graphAsset.graphAsset.rootGraphId.low);
+    hash = HashCombine(hash, static_cast<u64>(animator.graphAsset.graphAsset.graphs.size()));
+    for (const NodeGraph& graph : animator.graphAsset.graphAsset.graphs)
+    {
+        hash = HashCombine(hash, graph.id.high);
+        hash = HashCombine(hash, graph.id.low);
+        hash = HashCombine(hash, static_cast<u64>(graph.nodes.size()));
+        hash = HashCombine(hash, static_cast<u64>(graph.links.size()));
+    }
     hash = HashCombine(hash, static_cast<u64>(animator.graph.rootClipNodeIndex));
     hash = HashCombine(hash, static_cast<u64>(animator.graph.rootStateMachineNodeIndex));
 
@@ -724,6 +792,12 @@ static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlaye
 
     const i32 clampedStateIndex = ClampStateIndex(stateIndex, stateCount);
     if (clampedStateIndex < 0)
+    {
+        return result;
+    }
+
+    // Subgraph output is explicit: no authored state->OutputPose link means no emitted pose.
+    if (!HasStateOutputPoseLink(compiledStateMachine, clampedStateIndex))
     {
         return result;
     }

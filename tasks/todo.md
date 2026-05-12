@@ -1,3 +1,135 @@
+# TODO - Animation Graph Canvas Wheel Ownership Follow-up (2026-05-12)
+
+## Plan
+- [x] Inspect the current graph canvas wheel path to confirm why panel scroll still leaks while zooming.
+- [x] Claim mouse-wheel ownership on the hovered graph canvas in both root-graph and state-graph editing paths.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression lesson if the fix holds.
+
+## Review
+- Root cause: the graph canvases were only mutating `io.MouseWheel` after hover detection. That kept the local zoom code working, but it did not reliably stop Dear ImGui from routing the same wheel event to the parent scrolling panel first.
+- Fix:
+	- root graph canvas now calls `ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY/X)` on its invisible canvas item in `GraphEditor`,
+	- state-graph subcanvas now claims the same wheel keys on its canvas dummy item in `AnimationGraphPanel`,
+	- local zoom logic still clears the wheel deltas after consuming them so the canvas doesn't process the same input twice internally.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Output Pose Visual Removal (2026-05-12)
+
+## Plan
+- [x] Remove the visible `Output Pose` node from state-graph subgraph canvas rendering.
+- [x] Preserve existing state-graph output semantics unless the visual removal requires a direct interaction replacement.
+- [x] Validate touched diagnostics + `GenesisEditor` build.
+
+## Review
+- Removed the visible `Output Pose` node, its click target, and its on-canvas output-link wire rendering from the subgraph canvas in `AnimationGraphPanel`.
+- Kept the existing output-link behavior intact through the state node context menu (`Link To Output Pose` / `Unlink From Output Pose`) and inspector status text, so the explicit-output contract still holds without the extra visual node.
+- Updated pending-link hint text to target only states, since `Output Pose` is no longer a direct canvas target in subgraph view.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched panel file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Rename Persistence Fix (2026-05-12)
+
+## Plan
+- [x] Trace state-graph naming ownership across graph nodes, subgraph containers, and `StateGraphNode` cache rebuilds.
+- [x] Move state-graph display name into authoritative data flow so rename survives cache rebuilds and default seeding.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression lesson.
+
+## Review
+- Root cause: state-graph rename was not actually owned by the authoritative animation graph cache. `StateGraphNode` had no `name` field, `BuildStateGraphGraphNode(...)` defaulted to hardcoded `"State Graph"`, and `RebuildAnimationGraphNodeCaches(...)` rebuilt `stateGraphNodes` without preserving names.
+- Fix:
+	- added persistent `StateGraphNode::name`,
+	- graph-node builder now uses that name instead of hardcoded fallback when available,
+	- cache rebuild recovers the name from the root graph node first, then subgraph name as fallback,
+	- default seeding and create-state flow now initialize/synchronize `StateGraphNode::name`,
+	- rename callback now updates graph node + `StateGraphNode` cache + subgraph name together.
+- Validation:
+	- `get_errors` reported no diagnostics in touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Output Pose + Node Actions + Wheel Ownership Fix (2026-05-12)
+
+## Plan
+- [x] Replace subgraph `Exit` endpoint with explicit `Output Pose` endpoint behavior.
+- [x] Require explicit state-to-output link for pose emission (no link => no output clip).
+- [x] Add right-click rename/delete actions for State Graph nodes and keyboard delete shortcut in root graph canvas.
+- [x] Fix canvas wheel ownership so panel scrolling does not occur while hovering graph canvas.
+- [x] Validate touched diagnostics + `GenesisEditor` build and record regression lessons.
+
+## Review
+- Replaced the subgraph endpoint node visuals and interaction from `Exit` to `Output Pose`, with explicit state->output link rendering and authoring.
+- Introduced explicit Output Pose wiring contract using transition target sentinel `-2`:
+	- panel authoring now allows linking/unlinking state output,
+	- runtime pose emission now returns no output when the active state is not linked to Output Pose.
+- Extended reusable `GraphEditor` with node context actions and deletion shortcut:
+	- right-click node: `Rename`, `Delete`,
+	- keyboard delete on hovered root canvas removes selected state-graph node(s),
+	- panel callback preserves ownership by deleting corresponding subgraphs/stateGraph entries.
+- Fixed graph wheel ownership behavior by consuming wheel input within hovered graph canvas paths (root graph editor + subgraph canvas), preventing simultaneous panel scroll while zooming.
+- Follow-up hardening:
+	- root/subgraph canvas now consume both vertical and horizontal wheel channels while hovered,
+	- rename now applies directly to graph-node label before panel callback side-effects, avoiding no-op rename when metadata callback constraints fail.
+	- rename popup opening is now deferred until after the node context popup closes, avoiding ImGui popup-nesting behavior where `Right click -> Rename` appeared to do nothing.
+- Validation:
+	- `get_errors` reported no diagnostics in touched files.
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (result code `0`).
+
+# TODO - State Graph Uniqueness Fix (2026-05-12)
+
+## Plan
+- [x] Inspect Animation System state-graph creation path to confirm why new graphs appear non-unique.
+- [x] Patch creation flow so each State Graph node/subgraph has a unique identity and user-visible distinction.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression lesson.
+
+## Review
+- Root cause: newly created state-graph nodes reused indistinguishable defaults (same visible label and cloned legacy machine payload), and repeated creation at identical coordinates could stack nodes so authoring appeared to create only one graph.
+- Fix in `AnimationGraphPanel` create-state callback:
+	- generate collision-safe unique IDs against existing graph/node/pin/link IDs,
+	- assign unique user-visible names (`State Graph N`) for both node and subgraph,
+	- seed new subgraphs with independent empty `AnimatorStateMachine` data instead of cloning the current legacy machine,
+	- offset placement if a node already exists at the requested graph position,
+	- only auto-wire output pose when it has no existing incoming link (avoid stealing output from prior graphs).
+- Validation:
+	- `get_errors` reported no blocking diagnostics in touched files.
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (result code `0`).
+
+# TODO - Animation Graph Refactor To NodeGraph (2026-05-11)
+
+## Plan
+- [x] Phase 1: Introduce generic `NodeGraph` framework data types and helpers (nodes, pins, links, graph asset/instance) without changing runtime behavior.
+- [x] Phase 2: Add animation-specific node types (`OutputPoseNode`, `StateGraphNode`) and default graph seeding helpers.
+- [x] Phase 3: Upgrade `.ganimator` serialization to persist graph payload while keeping legacy load compatibility.
+- [x] Phase 4: Integrate graph editor shell (root graph with `Output Pose`, create/connect `State Graph`, subgraph navigation scaffolding).
+- [x] Phase 5: Wrap current animator state machine runtime inside `StateGraphNode` evaluation path.
+- [x] Phase 6: Wire `AnimatorComponent` to graph asset/instance ownership and keep parameter/layer parity.
+- [x] Phase 7: Validate `GenesisEditor` build + touched diagnostics and update docs/lessons for new workflow.
+
+## Review
+- Added reusable graph primitives in `Engine/Scene` (`NodeGraph`, `GraphNode`, `GraphPin`, `GraphLink`, `GraphAsset`, `GraphInstance`) and wired them into `GenesisScene`.
+- Extended animation authoring/runtime data with graph-backed assets (`OutputPoseNode`, `StateGraphNode`, graph caches) while preserving legacy state machine/blend tree behavior.
+- Upgraded `.ganimator` IO to support versioned graph payload persistence with legacy compatibility paths and default graph seeding.
+- Updated Animation System editor shell to display/manage root graph nodes, create/connect `State Graph` nodes, and navigate graph hierarchy scaffolding.
+- Runtime now resolves root animator execution from the graph-connected `StateGraphNode` with fallback parity to legacy machine data.
+- Scene serialization path updated so graph-backed animator state remains synchronized with existing animator tokens.
+- Validation:
+	- `Build_CMakeTools` succeeded for target `GenesisEditor` (result code `0`).
+	- `get_errors` reported no blocking diagnostics in touched files.
+
+# TODO - Character Controller Capsule Center Offset Seam Fix (2026-05-02)
+
+## Plan
+- [x] Confirm the controller is still treating `TransformComponent::localPosition` as the capsule center instead of honoring `ColliderComponent::centerOffset`.
+- [x] Patch `CharacterControllerSystem` so sweep/grounding use `localPosition + transformed(centerOffset)` and write back `localPosition` as `center - transformed(centerOffset)`.
+- [x] Validate the touched slice with a `GenesisEditor` build, then record the regression lesson.
+
+## Review
+- Root cause: `CharacterControllerSystem` still assumed `TransformComponent::localPosition` was the capsule center, even though `ColliderComponent::centerOffset` is part of the runtime collider contract used by the rest of physics.
+- Fix: controller sweep/grounding now derives the capsule center from `localPosition + transformed(centerOffset)` and writes the transform back as `center - transformed(centerOffset)`, keeping the collider center stable across movement and facing updates.
+- Validation:
+	- `build-genesiseditor` succeeded after the patch.
+
 # TODO - Orbit Camera Pivot Authority + Play Render Pose Regression Fix (2026-05-02)
 
 ## Plan
@@ -218,6 +350,87 @@
 - Validation: `get_errors` reported no diagnostics in touched files and `Build_CMakeTools` succeeded for `GenesisEditor`.
 
 # TODO - Animation Graph Node Interaction + Create-State Menu Readability (2026-04-30)
+
+# TODO - Character Orbit Movement Direction Fix (2026-05-02)
+
+## Plan
+- [x] Inspect the third-person character controller and Lua locomotion script to isolate the movement-direction ownership bug.
+- [x] Align orbit-camera movement basis resolution with the active camera pose the player sees while preserving orbit ownership.
+- [x] Re-check the Lua locomotion seam and only change it if it still disagrees with the controller after the engine fix.
+- [ ] Build `GenesisEditor` and confirm the touched slice stays clean.
+- [x] Record the regression lesson once the fix is verified.
+
+## Review
+- Root cause 1: the active camera basis should come from the resolved camera pose the player sees, not a reconstructed orbit-yaw fallback when a live camera transform is already available.
+- Root cause 2: the player mesh entity in `ProjectAssets/Maps/CharacterTest.gscene` is authored with a 180-degree local yaw correction (`localRotation = 0,1,0,~0`). `CharacterControllerSystem` wrote absolute rotate-to-move yaw and discarded that authored facing correction, so the visible character appeared to turn opposite the requested direction.
+- Fixes applied:
+	- `ResolveActivePlayCameraInputBasis(...)` now prefers the active camera transform basis and only falls back to orbit yaw when that basis is unavailable.
+	- Added explicit `facingYawOffsetDegrees` support on `CharacterControllerComponent`, exposed through Lua as `CharacterController:SetFacingOffsetDegrees(...)`, and applied it in the rotate-to-move path so authored visual facing corrections are preserved while movement-facing yaw stays camera/input driven.
+	- Updated `ProjectAssets/Scripts/player.lua` to expose `facingYawOffsetDegrees` as a public variable and initialize the Link character with the required 180-degree offset.
+- Validation: `get_errors` reports no diagnostics for the touched files. `build-genesiseditor` was attempted but failed due environment disk exhaustion (`MSB6003`, `CL.exe`, insufficient disk space), so full compile validation still needs to be rerun once space is available.
+
+# TODO - AI Customization Follow-Ons (2026-05-02)
+
+## Plan
+- [x] Add scoped renderer/Vulkan instructions for fragile rendering surfaces and validation expectations.
+- [x] Add scoped animation/scene instructions for regression-prone authoring, binding, and serialization work.
+- [x] Add a reusable Genesis bug-fix workflow skill and cross-link the new customizations from `AGENTS.md`.
+- [x] Validate the new customization files for syntax and workspace diagnostics.
+
+# TODO - Animator Source Persistence On Prefab Save (2026-05-02)
+
+## Plan
+- [x] Confirm the existing `.ganimator` source writer is only called from scene save and not from prefab export.
+ [x] Hook prefab export to persist linked animator controller sources for the selected subtree as part of the save flow.
+ [x] Validate the touched editor slice with diagnostics and a `GenesisEditor` build, then record the regression lesson.
+
+## Review
+ - Root cause: `EditorApp::CreatePrefabFromSelectedEntity(...)` serialized the selected subtree into a prefab world, but unlike `SaveSceneToPath(...)` it never called the existing linked-controller source writer. Any authoring changes living in linked `.ganimator` assets therefore stayed stale when the user saved via prefab export.
+ - Fix: reuse `SaveLinkedAnimatorControllerSources(...)` after prefab serialization, scoped to the cloned prefab world so only linked animator controllers referenced by the exported subtree are written back to source.
+ - Validation:
+ 	- `get_errors` reports no diagnostics in `Editor/Private/EditorApp.cpp`.
+ 	- `build-genesiseditor` succeeded after the patch.
+
+# TODO - Animator Prefab Controller Hydration Regression (2026-05-02)
+
+## Plan
+- [x] Confirm which prefab load/save paths still drop `AnimatorComponent` or leave controller-linked animators authoring-empty.
+- [x] Add a shared controller hydration helper so linked `.ganimator` data can repopulate empty animator components during scene/prefab/editor load paths.
+- [x] Fix viewport prefab instantiation so `AnimatorComponent` survives prefab placement and hydrates from the linked controller source when needed.
+- [x] Update scene/prefab save-clone paths to serialize hydrated controller data instead of writing empty linked animators back to source files.
+- [x] Validate touched diagnostics and rebuild `GenesisEditor`, then record the regression lesson.
+
+## Review
+- Root cause 1: the viewport prefab instantiate path manually copied a whitelist of components from the loaded prefab world into the live scene, but it never copied `Scene::AnimatorComponent`, so dropped prefabs lost their animator immediately after placement.
+- Root cause 2: controller-linked animators could exist with only `controllerAssetId` populated and no authored graph data loaded into the component. Scene/prefab save clones then serialized that empty graph and wrote it back to the linked `.ganimator`, erasing parameters and states.
+- Fixes:
+	- Added shared `AnimatorSource` helpers to detect authoring-empty animators and hydrate them from the linked controller asset.
+	- Hydrate controller-linked animators during scene open, scene save clone, prefab save clone, viewport prefab instantiation, and immediate inspector asset assignment.
+	- Scene save now writes linked `.ganimator` sources from the hydrated temporary save world instead of the possibly stale live registry.
+- Validation:
+	- `get_errors` reports no diagnostics in touched files.
+	- `build-genesiseditor` succeeded after the patch.
+
+# TODO - Prefab Script Component Placement Coverage (2026-05-02)
+
+## Plan
+- [x] Confirm whether prefab save/load already serializes `Gameplay::ScriptComponent` and isolate the remaining prefab path that drops it.
+- [x] Patch viewport prefab instantiation to copy `Gameplay::ScriptComponent` with the same Lua-ref sanitization used by other editor clone helpers.
+- [x] Validate touched diagnostics and rebuild `GenesisEditor`, then record the regression lesson.
+
+## Review
+- Root cause: prefab save/load already round-tripped `Gameplay::ScriptComponent`, but the viewport prefab-instantiation path manually copied a fixed component whitelist into the live registry and omitted scripts, so placed prefabs lost their script slots after load.
+- Fix: `InstantiatePrefabAtPosition(...)` now copies `Gameplay::ScriptComponent` and clears Lua runtime refs/state (`chunkRef`, callbacks, `stateRef`, loaded flags, write token) exactly like the editor clone helpers.
+- Validation:
+	- `get_errors` reports no diagnostics in `Editor/Private/Panels/ViewportPanel.cpp`.
+	- `build-genesiseditor` succeeded after the patch.
+
+## Review
+- Added `.github/instructions/rendering-vulkan.instructions.md` with renderer/Vulkan-specific routing, fragile-system invariants, and doc-update guidance.
+- Added `.github/instructions/animation-scene.instructions.md` with animation, skeletal binding, transform, and serialization guardrails tied directly to existing lessons.
+- Added `.github/skills/genesis-bugfix-workflow/SKILL.md` to standardize the repo-specific bug-fix sequence: docs first, local hypothesis, narrow validation, then lessons/doc updates.
+- Updated `AGENTS.md` so human readers and agents can discover the scoped instructions and skill from the root guidance file.
+- Validation: `get_errors` reported no diagnostics in `AGENTS.md`, the two `.instructions.md` files, the new skill, or `tasks/todo.md`.
 
 ## Plan
 - [x] Reproduce why state-node left-click and dragging no longer update graph selection/position.

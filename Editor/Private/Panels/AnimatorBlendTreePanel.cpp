@@ -570,7 +570,6 @@ void AnimatorBlendTreePanel::DrawContent(EditorState& state,
                                          ECS::Registry& registry,
                                          const Asset::AssetDatabase* assetDatabase)
 {
-
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("Select an entity to edit blend trees.");
@@ -592,6 +591,16 @@ void AnimatorBlendTreePanel::DrawContent(EditorState& state,
         }
         return;
     }
+
+    DrawContent(*animator, entity, registry, assetDatabase);
+}
+
+void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
+                                         ECS::Entity entity,
+                                         ECS::Registry& registry,
+                                         const Asset::AssetDatabase* assetDatabase)
+{
+    Scene::AnimatorComponent* animator = &animatorRef;
 
     if (animator->stateMachine.states.empty())
     {
@@ -988,28 +997,31 @@ void AnimatorBlendTreePanel::DrawContent(EditorState& state,
             break;
     }
 
-    ImGui::SeparatorText("Runtime Preview");
-    const Scene::AnimationPlayerComponent* player =
-        registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity);
-    if (player == nullptr)
+    if (entity.IsValid())
     {
-        ImGui::TextDisabled("AnimationPlayerComponent missing.");
-    }
-    else
-    {
-        const char* currentName =
-            (player->currentClip != nullptr && !player->currentClip->name.empty())
-                ? player->currentClip->name.c_str()
-                : "<none>";
-        const char* nextName =
-            (player->nextClip != nullptr && !player->nextClip->name.empty())
-                ? player->nextClip->name.c_str()
-                : "<none>";
+        ImGui::SeparatorText("Runtime Preview");
+        const Scene::AnimationPlayerComponent* player =
+            registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity);
+        if (player == nullptr)
+        {
+            ImGui::TextDisabled("AnimationPlayerComponent missing.");
+        }
+        else
+        {
+            const char* currentName =
+                (player->currentClip != nullptr && !player->currentClip->name.empty())
+                    ? player->currentClip->name.c_str()
+                    : "<none>";
+            const char* nextName =
+                (player->nextClip != nullptr && !player->nextClip->name.empty())
+                    ? player->nextClip->name.c_str()
+                    : "<none>";
 
-        ImGui::Text("Current Clip: %s", currentName);
-        ImGui::Text("Next Clip: %s", nextName);
-        ImGui::Text("Blend Alpha: %.3f", player->BlendAlpha());
-        ImGui::Text("Manual Blend: %s", player->manualBlend ? "yes" : "no");
+            ImGui::Text("Current Clip: %s", currentName);
+            ImGui::Text("Next Clip: %s", nextName);
+            ImGui::Text("Blend Alpha: %.3f", player->BlendAlpha());
+            ImGui::Text("Manual Blend: %s", player->manualBlend ? "yes" : "no");
+        }
     }
 
 }

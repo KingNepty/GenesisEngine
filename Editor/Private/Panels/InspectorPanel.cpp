@@ -18,6 +18,7 @@
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/MaterialSource.h>
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/ActiveComponent.h>
@@ -1313,7 +1314,7 @@ void InspectorPanel::Draw(EditorState& state,
                               pShowMaterialEditor);
             DrawLightComponent(entity, registry, undoRedo);
             DrawCameraComponent(entity, registry, undoRedo);
-            DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase);
+            DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
             DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
             DrawCharacterControllerComponent(entity, registry, undoRedo);
             DrawOrbitCameraComponent(entity, registry, undoRedo);
@@ -2994,7 +2995,8 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
 void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
                                            ECS::Registry& registry,
                                            UndoRedoSystem& undoRedo,
-                                           const Asset::AssetDatabase* assetDatabase)
+                                           const Asset::AssetDatabase* assetDatabase,
+                                           const char* projectRoot)
 {
     (void)undoRedo;
 
@@ -3058,6 +3060,10 @@ void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
                 if (AcceptsPayloadType(assetDatabase, *dropped, Asset::GenaAssetType::Animator))
                 {
                     animator->controllerAssetId = dropped->assetId;
+                    static_cast<void>(Scene::HydrateAnimatorFromControllerAsset(assetDatabase,
+                                                                               projectRoot,
+                                                                               *animator,
+                                                                               false));
                 }
             }
         }

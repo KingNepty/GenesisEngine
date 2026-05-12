@@ -134,9 +134,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imguizmo)
 
+if(TARGET imguizmo)
+    target_include_directories(imguizmo PRIVATE "${IMGUI_SRC_DIR}")
+endif()
+
 # Add ImGuizmo source into imgui_impl (it depends on imgui internals)
-target_sources(imgui_impl PRIVATE "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp")
-target_include_directories(imgui_impl PUBLIC "${imguizmo_SOURCE_DIR}")
+target_sources(imgui_impl PRIVATE "${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp")
+target_include_directories(imgui_impl PUBLIC "${imguizmo_SOURCE_DIR}/src")
 
 # stb — header-only image loading library
 FetchContent_Declare(

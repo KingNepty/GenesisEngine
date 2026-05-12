@@ -24,4 +24,16 @@ namespace Genesis::Scene
 [[nodiscard]] bool LoadAnimatorFromGanimator(const char* absolutePath,
                                              AnimatorComponent& outAnimator);
 
+[[nodiscard]] bool IsAnimatorAuthoringEmpty(const AnimatorComponent& animator);
+
+[[nodiscard]] bool LoadAnimatorFromControllerAsset(const Asset::AssetDatabase* assetDatabase,
+                                                   const char* projectRoot,
+                                                   Asset::AssetID animatorAssetId,
+                                                   AnimatorComponent& outAnimator);
+
+[[nodiscard]] bool HydrateAnimatorFromControllerAsset(const Asset::AssetDatabase* assetDatabase,
+                                                      const char* projectRoot,
+                                                      AnimatorComponent& inOutAnimator,
+                                                      bool onlyWhenEmpty = true);
+
 } // namespace Genesis::Scene

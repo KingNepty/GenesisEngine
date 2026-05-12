@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Character Controller Capsule Center Offset Contract
+
+❌ WRONG:
+Treating `TransformComponent::localPosition` as the character capsule center after collider fitting/authoring introduced non-zero `ColliderComponent::centerOffset`, which makes play-mode sweeps, grounding, and overlap recovery operate from the wrong position.
+
+✅ CORRECT:
+Derive the character sweep center from `localPosition + transformed(centerOffset)` using current local rotation/scale, and after movement write `localPosition` back as `center - transformed(centerOffset)` so the collider center remains authoritative.
+
+RULE:
+Character controller movement, grounding, and snap logic must honor `ColliderComponent::centerOffset`; do not assume the entity transform translation is the capsule center.
+
+---
+
+### Physics/Gameplay - Orbit Camera Movement Basis Pose Contract
+
+❌ WRONG:
+Reconstructing third-person character movement basis from `OrbitCameraComponent::yaw` before using the active camera entity's resolved world pose, which can make locomotion feel inverted relative to the camera view when the presented camera basis and authored orbit state drift.
+
+✅ CORRECT:
+Resolve planar forward/right from the active play camera transform first, and for orbit-controlled rigs keep `OrbitCameraComponent::yaw` only as a fallback when the camera pose basis is unavailable. Preserve `OrbitCameraSystem` as the sole transform writer.
+
+RULE:
+Third-person locomotion must use the active camera pose the player actually sees; orbit authored yaw is fallback state for basis recovery, not the preferred movement basis when a resolved camera pose exists.
+
+---
+
+### Physics/Gameplay - Character Visual Facing Offset Contract
+
+❌ WRONG:
+Writing absolute rotate-to-move yaw directly onto a controller-driven entity that already carries an authored local yaw correction for its imported character mesh, which strips the visual facing offset and makes the rendered character appear to turn opposite the requested direction.
+
+✅ CORRECT:
+Preserve authored character visual-facing correction as an explicit controller-facing yaw offset, subtract it when computing logical movement-facing yaw, and add it back when writing the visible entity rotation.
+
+RULE:
+Controller rotate-to-move should drive logical movement-facing yaw, not erase imported-character visual yaw corrections. If a character asset needs a mesh-facing offset, represent it explicitly at the controller seam.
+
+---
+
 ### Editor/Animation - Graph-Centric Authoring Fusion Contract
 
 ❌ WRONG:
@@ -14,6 +53,84 @@ Keep one fused Animation System surface where graph interactions are primary: st
 
 RULE:
 Animation authoring UX must stay graph-centric and fused; avoid reintroducing detached tab workflows or duplicate non-graph create-state entry points.
+
+---
+
+### Editor/Animation - State Graph Creation Uniqueness Contract
+
+❌ WRONG:
+Creating new State Graph nodes with indistinguishable defaults (shared generic labels, cloned legacy state-machine payload, and overlapping spawn coordinates), which makes multiple authored subgraphs appear as a single graph in the panel.
+
+✅ CORRECT:
+Create each State Graph with collision-safe unique IDs, a unique user-visible label, independent initial state-machine data, and non-overlapping placement. Only auto-wire Output Pose when it has no existing incoming link.
+
+RULE:
+State Graph creation must preserve identity clarity (ID + label + placement + independent data) so each created subgraph is visibly and behaviorally distinct.
+
+---
+
+### Editor/Animation - State Graph Output Pose Wiring Contract
+
+❌ WRONG:
+Treating subgraph endpoint visuals as a passive `Exit` marker while runtime still emits pose without explicit output wiring, so users cannot control whether a state contributes to final pose output.
+
+✅ CORRECT:
+Represent the endpoint as `Output Pose`, author explicit state->Output Pose links, and gate runtime pose emission on that link. If the active state has no output link, emit no clip output.
+
+RULE:
+State graph pose emission must be explicit: only states linked to `Output Pose` are allowed to drive animation output.
+
+---
+
+### Editor/Animation - Root State Graph Node Lifecycle Contract
+
+❌ WRONG:
+Adding rename/delete actions in reusable graph UI without propagating changes to owned subgraph containers, or deleting subgraphs directly during canvas draw in a way that invalidates active graph references.
+
+✅ CORRECT:
+Route rename/delete through panel ownership callbacks so state-graph node rename updates subgraph labels, and delete removes node + owned subgraph data with deferred graph-container erasure after draw completes.
+
+RULE:
+Root graph node lifecycle actions must preserve data ownership and draw-time reference safety for `StateGraphNode` + subgraph assets.
+
+---
+
+### Editor/Animation - Graph Canvas Wheel + Rename Ownership Contract
+
+❌ WRONG:
+Relying on partial wheel handling (vertical-only) and callback-only rename side effects, which can let parent panel scrolling leak through canvas hover and make node rename appear non-functional when callback constraints short-circuit.
+
+✅ CORRECT:
+Consume both wheel channels while graph canvas is hovered, and apply node label rename at graph-editor ownership first, then run panel callback for metadata synchronization.
+
+RULE:
+Graph input ownership must fully consume hovered canvas wheel intent, and node rename must always update the node label even if metadata callbacks reject extra side effects.
+
+---
+
+### Editor/Animation - Graph Rename Popup Lifecycle Contract
+
+❌ WRONG:
+Opening the rename popup directly from inside the active node context popup menu, which can make `Right click -> Rename` appear to do nothing due to popup lifecycle/nesting behavior.
+
+✅ CORRECT:
+Capture rename intent from the context menu, close that popup, then open the rename popup on the next frame.
+
+RULE:
+When one ImGui popup action should open another popup, defer the second popup open until after the first popup closes.
+
+---
+
+### Editor/Animation - State Graph Rename Persistence Contract
+
+❌ WRONG:
+Treating the visible root-graph node label as the only rename target while the authoritative `StateGraphNode` cache has no name field and rebuild paths recreate state-graph metadata from hardcoded defaults.
+
+✅ CORRECT:
+Persist state-graph display name in `StateGraphNode`, build graph nodes from that field, and preserve/recover it during animation-graph cache rebuilds and default seeding.
+
+RULE:
+State Graph rename must live in the authoritative animation graph data model, not only in transient graph-node UI state.
 
 ---
 
@@ -57,6 +174,32 @@ When an animator references a valid `controllerAssetId`, scene-save flow must re
 
 RULE:
 Animator controller-authoring data linked by `controllerAssetId` must be persisted to `.ganimator` during scene save to keep source assets and scene references in sync.
+
+---
+
+### Editor/Animation - Prefab Export Controller Source Persistence Contract
+
+❌ WRONG:
+Persisting linked animator controller source assets only from scene save, while prefab export serializes a cloned subtree without writing the referenced `.ganimator` source files.
+
+✅ CORRECT:
+Prefab export must also persist linked `.ganimator` controller data for the exported subtree by reusing the same controller-source writer used by scene save.
+
+RULE:
+Any save flow that can serialize authored animators with valid `controllerAssetId` values must also write the linked `.ganimator` source assets, not just `.gscene` save.
+
+---
+
+### Editor/Animation - Controller-Linked Animator Hydration Contract
+
+❌ WRONG:
+Treating `AnimatorComponent.controllerAssetId` as sufficient persistence on its own, while scene/prefab load or asset-assignment paths leave the component authoring graph empty and later save flows serialize that empty graph back into the linked `.ganimator` source.
+
+✅ CORRECT:
+When an animator has a valid `controllerAssetId` but no authored graph data loaded, hydrate the component from the linked `.ganimator` before editing, instantiating prefabs, serializing scenes/prefabs, or writing source assets.
+
+RULE:
+Controller-linked animators must never be saved from an authoring-empty component; load the linked `.ganimator` first and preserve `AnimatorComponent` coverage in every manual prefab instantiate/copy path.
 
 ---
 
@@ -105,10 +248,10 @@ Graph background hit areas must never steal primary click ownership from state n
 Allowing animation graph canvas wheel zoom to bubble into parent panel scroll, so zoom-out gestures scroll the whole panel even when the cursor is over the graph.
 
 ✅ CORRECT:
-Configure the graph child window to capture wheel intent (`ImGuiWindowFlags_NoScrollWithMouse`) and use hovered-canvas checks for zoom so wheel interaction remains local to graph navigation.
+Claim `ImGuiKey_MouseWheelY` and `ImGuiKey_MouseWheelX` on the hovered canvas item (`ImGui::SetItemKeyOwner(...)`) before applying zoom, then keep local zoom handling scoped to the hovered graph canvas.
 
 RULE:
-When canvas zoom is bound to the mouse wheel, parent panel scrolling must not consume the same wheel input while the canvas is hovered.
+When canvas zoom is bound to the mouse wheel, the hovered graph item must explicitly own wheel input; child-window flags alone are not sufficient to stop parent panel scrolling.
 
 ---
 
@@ -122,6 +265,19 @@ Start linking only from explicit state context action (`Start Transition Link`) 
 
 RULE:
 Graph link creation must be intentional and always cancellable without creating unintended transitions.
+
+---
+
+### Scene/Animation - Graph Root Output + Legacy Machine Parity Contract
+
+❌ WRONG:
+Letting graph-backed animators load/save/runtime-evaluate without a valid root `Output Pose` wiring contract, or allowing `StateGraphNode` data to drift from the legacy `AnimatorComponent::stateMachine` fallback payload.
+
+✅ CORRECT:
+Always ensure graph defaults include a root `Output Pose`, seed/connect a `StateGraphNode` when legacy machine data exists, and keep first-node state machine data synchronized with legacy fallback fields during migration/load/save paths.
+
+RULE:
+Graph-backed animator evaluation and persistence must keep root output-link validity and legacy state-machine parity, so older payload paths remain stable while NodeGraph ownership becomes authoritative.
 
 ---
 
@@ -1646,6 +1802,19 @@ When script authoring is multi-slot, all runtime and editor data paths must proc
 
 ---
 
+### Scripting – Prefab Instantiate Script Coverage Contract
+
+❌ WRONG:
+Serializing `Gameplay::ScriptComponent` into prefab files but omitting it from the manual viewport prefab-instantiation copy path, so placed prefab instances lose their scripts even though the prefab asset saved correctly.
+
+✅ CORRECT:
+Any manual prefab instantiate/copy path must include `Gameplay::ScriptComponent` and sanitize Lua runtime refs/state the same way as the editor clone helpers.
+
+RULE:
+Prefab placement paths must preserve script-slot coverage parity with scene serialization; copying a prefab into the live registry cannot drop `ScriptComponent`.
+
+---
+
 ### Scripting – Public/Private Numeric Variable Channel Contract
 
 ❌ WRONG:
@@ -2478,3 +2647,16 @@ When importing skinned meshes and clips, apply the same mesh import scale to eve
 
 RULE:
 Skeletal import scale is a translation-space contract, not a mesh-only contract; all bind and animation translation data must stay in the same scaled space as the rendered mesh.
+
+---
+
+### Build/CMake - ImGuizmo FetchContent Source Layout Contract
+
+❌ WRONG:
+Referencing `ImGuizmo.cpp` directly under `${imguizmo_SOURCE_DIR}` even though upstream now places sources under the `src/` subdirectory.
+
+✅ CORRECT:
+Reference ImGuizmo compilation units and include directories from `${imguizmo_SOURCE_DIR}/src` when integrating with `FetchContent`.
+
+RULE:
+When pinning external dependencies by branch or moving tags, verify current repository layout before hardcoding source/include paths in CMake targets.

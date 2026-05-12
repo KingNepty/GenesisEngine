@@ -18,7 +18,9 @@ namespace Genesis::Scene
 namespace
 {
 
-static constexpr const char* kGanimatorHeader = "GENESIS_GANIMATOR 1";
+static constexpr const char* kGanimatorHeaderPrefix = "GENESIS_GANIMATOR";
+static constexpr u32 kGanimatorVersionLegacy = 1u;
+static constexpr u32 kGanimatorVersionNodeGraph = 3u;
 
 [[nodiscard]] bool IsAbsolutePath(const char* path)
 {
@@ -54,6 +56,7 @@ void PrepareAnimatorForSerialization(AnimatorComponent& animator)
     animator.transitionDuration = 0.0f;
     animator.transitioning = false;
     animator.initialized = false;
+    animator.graphInstance.graphInstance.rootGraphId = animator.graphAsset.graphAsset.rootGraphId;
 }
 
 void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize outTokenSize)
@@ -221,6 +224,478 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
 
     cursor += static_cast<usize>(chars);
     return true;
+}
+
+[[nodiscard]] bool ParseNextAssetId(const char*& cursor, Asset::AssetID& outAssetId)
+{
+    unsigned long long high = 0ull;
+    unsigned long long low = 0ull;
+    if (!ParseNextUInt64(cursor, high) || !ParseNextUInt64(cursor, low))
+    {
+        return false;
+    }
+
+    outAssetId = Asset::AssetID{
+        static_cast<u64>(high),
+        static_cast<u64>(low)};
+    return true;
+}
+
+void AppendAssetIdToken(char* line, usize lineSize, Asset::AssetID assetId)
+{
+    const usize valueStart = std::strlen(line);
+    std::snprintf(
+        line + valueStart,
+        lineSize - valueStart,
+        " %llu %llu",
+        static_cast<unsigned long long>(assetId.high),
+        static_cast<unsigned long long>(assetId.low));
+}
+
+[[nodiscard]] bool IsGraphDefaultSeedOnly(const AnimatorComponent& animator)
+{
+    const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
+    if (rootGraph == nullptr)
+    {
+        return true;
+    }
+
+    if (animator.graphAsset.graphAsset.graphs.size() != 1u)
+    {
+        return false;
+    }
+
+    if (!rootGraph->links.empty())
+    {
+        return false;
+    }
+
+    if (rootGraph->nodes.size() != 1u)
+    {
+        return false;
+    }
+
+    const GraphNode& node = rootGraph->nodes[0];
+    return node.type == OutputPoseNode::kTypeName;
+}
+
+void RebuildAnimationGraphNodeCaches(AnimationGraphAsset& graphAsset)
+{
+    graphAsset.outputPoseNodes.clear();
+    graphAsset.stateGraphNodes.clear();
+
+    for (const NodeGraph& graph : graphAsset.graphAsset.graphs)
+    {
+        for (const GraphNode& node : graph.nodes)
+        {
+            if (node.type == OutputPoseNode::kTypeName)
+            {
+                OutputPoseNode output{};
+                output.nodeId = node.id;
+                for (const GraphPin& pin : node.inputs)
+                {
+                    if (pin.direction == PinDirection::Input && pin.type == PinType::Pose)
+                    {
+                        output.poseInputPinId = pin.id;
+                        break;
+                    }
+                }
+
+                if (!output.poseInputPinId.IsValid())
+                {
+                    output.poseInputPinId = GenerateGraphId();
+                }
+
+                graphAsset.outputPoseNodes.push_back(static_cast<OutputPoseNode&&>(output));
+                continue;
+            }
+
+            if (node.type == StateGraphNode::kTypeName)
+            {
+                StateGraphNode stateGraph{};
+                stateGraph.nodeId = node.id;
+                stateGraph.subGraphId = node.subGraphId;
+                stateGraph.name = node.name;
+                if (stateGraph.name.empty() && stateGraph.subGraphId.IsValid())
+                {
+                    if (const NodeGraph* subGraph = graphAsset.graphAsset.FindGraph(stateGraph.subGraphId))
+                    {
+                        stateGraph.name = subGraph->name;
+                    }
+                }
+                if (stateGraph.name.empty())
+                {
+                    stateGraph.name = "State Graph";
+                }
+                for (const GraphPin& pin : node.outputs)
+                {
+                    if (pin.direction == PinDirection::Output && pin.type == PinType::Pose)
+                    {
+                        stateGraph.poseOutputPinId = pin.id;
+                        break;
+                    }
+                }
+
+                if (!stateGraph.poseOutputPinId.IsValid())
+                {
+                    stateGraph.poseOutputPinId = GenerateGraphId();
+                }
+
+                graphAsset.stateGraphNodes.push_back(static_cast<StateGraphNode&&>(stateGraph));
+            }
+        }
+    }
+}
+
+void EnsureAnimatorGraphAssetDefaults(AnimatorComponent& animator)
+{
+    if (animator.graphAsset.graphAsset.GetRootGraph() == nullptr)
+    {
+        animator.graphAsset = CreateDefaultAnimationGraphAsset();
+    }
+
+    RebuildAnimationGraphNodeCaches(animator.graphAsset);
+    if (animator.graphAsset.outputPoseNodes.empty())
+    {
+        animator.graphAsset = CreateDefaultAnimationGraphAsset();
+    }
+
+    if (!animator.graphAsset.stateGraphNodes.empty())
+    {
+        return;
+    }
+
+    if (animator.stateMachine.states.empty() && animator.stateMachine.transitions.empty())
+    {
+        return;
+    }
+
+    NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
+    if (rootGraph == nullptr)
+    {
+        return;
+    }
+
+    StateGraphNode stateGraphNode{};
+    stateGraphNode.nodeId = GenerateGraphId();
+    stateGraphNode.poseOutputPinId = GenerateGraphId();
+    stateGraphNode.subGraphId = GenerateGraphId();
+    stateGraphNode.name = "State Graph";
+    stateGraphNode.stateMachine = animator.stateMachine;
+
+    GraphNode graphNode = BuildStateGraphGraphNode(stateGraphNode);
+    if (!animator.graphAsset.outputPoseNodes.empty())
+    {
+        if (const GraphNode* outputNode = rootGraph->FindNode(animator.graphAsset.outputPoseNodes[0].nodeId))
+        {
+            graphNode.position = Vec2(outputNode->position.x - 280.0f, outputNode->position.y);
+        }
+    }
+
+    rootGraph->nodes.push_back(static_cast<GraphNode&&>(graphNode));
+    const bool linkAdded = rootGraph->AddLink(stateGraphNode.poseOutputPinId,
+                                              animator.graphAsset.outputPoseNodes[0].poseInputPinId);
+    (void)linkAdded;
+
+    NodeGraph subGraph{};
+    subGraph.id = stateGraphNode.subGraphId;
+    subGraph.name = stateGraphNode.name;
+    animator.graphAsset.graphAsset.graphs.push_back(static_cast<NodeGraph&&>(subGraph));
+
+    animator.graphAsset.stateGraphNodes.push_back(static_cast<StateGraphNode&&>(stateGraphNode));
+}
+
+void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
+{
+    if (animator.graphAsset.stateGraphNodes.empty())
+    {
+        return;
+    }
+
+    StateGraphNode& firstNode = animator.graphAsset.stateGraphNodes[0];
+    if (!firstNode.stateMachine.states.empty() || !firstNode.stateMachine.transitions.empty())
+    {
+        return;
+    }
+
+    firstNode.stateMachine = animator.stateMachine;
+}
+
+[[nodiscard]] bool ParseNodeGraphToken(const char* tokenStart,
+                                       AnimationGraphAsset& outGraphAsset,
+                                       u32 formatVersion,
+                                       int& outCharsConsumed)
+{
+    outCharsConsumed = 0;
+    if (tokenStart == nullptr)
+    {
+        return false;
+    }
+
+    int headerChars = 0;
+    unsigned long long rootHigh = 0ull;
+    unsigned long long rootLow = 0ull;
+    unsigned int graphCount = 0u;
+    if (std::sscanf(tokenStart, "NG %llu %llu %u%n", &rootHigh, &rootLow, &graphCount, &headerChars) != 3
+        || headerChars <= 0)
+    {
+        return false;
+    }
+
+    const char* cursor = tokenStart + static_cast<usize>(headerChars);
+    AnimationGraphAsset parsedAsset{};
+    parsedAsset.graphAsset.graphs.clear();
+    parsedAsset.graphAsset.rootGraphId = Asset::AssetID{
+        static_cast<u64>(rootHigh),
+        static_cast<u64>(rootLow)};
+
+    for (u32 graphIndex = 0u; graphIndex < graphCount; ++graphIndex)
+    {
+        NodeGraph graph{};
+        char graphNameToken[512] = {};
+        unsigned int nodeCount = 0u;
+        unsigned int linkCount = 0u;
+        if (!ParseNextAssetId(cursor, graph.id)
+            || !ParseNextToken(cursor, graphNameToken, sizeof(graphNameToken))
+            || !ParseNextUInt(cursor, nodeCount)
+            || !ParseNextUInt(cursor, linkCount))
+        {
+            return false;
+        }
+
+        graph.name = DecodeAnimatorStringToken(graphNameToken);
+
+        for (u32 nodeIndex = 0u; nodeIndex < nodeCount; ++nodeIndex)
+        {
+            GraphNode node{};
+            char nodeTypeToken[512] = {};
+            char nodeNameToken[512] = {};
+            unsigned int deletable = 1u;
+            unsigned int inputCount = 0u;
+            unsigned int outputCount = 0u;
+            if (!ParseNextAssetId(cursor, node.id)
+                || !ParseNextToken(cursor, nodeTypeToken, sizeof(nodeTypeToken))
+                || !ParseNextToken(cursor, nodeNameToken, sizeof(nodeNameToken))
+                || !ParseNextUInt(cursor, deletable)
+                || !ParseNextAssetId(cursor, node.subGraphId))
+            {
+                return false;
+            }
+
+            node.type = DecodeAnimatorStringToken(nodeTypeToken);
+            node.name = DecodeAnimatorStringToken(nodeNameToken);
+            node.deletable = (deletable != 0u);
+
+            if (formatVersion >= kGanimatorVersionNodeGraph)
+            {
+                if (!ParseNextFloat(cursor, node.position.x)
+                    || !ParseNextFloat(cursor, node.position.y)
+                    || !ParseNextFloat(cursor, node.size.x)
+                    || !ParseNextFloat(cursor, node.size.y)
+                    || !ParseNextUInt(cursor, inputCount)
+                    || !ParseNextUInt(cursor, outputCount))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (!ParseNextUInt(cursor, inputCount)
+                    || !ParseNextUInt(cursor, outputCount))
+                {
+                    return false;
+                }
+
+                node.size = Vec2(220.0f, 94.0f);
+                if (node.type == OutputPoseNode::kTypeName)
+                {
+                    node.position = Vec2(640.0f, 180.0f);
+                }
+                else if (node.type == StateGraphNode::kTypeName)
+                {
+                    node.position = Vec2(300.0f + (static_cast<float>(nodeIndex) * 24.0f), 180.0f);
+                }
+                else
+                {
+                    node.position = Vec2(120.0f + (static_cast<float>(nodeIndex) * 260.0f), 180.0f);
+                }
+            }
+            if (node.size.x <= 1.0f || node.size.y <= 1.0f)
+            {
+                node.size = Vec2(220.0f, 94.0f);
+            }
+
+            for (u32 inputIndex = 0u; inputIndex < inputCount; ++inputIndex)
+            {
+                GraphPin pin{};
+                char pinNameToken[512] = {};
+                unsigned int direction = 0u;
+                unsigned int type = 0u;
+                if (!ParseNextAssetId(cursor, pin.id)
+                    || !ParseNextToken(cursor, pinNameToken, sizeof(pinNameToken))
+                    || !ParseNextUInt(cursor, direction)
+                    || !ParseNextUInt(cursor, type))
+                {
+                    return false;
+                }
+
+                pin.name = DecodeAnimatorStringToken(pinNameToken);
+                pin.direction = static_cast<PinDirection>(std::min(direction, static_cast<unsigned int>(PinDirection::Output)));
+                pin.type = static_cast<PinType>(std::min(type, static_cast<unsigned int>(PinType::Trigger)));
+                pin.nodeId = node.id;
+                node.inputs.push_back(static_cast<GraphPin&&>(pin));
+            }
+
+            for (u32 outputIndex = 0u; outputIndex < outputCount; ++outputIndex)
+            {
+                GraphPin pin{};
+                char pinNameToken[512] = {};
+                unsigned int direction = 0u;
+                unsigned int type = 0u;
+                if (!ParseNextAssetId(cursor, pin.id)
+                    || !ParseNextToken(cursor, pinNameToken, sizeof(pinNameToken))
+                    || !ParseNextUInt(cursor, direction)
+                    || !ParseNextUInt(cursor, type))
+                {
+                    return false;
+                }
+
+                pin.name = DecodeAnimatorStringToken(pinNameToken);
+                pin.direction = static_cast<PinDirection>(std::min(direction, static_cast<unsigned int>(PinDirection::Output)));
+                pin.type = static_cast<PinType>(std::min(type, static_cast<unsigned int>(PinType::Trigger)));
+                pin.nodeId = node.id;
+                node.outputs.push_back(static_cast<GraphPin&&>(pin));
+            }
+
+            graph.nodes.push_back(static_cast<GraphNode&&>(node));
+        }
+
+        for (u32 linkIndex = 0u; linkIndex < linkCount; ++linkIndex)
+        {
+            GraphLink link{};
+            if (!ParseNextAssetId(cursor, link.id)
+                || !ParseNextAssetId(cursor, link.outputPinId)
+                || !ParseNextAssetId(cursor, link.inputPinId))
+            {
+                return false;
+            }
+
+            graph.links.push_back(static_cast<GraphLink&&>(link));
+        }
+
+        parsedAsset.graphAsset.graphs.push_back(static_cast<NodeGraph&&>(graph));
+    }
+
+    if (!parsedAsset.graphAsset.rootGraphId.IsValid() && !parsedAsset.graphAsset.graphs.empty())
+    {
+        parsedAsset.graphAsset.rootGraphId = parsedAsset.graphAsset.graphs[0].id;
+    }
+
+    RebuildAnimationGraphNodeCaches(parsedAsset);
+    outGraphAsset = static_cast<AnimationGraphAsset&&>(parsedAsset);
+    outCharsConsumed = static_cast<int>(cursor - tokenStart);
+    return true;
+}
+
+void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset& graphAsset)
+{
+    if (line == nullptr || lineSize == 0)
+    {
+        return;
+    }
+
+    const usize headerStart = std::strlen(line);
+    std::snprintf(
+        line + headerStart,
+        lineSize - headerStart,
+        " NG %llu %llu %u",
+        static_cast<unsigned long long>(graphAsset.graphAsset.rootGraphId.high),
+        static_cast<unsigned long long>(graphAsset.graphAsset.rootGraphId.low),
+        static_cast<unsigned int>(graphAsset.graphAsset.graphs.size()));
+
+    for (const NodeGraph& graph : graphAsset.graphAsset.graphs)
+    {
+        char graphNameToken[512] = {};
+        EncodeAnimatorStringToken(graph.name, graphNameToken, sizeof(graphNameToken));
+
+        AppendAssetIdToken(line, lineSize, graph.id);
+        const usize graphHeaderStart = std::strlen(line);
+        std::snprintf(
+            line + graphHeaderStart,
+            lineSize - graphHeaderStart,
+            " %s %u %u",
+            graphNameToken,
+            static_cast<unsigned int>(graph.nodes.size()),
+            static_cast<unsigned int>(graph.links.size()));
+
+        for (const GraphNode& node : graph.nodes)
+        {
+            char nodeTypeToken[512] = {};
+            char nodeNameToken[512] = {};
+            EncodeAnimatorStringToken(node.type, nodeTypeToken, sizeof(nodeTypeToken));
+            EncodeAnimatorStringToken(node.name, nodeNameToken, sizeof(nodeNameToken));
+
+            AppendAssetIdToken(line, lineSize, node.id);
+            const usize nodeHeaderStart = std::strlen(line);
+            std::snprintf(
+                line + nodeHeaderStart,
+                lineSize - nodeHeaderStart,
+                " %s %s %u",
+                nodeTypeToken,
+                nodeNameToken,
+                node.deletable ? 1u : 0u);
+            AppendAssetIdToken(line, lineSize, node.subGraphId);
+
+            const usize pinCountsStart = std::strlen(line);
+            std::snprintf(
+                line + pinCountsStart,
+                lineSize - pinCountsStart,
+                " %.6g %.6g %.6g %.6g %u %u",
+                static_cast<double>(node.position.x),
+                static_cast<double>(node.position.y),
+                static_cast<double>(node.size.x),
+                static_cast<double>(node.size.y),
+                static_cast<unsigned int>(node.inputs.size()),
+                static_cast<unsigned int>(node.outputs.size()));
+
+            for (const GraphPin& input : node.inputs)
+            {
+                char pinNameToken[512] = {};
+                EncodeAnimatorStringToken(input.name, pinNameToken, sizeof(pinNameToken));
+                AppendAssetIdToken(line, lineSize, input.id);
+                const usize pinStart = std::strlen(line);
+                std::snprintf(
+                    line + pinStart,
+                    lineSize - pinStart,
+                    " %s %u %u",
+                    pinNameToken,
+                    static_cast<unsigned int>(input.direction),
+                    static_cast<unsigned int>(input.type));
+            }
+
+            for (const GraphPin& output : node.outputs)
+            {
+                char pinNameToken[512] = {};
+                EncodeAnimatorStringToken(output.name, pinNameToken, sizeof(pinNameToken));
+                AppendAssetIdToken(line, lineSize, output.id);
+                const usize pinStart = std::strlen(line);
+                std::snprintf(
+                    line + pinStart,
+                    lineSize - pinStart,
+                    " %s %u %u",
+                    pinNameToken,
+                    static_cast<unsigned int>(output.direction),
+                    static_cast<unsigned int>(output.type));
+            }
+        }
+
+        for (const GraphLink& link : graph.links)
+        {
+            AppendAssetIdToken(line, lineSize, link.id);
+            AppendAssetIdToken(line, lineSize, link.outputPinId);
+            AppendAssetIdToken(line, lineSize, link.inputPinId);
+        }
+    }
 }
 
 [[nodiscard]] bool ParseAnimatorGraphToken(const char* tokenStart,
@@ -637,6 +1112,76 @@ bool ResolveAnimatorSourcePath(const Asset::AssetDatabase* assetDatabase,
     return true;
 }
 
+bool IsAnimatorAuthoringEmpty(const AnimatorComponent& animator)
+{
+    const bool hasGraphAuthoring = !IsGraphDefaultSeedOnly(animator)
+        || !animator.graphAsset.stateGraphNodes.empty();
+
+    return animator.parameters.empty()
+        && animator.layers.empty()
+        && animator.stateMachine.states.empty()
+        && animator.stateMachine.transitions.empty()
+        && animator.graph.clipNodes.empty()
+        && animator.graph.stateMachineNodes.empty()
+        && animator.graph.rootClipNodeIndex < 0
+        && animator.graph.rootStateMachineNodeIndex < 0
+        && !hasGraphAuthoring;
+}
+
+bool LoadAnimatorFromControllerAsset(const Asset::AssetDatabase* assetDatabase,
+                                     const char* projectRoot,
+                                     Asset::AssetID animatorAssetId,
+                                     AnimatorComponent& outAnimator)
+{
+    if (!animatorAssetId.IsValid())
+    {
+        return false;
+    }
+
+    char sourcePath[1024] = {};
+    if (!ResolveAnimatorSourcePath(assetDatabase, projectRoot, animatorAssetId, sourcePath, sizeof(sourcePath)))
+    {
+        return false;
+    }
+
+    if (!LoadAnimatorFromGanimator(sourcePath, outAnimator))
+    {
+        return false;
+    }
+
+    outAnimator.controllerAssetId = animatorAssetId;
+    return true;
+}
+
+bool HydrateAnimatorFromControllerAsset(const Asset::AssetDatabase* assetDatabase,
+                                        const char* projectRoot,
+                                        AnimatorComponent& inOutAnimator,
+                                        bool onlyWhenEmpty)
+{
+    if (!inOutAnimator.controllerAssetId.IsValid())
+    {
+        return false;
+    }
+
+    if (onlyWhenEmpty && !IsAnimatorAuthoringEmpty(inOutAnimator))
+    {
+        return false;
+    }
+
+    AnimatorComponent loadedAnimator{};
+    if (!LoadAnimatorFromControllerAsset(assetDatabase,
+                                         projectRoot,
+                                         inOutAnimator.controllerAssetId,
+                                         loadedAnimator))
+    {
+        return false;
+    }
+
+    inOutAnimator = static_cast<AnimatorComponent&&>(loadedAnimator);
+    inOutAnimator.controllerAssetId = loadedAnimator.controllerAssetId;
+    return true;
+}
+
 bool SaveAnimatorToGanimator(const char* absolutePath,
                              const AnimatorComponent& animator)
 {
@@ -647,6 +1192,8 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
 
     AnimatorComponent serializedAnimator = animator;
     PrepareAnimatorForSerialization(serializedAnimator);
+    EnsureAnimatorGraphAssetDefaults(serializedAnimator);
+    SyncStateGraphNodeLegacyMachine(serializedAnimator);
 
     char graphLine[32768] = {};
     AppendAnimatorGraphToken(graphLine, sizeof(graphLine), serializedAnimator);
@@ -656,6 +1203,14 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
         std::memmove(graphLine, graphLine + 1, lineLength);
     }
 
+    char nodeGraphLine[32768] = {};
+    AppendNodeGraphToken(nodeGraphLine, sizeof(nodeGraphLine), serializedAnimator.graphAsset);
+    if (nodeGraphLine[0] == ' ')
+    {
+        const usize lineLength = std::strlen(nodeGraphLine);
+        std::memmove(nodeGraphLine, nodeGraphLine + 1, lineLength);
+    }
+
     std::FILE* file = nullptr;
     fopen_s(&file, absolutePath, "wb");
     if (file == nullptr)
@@ -663,11 +1218,12 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
         return false;
     }
 
-    const int headerResult = std::fprintf(file, "%s\n", kGanimatorHeader);
+    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionNodeGraph);
     const int graphResult = std::fprintf(file, "%s\n", graphLine);
+    const int nodeGraphResult = std::fprintf(file, "%s\n", nodeGraphLine);
     std::fclose(file);
 
-    return headerResult >= 0 && graphResult >= 0;
+    return headerResult >= 0 && graphResult >= 0 && nodeGraphResult >= 0;
 }
 
 bool LoadAnimatorFromGanimator(const char* absolutePath,
@@ -687,6 +1243,8 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
 
     bool headerSeen = false;
     bool parsedGraph = false;
+    bool parsedNodeGraph = false;
+    u32 parsedVersion = kGanimatorVersionLegacy;
     AnimatorComponent parsedAnimator{};
 
     char line[65536] = {};
@@ -713,11 +1271,16 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
 
         if (!headerSeen)
         {
-            if (std::strncmp(cursor, kGanimatorHeader, std::strlen(kGanimatorHeader)) != 0)
+            unsigned int version = kGanimatorVersionLegacy;
+            int consumedChars = 0;
+            if (std::sscanf(cursor, "GENESIS_GANIMATOR %u%n", &version, &consumedChars) != 1
+                || consumedChars <= 0)
             {
                 std::fclose(file);
                 return false;
             }
+
+            parsedVersion = static_cast<u32>(version);
             headerSeen = true;
             continue;
         }
@@ -734,6 +1297,20 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
             }
             parsedGraph = true;
         }
+
+        if (cursor[0] == 'N'
+            && cursor[1] == 'G'
+            && std::isspace(static_cast<unsigned char>(cursor[2])) != 0)
+        {
+            int charsConsumed = 0;
+            if (!ParseNodeGraphToken(cursor, parsedAnimator.graphAsset, parsedVersion, charsConsumed))
+            {
+                std::fclose(file);
+                return false;
+            }
+
+            parsedNodeGraph = true;
+        }
     }
 
     std::fclose(file);
@@ -746,10 +1323,27 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
     {
         outAnimator = AnimatorComponent{};
         PrepareAnimatorForSerialization(outAnimator);
+        EnsureAnimatorGraphAssetDefaults(outAnimator);
         return true;
     }
 
+    if (!parsedNodeGraph)
+    {
+        if (parsedVersion <= kGanimatorVersionLegacy)
+        {
+            parsedAnimator.graphAsset = CreateDefaultAnimationGraphAsset();
+            EnsureAnimatorGraphAssetDefaults(parsedAnimator);
+        }
+    }
+    else
+    {
+        EnsureAnimatorGraphAssetDefaults(parsedAnimator);
+    }
+
+    SyncStateGraphNodeLegacyMachine(parsedAnimator);
+
     outAnimator = static_cast<AnimatorComponent&&>(parsedAnimator);
+    outAnimator.graphInstance.graphInstance.rootGraphId = outAnimator.graphAsset.graphAsset.rootGraphId;
     return true;
 }
 

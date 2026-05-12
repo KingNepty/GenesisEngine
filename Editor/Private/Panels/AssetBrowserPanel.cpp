@@ -17,6 +17,8 @@
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Core/Containers/Span.h>
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Scene/AnimatorSource.h>
+#include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <imgui.h>
 #include <stb_image.h>
@@ -783,10 +785,6 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
         return false;
     }
 
-    static constexpr const char* kAnimatorTemplate =
-        "GENESIS_GANIMATOR 1\n"
-        "# Animator controller source asset\n";
-
     char fileName[64] = {};
     char filePath[1024] = {};
 
@@ -804,11 +802,8 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
         std::snprintf(filePath, sizeof(filePath), "%s/%s", currentDir, fileName);
         if (!Platform::FileExists(StringView(filePath)))
         {
-            auto writeResult = Platform::WriteFileText(
-                StringView(filePath),
-                StringView(kAnimatorTemplate));
-
-            if (writeResult.IsError())
+            Scene::AnimatorComponent defaultAnimator{};
+            if (!Scene::SaveAnimatorToGanimator(filePath, defaultAnimator))
             {
                 GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create animator: %s", filePath);
                 return false;

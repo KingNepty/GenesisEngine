@@ -27,6 +27,7 @@
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/NameComponent.h>
+#include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/SceneSerializer.h>
 #include <Genesis/Scene/World.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -1147,6 +1148,31 @@ static void ClearViewportMeshViewCache()
         {
             dst.AddComponent<Genesis::Scene::SkeletalPoseComponent>(dstEntity, *skelPose);
         }
+        if (const auto* animator = src.TryGetComponent<Genesis::Scene::AnimatorComponent>(srcEntity))
+        {
+            Genesis::Scene::AnimatorComponent copy = *animator;
+            copy.parameterLookup.clear();
+            copy.parameterLookupLayoutHash = 0ull;
+            copy.compiledStateMachine.states.clear();
+            copy.compiledStateMachine.transitions.clear();
+            copy.compiledStateMachine.defaultStateIndex = 0;
+            copy.compiledStateMachineLayoutHash = 0ull;
+            copy.compiledLayers.clear();
+            copy.clipLibrary.clear();
+            copy.currentStateIndex = -1;
+            copy.sourceStateIndex = -1;
+            copy.targetStateIndex = -1;
+            copy.stateTime = 0.0f;
+            copy.transitionTime = 0.0f;
+            copy.transitionDuration = 0.0f;
+            copy.transitioning = false;
+            copy.initialized = false;
+            static_cast<void>(Genesis::Scene::HydrateAnimatorFromControllerAsset(ctx.assetDatabase,
+                                                                                 ctx.projectRootPath,
+                                                                                 copy,
+                                                                                 true));
+            dst.AddComponent<Genesis::Scene::AnimatorComponent>(dstEntity, copy);
+        }
         if (const auto* material = src.TryGetComponent<Genesis::Scene::MaterialComponent>(srcEntity))
         {
             dst.AddComponent<Genesis::Scene::MaterialComponent>(dstEntity, *material);
@@ -1226,6 +1252,22 @@ static void ClearViewportMeshViewCache()
         if (const auto* ability = src.TryGetComponent<Genesis::Gameplay::AbilityComponent>(srcEntity))
         {
             dst.AddComponent<Genesis::Gameplay::AbilityComponent>(dstEntity, *ability);
+        }
+        if (const auto* script = src.TryGetComponent<Genesis::Gameplay::ScriptComponent>(srcEntity))
+        {
+            Genesis::Gameplay::ScriptComponent copy = *script;
+            for (auto& scriptSlot : copy.scripts)
+            {
+                scriptSlot.chunkRef = Genesis::Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onCreateRef = Genesis::Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onUpdateRef = Genesis::Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.onEventRef = Genesis::Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.stateRef = Genesis::Gameplay::ScriptComponent::kLuaNoRef;
+                scriptSlot.loaded = false;
+                scriptSlot.createdCalled = false;
+                scriptSlot.lastWriteTimeToken = 0;
+            }
+            dst.AddComponent<Genesis::Gameplay::ScriptComponent>(dstEntity, copy);
         }
     }
 

@@ -5,6 +5,8 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Vec2.h>
+#include <Genesis/Asset/AssetID.h>
+#include <Genesis/Editor/Graph/GraphEditor.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <vector>
@@ -26,6 +28,12 @@ public:
                                                  const char* projectRoot);
     void UseSelectedEntityAnimator();
 
+    [[nodiscard]] bool HasStandaloneAnimator() const { return m_hasStandaloneAnimator; }
+    [[nodiscard]] Scene::AnimatorComponent* GetStandaloneAnimatorMutable()
+    {
+        return m_hasStandaloneAnimator ? &m_standaloneAnimator : nullptr;
+    }
+
     void Draw(EditorState& state, ECS::Registry& registry, bool* pOpen = nullptr);
     void DrawContent(EditorState& state, ECS::Registry& registry);
 
@@ -34,6 +42,9 @@ private:
     u32 m_layoutOwnerGeneration = 0;
 
     std::vector<Vec2> m_stateNodePositions{};
+    std::vector<Asset::AssetID> m_graphBreadcrumb{};
+    GraphEditor       m_nodeGraphEditor{};
+    GraphEditorState  m_nodeGraphEditorState{};
     Vec2              m_canvasPan = Vec2::Zero();
     Vec2              m_canvasContextSpawnGraphPos = Vec2::Zero();
     f32               m_canvasZoom = 1.0f;
@@ -46,6 +57,10 @@ private:
     bool m_hasStandaloneAnimator = false;
     char m_standaloneAnimatorPath[1024] = {};
     Scene::AnimatorComponent m_standaloneAnimator{};
+
+    void DrawParametersSidebar(Scene::AnimatorComponent& animator);
+    void DrawStateInspectorStrip(Scene::AnimatorComponent& animator);
+    void DrawTransitionInspectorStrip(Scene::AnimatorComponent& animator);
 };
 
 } // namespace Genesis::Editor
