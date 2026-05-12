@@ -1,3 +1,77 @@
+# TODO - Standalone Animation Root Rebase Scope Narrowing (2026-05-12)
+
+## Plan
+- [x] Confirm the current bind-basis rebase overcorrects descendant bones instead of only the top root chain.
+- [x] Narrow the bind-basis rebase to the top root chain where the source/target root-basis distribution actually differs.
+- [x] Validate touched diagnostics and a `GenesisEditor` build, then record the corrected regression rule if the fix lands cleanly.
+
+## Review
+- Root cause: the prior binder-side rebase was mathematically valid for a local bind-basis conversion, but it was applied to every remapped bone. In this asset pair, the verified basis redistribution only lives on the top `RootNode -> root` chain. Rebasing descendants again overcorrected the pose and scrambled the animation.
+- Fix: `SkeletalAnimationBinding.cpp` now rebases collapsed locals only when the target bone sits on the top root chain (`depth <= 1`) and the collapsed source bind local actually differs from the target bind local. Descendant bones keep their authored local animation space.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched binding file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Standalone Animation Root Bind Rebase Fix (2026-05-12)
+
+## Plan
+- [x] Confirm the mesh and standalone animation skeletons share the same top-level names/parents but disagree on how the root bind rotation is distributed across `RootNode` and `root`.
+- [x] Patch standalone animation remap so sampled source locals are rebased from the source bind basis onto the target mesh bind basis before writing remapped tracks.
+- [x] Validate touched diagnostics and a `GenesisEditor` build, then record the regression lesson if the fix lands cleanly.
+
+## Review
+- Root cause: the mesh and standalone animation skeletons used the same top-level `RootNode -> root` hierarchy, but they distributed the bind rotation differently. The mesh skeleton stored the `-90 deg` X-axis basis on `root`, while the standalone animation skeleton stored that same basis on `RootNode`. Name/parent matching still treated the bones as compatible, so remapped standalone clips copied sampled locals in the wrong bind basis and tilted the whole character.
+- Fix: `SkeletalAnimationBinding.cpp` now rebases every collapsed standalone source local track from the source bind basis onto the target mesh bind basis using `targetBind * inverse(sourceBind) * sampledSourceLocal` before decomposing the remapped TRS. This keeps bind-pose ownership with the mesh skeleton while correcting root-basis mismatches.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched binding file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Standalone Animation Helper Rotation Collapse Fix (2026-05-12)
+
+## Plan
+- [x] Confirm the shared standalone-animation remap only copies one rotation track across same-canonical helper-node chains instead of composing them.
+- [x] Patch helper-node remapping so collapsed standalone animation tracks compose same-canonical local transforms in hierarchy order, preserving pre-rotation offsets when targeting the mesh skeleton.
+- [x] Validate touched diagnostics and a `GenesisEditor` build, then record the regression lesson if the fix lands cleanly.
+
+## Review
+- Root cause: `SkeletalAnimationBinding.cpp` handled helper-node layout mismatches by canonical-name remap, but it only copied the "best" translation/rotation/scale track per component. That is sufficient for missing scale helpers, but it is not sufficient for FBX `_$AssimpFbx$_PreRotation` chains because the final target-bone local transform needs the helper-node locals composed in hierarchy order.
+- Fix: remapped standalone clips now collect key times across the same-canonical helper chain, sample each source local pose against the source skeleton bind defaults, compose the chain as local matrices in hierarchy order, and decompose the result back into the target mesh bone track. The old component-priority copy path remains only as a fallback if composition fails.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched binding file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Standalone Animation Import Scale Parity Fix (2026-05-12)
+
+## Plan
+- [x] Confirm whether standalone `GenaAssetType::Animation` imports bypass the mesh-import scale path while still using the skeletal mesh importer backend.
+- [x] Patch the importer so animation-source imports reuse the same mesh import settings, especially `scaleFactor`, as the mesh path.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build, then record the regression lesson if the fix lands cleanly.
+
+## Review
+- Root cause: `AssetImporter::ImportSingleAsset(...)` routes both Mesh and Animation source assets through the same GenesisImporter mesh pipeline, but only the Mesh branch loaded/appended `meshSettings` flags. Standalone `GenaAssetType::Animation` imports therefore fell back to default importer scale `1.0` even when the asset descriptor or import UI carried a different `mesh.scaleFactor`.
+- Fix: introduced one shared `usesMeshImportPipeline` gate for Mesh and Animation imports so both paths now reuse the stored mesh-import settings, including `scaleFactor`, when building GenesisImporter command-line flags.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched importer file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Animator Playback Regression: Root Pose Nodes + Apply Clips (2026-05-12)
+
+## Plan
+- [x] Fix root animator runtime selection so main-graph pose-source outputs do not fall through to the empty legacy state machine.
+- [x] Trace the `Apply Clips` action and restore the authored/runtime state it is expected to update.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build.
+- [x] Record the regression lesson if the fix lands cleanly.
+
+## Review
+- `AnimatorSystem` now treats a root graph-connected pose-source node as authoritative output and no longer falls through to the empty legacy `animator.stateMachine`, which previously cleared playback instead of assigning a clip.
+- `AnimatorBlendTreePanel` now bridges graph-authored states back into their owned motion graphs: it reuses the connected pose-source output when present, auto-seeds a simple pose-source node for empty motion graphs, and keeps the graph node type in sync with blend-tree type edits.
+- Graph-authored states also keep their legacy inline blend-tree fallback synchronized with the edited motion-graph pose source, so compatibility surfaces do not silently diverge.
+- `AnimationGraphPanel` now exposes a pose-source inspector for selected root/motion graph nodes, including the direct-clip motion selector and blend-parameter fields for graph-authored pose nodes.
+- Both editor/runtime skeletal binding paths now collect referenced animation assets from graph-authored `PoseSourceNode` blend trees as well as legacy state-machine blend trees, so main-graph direct clips and graph-owned motion graphs can populate the clip library.
+- Validation:
+	- `get_errors` reported no diagnostics in touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Nested State Graph Runtime Instances (2026-05-12)
 
 ## Plan

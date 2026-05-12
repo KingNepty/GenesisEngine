@@ -1131,6 +1131,20 @@ void AppendUniqueAnimationAssetId(std::vector<Asset::AssetID>& outAssetIds, Asse
     return &animator.stateMachine;
 }
 
+void CollectBlendTreeReferencedAnimationAssetIds(const Scene::AnimatorBlendTree& blendTree,
+                                                 std::vector<Asset::AssetID>& outAssetIds)
+{
+    AppendUniqueAnimationAssetId(outAssetIds, blendTree.clipAssetId);
+    for (const Scene::AnimatorBlendTree1DPoint& point : blendTree.points1D)
+    {
+        AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+    }
+    for (const Scene::AnimatorBlendTree2DPoint& point : blendTree.points2D)
+    {
+        AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+    }
+}
+
 void CollectAnimatorReferencedAnimationAssetIds(const Scene::AnimatorComponent& animator,
                                                 std::vector<Asset::AssetID>& outAssetIds)
 {
@@ -1142,15 +1156,12 @@ void CollectAnimatorReferencedAnimationAssetIds(const Scene::AnimatorComponent& 
 
     for (const Scene::AnimatorState& state : stateMachine->states)
     {
-        AppendUniqueAnimationAssetId(outAssetIds, state.blendTree.clipAssetId);
-        for (const Scene::AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
-        {
-            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
-        }
-        for (const Scene::AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
-        {
-            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
-        }
+        CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+    }
+
+    for (const Scene::PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)
+    {
+        CollectBlendTreeReferencedAnimationAssetIds(poseSourceNode.blendTree, outAssetIds);
     }
 }
 
@@ -5181,7 +5192,7 @@ void EditorApp::RunFrame()
                 {
                     if (ImGui::Begin(kAnimationSystemWindowName, &m_showAnimationSystemPanel))
                     {
-                        m_animationGraphPanel.DrawContent(m_state, *ctx.registry);
+                        m_animationGraphPanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
 
                         if (ImGui::CollapsingHeader("Blend Tree Details", ImGuiTreeNodeFlags_DefaultOpen))
                         {

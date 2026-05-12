@@ -307,6 +307,32 @@ Nested state graphs must own isolated runtime state and layout-hash invalidation
 
 ---
 
+### Scene/Animation - Root Pose Source And Graph-Authored State Editing Contract
+
+❌ WRONG:
+Letting `AnimatorSystem` fall through to the empty legacy `animator.stateMachine` when the main graph `Output Pose` is connected directly to a pose-source node, or continuing to have legacy blend-tree panels write only to `AnimatorState::blendTree` after states started owning motion graphs.
+
+✅ CORRECT:
+Treat a root graph-connected pose-source node as authoritative final output before considering legacy state-machine fallbacks, and route graph-authored state clip/blend-tree editing into the owned motion graph pose-source node while keeping the legacy fallback blend tree synchronized.
+
+RULE:
+Root graph output selection and editor writeback must respect graph-owned pose sources; otherwise animation playback can clear to no clip and clip-editing UI can appear to do nothing.
+
+---
+
+### Scene/Animation - Graph Pose Source Binding And Authoring Surface Contract
+
+❌ WRONG:
+Allowing the Animation System panel to create root or motion-graph pose-source nodes without exposing their direct-clip authoring fields, while skeletal binding only gathers referenced animation assets from legacy state-machine blend trees.
+
+✅ CORRECT:
+Expose direct-clip editing on selected graph-authored pose nodes in the Animation System panel, and include graph-owned `PoseSourceNode` blend trees when collecting referenced animation assets for the clip library.
+
+RULE:
+If graph-authored pose nodes can own motion data, both the authoring UI and clip-binding collectors must treat them as first-class motion sources.
+
+---
+
 ### Scene/Animation - Standalone Motion Reference Stability Contract
 
 ❌ WRONG:
@@ -473,6 +499,47 @@ Allow animation-only source scenes to import through the same pipeline, emit a p
 
 RULE:
 Animation-only source scenes are valid import inputs when skeletal hierarchy + clips can be extracted; geometry is not required for standalone animation assets.
+
+---
+
+### Asset Pipeline - Standalone Animation Import Scale Parity Contract
+
+❌ WRONG:
+Routing `GenaAssetType::Animation` imports through the GenesisImporter mesh backend while only the Mesh branch forwards stored `meshSettings` flags, leaving standalone animation imports stuck at default scale `1.0` even when the asset descriptor or import UI specifies another scale.
+
+✅ CORRECT:
+Any asset type that uses the mesh import backend must reuse the same stored mesh import settings and command-line flags, especially `mesh.scaleFactor`, so standalone animation skeleton/clip data stays in the same translation/scale space as the matching skeletal mesh.
+
+RULE:
+If `AssetImporter` sends an asset through the mesh importer path, that path must load and forward `MeshImportSettings` regardless of whether the requested asset type is Mesh or Animation.
+
+---
+
+### Scene/Animation - Helper-Chain Rotation Collapse Contract
+
+❌ WRONG:
+Collapsing standalone animation helper-node layouts onto the mesh skeleton by choosing one preferred translation/rotation/scale track per canonical bone component. That works for sparse helper scale data, but it drops FBX `_$AssimpFbx$_PreRotation` offsets because the final target-bone local transform is the composition of the helper chain, not any one track in isolation.
+
+✅ CORRECT:
+When standalone animation remap collapses same-canonical helper chains onto the authoritative mesh skeleton, sample every helper/local bone in that chain against the source skeleton bind defaults, compose the local matrices in hierarchy order, and decompose the composed result back into the target bone track. Keep component-priority copying only as a failure fallback.
+
+RULE:
+Helper-node remap for standalone animation assets must compose same-canonical local transforms in hierarchy order; do not treat FBX pre-rotation/scaling helpers as interchangeable single-component track sources.
+
+---
+
+### Scene/Animation - Root Bind Basis Rebase Contract
+
+❌ WRONG:
+Treating standalone animation skeletons as compatible with the mesh skeleton purely because bone names and parent indices line up, then copying sampled source local poses directly into remapped target tracks. If the two skeletons distribute the same top-level basis rotation across different root bones, the whole character inherits the wrong tilt even though the hierarchy names still match.
+
+Also wrong: rebasing every remapped descendant bone into the target bind basis once the root mismatch is detected. In the verified OOT case, only the top root chain redistributed the basis; descendants already lived in the correct local animation space relative to that chain.
+
+✅ CORRECT:
+When remapping standalone animation clips onto the authoritative mesh skeleton, rebase sampled source locals from the source bind basis onto the target bind basis only on the top root chain where the bind-basis distribution actually differs. For collapsed helper/root chains, compute the collapsed source bind local, then apply `targetBind * inverse(sourceBind) * sampledSourceLocal` before decomposing back to TRS.
+
+RULE:
+Standalone animation remap must preserve bind-basis ownership from the target mesh skeleton, but rebase only the root-chain bones that actually carry the bind-basis mismatch. Matching bone names/parents is not sufficient when source and target root bind locals differ, and rebasing the whole descendant hierarchy will overcorrect valid local animation data.
 
 ---
 

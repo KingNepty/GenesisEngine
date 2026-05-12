@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace Genesis::ECS { class Registry; }
+namespace Genesis::Asset { class AssetDatabase; }
 
 namespace Genesis::Editor
 {
@@ -34,8 +35,13 @@ public:
         return m_hasStandaloneAnimator ? &m_standaloneAnimator : nullptr;
     }
 
-    void Draw(EditorState& state, ECS::Registry& registry, bool* pOpen = nullptr);
-    void DrawContent(EditorState& state, ECS::Registry& registry);
+    void Draw(EditorState& state,
+              ECS::Registry& registry,
+              const Asset::AssetDatabase* assetDatabase,
+              bool* pOpen = nullptr);
+    void DrawContent(EditorState& state,
+                     ECS::Registry& registry,
+                     const Asset::AssetDatabase* assetDatabase);
 
 private:
     u32 m_layoutOwnerIndex = kInvalidIndex;
@@ -59,6 +65,9 @@ private:
     Scene::AnimatorComponent m_standaloneAnimator{};
 
     void DrawParametersSidebar(Scene::AnimatorComponent& animator);
+    void DrawPoseSourceInspectorStrip(Scene::AnimatorComponent& animator,
+                                      Scene::PoseSourceNode& poseSourceNode,
+                                      const Asset::AssetDatabase* assetDatabase);
     void DrawStateInspectorStrip(Scene::AnimatorComponent& animator);
     void DrawTransitionInspectorStrip(Scene::AnimatorComponent& animator);
 };

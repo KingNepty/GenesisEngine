@@ -1030,6 +1030,9 @@ bool AssetImporter::RunImporter(
         typeStr = "texture";
     }
 
+    const bool usesMeshImportPipeline =
+        (type == GenaAssetType::Mesh || type == GenaAssetType::Animation);
+
     bool generateNormals = true;
     bool generateTangents = true;
     bool joinIdenticalVerts = true;
@@ -1040,7 +1043,7 @@ bool AssetImporter::RunImporter(
     bool extractTextures = true;
     bool extractMaterials = true;
     float scaleFactor = 1.0f;
-    if (type == GenaAssetType::Mesh)
+    if (usesMeshImportPipeline)
     {
         if (importSettings != nullptr)
         {
@@ -1101,7 +1104,7 @@ bool AssetImporter::RunImporter(
         std::memcpy(extraArgs + current, flag, incoming + 1u);
     };
 
-    if (type == GenaAssetType::Mesh)
+    if (usesMeshImportPipeline)
     {
         appendFlag(generateNormals ? " --generate-normals" : " --no-generate-normals");
         appendFlag(generateTangents ? " --generate-tangents" : " --no-generate-tangents");

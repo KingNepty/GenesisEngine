@@ -195,6 +195,11 @@ static void ConsumeTriggerParameters(AnimatorComponent& animator,
         return &node->stateMachine;
     }
 
+    if (ResolveConnectedRootPoseSourceNode(animator) != nullptr)
+    {
+        return nullptr;
+    }
+
     if (const StateMachineNode* node = animator.graph.GetRootStateMachineNode())
     {
         return &node->stateMachine;

@@ -25,6 +25,259 @@ namespace
 [[nodiscard]] const char* ResolveClipName(const Scene::AnimatorComponent& animator, i32 clipIndex);
 [[nodiscard]] bool DrawClipCombo(const char* label, const Scene::AnimatorComponent& animator, i32& ioClipIndex);
 
+[[nodiscard]] bool GraphAssetContainsId(const Scene::AnimationGraphAsset& animationGraphAsset, Asset::AssetID id)
+{
+    if (!id.IsValid())
+    {
+        return false;
+    }
+
+    if (animationGraphAsset.graphAsset.rootGraphId == id)
+    {
+        return true;
+    }
+
+    for (const Scene::NodeGraph& graph : animationGraphAsset.graphAsset.graphs)
+    {
+        if (graph.id == id)
+        {
+            return true;
+        }
+
+        for (const Scene::GraphNode& node : graph.nodes)
+        {
+            if (node.id == id || node.subGraphId == id)
+            {
+                return true;
+            }
+
+            for (const Scene::GraphPin& pin : node.inputs)
+            {
+                if (pin.id == id)
+                {
+                    return true;
+                }
+            }
+
+            for (const Scene::GraphPin& pin : node.outputs)
+            {
+                if (pin.id == id)
+                {
+                    return true;
+                }
+            }
+        }
+
+        for (const Scene::GraphLink& link : graph.links)
+        {
+            if (link.id == id)
+            {
+                return true;
+            }
+        }
+    }
+
+    for (const Scene::OutputPoseNode& node : animationGraphAsset.outputPoseNodes)
+    {
+        if (node.nodeId == id || node.poseInputPinId == id)
+        {
+            return true;
+        }
+    }
+
+    for (const Scene::StateGraphNode& node : animationGraphAsset.stateGraphNodes)
+    {
+        if (node.nodeId == id || node.poseOutputPinId == id || node.subGraphId == id)
+        {
+            return true;
+        }
+    }
+
+    for (const Scene::PoseSourceNode& node : animationGraphAsset.poseSourceNodes)
+    {
+        if (node.nodeId == id || node.poseOutputPinId == id)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] Asset::AssetID GenerateUniqueGraphAssetId(const Scene::AnimationGraphAsset& animationGraphAsset)
+{
+    for (u32 attempt = 0u; attempt < 512u; ++attempt)
+    {
+        const Asset::AssetID candidate = Scene::GenerateGraphId();
+        if (!GraphAssetContainsId(animationGraphAsset, candidate))
+        {
+            return candidate;
+        }
+    }
+
+    return Scene::GenerateGraphId();
+}
+
+[[nodiscard]] Asset::AssetID ResolveOutputPoseInputPin(const Scene::NodeGraph& graph)
+{
+    for (const Scene::GraphNode& node : graph.nodes)
+    {
+        if (node.type == Scene::OutputPoseNode::kTypeName && !node.inputs.empty())
+        {
+            return node.inputs[0].id;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
+[[nodiscard]] Scene::PoseSourceNode* FindConnectedPoseSourceNode(Scene::AnimationGraphAsset& animationGraphAsset,
+                                                                 Asset::AssetID graphId,
+                                                                 Scene::GraphNode** outGraphNode = nullptr)
+{
+    if (outGraphNode != nullptr)
+    {
+        *outGraphNode = nullptr;
+    }
+
+    Scene::NodeGraph* graph = animationGraphAsset.graphAsset.FindGraph(graphId);
+    if (graph == nullptr)
+    {
+        return nullptr;
+    }
+
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(*graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const Scene::GraphLink& link : graph->links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (Scene::GraphNode& graphNode : graph->nodes)
+        {
+            for (const Scene::GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id != link.outputPinId)
+                {
+                    continue;
+                }
+
+                Scene::PoseSourceNode* poseSourceNode = animationGraphAsset.FindPoseSourceNode(graphNode.id);
+                if (poseSourceNode != nullptr && outGraphNode != nullptr)
+                {
+                    *outGraphNode = &graphNode;
+                }
+                return poseSourceNode;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] Scene::PoseSourceNode* EnsureEditableMotionGraphPoseSource(
+    Scene::AnimationGraphAsset& animationGraphAsset,
+    const Scene::AnimatorState& state,
+    Scene::GraphNode** outGraphNode = nullptr)
+{
+    if (outGraphNode != nullptr)
+    {
+        *outGraphNode = nullptr;
+    }
+
+    if (!state.motionGraphId.IsValid())
+    {
+        return nullptr;
+    }
+
+    if (Scene::PoseSourceNode* connectedPoseSource = FindConnectedPoseSourceNode(
+            animationGraphAsset,
+            state.motionGraphId,
+            outGraphNode))
+    {
+        return connectedPoseSource;
+    }
+
+    Scene::NodeGraph* motionGraph = animationGraphAsset.graphAsset.FindGraph(state.motionGraphId);
+    if (motionGraph == nullptr)
+    {
+        return nullptr;
+    }
+
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(*motionGraph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    Scene::GraphNode* singlePoseSourceGraphNode = nullptr;
+    Scene::PoseSourceNode* singlePoseSourceNode = nullptr;
+    usize poseSourceCount = 0;
+    usize authoredNodeCount = 0;
+    for (Scene::GraphNode& graphNode : motionGraph->nodes)
+    {
+        if (graphNode.type == Scene::OutputPoseNode::kTypeName)
+        {
+            continue;
+        }
+
+        ++authoredNodeCount;
+        if (!Scene::IsPoseSourceNodeType(graphNode.type))
+        {
+            continue;
+        }
+
+        ++poseSourceCount;
+        if (poseSourceCount == 1u)
+        {
+            singlePoseSourceGraphNode = &graphNode;
+            singlePoseSourceNode = animationGraphAsset.FindPoseSourceNode(graphNode.id);
+        }
+    }
+
+    if (poseSourceCount == 1u && singlePoseSourceNode != nullptr && singlePoseSourceGraphNode != nullptr)
+    {
+        const bool linkAdded = motionGraph->AddLink(singlePoseSourceNode->poseOutputPinId, outputPoseInputPin);
+        (void)linkAdded;
+        if (outGraphNode != nullptr)
+        {
+            *outGraphNode = singlePoseSourceGraphNode;
+        }
+        return singlePoseSourceNode;
+    }
+
+    if (authoredNodeCount != 0u)
+    {
+        return nullptr;
+    }
+
+    Scene::PoseSourceNode poseSourceNode{};
+    poseSourceNode.nodeId = GenerateUniqueGraphAssetId(animationGraphAsset);
+    poseSourceNode.poseOutputPinId = GenerateUniqueGraphAssetId(animationGraphAsset);
+    poseSourceNode.name = state.name.empty() ? "State" : state.name;
+    poseSourceNode.blendTree = state.blendTree;
+
+    Scene::GraphNode graphNode = Scene::BuildPoseSourceGraphNode(poseSourceNode);
+    graphNode.position = Vec2(300.0f, 180.0f);
+    motionGraph->nodes.push_back(static_cast<Scene::GraphNode&&>(graphNode));
+    const bool linkAdded = motionGraph->AddLink(poseSourceNode.poseOutputPinId, outputPoseInputPin);
+    (void)linkAdded;
+
+    animationGraphAsset.poseSourceNodes.push_back(static_cast<Scene::PoseSourceNode&&>(poseSourceNode));
+    Scene::PoseSourceNode* createdNode = animationGraphAsset.FindPoseSourceNode(motionGraph->nodes.back().id);
+    if (outGraphNode != nullptr)
+    {
+        *outGraphNode = &motionGraph->nodes.back();
+    }
+    return createdNode;
+}
+
 [[nodiscard]] const char* GetFileNameFromPath(const char* path)
 {
     if (path == nullptr || path[0] == '\0')
@@ -612,10 +865,36 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
     static_cast<void>(DrawStateCombo("Editing State", m_selectedStateIndex, animator->stateMachine.states));
 
     Scene::AnimatorState& stateEntry = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
-    Scene::AnimatorBlendTree& tree = stateEntry.blendTree;
+    Scene::PoseSourceNode* graphPoseSourceNode = nullptr;
+    Scene::GraphNode* graphPoseSourceGraphNode = nullptr;
+    bool editingGraphMotion = false;
+    if (stateEntry.motionGraphId.IsValid())
+    {
+        graphPoseSourceNode = EnsureEditableMotionGraphPoseSource(
+            animator->graphAsset,
+            stateEntry,
+            &graphPoseSourceGraphNode);
+        editingGraphMotion = (graphPoseSourceNode != nullptr);
+    }
+
+    Scene::AnimatorBlendTree* editedTree = editingGraphMotion
+        ? &graphPoseSourceNode->blendTree
+        : &stateEntry.blendTree;
+    Scene::AnimatorBlendTree& tree = *editedTree;
 
     ImGui::Text("State: %s", ResolveStateName(animator->stateMachine.states, m_selectedStateIndex));
     ImGui::Text("Clip Library Size: %u", static_cast<u32>(animator->clipLibrary.size()));
+    if (stateEntry.motionGraphId.IsValid())
+    {
+        if (editingGraphMotion)
+        {
+            ImGui::TextDisabled("Editing the state motion graph output pose source.");
+        }
+        else
+        {
+            ImGui::TextDisabled("This graph-authored state has no simple output pose source to edit here. Use Animation System.");
+        }
+    }
 
     int type = static_cast<int>(tree.type);
     if (ImGui::Combo("Blend Tree Type", &type, "Direct Clip\0Blend 1D\0Blend 2D\0"))
@@ -623,6 +902,19 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         tree.type = static_cast<Scene::AnimatorBlendTreeType>(std::clamp(type, 0, 2));
     }
 
+
+    if (editingGraphMotion)
+    {
+        stateEntry.blendTree = tree;
+        if (graphPoseSourceGraphNode != nullptr)
+        {
+            graphPoseSourceGraphNode->type = Scene::PoseSourceNodeTypeName(tree.type);
+            if (graphPoseSourceNode != nullptr && !graphPoseSourceNode->name.empty())
+            {
+                graphPoseSourceGraphNode->name = graphPoseSourceNode->name;
+            }
+        }
+    }
     ImGui::SeparatorText(BlendTreeTypeLabel(tree.type));
     switch (tree.type)
     {

@@ -4,6 +4,7 @@
 #include <Genesis/Editor/Panels/AnimationGraphPanel.h>
 
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
 #include <Genesis/ECS/Registry.h>
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -78,6 +80,298 @@ static constexpr i32 kOutputPoseStateIndex = -2;
         case Scene::AnimatorParameterType::Trigger: return "Trigger";
         default: return "Unknown";
     }
+}
+
+[[nodiscard]] const char* ResolveClipName(const Scene::AnimatorComponent& animator, i32 clipIndex)
+{
+    if (clipIndex < 0 || static_cast<usize>(clipIndex) >= animator.clipLibrary.size())
+    {
+        return "<none>";
+    }
+
+    const Scene::AnimationClip* clip = animator.clipLibrary[static_cast<usize>(clipIndex)];
+    if (clip == nullptr || clip->name.empty())
+    {
+        return "<unnamed clip>";
+    }
+
+    return clip->name.c_str();
+}
+
+[[nodiscard]] bool DrawClipCombo(const char* label, const Scene::AnimatorComponent& animator, i32& ioClipIndex)
+{
+    char preview[192]{};
+    if (ioClipIndex < 0)
+    {
+        std::snprintf(preview, sizeof(preview), "<none>");
+    }
+    else
+    {
+        std::snprintf(preview,
+                      sizeof(preview),
+                      "%d: %s",
+                      ioClipIndex,
+                      ResolveClipName(animator, ioClipIndex));
+    }
+
+    if (!ImGui::BeginCombo(label, preview))
+    {
+        return false;
+    }
+
+    bool changed = false;
+    if (ImGui::Selectable("<none>", ioClipIndex < 0))
+    {
+        ioClipIndex = -1;
+        changed = true;
+    }
+
+    for (i32 i = 0; i < static_cast<i32>(animator.clipLibrary.size()); ++i)
+    {
+        char clipLabel[256]{};
+        std::snprintf(clipLabel, sizeof(clipLabel), "%d: %s", i, ResolveClipName(animator, i));
+
+        const bool selected = (ioClipIndex == i);
+        if (ImGui::Selectable(clipLabel, selected))
+        {
+            ioClipIndex = i;
+            changed = true;
+        }
+        if (selected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+    }
+
+    ImGui::EndCombo();
+    return changed;
+}
+
+[[nodiscard]] const char* GetFileNameFromPath(const char* path)
+{
+    if (path == nullptr || path[0] == '\0')
+    {
+        return "";
+    }
+
+    const char* lastSlash = std::strrchr(path, '/');
+    const char* lastBackslash = std::strrchr(path, '\\');
+    const char* lastSeparator = lastSlash;
+    if (lastSeparator == nullptr || (lastBackslash != nullptr && lastBackslash > lastSeparator))
+    {
+        lastSeparator = lastBackslash;
+    }
+
+    return (lastSeparator != nullptr) ? (lastSeparator + 1) : path;
+}
+
+[[nodiscard]] bool ResolveAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
+                                           Asset::AssetID id,
+                                           char* outName,
+                                           usize outNameSize)
+{
+    if (outName == nullptr || outNameSize == 0)
+    {
+        return false;
+    }
+
+    outName[0] = '\0';
+    if (assetDatabase == nullptr || !id.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(id);
+    if (descriptor == nullptr)
+    {
+        return false;
+    }
+
+    const char* fileName = GetFileNameFromPath(descriptor->sourcePath);
+    if (fileName == nullptr || fileName[0] == '\0')
+    {
+        return false;
+    }
+
+    std::snprintf(outName, outNameSize, "%s", fileName);
+    return true;
+}
+
+[[nodiscard]] bool ContainsIgnoreCaseAscii(const char* text, const char* needle)
+{
+    if (text == nullptr || needle == nullptr)
+    {
+        return false;
+    }
+
+    const usize textLen = std::strlen(text);
+    const usize needleLen = std::strlen(needle);
+    if (needleLen == 0)
+    {
+        return true;
+    }
+    if (needleLen > textLen)
+    {
+        return false;
+    }
+
+    for (usize i = 0; i <= textLen - needleLen; ++i)
+    {
+        bool match = true;
+        for (usize j = 0; j < needleLen; ++j)
+        {
+            char a = text[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') { a = static_cast<char>(a + 32); }
+            if (b >= 'A' && b <= 'Z') { b = static_cast<char>(b + 32); }
+            if (a != b)
+            {
+                match = false;
+                break;
+            }
+        }
+
+        if (match)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool AssetIdEquals(Asset::AssetID a, Asset::AssetID b)
+{
+    return a.high == b.high && a.low == b.low;
+}
+
+[[nodiscard]] bool DrawAnimationAssetPickerButton(const char* buttonLabel,
+                                                  const char* popupId,
+                                                  const Asset::AssetDatabase* assetDatabase,
+                                                  Asset::AssetID& ioSelectedAssetId)
+{
+    if (ImGui::Button(buttonLabel))
+    {
+        ImGui::OpenPopup(popupId);
+    }
+
+    if (!ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return false;
+    }
+
+    static char animationFilter[128] = {};
+    ImGui::InputTextWithHint("##AnimationAssetFilter", "Filter animation assets...", animationFilter, 128);
+    ImGui::Separator();
+
+    const Asset::AssetDescriptor* descriptors[2048] = {};
+    u32 count = 0;
+    if (assetDatabase != nullptr)
+    {
+        count = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 2048);
+    }
+
+    bool changed = false;
+    ImGui::BeginChild("AnimationAssetPickerList", ImVec2(520.0f, 300.0f), true);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const Asset::AssetDescriptor* descriptor = descriptors[i];
+        if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Animation)
+        {
+            continue;
+        }
+
+        if (animationFilter[0] != '\0' && !ContainsIgnoreCaseAscii(descriptor->sourcePath, animationFilter))
+        {
+            continue;
+        }
+
+        const bool selected = AssetIdEquals(ioSelectedAssetId, descriptor->assetId);
+        if (ImGui::Selectable(descriptor->sourcePath, selected))
+        {
+            ioSelectedAssetId = descriptor->assetId;
+            changed = true;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+
+    if (ImGui::Button("Close"))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+    return changed;
+}
+
+void BuildMotionLabel(const Scene::AnimatorComponent& animator,
+                      const Asset::AssetDatabase* assetDatabase,
+                      Asset::AssetID animationAssetId,
+                      i32 clipIndex,
+                      char* outLabel,
+                      usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    outLabel[0] = '\0';
+    if (animationAssetId.IsValid())
+    {
+        char assetLabel[256] = {};
+        if (!ResolveAssetDisplayName(assetDatabase, animationAssetId, assetLabel, sizeof(assetLabel)))
+        {
+            std::snprintf(assetLabel, sizeof(assetLabel), "<animation asset>");
+        }
+
+        std::snprintf(outLabel, outLabelSize, "%s [clip %d]", assetLabel, std::max(clipIndex, 0));
+        return;
+    }
+
+    std::snprintf(outLabel, outLabelSize, "%s", ResolveClipName(animator, clipIndex));
+}
+
+[[nodiscard]] bool DrawMotionSelector(const Scene::AnimatorComponent& animator,
+                                      const Asset::AssetDatabase* assetDatabase,
+                                      const char* popupId,
+                                      Asset::AssetID& ioAnimationAssetId,
+                                      i32& ioClipIndex)
+{
+    bool changed = false;
+
+    char sourceLabel[256] = {};
+    BuildMotionLabel(animator, assetDatabase, ioAnimationAssetId, ioClipIndex, sourceLabel, sizeof(sourceLabel));
+    ImGui::Text("Source: %s", sourceLabel);
+    if (DrawAnimationAssetPickerButton("Browse Animation Asset", popupId, assetDatabase, ioAnimationAssetId))
+    {
+        ioClipIndex = std::max(ioClipIndex, 0);
+        changed = true;
+    }
+
+    if (ioAnimationAssetId.IsValid())
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear Animation Asset"))
+        {
+            ioAnimationAssetId = Asset::AssetID::Invalid();
+            changed = true;
+        }
+
+        i32 clipSlot = std::max(ioClipIndex, 0);
+        if (ImGui::InputInt("Clip Slot", &clipSlot))
+        {
+            ioClipIndex = std::max(clipSlot, 0);
+            changed = true;
+        }
+    }
+    else
+    {
+        changed = DrawClipCombo("Clip", animator, ioClipIndex) || changed;
+    }
+
+    return changed;
 }
 
 [[nodiscard]] bool GraphAssetContainsId(const Scene::AnimationGraphAsset& animationGraphAsset, Asset::AssetID id)
@@ -947,7 +1241,10 @@ void DrawArrowHead(ImDrawList* drawList,
 
 } // namespace
 
-void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool* pOpen)
+void AnimationGraphPanel::Draw(EditorState& state,
+                               ECS::Registry& registry,
+                               const Asset::AssetDatabase* assetDatabase,
+                               bool* pOpen)
 {
     if (!ImGui::Begin("Animation System", pOpen))
     {
@@ -955,7 +1252,7 @@ void AnimationGraphPanel::Draw(EditorState& state, ECS::Registry& registry, bool
         return;
     }
 
-    DrawContent(state, registry);
+    DrawContent(state, registry, assetDatabase);
 
     ImGui::End();
 }
@@ -1005,7 +1302,9 @@ void AnimationGraphPanel::UseSelectedEntityAnimator()
     m_standaloneAnimatorPath[0] = '\0';
 }
 
-void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registry)
+void AnimationGraphPanel::DrawContent(EditorState& state,
+                                      ECS::Registry& registry,
+                                      const Asset::AssetDatabase* assetDatabase)
 {
     ECS::Entity entity{};
     Scene::AnimatorComponent* animator = nullptr;
@@ -1142,6 +1441,15 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
 
     const bool editingStateGraphView = (activeStateGraphNode != nullptr);
     const bool editingMotionGraphView = (activeMotionGraphOwner != nullptr && activeMotionGraphStateIndex >= 0);
+    Scene::PoseSourceNode* selectedPoseSourceNode = nullptr;
+    if (!editingStateGraphView && activeGraph != nullptr && !m_nodeGraphEditorState.selectedNodes.empty())
+    {
+        const Asset::AssetID selectedNodeId = *m_nodeGraphEditorState.selectedNodes.begin();
+        if (activeGraph->FindNode(selectedNodeId) != nullptr)
+        {
+            selectedPoseSourceNode = animator->graphAsset.FindPoseSourceNode(selectedNodeId);
+        }
+    }
 
     if (ImGui::CollapsingHeader("Node Graph", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -2245,7 +2553,11 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
     ImGui::Spacing();
 
     // â”€â”€â”€ Inspector strip: shows selected state or selected transition â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    if (editingMotionGraphView)
+    if (!editingStateGraphView && selectedPoseSourceNode != nullptr)
+    {
+        DrawPoseSourceInspectorStrip(*animator, *selectedPoseSourceNode, assetDatabase);
+    }
+    else if (editingMotionGraphView)
     {
         ImGui::TextDisabled("Right-click the canvas to create Direct Clip / Blend nodes. Connect one to Output Pose to drive this state.");
     }
@@ -2272,6 +2584,44 @@ void AnimationGraphPanel::DrawContent(EditorState& state, ECS::Registry& registr
     }
 
     ImGui::EndChild(); // AnimSysRight
+}
+
+void AnimationGraphPanel::DrawPoseSourceInspectorStrip(Scene::AnimatorComponent& animator,
+                                                       Scene::PoseSourceNode& poseSourceNode,
+                                                       const Asset::AssetDatabase* assetDatabase)
+{
+    ImGui::Text("Selected Node: %s", poseSourceNode.name.empty() ? "<unnamed>" : poseSourceNode.name.c_str());
+    ImGui::TextDisabled("Node Type: %s", BlendTreeTypeLabel(poseSourceNode.blendTree.type));
+    ImGui::Separator();
+
+    switch (poseSourceNode.blendTree.type)
+    {
+        case Scene::AnimatorBlendTreeType::DirectClip:
+        {
+            static_cast<void>(DrawMotionSelector(
+                animator,
+                assetDatabase,
+                "PickMainGraphDirectAnimationAsset",
+                poseSourceNode.blendTree.clipAssetId,
+                poseSourceNode.blendTree.clipIndex));
+            break;
+        }
+        case Scene::AnimatorBlendTreeType::Blend1D:
+        {
+            static_cast<void>(DrawParameterNameCombo("Blend Parameter", poseSourceNode.blendTree.parameterX, animator));
+            ImGui::TextDisabled("Edit detailed 1D points in Blend Tree Details.");
+            break;
+        }
+        case Scene::AnimatorBlendTreeType::Blend2D:
+        {
+            static_cast<void>(DrawParameterNameCombo("Blend Parameter X", poseSourceNode.blendTree.parameterX, animator));
+            static_cast<void>(DrawParameterNameCombo("Blend Parameter Y", poseSourceNode.blendTree.parameterY, animator));
+            ImGui::TextDisabled("Edit detailed 2D points in Blend Tree Details.");
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

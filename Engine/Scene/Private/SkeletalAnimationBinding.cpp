@@ -13,6 +13,8 @@
 #include <Genesis/Scene/MeshComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
+#include <glm/gtx/matrix_decompose.hpp>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -594,6 +596,45 @@ static void AppendAnimationClipsFromPackedSections(Asset::AssetID clipAssetId,
     return IsAssimpFbxHelperBoneName(sourceBoneName) ? 0 : 1;
 }
 
+[[nodiscard]] static i32 GetBoneHierarchyDepth(const Skeleton& skeleton, u32 boneIndex)
+{
+    if (boneIndex >= skeleton.BoneCount())
+    {
+        return -1;
+    }
+
+    i32 depth = 0;
+    i32 parentIndex = skeleton.bones[static_cast<usize>(boneIndex)].parentIndex;
+    while (parentIndex >= 0 && static_cast<u32>(parentIndex) < skeleton.BoneCount())
+    {
+        ++depth;
+        parentIndex = skeleton.bones[static_cast<usize>(parentIndex)].parentIndex;
+    }
+
+    return depth;
+}
+
+[[nodiscard]] static bool IsBoneAncestor(const Skeleton& skeleton, u32 ancestorBoneIndex, u32 descendantBoneIndex)
+{
+    if (ancestorBoneIndex >= skeleton.BoneCount() || descendantBoneIndex >= skeleton.BoneCount())
+    {
+        return false;
+    }
+
+    i32 parentIndex = skeleton.bones[static_cast<usize>(descendantBoneIndex)].parentIndex;
+    while (parentIndex >= 0 && static_cast<u32>(parentIndex) < skeleton.BoneCount())
+    {
+        if (static_cast<u32>(parentIndex) == ancestorBoneIndex)
+        {
+            return true;
+        }
+
+        parentIndex = skeleton.bones[static_cast<usize>(parentIndex)].parentIndex;
+    }
+
+    return false;
+}
+
 static void CopyPreferredBoneTrackComponents(const BoneAnimation& source,
                                              int priority,
                                              BoneAnimation& target,
@@ -618,6 +659,172 @@ static void CopyPreferredBoneTrackComponents(const BoneAnimation& source,
         target.scales = source.scales;
         scalePriority = priority;
     }
+}
+
+static void AppendBoneTrackSampleTimes(const BoneAnimation& source, std::vector<f32>& outTimes)
+{
+    outTimes.reserve(outTimes.size() + source.translations.size() + source.rotations.size() + source.scales.size());
+    for (const Vec3Keyframe& key : source.translations)
+    {
+        outTimes.push_back(key.time);
+    }
+
+    for (const QuatKeyframe& key : source.rotations)
+    {
+        outTimes.push_back(key.time);
+    }
+
+    for (const Vec3Keyframe& key : source.scales)
+    {
+        outTimes.push_back(key.time);
+    }
+}
+
+[[nodiscard]] static Mat4x4 BuildCollapsedBindLocalMatrix(const Skeleton& sourceSkeleton,
+                                                          const std::vector<u32>& sourceBoneIndices)
+{
+    Mat4x4 collapsedBind = Mat4x4::Identity();
+    for (u32 sourceBoneIndex : sourceBoneIndices)
+    {
+        if (sourceBoneIndex >= sourceSkeleton.BoneCount())
+        {
+            continue;
+        }
+
+        collapsedBind = Mat4x4(
+            collapsedBind.Glm()
+            * sourceSkeleton.bones[static_cast<usize>(sourceBoneIndex)].bindLocalTransform.ToMatrix().Glm());
+    }
+
+    return collapsedBind;
+}
+
+[[nodiscard]] static bool ShouldRebaseCollapsedTrackToTargetBind(const Skeleton& targetSkeleton,
+                                                                 u32 targetBoneIndex,
+                                                                 const Mat4x4& sourceBindLocal,
+                                                                 const Mat4x4& targetBindLocal)
+{
+    if (targetBoneIndex >= targetSkeleton.BoneCount())
+    {
+        return false;
+    }
+
+    // The validated mismatch lives in the top root chain where equivalent
+    // global basis is distributed across different local root bones.
+    const i32 targetDepth = GetBoneHierarchyDepth(targetSkeleton, targetBoneIndex);
+    if (targetDepth < 0 || targetDepth > 1)
+    {
+        return false;
+    }
+
+    return !sourceBindLocal.ApproxEqual(targetBindLocal, 1e-3f);
+}
+
+[[nodiscard]] static bool TryBuildCollapsedBoneTrack(const AnimationClip& sourceClip,
+                                                     const Skeleton& sourceSkeleton,
+                                                     const std::vector<u32>& sourceBoneIndices,
+                                                     const Skeleton& targetSkeleton,
+                                                     u32 targetBoneIndex,
+                                                     const BoneTransform& targetBindLocal,
+                                                     BoneAnimation& outTrack)
+{
+    outTrack = BoneAnimation{};
+
+    std::vector<f32> sampleTimes{};
+    for (u32 sourceBoneIndex : sourceBoneIndices)
+    {
+        if (static_cast<usize>(sourceBoneIndex) >= sourceClip.perBone.size())
+        {
+            continue;
+        }
+
+        AppendBoneTrackSampleTimes(sourceClip.perBone[static_cast<usize>(sourceBoneIndex)], sampleTimes);
+    }
+
+    if (sampleTimes.empty())
+    {
+        return false;
+    }
+
+    std::sort(sampleTimes.begin(), sampleTimes.end());
+    sampleTimes.erase(
+        std::unique(
+            sampleTimes.begin(),
+            sampleTimes.end(),
+            [](f32 a, f32 b)
+            {
+                return Genesis::ApproxEqual(a, b, 1e-5f);
+            }),
+        sampleTimes.end());
+
+    outTrack.translations.reserve(sampleTimes.size());
+    outTrack.rotations.reserve(sampleTimes.size());
+    outTrack.scales.reserve(sampleTimes.size());
+
+    const Mat4x4 sourceBindLocal = BuildCollapsedBindLocalMatrix(sourceSkeleton, sourceBoneIndices);
+    const Mat4x4 targetBindLocalMatrix = targetBindLocal.ToMatrix();
+    const Mat4x4 sourceBindLocalInverse = sourceBindLocal.Inverse();
+    const bool shouldRebaseCollapsedTrack = ShouldRebaseCollapsedTrackToTargetBind(
+        targetSkeleton,
+        targetBoneIndex,
+        sourceBindLocal,
+        targetBindLocalMatrix);
+
+    Quat previousRotation = Quat::Identity();
+    bool hasPreviousRotation = false;
+
+    for (f32 sampleTime : sampleTimes)
+    {
+        Mat4x4 collapsedLocal = Mat4x4::Identity();
+        for (u32 sourceBoneIndex : sourceBoneIndices)
+        {
+            const BoneTransform sampledLocal = sourceClip.SampleBoneLocalPose(sourceBoneIndex, sampleTime, &sourceSkeleton);
+            const Mat4x4 sampledLocalMatrix = sampledLocal.ToMatrix();
+            collapsedLocal = Mat4x4(collapsedLocal.Glm() * sampledLocalMatrix.Glm());
+        }
+
+        const Mat4x4 remappedLocal = shouldRebaseCollapsedTrack
+            ? Mat4x4(
+                targetBindLocalMatrix.Glm()
+                * sourceBindLocalInverse.Glm()
+                * collapsedLocal.Glm())
+            : collapsedLocal;
+
+        glm::vec3 scale{};
+        glm::quat rotation{};
+        glm::vec3 translation{};
+        glm::vec3 skew{};
+        glm::vec4 perspective{};
+        if (!glm::decompose(remappedLocal.Glm(), scale, rotation, translation, skew, perspective))
+        {
+            return false;
+        }
+
+        Quat collapsedRotation = Quat(rotation).Normalized();
+        if (hasPreviousRotation && collapsedRotation.Dot(previousRotation) < 0.0f)
+        {
+            collapsedRotation = Quat(
+                -collapsedRotation.x,
+                -collapsedRotation.y,
+                -collapsedRotation.z,
+                -collapsedRotation.w);
+        }
+
+        outTrack.translations.push_back(Vec3Keyframe{
+            sampleTime,
+            Vec3(translation.x, translation.y, translation.z)});
+        outTrack.rotations.push_back(QuatKeyframe{
+            sampleTime,
+            collapsedRotation});
+        outTrack.scales.push_back(Vec3Keyframe{
+            sampleTime,
+            Vec3(scale.x, scale.y, scale.z)});
+
+        previousRotation = collapsedRotation;
+        hasPreviousRotation = true;
+    }
+
+    return !outTrack.translations.empty() || !outTrack.rotations.empty() || !outTrack.scales.empty();
 }
 
 [[nodiscard]] static const std::vector<AnimationClip>* GetOrBuildRemappedAnimationClips(
@@ -686,6 +893,23 @@ static void CopyPreferredBoneTrackComponents(const BoneAnimation& source,
             matchingCandidates.end(),
             [&](u32 a, u32 b)
             {
+                if (IsBoneAncestor(animationCache.skeleton, a, b))
+                {
+                    return true;
+                }
+
+                if (IsBoneAncestor(animationCache.skeleton, b, a))
+                {
+                    return false;
+                }
+
+                const i32 aDepth = GetBoneHierarchyDepth(animationCache.skeleton, a);
+                const i32 bDepth = GetBoneHierarchyDepth(animationCache.skeleton, b);
+                if (aDepth != bDepth)
+                {
+                    return aDepth < bDepth;
+                }
+
                 const int aPriority = GetBoneTrackPriority(
                     animationCache.skeleton.bones[static_cast<usize>(a)].name,
                     targetBone.name);
@@ -718,28 +942,40 @@ static void CopyPreferredBoneTrackComponents(const BoneAnimation& source,
         for (u32 targetBoneIndex = 0; targetBoneIndex < targetSkeleton.BoneCount(); ++targetBoneIndex)
         {
             BoneAnimation mergedTrack{};
-            int translationPriority = -1;
-            int rotationPriority = -1;
-            int scalePriority = -1;
 
             const SkeletonBone& targetBone = targetSkeleton.bones[static_cast<usize>(targetBoneIndex)];
-            for (u32 sourceBoneIndex : remapCandidates[static_cast<usize>(targetBoneIndex)])
+            const std::vector<u32>& sourceBoneIndices = remapCandidates[static_cast<usize>(targetBoneIndex)];
+                if (!TryBuildCollapsedBoneTrack(
+                    sourceClip,
+                    animationCache.skeleton,
+                    sourceBoneIndices,
+                        targetSkeleton,
+                        targetBoneIndex,
+                    targetBone.bindLocalTransform,
+                    mergedTrack))
             {
-                if (static_cast<usize>(sourceBoneIndex) >= sourceClip.perBone.size())
-                {
-                    continue;
-                }
+                int translationPriority = -1;
+                int rotationPriority = -1;
+                int scalePriority = -1;
 
-                const int priority = GetBoneTrackPriority(
-                    animationCache.skeleton.bones[static_cast<usize>(sourceBoneIndex)].name,
-                    targetBone.name);
-                CopyPreferredBoneTrackComponents(
-                    sourceClip.perBone[static_cast<usize>(sourceBoneIndex)],
-                    priority,
-                    mergedTrack,
-                    translationPriority,
-                    rotationPriority,
-                    scalePriority);
+                for (u32 sourceBoneIndex : sourceBoneIndices)
+                {
+                    if (static_cast<usize>(sourceBoneIndex) >= sourceClip.perBone.size())
+                    {
+                        continue;
+                    }
+
+                    const int priority = GetBoneTrackPriority(
+                        animationCache.skeleton.bones[static_cast<usize>(sourceBoneIndex)].name,
+                        targetBone.name);
+                    CopyPreferredBoneTrackComponents(
+                        sourceClip.perBone[static_cast<usize>(sourceBoneIndex)],
+                        priority,
+                        mergedTrack,
+                        translationPriority,
+                        rotationPriority,
+                        scalePriority);
+                }
             }
 
             remappedClip.perBone[static_cast<usize>(targetBoneIndex)] = std::move(mergedTrack);
@@ -1126,6 +1362,20 @@ static void AppendUniqueAnimationAssetId(std::vector<Asset::AssetID>& outAssetId
     return &animator.stateMachine;
 }
 
+static void CollectBlendTreeReferencedAnimationAssetIds(const AnimatorBlendTree& blendTree,
+                                                        std::vector<Asset::AssetID>& outAssetIds)
+{
+    AppendUniqueAnimationAssetId(outAssetIds, blendTree.clipAssetId);
+    for (const AnimatorBlendTree1DPoint& point : blendTree.points1D)
+    {
+        AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+    }
+    for (const AnimatorBlendTree2DPoint& point : blendTree.points2D)
+    {
+        AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
+    }
+}
+
 static void CollectAnimatorReferencedAnimationAssetIds(const AnimatorComponent& animator,
                                                        std::vector<Asset::AssetID>& outAssetIds)
 {
@@ -1137,15 +1387,12 @@ static void CollectAnimatorReferencedAnimationAssetIds(const AnimatorComponent& 
 
     for (const AnimatorState& state : stateMachine->states)
     {
-        AppendUniqueAnimationAssetId(outAssetIds, state.blendTree.clipAssetId);
-        for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
-        {
-            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
-        }
-        for (const AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
-        {
-            AppendUniqueAnimationAssetId(outAssetIds, point.animationAssetId);
-        }
+        CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+    }
+
+    for (const PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)
+    {
+        CollectBlendTreeReferencedAnimationAssetIds(poseSourceNode.blendTree, outAssetIds);
     }
 }
 
