@@ -352,12 +352,15 @@ struct AnimationPlayerComponent
     i32  selectedClipIndex = 0;
 
     f32  currentTime = 0.0f;
+    f32  nextClipTime = 0.0f;
     f32  speed = 1.0f;
     bool playing = true;
 
     f32  blendDuration = 0.0f;
     f32  blendTime = 0.0f;
     bool manualBlend = false;
+    f32  manualBlendTargetAlpha = 0.0f;
+    f32  manualBlendFadeDuration = 0.0f;
 
     bool debugFreezeBindPose = false;
     bool debugDrawSkeleton = false;
@@ -378,7 +381,14 @@ struct AnimationPlayerComponent
             return 0.0f;
         }
 
-        return std::clamp(blendTime / blendDuration, 0.0f, 1.0f);
+        const f32 alpha = std::clamp(blendTime / blendDuration, 0.0f, 1.0f);
+        if (manualBlend)
+        {
+            return alpha;
+        }
+
+        // Ease state-transition crossfades without altering authored blend-tree weights.
+        return alpha * alpha * (3.0f - (2.0f * alpha));
     }
 };
 
@@ -448,6 +458,7 @@ struct AnimatorBlendTree
     i32         clipIndex = -1;
     std::string parameterX{};
     std::string parameterY{};
+    f32         blendFadeDuration = 0.15f;
 
     std::vector<AnimatorBlendTree1DPoint> points1D{};
     std::vector<AnimatorBlendTree2DPoint> points2D{};
@@ -958,6 +969,7 @@ struct AnimatorCompiledBlendTree
     i32 clipIndex = -1;
     i32 parameterXIndex = -1;
     i32 parameterYIndex = -1;
+    f32 blendFadeDuration = 0.15f;
 
     std::vector<AnimatorBlendTree1DPoint> points1D{};
     std::vector<AnimatorBlendTree2DPoint> points2D{};

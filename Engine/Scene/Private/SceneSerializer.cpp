@@ -39,7 +39,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 51u;
+static constexpr unsigned int kCurrentSceneVersion = 52u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -358,9 +358,22 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
         unsigned long long clipAssetIdLow = 0ull;
         char parameterXToken[512] = {};
         char parameterYToken[512] = {};
+        float blendFadeDuration = 0.15f;
         unsigned int points1DCount = 0u;
 
-        const bool parsedStateHeader = (sceneVersion >= 50u)
+        const bool parsedStateHeader = (sceneVersion >= 52u)
+            ? (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+                || !ParseNextFloat(cursor, speedMultiplier)
+                || !ParseNextUInt(cursor, loop)
+                || !ParseNextUInt(cursor, treeTypeRaw)
+                || !ParseNextInt(cursor, clipIndex)
+                || !ParseNextUInt64(cursor, clipAssetIdHigh)
+                || !ParseNextUInt64(cursor, clipAssetIdLow)
+                || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+                || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+                || !ParseNextFloat(cursor, blendFadeDuration)
+                || !ParseNextUInt(cursor, points1DCount))
+            : (sceneVersion >= 50u)
             ? (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
                 || !ParseNextFloat(cursor, speedMultiplier)
                 || !ParseNextUInt(cursor, loop)
@@ -396,6 +409,7 @@ void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize o
             static_cast<u64>(clipAssetIdLow)};
         state.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
         state.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
+        state.blendTree.blendFadeDuration = std::max(blendFadeDuration, 0.0f);
 
         for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points1DCount); ++pointIndex)
         {
@@ -593,7 +607,7 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
         std::snprintf(
             line + stateStart,
             lineSize - stateStart,
-            " %s %.9g %u %u %d %llu %llu %s %s %u",
+            " %s %.9g %u %u %d %llu %llu %s %s %.9g %u",
             stateNameToken,
             state.speedMultiplier,
             state.loop ? 1u : 0u,
@@ -603,6 +617,7 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
             static_cast<unsigned long long>(state.blendTree.clipAssetId.low),
             parameterXToken,
             parameterYToken,
+            std::max(state.blendTree.blendFadeDuration, 0.0f),
             static_cast<u32>(state.blendTree.points1D.size()));
 
         for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)

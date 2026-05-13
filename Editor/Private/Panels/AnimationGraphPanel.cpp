@@ -5,8 +5,10 @@
 
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Core/String/StringView.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
+#include <Genesis/ECS/Query.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Platform/FileSystem.h>
 #include <Genesis/Scene/AnimatorSource.h>
@@ -163,6 +165,99 @@ static constexpr i32 kOutputPoseStateIndex = -2;
     }
 
     return (lastSeparator != nullptr) ? (lastSeparator + 1) : path;
+}
+
+void NormalizeSlashes(char* path)
+{
+    if (path == nullptr)
+    {
+        return;
+    }
+
+    for (char* cursor = path; *cursor != '\0'; ++cursor)
+    {
+        if (*cursor == '\\')
+        {
+            *cursor = '/';
+        }
+    }
+}
+
+[[nodiscard]] bool TryBuildProjectRelativeSourcePath(const char* assetPath,
+                                                     const char* projectRoot,
+                                                     char* outPath,
+                                                     usize outPathSize)
+{
+    if (outPath == nullptr || outPathSize == 0)
+    {
+        return false;
+    }
+
+    outPath[0] = '\0';
+    if (assetPath == nullptr || assetPath[0] == '\0')
+    {
+        return false;
+    }
+
+    if (!IsAbsolutePath(assetPath))
+    {
+        std::snprintf(outPath, outPathSize, "%s", assetPath);
+        NormalizeSlashes(outPath);
+        return true;
+    }
+
+    if (projectRoot == nullptr || projectRoot[0] == '\0')
+    {
+        return false;
+    }
+
+    char normalizedAssetPath[1024] = {};
+    char normalizedProjectRoot[1024] = {};
+    std::snprintf(normalizedAssetPath, sizeof(normalizedAssetPath), "%s", assetPath);
+    std::snprintf(normalizedProjectRoot, sizeof(normalizedProjectRoot), "%s", projectRoot);
+    NormalizeSlashes(normalizedAssetPath);
+    NormalizeSlashes(normalizedProjectRoot);
+
+    const usize projectRootLength = std::strlen(normalizedProjectRoot);
+    if (_strnicmp(normalizedAssetPath, normalizedProjectRoot, projectRootLength) != 0)
+    {
+        return false;
+    }
+
+    const char* relativePath = normalizedAssetPath + projectRootLength;
+    while (*relativePath == '/')
+    {
+        ++relativePath;
+    }
+
+    if (*relativePath == '\0')
+    {
+        return false;
+    }
+
+    std::snprintf(outPath, outPathSize, "%s", relativePath);
+    return true;
+}
+
+void SyncStandaloneAnimatorToLinkedEntities(ECS::Registry& registry,
+                                            const Scene::AnimatorComponent& standaloneAnimator)
+{
+    if (!standaloneAnimator.controllerAssetId.IsValid())
+    {
+        return;
+    }
+
+    ECS::Query<ECS::Write<Scene::AnimatorComponent>> animatorQuery(registry);
+    animatorQuery.ForEach([&](Scene::AnimatorComponent& animator)
+    {
+        if (animator.controllerAssetId != standaloneAnimator.controllerAssetId)
+        {
+            return;
+        }
+
+        animator = standaloneAnimator;
+        animator.controllerAssetId = standaloneAnimator.controllerAssetId;
+    });
 }
 
 [[nodiscard]] bool ResolveAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
@@ -547,6 +642,112 @@ void BuildMotionLabel(const Scene::AnimatorComponent& animator,
     }
 
     return std::string(baseLabel);
+}
+
+[[nodiscard]] Asset::AssetID ResolveOutputPoseInputPin(const Scene::NodeGraph& graph)
+{
+    for (const Scene::GraphNode& node : graph.nodes)
+    {
+        if (node.type == Scene::OutputPoseNode::kTypeName && !node.inputs.empty())
+        {
+            return node.inputs[0].id;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
+[[nodiscard]] const Scene::PoseSourceNode* ResolveConnectedPoseSourceNode(const Scene::AnimatorComponent& animator,
+                                                                          const Scene::NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const Scene::GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const Scene::GraphNode& graphNode : graph.nodes)
+        {
+            for (const Scene::GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindPoseSourceNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+void BuildStateSubtitleLabel(const Scene::AnimatorComponent& animator,
+                            const Scene::AnimatorState& state,
+                            const Asset::AssetDatabase* assetDatabase,
+                            char* outLabel,
+                            usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    outLabel[0] = '\0';
+
+    const Scene::AnimatorBlendTree* sourceBlendTree = &state.blendTree;
+    if (state.motionGraphId.IsValid())
+    {
+        if (const Scene::NodeGraph* motionGraph = animator.graphAsset.graphAsset.FindGraph(state.motionGraphId))
+        {
+            if (const Scene::PoseSourceNode* poseSourceNode = ResolveConnectedPoseSourceNode(animator, *motionGraph))
+            {
+                sourceBlendTree = &poseSourceNode->blendTree;
+            }
+        }
+    }
+
+    if (sourceBlendTree->type == Scene::AnimatorBlendTreeType::DirectClip)
+    {
+        if (sourceBlendTree->clipAssetId.IsValid() && assetDatabase != nullptr)
+        {
+            char assetLabel[256] = {};
+            if (ResolveAssetDisplayName(assetDatabase, sourceBlendTree->clipAssetId, assetLabel, sizeof(assetLabel)))
+            {
+                std::snprintf(outLabel, outLabelSize, "%.32s", assetLabel);
+                return;
+            }
+        }
+
+        const char* clipName = "<no clip>";
+        if (sourceBlendTree->clipIndex >= 0
+            && static_cast<usize>(sourceBlendTree->clipIndex) < animator.clipLibrary.size())
+        {
+            const Scene::AnimationClip* clip = animator.clipLibrary[static_cast<usize>(sourceBlendTree->clipIndex)];
+            if (clip != nullptr && !clip->name.empty())
+            {
+                clipName = clip->name.c_str();
+            }
+        }
+        else if (sourceBlendTree->clipAssetId.IsValid())
+        {
+            clipName = "<asset clip>";
+        }
+
+        std::snprintf(outLabel, outLabelSize, "%.32s", clipName);
+        return;
+    }
+
+    if (!sourceBlendTree->parameterX.empty())
+    {
+        std::snprintf(outLabel, outLabelSize, "%.32s", sourceBlendTree->parameterX.c_str());
+    }
 }
 
 [[nodiscard]] bool HasGraphNodeAtPosition(const Scene::NodeGraph& graph, const Vec2& position)
@@ -1037,6 +1238,8 @@ void AddState(Scene::AnimatorComponent& animator,
 
     stateNodePositions.push_back(graphPosition);
     ioSelectedStateIndex = static_cast<i32>(animator.stateMachine.states.size()) - 1;
+
+    SetStateOutputPoseLink(animator, ioSelectedStateIndex, true);
 }
 
 void EnsureStateMotionGraph(Scene::AnimationGraphAsset& animationGraphAsset,
@@ -1258,7 +1461,8 @@ void AnimationGraphPanel::Draw(EditorState& state,
 }
 
 bool AnimationGraphPanel::OpenAnimatorAssetFromPath(const char* assetPath,
-                                                     const char* projectRoot)
+                                                     const char* projectRoot,
+                                                     const Asset::AssetDatabase* assetDatabase)
 {
     if (assetPath == nullptr || assetPath[0] == '\0')
     {
@@ -1291,14 +1495,25 @@ bool AnimationGraphPanel::OpenAnimatorAssetFromPath(const char* assetPath,
     }
 
     m_standaloneAnimator = static_cast<Scene::AnimatorComponent&&>(loaded);
+    char sourcePath[1024] = {};
+    if (assetDatabase != nullptr
+        && TryBuildProjectRelativeSourcePath(assetPath, projectRoot, sourcePath, sizeof(sourcePath)))
+    {
+        if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindBySourcePath(StringView(sourcePath)))
+        {
+            m_standaloneAnimator.controllerAssetId = descriptor->assetId;
+        }
+    }
     std::snprintf(m_standaloneAnimatorPath, sizeof(m_standaloneAnimatorPath), "%s", resolvedPath);
     m_hasStandaloneAnimator = true;
+    m_pendingStandaloneControllerSync = true;
     return true;
 }
 
 void AnimationGraphPanel::UseSelectedEntityAnimator()
 {
     m_hasStandaloneAnimator = false;
+    m_pendingStandaloneControllerSync = false;
     m_standaloneAnimatorPath[0] = '\0';
 }
 
@@ -1310,6 +1525,12 @@ void AnimationGraphPanel::DrawContent(EditorState& state,
     Scene::AnimatorComponent* animator = nullptr;
     if (m_hasStandaloneAnimator)
     {
+        if (m_pendingStandaloneControllerSync)
+        {
+            SyncStandaloneAnimatorToLinkedEntities(registry, m_standaloneAnimator);
+            m_pendingStandaloneControllerSync = false;
+        }
+
         ImGui::TextDisabled("Editing .ganimator from Asset Browser");
         ImGui::TextWrapped("%s", m_standaloneAnimatorPath);
 
@@ -1317,6 +1538,7 @@ void AnimationGraphPanel::DrawContent(EditorState& state,
         {
             if (Scene::SaveAnimatorToGanimator(m_standaloneAnimatorPath, m_standaloneAnimator))
             {
+                SyncStandaloneAnimatorToLinkedEntities(registry, m_standaloneAnimator);
                 GEN_LOG_INFO(kLogCategory,
                              "[AnimationSystem] Saved animator source file: %s",
                              m_standaloneAnimatorPath);
@@ -1532,7 +1754,7 @@ void AnimationGraphPanel::DrawContent(EditorState& state,
     if (ImGui::BeginChild("AnimationGraphCanvas",
                           ImVec2(0.0f, graphHeight),
                           true,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+                          ImGuiWindowFlags_NoScrollbar))
     {
         if (!editingStateGraphView)
         {
@@ -1864,12 +2086,16 @@ void AnimationGraphPanel::DrawContent(EditorState& state,
         const ImVec2 canvasMax = ImVec2(canvasOrigin.x + canvasSize.x, canvasOrigin.y + canvasSize.y);
 
         ImGui::SetCursorScreenPos(canvasOrigin);
-        ImGui::Dummy(canvasSize);
+        ImGui::SetNextItemAllowOverlap();
+        static_cast<void>(ImGui::InvisibleButton(
+            "AnimationGraphCanvasInput",
+            canvasSize,
+            ImGuiButtonFlags_MouseButtonMiddle));
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
-        const bool canvasHovered =
-            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
-            && ImGui::IsMouseHoveringRect(canvasOrigin, canvasMax, true);
+        const bool canvasHovered = ImGui::IsItemHovered(
+            ImGuiHoveredFlags_AllowWhenBlockedByActiveItem
+            | ImGuiHoveredFlags_AllowWhenOverlappedByItem);
 
         ImGuiIO& io = ImGui::GetIO();
         if (canvasHovered && (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f))
@@ -2173,25 +2399,7 @@ void AnimationGraphPanel::DrawContent(EditorState& state,
             // Subtitle: clip name for DirectClip, parameter name for blend states
             {
                 char subtitleBuf[40]{};
-                if (node.blendTree.type == Scene::AnimatorBlendTreeType::DirectClip)
-                {
-                    const char* clipName = "<no clip>";
-                    if (node.blendTree.clipIndex >= 0
-                        && static_cast<usize>(node.blendTree.clipIndex) < animator->clipLibrary.size())
-                    {
-                        const Scene::AnimationClip* clip =
-                            animator->clipLibrary[static_cast<usize>(node.blendTree.clipIndex)];
-                        if (clip != nullptr && !clip->name.empty())
-                        {
-                            clipName = clip->name.c_str();
-                        }
-                    }
-                    std::snprintf(subtitleBuf, sizeof(subtitleBuf), "%.32s", clipName);
-                }
-                else if (!node.blendTree.parameterX.empty())
-                {
-                    std::snprintf(subtitleBuf, sizeof(subtitleBuf), "%.32s", node.blendTree.parameterX.c_str());
-                }
+                BuildStateSubtitleLabel(*animator, node, assetDatabase, subtitleBuf, sizeof(subtitleBuf));
 
                 if (subtitleBuf[0] != '\0')
                 {
@@ -2609,6 +2817,8 @@ void AnimationGraphPanel::DrawPoseSourceInspectorStrip(Scene::AnimatorComponent&
         case Scene::AnimatorBlendTreeType::Blend1D:
         {
             static_cast<void>(DrawParameterNameCombo("Blend Parameter", poseSourceNode.blendTree.parameterX, animator));
+            ImGui::DragFloat("Point Fade Duration", &poseSourceNode.blendTree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
+            poseSourceNode.blendTree.blendFadeDuration = std::max(poseSourceNode.blendTree.blendFadeDuration, 0.0f);
             ImGui::TextDisabled("Edit detailed 1D points in Blend Tree Details.");
             break;
         }

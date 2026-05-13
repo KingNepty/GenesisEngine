@@ -82,6 +82,19 @@ State graph pose emission must be explicit: only states linked to `Output Pose` 
 
 ---
 
+### Editor/Animation - State Graph Initial Output Pose Seed Contract
+
+❌ WRONG:
+Creating new states inside a `StateGraphNode` without any `state -> Output Pose` link, which lets condition-driven transitions enter states that serialize and evaluate correctly but still emit no pose.
+
+✅ CORRECT:
+When a state graph receives a newly authored state, seed the corresponding `Output Pose` link immediately. If earlier serialized formats shipped with the broken default, repair those legacy payloads during load behind a version gate instead of re-adding links unconditionally forever.
+
+RULE:
+State graph authoring must not default new states to a hidden non-emitting configuration; preserve the explicit `Output Pose` contract by authoring the link up front, and keep any compatibility repair version-gated so future intentional unlinks remain valid.
+
+---
+
 ### Editor/Animation - Root State Graph Node Lifecycle Contract
 
 ❌ WRONG:
@@ -105,6 +118,19 @@ Consume both wheel channels while graph canvas is hovered, and apply node label 
 
 RULE:
 Graph input ownership must fully consume hovered canvas wheel intent, and node rename must always update the node label even if metadata callbacks reject extra side effects.
+
+---
+
+### Editor/Animation - Graph Canvas Child Wheel Forwarding Contract
+
+❌ WRONG:
+Opening the graph-hosting child window with `ImGuiWindowFlags_NoScrollWithMouse`, which forwards hovered wheel input to the parent Animation System panel even when the nested graph canvas is zooming locally.
+
+✅ CORRECT:
+Keep the graph-hosting child window from forwarding wheel input upward; the hovered graph canvas should retain wheel ownership inside the canvas and handle zoom without moving the parent panel.
+
+RULE:
+Animation graph host child windows must not forward mouse-wheel input to ancestor panels while the hovered canvas owns zoom behavior.
 
 ---
 
@@ -144,6 +170,71 @@ Support reusable graph-backed pose-source nodes (`Direct Clip`, `Blend 1D`, `Ble
 
 RULE:
 Root animation output and authored state motion should resolve through graph-owned pose nodes when present; flat per-state blend-tree payloads are compatibility fallback, not the primary authoring path.
+
+---
+
+### Editor/Animation - State Graph Machine Persistence Contract
+
+❌ WRONG:
+Rebuilding `stateGraphNodes` only from generic `GraphNode` layout and serializing only the legacy `animator.stateMachine`, which erases `StateGraphNode::stateMachine` payloads and makes graph-backed state machines reload empty or fall back to T-pose.
+
+✅ CORRECT:
+Persist every `StateGraphNode::stateMachine` as part of `.ganimator` node-graph data, preserve those payloads across animation-graph cache rebuilds, and keep the first/root state graph synchronized with the legacy `animator.stateMachine` fallback.
+
+RULE:
+Graph-backed state-machine authoring data must be serialized and rebuilt as first-class `StateGraphNode` payloads; generic graph layout caches must not erase state-machine contents.
+
+---
+
+### Editor/Animation - Motion Graph Subtitle Source Contract
+
+❌ WRONG:
+Rendering a state-node summary from legacy inline `state.blendTree` fields even when `motionGraphId` is the authoritative authored source, which makes graph-authored states display `<no clip>` despite a valid connected pose-source clip.
+
+✅ CORRECT:
+When a state owns `motionGraphId`, resolve the motion graph's connected pose-source node and build the canvas subtitle from that graph-authored blend-tree payload instead of the stale inline fallback.
+
+RULE:
+Animation authoring UI summaries must resolve state motion from the same graph-authored source that runtime evaluation uses.
+
+---
+
+### Editor/Animation - State Graph Output Marker Transition Contract
+
+❌ WRONG:
+Encoding state-graph `Output Pose` links as transitions to `kOutputPoseStateIndex = -2`, then feeding them through the generic transition selector as if they were normal state-to-state transitions.
+
+✅ CORRECT:
+Treat `toStateIndex == kOutputPoseStateIndex` as an output-emission marker only: it may gate `HasStateOutputPoseLink(...)`, but it must be excluded from runtime transition selection and target-state clamping.
+
+RULE:
+State-graph `Output Pose` links are not playable transitions. Runtime transition selection must never normalize or execute them as real state changes.
+
+---
+
+### Editor/Animation - Standalone Controller Live Sync Contract
+
+❌ WRONG:
+Editing a `.ganimator` in standalone Asset Browser mode without pushing the updated authored controller back into scene entities that reference the same `controllerAssetId`, leaving the viewport to simulate stale in-scene animator data.
+
+✅ CORRECT:
+When a standalone controller source is opened or saved, resolve its `controllerAssetId` and refresh linked entity animators from that authored source so standalone editing and viewport simulation stay on the same controller data.
+
+RULE:
+Asset Browser standalone controller editing must not drift from controller-linked entity animators; source-authoring and live scene simulation need an explicit refresh path.
+
+---
+
+### Editor/Animation - Play Mode Controller Hydration Contract
+
+❌ WRONG:
+Cloning the editor registry into the play-mode runtime world without hydrating controller-linked animators from their `.ganimator` sources, even though scene open/save and prefab flows already do that hydration.
+
+✅ CORRECT:
+After creating the runtime registry clone for play mode, run the same linked-controller hydration pass used by other clone/load flows before gameplay world initialization begins.
+
+RULE:
+Every world-clone/bootstrap path that can simulate animators must hydrate controller-linked `AnimatorComponent`s before runtime evaluation starts.
 
 ---
 
@@ -268,6 +359,32 @@ When canvas zoom is bound to the mouse wheel, the hovered graph item must explic
 
 ---
 
+### Editor/Animation - Canvas Hover Source Contract
+
+❌ WRONG:
+Claiming wheel ownership on a canvas item but deciding whether to zoom from child-window hover checks instead of the hovered canvas item itself, which can leave subgraph canvases leaking wheel intent to ancestor panel scrolling.
+
+✅ CORRECT:
+Use the same canvas coverage item for both wheel ownership and hover gating, for example by calling `ImGui::IsItemHovered(...)` immediately after the canvas item before applying zoom.
+
+RULE:
+Canvas wheel ownership and hover detection must be sourced from the same hovered canvas item; window-hover heuristics are not a valid substitute.
+
+---
+
+### Editor/Animation - Canvas Key Owner Item Identity Contract
+
+❌ WRONG:
+Calling `SetItemKeyOwner(...)` on a passive layout item such as `Dummy`, which provides bounds but not the real interactive item identity needed for reliable canvas wheel ownership.
+
+✅ CORRECT:
+Bind canvas wheel ownership to an actual hovered input item with a stable ID, such as an overlap-safe `InvisibleButton`, and let node widgets overlap it explicitly when needed.
+
+RULE:
+Canvas wheel key ownership must target a real input item ID; passive layout items are not a valid ownership anchor.
+
+---
+
 ### Editor/Animation - Transition Link Intent + Cancel Contract
 
 ❌ WRONG:
@@ -295,6 +412,45 @@ Graph-backed animator evaluation and persistence must keep root output-link vali
 ---
 
 ### Scene/Animation - Nested State Graph Runtime Ownership Contract
+
+### Scene/Animation - Transition Crossfade Easing Contract
+
+❌ WRONG:
+Driving state-transition crossfades and authored manual blend-tree weights through the same always-linear alpha path, which makes transitions feel harsh and tempts fixes that accidentally distort 1D/2D blend-tree sampling.
+
+✅ CORRECT:
+Keep manual blend-tree alpha authored and linear, but ease transition-driven crossfade alpha separately so clip transitions get a smoother ramp without changing blend-tree parameter behavior.
+
+RULE:
+Animation transition smoothing must be scoped to transition crossfades only; do not change authored blend-tree alpha semantics when softening transitions.
+
+---
+
+### Scene/Animation - Blend1D Fade Duration Ownership Contract
+
+❌ WRONG:
+Adding Blend1D fade controls only in UI or only in authored data while still writing the evaluated alpha straight into `AnimationPlayerComponent::blendTime` every frame, which bypasses the manual-blend smoothing seam and makes saved Blend1D fade settings have no runtime effect.
+
+✅ CORRECT:
+Store Blend1D fade duration as authored blend-tree data, persist it through `.ganimator` and scene serialization, and drive runtime smoothing by updating `manualBlendTargetAlpha` plus `manualBlendFadeDuration` while leaving `AnimationSystem` responsible for moving the current blend alpha over time.
+
+RULE:
+Blend1D feel controls must be authored-data driven and routed through the existing manual-blend target smoothing path; do not reintroduce direct per-frame alpha snaps in `AnimatorSystem`.
+
+---
+
+### Scene/Animation - Transition Target Time Handoff Contract
+
+❌ WRONG:
+Sampling a transition target clip on the shared base playback clock and then forcing the adopted clip back to `0.0f` when the crossfade finishes, which makes transitions appear to blend correctly at first and then visibly restart from key 0 at handoff.
+
+✅ CORRECT:
+Track a separate target clip playback time for non-manual transitions, advance it while the crossfade is active, and transfer that target time to the primary playback clock when the target clip takes ownership.
+
+RULE:
+Transition crossfades must preserve target clip playback progress across handoff; do not share one playback clock between source and target clips and then reset the adopted target to frame 0.
+
+---
 
 ❌ WRONG:
 Allowing motion graphs to author nested `StateGraphNode` outputs without giving each nested node its own persistent runtime state and cache invalidation path, which makes nested state machines share the root animator runtime fields or keep stale compiled transition data after graph edits.
@@ -330,6 +486,19 @@ Expose direct-clip editing on selected graph-authored pose nodes in the Animatio
 
 RULE:
 If graph-authored pose nodes can own motion data, both the authoring UI and clip-binding collectors must treat them as first-class motion sources.
+
+---
+
+### Scene/Animation - Root Graph Binding Parity Contract
+
+❌ WRONG:
+Letting runtime resolve the root state machine from the graph-connected `StateGraphNode` while editor/runtime clip-binding still resolves only legacy `animator.graph` / `animator.stateMachine` paths, or returning early before collecting graph-owned pose-source asset references.
+
+✅ CORRECT:
+Use the same root graph ownership contract in binding that runtime uses: resolve a connected root `StateGraphNode` first, treat a connected root pose-source as “no state machine”, and still collect graph-owned `PoseSourceNode` asset references regardless of whether a root state machine exists.
+
+RULE:
+Root graph evaluation and clip-library binding must resolve the same authoritative graph path; otherwise graph-backed roots can evaluate at runtime with an empty clip library and appear to stop playback.
 
 ---
 

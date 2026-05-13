@@ -1347,8 +1347,96 @@ static void AppendUniqueAnimationAssetId(std::vector<Asset::AssetID>& outAssetId
     outAssetIds.push_back(assetId);
 }
 
+[[nodiscard]] static Asset::AssetID ResolveOutputPoseInputPin(const NodeGraph& graph)
+{
+    for (const GraphNode& node : graph.nodes)
+    {
+        if (node.type == OutputPoseNode::kTypeName && !node.inputs.empty())
+        {
+            return node.inputs[0].id;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
+[[nodiscard]] static const StateGraphNode* ResolveConnectedStateGraphNode(const AnimatorComponent& animator,
+                                                                          const NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const GraphNode& graphNode : graph.nodes)
+        {
+            for (const GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindStateGraphNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] static const PoseSourceNode* ResolveConnectedPoseSourceNode(const AnimatorComponent& animator,
+                                                                          const NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const GraphNode& graphNode : graph.nodes)
+        {
+            for (const GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindPoseSourceNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 [[nodiscard]] static const AnimatorStateMachine* ResolveBindingStateMachine(const AnimatorComponent& animator)
 {
+    if (const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph())
+    {
+        if (const StateGraphNode* node = ResolveConnectedStateGraphNode(animator, *rootGraph))
+        {
+            return &node->stateMachine;
+        }
+
+        if (ResolveConnectedPoseSourceNode(animator, *rootGraph) != nullptr)
+        {
+            return nullptr;
+        }
+    }
+
     if (const StateMachineNode* node = animator.graph.GetRootStateMachineNode())
     {
         return &node->stateMachine;
@@ -1380,14 +1468,12 @@ static void CollectAnimatorReferencedAnimationAssetIds(const AnimatorComponent& 
                                                        std::vector<Asset::AssetID>& outAssetIds)
 {
     const AnimatorStateMachine* stateMachine = ResolveBindingStateMachine(animator);
-    if (stateMachine == nullptr)
+    if (stateMachine != nullptr)
     {
-        return;
-    }
-
-    for (const AnimatorState& state : stateMachine->states)
-    {
-        CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+        for (const AnimatorState& state : stateMachine->states)
+        {
+            CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+        }
     }
 
     for (const PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)

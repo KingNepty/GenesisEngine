@@ -22,6 +22,10 @@ static constexpr const char* kGanimatorHeaderPrefix = "GENESIS_GANIMATOR";
 static constexpr u32 kGanimatorVersionLegacy = 1u;
 static constexpr u32 kGanimatorVersionNodeGraph = 3u;
 static constexpr u32 kGanimatorVersionStateMotionGraphs = 4u;
+static constexpr u32 kGanimatorVersionStateGraphMachinePayloads = 5u;
+static constexpr u32 kGanimatorVersionStateGraphOutputPoseSeedDefaults = 6u;
+static constexpr u32 kGanimatorVersionBlend1DFadeDuration = 7u;
+static constexpr i32 kOutputPoseStateIndex = -2;
 
 [[nodiscard]] bool IsAbsolutePath(const char* path)
 {
@@ -60,6 +64,75 @@ void PrepareAnimatorForSerialization(AnimatorComponent& animator)
     animator.transitioning = false;
     animator.initialized = false;
     animator.graphInstance.graphInstance.rootGraphId = animator.graphAsset.graphAsset.rootGraphId;
+}
+
+[[nodiscard]] bool HasStateOutputPoseLink(const AnimatorStateMachine& stateMachine, i32 stateIndex)
+{
+    for (const AnimatorTransition& transition : stateMachine.transitions)
+    {
+        if (transition.fromStateIndex == stateIndex
+            && transition.toStateIndex == kOutputPoseStateIndex)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool StateHasAuthoredMotion(const AnimatorState& state)
+{
+    if (state.motionGraphId.IsValid())
+    {
+        return true;
+    }
+
+    const AnimatorBlendTree& tree = state.blendTree;
+    return tree.clipAssetId.IsValid()
+        || tree.clipIndex >= 0
+        || !tree.points1D.empty()
+        || !tree.points2D.empty();
+}
+
+void AddStateOutputPoseLink(AnimatorStateMachine& stateMachine, i32 stateIndex)
+{
+    if (stateIndex < 0
+        || static_cast<usize>(stateIndex) >= stateMachine.states.size()
+        || HasStateOutputPoseLink(stateMachine, stateIndex))
+    {
+        return;
+    }
+
+    AnimatorTransition outputLink{};
+    outputLink.fromStateIndex = stateIndex;
+    outputLink.toStateIndex = kOutputPoseStateIndex;
+    outputLink.duration = 0.0f;
+    outputLink.hasExitTime = false;
+    outputLink.exitTime = 0.0f;
+    outputLink.canInterrupt = false;
+    stateMachine.transitions.push_back(static_cast<AnimatorTransition&&>(outputLink));
+}
+
+void RepairLegacyStateGraphOutputPoseLinks(AnimationGraphAsset& graphAsset, u32 formatVersion)
+{
+    if (formatVersion > kGanimatorVersionStateGraphMachinePayloads)
+    {
+        return;
+    }
+
+    for (StateGraphNode& stateGraphNode : graphAsset.stateGraphNodes)
+    {
+        AnimatorStateMachine& stateMachine = stateGraphNode.stateMachine;
+        for (i32 stateIndex = 0; stateIndex < static_cast<i32>(stateMachine.states.size()); ++stateIndex)
+        {
+            if (!StateHasAuthoredMotion(stateMachine.states[static_cast<usize>(stateIndex)]))
+            {
+                continue;
+            }
+
+            AddStateOutputPoseLink(stateMachine, stateIndex);
+        }
+    }
 }
 
 void EncodeAnimatorStringToken(const std::string& value, char* outToken, usize outTokenSize)
@@ -255,6 +328,375 @@ void AppendAssetIdToken(char* line, usize lineSize, Asset::AssetID assetId)
         static_cast<unsigned long long>(assetId.low));
 }
 
+[[nodiscard]] bool ParseAnimatorStateToken(const char*& cursor,
+                                           u32 formatVersion,
+                                           AnimatorState& outState)
+{
+    char stateNameToken[512] = {};
+    Asset::AssetID motionGraphId = Asset::AssetID::Invalid();
+    float speedMultiplier = 1.0f;
+    unsigned int loop = 1u;
+    unsigned int treeTypeRaw = 0u;
+    int clipIndex = -1;
+    unsigned long long clipAssetIdHigh = 0ull;
+    unsigned long long clipAssetIdLow = 0ull;
+    char parameterXToken[512] = {};
+    char parameterYToken[512] = {};
+    float blendFadeDuration = 0.15f;
+    unsigned int points1DCount = 0u;
+
+    if (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
+        || (formatVersion >= kGanimatorVersionStateMotionGraphs && !ParseNextAssetId(cursor, motionGraphId))
+        || !ParseNextFloat(cursor, speedMultiplier)
+        || !ParseNextUInt(cursor, loop)
+        || !ParseNextUInt(cursor, treeTypeRaw)
+        || !ParseNextInt(cursor, clipIndex)
+        || !ParseNextUInt64(cursor, clipAssetIdHigh)
+        || !ParseNextUInt64(cursor, clipAssetIdLow)
+        || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
+        || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+        || (formatVersion >= kGanimatorVersionBlend1DFadeDuration && !ParseNextFloat(cursor, blendFadeDuration))
+        || !ParseNextUInt(cursor, points1DCount))
+    {
+        return false;
+    }
+
+    AnimatorState state{};
+    state.name = DecodeAnimatorStringToken(stateNameToken);
+    state.motionGraphId = motionGraphId;
+    state.speedMultiplier = speedMultiplier;
+    state.loop = (loop != 0u);
+    state.blendTree.type = static_cast<AnimatorBlendTreeType>(
+        std::min(treeTypeRaw, static_cast<unsigned int>(AnimatorBlendTreeType::Blend2D)));
+    state.blendTree.clipIndex = clipIndex;
+    state.blendTree.clipAssetId = Asset::AssetID{
+        static_cast<u64>(clipAssetIdHigh),
+        static_cast<u64>(clipAssetIdLow)};
+    state.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
+    state.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
+    state.blendTree.blendFadeDuration = std::max(blendFadeDuration, 0.0f);
+
+    for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points1DCount); ++pointIndex)
+    {
+        AnimatorBlendTree1DPoint point{};
+        int pointClipIndex = -1;
+        unsigned long long pointAssetIdHigh = 0ull;
+        unsigned long long pointAssetIdLow = 0ull;
+        if (!ParseNextFloat(cursor, point.threshold)
+            || !ParseNextInt(cursor, pointClipIndex)
+            || !ParseNextUInt64(cursor, pointAssetIdHigh)
+            || !ParseNextUInt64(cursor, pointAssetIdLow))
+        {
+            return false;
+        }
+
+        point.clipIndex = pointClipIndex;
+        point.animationAssetId = Asset::AssetID{
+            static_cast<u64>(pointAssetIdHigh),
+            static_cast<u64>(pointAssetIdLow)};
+        state.blendTree.points1D.push_back(point);
+    }
+
+    unsigned int points2DCount = 0u;
+    if (!ParseNextUInt(cursor, points2DCount))
+    {
+        return false;
+    }
+
+    for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points2DCount); ++pointIndex)
+    {
+        AnimatorBlendTree2DPoint point{};
+        int pointClipIndex = -1;
+        unsigned long long pointAssetIdHigh = 0ull;
+        unsigned long long pointAssetIdLow = 0ull;
+        if (!ParseNextFloat(cursor, point.position.x)
+            || !ParseNextFloat(cursor, point.position.y)
+            || !ParseNextInt(cursor, pointClipIndex)
+            || !ParseNextUInt64(cursor, pointAssetIdHigh)
+            || !ParseNextUInt64(cursor, pointAssetIdLow))
+        {
+            return false;
+        }
+
+        point.clipIndex = pointClipIndex;
+        point.animationAssetId = Asset::AssetID{
+            static_cast<u64>(pointAssetIdHigh),
+            static_cast<u64>(pointAssetIdLow)};
+        state.blendTree.points2D.push_back(point);
+    }
+
+    outState = static_cast<AnimatorState&&>(state);
+    return true;
+}
+
+void AppendAnimatorStateToken(char* line, usize lineSize, const AnimatorState& state)
+{
+    char stateNameToken[512] = {};
+    char parameterXToken[512] = {};
+    char parameterYToken[512] = {};
+    EncodeAnimatorStringToken(state.name, stateNameToken, sizeof(stateNameToken));
+    EncodeAnimatorStringToken(state.blendTree.parameterX, parameterXToken, sizeof(parameterXToken));
+    EncodeAnimatorStringToken(state.blendTree.parameterY, parameterYToken, sizeof(parameterYToken));
+
+    const usize stateStart = std::strlen(line);
+    std::snprintf(
+        line + stateStart,
+        lineSize - stateStart,
+        " %s",
+        stateNameToken);
+    AppendAssetIdToken(line, lineSize, state.motionGraphId);
+
+    const usize stateDataStart = std::strlen(line);
+    std::snprintf(
+        line + stateDataStart,
+        lineSize - stateDataStart,
+        " %.9g %u %u %d %llu %llu %s %s %.9g %u",
+        state.speedMultiplier,
+        state.loop ? 1u : 0u,
+        static_cast<u32>(state.blendTree.type),
+        state.blendTree.clipIndex,
+        static_cast<unsigned long long>(state.blendTree.clipAssetId.high),
+        static_cast<unsigned long long>(state.blendTree.clipAssetId.low),
+        parameterXToken,
+        parameterYToken,
+        std::max(state.blendTree.blendFadeDuration, 0.0f),
+        static_cast<u32>(state.blendTree.points1D.size()));
+
+    for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
+    {
+        const usize pointStart = std::strlen(line);
+        std::snprintf(
+            line + pointStart,
+            lineSize - pointStart,
+            " %.9g %d %llu %llu",
+            point.threshold,
+            point.clipIndex,
+            static_cast<unsigned long long>(point.animationAssetId.high),
+            static_cast<unsigned long long>(point.animationAssetId.low));
+    }
+
+    const usize points2Start = std::strlen(line);
+    std::snprintf(
+        line + points2Start,
+        lineSize - points2Start,
+        " %u",
+        static_cast<u32>(state.blendTree.points2D.size()));
+
+    for (const AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
+    {
+        const usize pointStart = std::strlen(line);
+        std::snprintf(
+            line + pointStart,
+            lineSize - pointStart,
+            " %.9g %.9g %d %llu %llu",
+            point.position.x,
+            point.position.y,
+            point.clipIndex,
+            static_cast<unsigned long long>(point.animationAssetId.high),
+            static_cast<unsigned long long>(point.animationAssetId.low));
+    }
+}
+
+[[nodiscard]] bool ParseAnimatorTransitionToken(const char*& cursor, AnimatorTransition& outTransition)
+{
+    int fromStateIndex = -1;
+    int toStateIndex = -1;
+    float duration = 0.0f;
+    unsigned int hasExitTime = 0u;
+    float exitTime = 0.0f;
+    unsigned int canInterrupt = 0u;
+    unsigned int conditionCount = 0u;
+    if (!ParseNextInt(cursor, fromStateIndex)
+        || !ParseNextInt(cursor, toStateIndex)
+        || !ParseNextFloat(cursor, duration)
+        || !ParseNextUInt(cursor, hasExitTime)
+        || !ParseNextFloat(cursor, exitTime)
+        || !ParseNextUInt(cursor, canInterrupt)
+        || !ParseNextUInt(cursor, conditionCount))
+    {
+        return false;
+    }
+
+    AnimatorTransition transition{};
+    transition.fromStateIndex = fromStateIndex;
+    transition.toStateIndex = toStateIndex;
+    transition.duration = duration;
+    transition.hasExitTime = (hasExitTime != 0u);
+    transition.exitTime = exitTime;
+    transition.canInterrupt = (canInterrupt != 0u);
+
+    for (u32 conditionIndex = 0u; conditionIndex < static_cast<u32>(conditionCount); ++conditionIndex)
+    {
+        char conditionParameterToken[512] = {};
+        unsigned int opRaw = 0u;
+        float floatValue = 0.0f;
+        int intValue = 0;
+        unsigned int boolValue = 0u;
+        if (!ParseNextToken(cursor, conditionParameterToken, sizeof(conditionParameterToken))
+            || !ParseNextUInt(cursor, opRaw)
+            || !ParseNextFloat(cursor, floatValue)
+            || !ParseNextInt(cursor, intValue)
+            || !ParseNextUInt(cursor, boolValue))
+        {
+            return false;
+        }
+
+        AnimatorCondition condition{};
+        condition.parameter = DecodeAnimatorStringToken(conditionParameterToken);
+        condition.op = static_cast<AnimatorConditionOp>(
+            std::min(opRaw, static_cast<unsigned int>(AnimatorConditionOp::False)));
+        condition.floatValue = floatValue;
+        condition.intValue = intValue;
+        condition.boolValue = (boolValue != 0u);
+        transition.conditions.push_back(static_cast<AnimatorCondition&&>(condition));
+    }
+
+    outTransition = static_cast<AnimatorTransition&&>(transition);
+    return true;
+}
+
+void AppendAnimatorTransitionToken(char* line, usize lineSize, const AnimatorTransition& transition)
+{
+    const usize transitionStart = std::strlen(line);
+    std::snprintf(
+        line + transitionStart,
+        lineSize - transitionStart,
+        " %d %d %.9g %u %.9g %u %u",
+        transition.fromStateIndex,
+        transition.toStateIndex,
+        transition.duration,
+        transition.hasExitTime ? 1u : 0u,
+        transition.exitTime,
+        transition.canInterrupt ? 1u : 0u,
+        static_cast<u32>(transition.conditions.size()));
+
+    for (const AnimatorCondition& condition : transition.conditions)
+    {
+        char parameterToken[512] = {};
+        EncodeAnimatorStringToken(condition.parameter, parameterToken, sizeof(parameterToken));
+
+        const usize conditionStart = std::strlen(line);
+        std::snprintf(
+            line + conditionStart,
+            lineSize - conditionStart,
+            " %s %u %.9g %d %u",
+            parameterToken,
+            static_cast<u32>(condition.op),
+            condition.floatValue,
+            condition.intValue,
+            condition.boolValue ? 1u : 0u);
+    }
+}
+
+[[nodiscard]] bool ParseAnimatorStateMachineContents(const char*& cursor,
+                                                     u32 formatVersion,
+                                                     AnimatorStateMachine& outStateMachine)
+{
+    unsigned int stateCount = 0u;
+    if (!ParseNextUInt(cursor, stateCount))
+    {
+        return false;
+    }
+
+    for (u32 stateIndex = 0u; stateIndex < static_cast<u32>(stateCount); ++stateIndex)
+    {
+        AnimatorState state{};
+        if (!ParseAnimatorStateToken(cursor, formatVersion, state))
+        {
+            return false;
+        }
+
+        outStateMachine.states.push_back(static_cast<AnimatorState&&>(state));
+    }
+
+    unsigned int transitionCount = 0u;
+    if (!ParseNextUInt(cursor, transitionCount))
+    {
+        return false;
+    }
+
+    for (u32 transitionIndex = 0u; transitionIndex < static_cast<u32>(transitionCount); ++transitionIndex)
+    {
+        AnimatorTransition transition{};
+        if (!ParseAnimatorTransitionToken(cursor, transition))
+        {
+            return false;
+        }
+
+        outStateMachine.transitions.push_back(static_cast<AnimatorTransition&&>(transition));
+    }
+
+    if (outStateMachine.states.empty())
+    {
+        outStateMachine.defaultStateIndex = 0;
+    }
+    else
+    {
+        outStateMachine.defaultStateIndex = std::clamp(
+            outStateMachine.defaultStateIndex,
+            0,
+            static_cast<int>(outStateMachine.states.size()) - 1);
+    }
+
+    return true;
+}
+
+void AppendAnimatorStateMachineContents(char* line,
+                                        usize lineSize,
+                                        const AnimatorStateMachine& stateMachine)
+{
+    const usize stateCountStart = std::strlen(line);
+    std::snprintf(
+        line + stateCountStart,
+        lineSize - stateCountStart,
+        " %u",
+        static_cast<u32>(stateMachine.states.size()));
+
+    for (const AnimatorState& state : stateMachine.states)
+    {
+        AppendAnimatorStateToken(line, lineSize, state);
+    }
+
+    const usize transitionCountStart = std::strlen(line);
+    std::snprintf(
+        line + transitionCountStart,
+        lineSize - transitionCountStart,
+        " %u",
+        static_cast<u32>(stateMachine.transitions.size()));
+
+    for (const AnimatorTransition& transition : stateMachine.transitions)
+    {
+        AppendAnimatorTransitionToken(line, lineSize, transition);
+    }
+}
+
+[[nodiscard]] bool ParseAnimatorStateMachinePayload(const char*& cursor,
+                                                    u32 formatVersion,
+                                                    AnimatorStateMachine& outStateMachine)
+{
+    int defaultStateIndex = 0;
+    if (!ParseNextInt(cursor, defaultStateIndex))
+    {
+        return false;
+    }
+
+    outStateMachine.defaultStateIndex = defaultStateIndex;
+    return ParseAnimatorStateMachineContents(cursor, formatVersion, outStateMachine);
+}
+
+void AppendAnimatorStateMachinePayload(char* line,
+                                       usize lineSize,
+                                       const AnimatorStateMachine& stateMachine)
+{
+    const usize payloadStart = std::strlen(line);
+    std::snprintf(
+        line + payloadStart,
+        lineSize - payloadStart,
+        " %d",
+        stateMachine.defaultStateIndex);
+    AppendAnimatorStateMachineContents(line, lineSize, stateMachine);
+}
+
 [[nodiscard]] bool IsGraphDefaultSeedOnly(const AnimatorComponent& animator)
 {
     const NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph();
@@ -284,6 +726,7 @@ void AppendAssetIdToken(char* line, usize lineSize, Asset::AssetID assetId)
 
 void RebuildAnimationGraphNodeCaches(AnimationGraphAsset& graphAsset)
 {
+    const std::vector<StateGraphNode> previousStateGraphNodes = graphAsset.stateGraphNodes;
     const std::vector<PoseSourceNode> previousPoseSourceNodes = graphAsset.poseSourceNodes;
 
     graphAsset.outputPoseNodes.clear();
@@ -345,6 +788,15 @@ void RebuildAnimationGraphNodeCaches(AnimationGraphAsset& graphAsset)
                 if (!stateGraph.poseOutputPinId.IsValid())
                 {
                     stateGraph.poseOutputPinId = GenerateGraphId();
+                }
+
+                for (const StateGraphNode& previousStateGraph : previousStateGraphNodes)
+                {
+                    if (previousStateGraph.nodeId == node.id)
+                    {
+                        stateGraph.stateMachine = previousStateGraph.stateMachine;
+                        break;
+                    }
                 }
 
                 graphAsset.stateGraphNodes.push_back(static_cast<StateGraphNode&&>(stateGraph));
@@ -457,12 +909,21 @@ void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
     }
 
     StateGraphNode& firstNode = animator.graphAsset.stateGraphNodes[0];
-    if (!firstNode.stateMachine.states.empty() || !firstNode.stateMachine.transitions.empty())
+    const bool firstNodeHasMachine = !firstNode.stateMachine.states.empty()
+        || !firstNode.stateMachine.transitions.empty();
+    const bool legacyHasMachine = !animator.stateMachine.states.empty()
+        || !animator.stateMachine.transitions.empty();
+
+    if (firstNodeHasMachine)
     {
+        animator.stateMachine = firstNode.stateMachine;
         return;
     }
 
-    firstNode.stateMachine = animator.stateMachine;
+    if (legacyHasMachine)
+    {
+        firstNode.stateMachine = animator.stateMachine;
+    }
 }
 
 [[nodiscard]] bool ParseNodeGraphToken(const char* tokenStart,
@@ -611,6 +1072,26 @@ void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
                 node.outputs.push_back(static_cast<GraphPin&&>(pin));
             }
 
+            if (formatVersion >= kGanimatorVersionStateGraphMachinePayloads
+                && node.type == StateGraphNode::kTypeName)
+            {
+                StateGraphNode stateGraph{};
+                stateGraph.nodeId = node.id;
+                stateGraph.subGraphId = node.subGraphId;
+                stateGraph.name = node.name;
+                if (!node.outputs.empty())
+                {
+                    stateGraph.poseOutputPinId = node.outputs[0].id;
+                }
+
+                if (!ParseAnimatorStateMachinePayload(cursor, formatVersion, stateGraph.stateMachine))
+                {
+                    return false;
+                }
+
+                parsedAsset.stateGraphNodes.push_back(static_cast<StateGraphNode&&>(stateGraph));
+            }
+
             if (formatVersion >= kGanimatorVersionStateMotionGraphs && IsPoseSourceNodeType(node.type))
             {
                 PoseSourceNode poseSource{};
@@ -627,12 +1108,14 @@ void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
                 unsigned long long clipAssetIdLow = 0ull;
                 char parameterXToken[512] = {};
                 char parameterYToken[512] = {};
+                float blendFadeDuration = 0.15f;
                 unsigned int points1DCount = 0u;
                 if (!ParseNextInt(cursor, clipIndex)
                     || !ParseNextUInt64(cursor, clipAssetIdHigh)
                     || !ParseNextUInt64(cursor, clipAssetIdLow)
                     || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
                     || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
+                    || (formatVersion >= kGanimatorVersionBlend1DFadeDuration && !ParseNextFloat(cursor, blendFadeDuration))
                     || !ParseNextUInt(cursor, points1DCount))
                 {
                     return false;
@@ -644,6 +1127,7 @@ void SyncStateGraphNodeLegacyMachine(AnimatorComponent& animator)
                     static_cast<u64>(clipAssetIdLow)};
                 poseSource.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
                 poseSource.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
+                poseSource.blendTree.blendFadeDuration = std::max(blendFadeDuration, 0.0f);
 
                 for (u32 pointIndex = 0u; pointIndex < points1DCount; ++pointIndex)
                 {
@@ -818,6 +1302,11 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
                     static_cast<unsigned int>(output.type));
             }
 
+            if (const StateGraphNode* stateGraphNode = graphAsset.FindStateGraphNode(node.id))
+            {
+                AppendAnimatorStateMachinePayload(line, lineSize, stateGraphNode->stateMachine);
+            }
+
             if (const PoseSourceNode* poseSourceNode = graphAsset.FindPoseSourceNode(node.id))
             {
                 char parameterXToken[512] = {};
@@ -829,12 +1318,13 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
                 std::snprintf(
                     line + poseDataStart,
                     lineSize - poseDataStart,
-                    " %d %llu %llu %s %s %u",
+                    " %d %llu %llu %s %s %.9g %u",
                     poseSourceNode->blendTree.clipIndex,
                     static_cast<unsigned long long>(poseSourceNode->blendTree.clipAssetId.high),
                     static_cast<unsigned long long>(poseSourceNode->blendTree.clipAssetId.low),
                     parameterXToken,
                     parameterYToken,
+                    std::max(poseSourceNode->blendTree.blendFadeDuration, 0.0f),
                     static_cast<unsigned int>(poseSourceNode->blendTree.points1D.size()));
 
                 for (const AnimatorBlendTree1DPoint& point : poseSourceNode->blendTree.points1D)
@@ -936,180 +1426,9 @@ void AppendNodeGraphToken(char* line, usize lineSize, const AnimationGraphAsset&
         parsed.parameters.push_back(static_cast<AnimatorParameter&&>(parameter));
     }
 
-    unsigned int stateCount = 0u;
-    if (!ParseNextUInt(cursor, stateCount))
+    if (!ParseAnimatorStateMachineContents(cursor, formatVersion, parsed.stateMachine))
     {
         return false;
-    }
-
-    for (u32 stateIndex = 0u; stateIndex < static_cast<u32>(stateCount); ++stateIndex)
-    {
-        char stateNameToken[512] = {};
-        Asset::AssetID motionGraphId = Asset::AssetID::Invalid();
-        float speedMultiplier = 1.0f;
-        unsigned int loop = 1u;
-        unsigned int treeTypeRaw = 0u;
-        int clipIndex = -1;
-        unsigned long long clipAssetIdHigh = 0ull;
-        unsigned long long clipAssetIdLow = 0ull;
-        char parameterXToken[512] = {};
-        char parameterYToken[512] = {};
-        unsigned int points1DCount = 0u;
-
-        if (!ParseNextToken(cursor, stateNameToken, sizeof(stateNameToken))
-            || (formatVersion >= kGanimatorVersionStateMotionGraphs && !ParseNextAssetId(cursor, motionGraphId))
-            || !ParseNextFloat(cursor, speedMultiplier)
-            || !ParseNextUInt(cursor, loop)
-            || !ParseNextUInt(cursor, treeTypeRaw)
-            || !ParseNextInt(cursor, clipIndex)
-            || !ParseNextUInt64(cursor, clipAssetIdHigh)
-            || !ParseNextUInt64(cursor, clipAssetIdLow)
-            || !ParseNextToken(cursor, parameterXToken, sizeof(parameterXToken))
-            || !ParseNextToken(cursor, parameterYToken, sizeof(parameterYToken))
-            || !ParseNextUInt(cursor, points1DCount))
-        {
-            return false;
-        }
-
-        AnimatorState state{};
-        state.name = DecodeAnimatorStringToken(stateNameToken);
-        state.motionGraphId = motionGraphId;
-        state.speedMultiplier = speedMultiplier;
-        state.loop = (loop != 0u);
-        state.blendTree.type = static_cast<AnimatorBlendTreeType>(
-            std::min(treeTypeRaw, static_cast<unsigned int>(AnimatorBlendTreeType::Blend2D)));
-        state.blendTree.clipIndex = clipIndex;
-        state.blendTree.clipAssetId = Asset::AssetID{
-            static_cast<u64>(clipAssetIdHigh),
-            static_cast<u64>(clipAssetIdLow)};
-        state.blendTree.parameterX = DecodeAnimatorStringToken(parameterXToken);
-        state.blendTree.parameterY = DecodeAnimatorStringToken(parameterYToken);
-
-        for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points1DCount); ++pointIndex)
-        {
-            AnimatorBlendTree1DPoint point{};
-            int pointClipIndex = -1;
-            unsigned long long pointAssetIdHigh = 0ull;
-            unsigned long long pointAssetIdLow = 0ull;
-            if (!ParseNextFloat(cursor, point.threshold)
-                || !ParseNextInt(cursor, pointClipIndex)
-                || !ParseNextUInt64(cursor, pointAssetIdHigh)
-                || !ParseNextUInt64(cursor, pointAssetIdLow))
-            {
-                return false;
-            }
-
-            point.clipIndex = pointClipIndex;
-            point.animationAssetId = Asset::AssetID{
-                static_cast<u64>(pointAssetIdHigh),
-                static_cast<u64>(pointAssetIdLow)};
-            state.blendTree.points1D.push_back(point);
-        }
-
-        unsigned int points2DCount = 0u;
-        if (!ParseNextUInt(cursor, points2DCount))
-        {
-            return false;
-        }
-
-        for (u32 pointIndex = 0u; pointIndex < static_cast<u32>(points2DCount); ++pointIndex)
-        {
-            AnimatorBlendTree2DPoint point{};
-            int pointClipIndex = -1;
-            unsigned long long pointAssetIdHigh = 0ull;
-            unsigned long long pointAssetIdLow = 0ull;
-            if (!ParseNextFloat(cursor, point.position.x)
-                || !ParseNextFloat(cursor, point.position.y)
-                || !ParseNextInt(cursor, pointClipIndex)
-                || !ParseNextUInt64(cursor, pointAssetIdHigh)
-                || !ParseNextUInt64(cursor, pointAssetIdLow))
-            {
-                return false;
-            }
-
-            point.clipIndex = pointClipIndex;
-            point.animationAssetId = Asset::AssetID{
-                static_cast<u64>(pointAssetIdHigh),
-                static_cast<u64>(pointAssetIdLow)};
-            state.blendTree.points2D.push_back(point);
-        }
-
-        parsed.stateMachine.states.push_back(static_cast<AnimatorState&&>(state));
-    }
-
-    unsigned int transitionCount = 0u;
-    if (!ParseNextUInt(cursor, transitionCount))
-    {
-        return false;
-    }
-
-    for (u32 transitionIndex = 0u; transitionIndex < static_cast<u32>(transitionCount); ++transitionIndex)
-    {
-        int fromStateIndex = -1;
-        int toStateIndex = -1;
-        float duration = 0.0f;
-        unsigned int hasExitTime = 0u;
-        float exitTime = 0.0f;
-        unsigned int canInterrupt = 0u;
-        unsigned int conditionCount = 0u;
-        if (!ParseNextInt(cursor, fromStateIndex)
-            || !ParseNextInt(cursor, toStateIndex)
-            || !ParseNextFloat(cursor, duration)
-            || !ParseNextUInt(cursor, hasExitTime)
-            || !ParseNextFloat(cursor, exitTime)
-            || !ParseNextUInt(cursor, canInterrupt)
-            || !ParseNextUInt(cursor, conditionCount))
-        {
-            return false;
-        }
-
-        AnimatorTransition transition{};
-        transition.fromStateIndex = fromStateIndex;
-        transition.toStateIndex = toStateIndex;
-        transition.duration = duration;
-        transition.hasExitTime = (hasExitTime != 0u);
-        transition.exitTime = exitTime;
-        transition.canInterrupt = (canInterrupt != 0u);
-
-        for (u32 conditionIndex = 0u; conditionIndex < static_cast<u32>(conditionCount); ++conditionIndex)
-        {
-            char conditionParameterToken[512] = {};
-            unsigned int opRaw = 0u;
-            float floatValue = 0.0f;
-            int intValue = 0;
-            unsigned int boolValue = 0u;
-            if (!ParseNextToken(cursor, conditionParameterToken, sizeof(conditionParameterToken))
-                || !ParseNextUInt(cursor, opRaw)
-                || !ParseNextFloat(cursor, floatValue)
-                || !ParseNextInt(cursor, intValue)
-                || !ParseNextUInt(cursor, boolValue))
-            {
-                return false;
-            }
-
-            AnimatorCondition condition{};
-            condition.parameter = DecodeAnimatorStringToken(conditionParameterToken);
-            condition.op = static_cast<AnimatorConditionOp>(
-                std::min(opRaw, static_cast<unsigned int>(AnimatorConditionOp::False)));
-            condition.floatValue = floatValue;
-            condition.intValue = intValue;
-            condition.boolValue = (boolValue != 0u);
-            transition.conditions.push_back(static_cast<AnimatorCondition&&>(condition));
-        }
-
-        parsed.stateMachine.transitions.push_back(static_cast<AnimatorTransition&&>(transition));
-    }
-
-    if (parsed.stateMachine.states.empty())
-    {
-        parsed.stateMachine.defaultStateIndex = 0;
-    }
-    else
-    {
-        parsed.stateMachine.defaultStateIndex = std::clamp(
-            parsed.stateMachine.defaultStateIndex,
-            0,
-            static_cast<int>(parsed.stateMachine.states.size()) - 1);
     }
 
     PrepareAnimatorForSerialization(parsed);
@@ -1152,119 +1471,7 @@ void AppendAnimatorGraphToken(char* line, usize lineSize, const AnimatorComponen
             parameter.triggerArmed ? 1u : 0u);
     }
 
-    const usize stateCountStart = std::strlen(line);
-    std::snprintf(
-        line + stateCountStart,
-        lineSize - stateCountStart,
-        " %u",
-        static_cast<u32>(animator.stateMachine.states.size()));
-
-    for (const AnimatorState& state : animator.stateMachine.states)
-    {
-        char stateNameToken[512] = {};
-        char parameterXToken[512] = {};
-        char parameterYToken[512] = {};
-        EncodeAnimatorStringToken(state.name, stateNameToken, sizeof(stateNameToken));
-        EncodeAnimatorStringToken(state.blendTree.parameterX, parameterXToken, sizeof(parameterXToken));
-        EncodeAnimatorStringToken(state.blendTree.parameterY, parameterYToken, sizeof(parameterYToken));
-
-        const usize stateStart = std::strlen(line);
-        std::snprintf(
-            line + stateStart,
-            lineSize - stateStart,
-            " %s",
-            stateNameToken);
-        AppendAssetIdToken(line, lineSize, state.motionGraphId);
-
-        const usize stateDataStart = std::strlen(line);
-        std::snprintf(
-            line + stateDataStart,
-            lineSize - stateDataStart,
-            " %.9g %u %u %d %llu %llu %s %s %u",
-            state.speedMultiplier,
-            state.loop ? 1u : 0u,
-            static_cast<u32>(state.blendTree.type),
-            state.blendTree.clipIndex,
-            static_cast<unsigned long long>(state.blendTree.clipAssetId.high),
-            static_cast<unsigned long long>(state.blendTree.clipAssetId.low),
-            parameterXToken,
-            parameterYToken,
-            static_cast<u32>(state.blendTree.points1D.size()));
-
-        for (const AnimatorBlendTree1DPoint& point : state.blendTree.points1D)
-        {
-            const usize pointStart = std::strlen(line);
-            std::snprintf(
-                line + pointStart,
-                lineSize - pointStart,
-                " %.9g %d %llu %llu",
-                point.threshold,
-                point.clipIndex,
-                static_cast<unsigned long long>(point.animationAssetId.high),
-                static_cast<unsigned long long>(point.animationAssetId.low));
-        }
-
-        const usize points2Start = std::strlen(line);
-        std::snprintf(
-            line + points2Start,
-            lineSize - points2Start,
-            " %u",
-            static_cast<u32>(state.blendTree.points2D.size()));
-
-        for (const AnimatorBlendTree2DPoint& point : state.blendTree.points2D)
-        {
-            const usize pointStart = std::strlen(line);
-            std::snprintf(
-                line + pointStart,
-                lineSize - pointStart,
-                " %.9g %.9g %d %llu %llu",
-                point.position.x,
-                point.position.y,
-                point.clipIndex,
-                static_cast<unsigned long long>(point.animationAssetId.high),
-                static_cast<unsigned long long>(point.animationAssetId.low));
-        }
-    }
-
-    const usize transitionCountStart = std::strlen(line);
-    std::snprintf(
-        line + transitionCountStart,
-        lineSize - transitionCountStart,
-        " %u",
-        static_cast<u32>(animator.stateMachine.transitions.size()));
-
-    for (const AnimatorTransition& transition : animator.stateMachine.transitions)
-    {
-        const usize transitionStart = std::strlen(line);
-        std::snprintf(
-            line + transitionStart,
-            lineSize - transitionStart,
-            " %d %d %.9g %u %.9g %u %u",
-            transition.fromStateIndex,
-            transition.toStateIndex,
-            transition.duration,
-            transition.hasExitTime ? 1u : 0u,
-            transition.exitTime,
-            transition.canInterrupt ? 1u : 0u,
-            static_cast<u32>(transition.conditions.size()));
-
-        for (const AnimatorCondition& condition : transition.conditions)
-        {
-            char parameterToken[512] = {};
-            EncodeAnimatorStringToken(condition.parameter, parameterToken, sizeof(parameterToken));
-
-            const usize conditionStart = std::strlen(line);
-            std::snprintf(
-                line + conditionStart,
-                lineSize - conditionStart,
-                " %s %u %.9g %d %u",
-                parameterToken,
-                static_cast<u32>(condition.op),
-                condition.floatValue,
-                condition.intValue,
-                condition.boolValue ? 1u : 0u);
-        }
-    }
+    AppendAnimatorStateMachineContents(line, lineSize, animator.stateMachine);
 }
 
 } // namespace
@@ -1413,7 +1620,7 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
         return false;
     }
 
-    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionStateMotionGraphs);
+    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionBlend1DFadeDuration);
     const int graphResult = std::fprintf(file, "%s\n", graphLine);
     const int nodeGraphResult = std::fprintf(file, "%s\n", nodeGraphLine);
     std::fclose(file);
@@ -1535,6 +1742,7 @@ bool LoadAnimatorFromGanimator(const char* absolutePath,
         EnsureAnimatorGraphAssetDefaults(parsedAnimator);
     }
 
+    RepairLegacyStateGraphOutputPoseLinks(parsedAnimator.graphAsset, parsedVersion);
     SyncStateGraphNodeLegacyMachine(parsedAnimator);
 
     outAnimator = static_cast<AnimatorComponent&&>(parsedAnimator);

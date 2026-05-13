@@ -29,6 +29,7 @@ struct EvaluatedState
     const AnimationClip* clipB = nullptr;
     f32                  alpha = 0.0f;
     bool                 manualBlend = false;
+    f32                  manualBlendFadeDuration = 0.0f;
     f32                  speedMultiplier = 1.0f;
     bool                 loop = true;
 };
@@ -692,6 +693,7 @@ static void BuildCompiledStateMachine(const AnimatorComponent& animator,
             tree.clipIndex);
         compiledState.blendTree.parameterXIndex = ResolveParameterIndex(animator, tree.parameterX);
         compiledState.blendTree.parameterYIndex = ResolveParameterIndex(animator, tree.parameterY);
+        compiledState.blendTree.blendFadeDuration = std::max(tree.blendFadeDuration, 0.0f);
         compiledState.blendTree.points1D = tree.points1D;
         compiledState.blendTree.points2D = tree.points2D;
         for (AnimatorBlendTree1DPoint& point : compiledState.blendTree.points1D)
@@ -904,11 +906,13 @@ static void EnsureCompiledStateMachine(const AnimatorComponent& animator)
             result.clipA = resolvePointClip(*lower);
             result.clipB = resolvePointClip(*upper);
             result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr && result.clipA != result.clipB);
+            result.manualBlendFadeDuration = std::max(tree.blendFadeDuration, 0.0f);
             if (!result.manualBlend)
             {
                 result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
                 result.clipB = nullptr;
                 result.alpha = 0.0f;
+                result.manualBlendFadeDuration = 0.0f;
             }
             return result;
         }
@@ -1106,6 +1110,11 @@ static void EnsureCompiledStateGraphRuntimeInstance(AnimatorComponent& animator,
             }
 
             if (isTransitioning && !transition.canInterrupt)
+            {
+                continue;
+            }
+
+            if (transition.toStateIndex == kOutputPoseStateIndex)
             {
                 continue;
             }
@@ -1677,11 +1686,13 @@ static void UpdateLayerSamples(const AnimatorComponent& animator, AnimationPlaye
             result.clipA = ResolveClipByIndex(animator, lower->clipIndex);
             result.clipB = ResolveClipByIndex(animator, upper->clipIndex);
             result.manualBlend = (result.clipA != nullptr && result.clipB != nullptr && result.clipA != result.clipB);
+            result.manualBlendFadeDuration = std::max(tree.blendFadeDuration, 0.0f);
             if (!result.manualBlend)
             {
                 result.clipA = (result.clipA != nullptr) ? result.clipA : result.clipB;
                 result.clipB = nullptr;
                 result.alpha = 0.0f;
+                result.manualBlendFadeDuration = 0.0f;
             }
             return result;
         }
@@ -1850,11 +1861,34 @@ void AnimatorSystem::Update(
                     true);
 
                 player.speed = std::max(evaluated.speedMultiplier, 0.0f);
-                player.currentClip = evaluated.clipA;
-                player.nextClip = evaluated.manualBlend ? evaluated.clipB : nullptr;
-                player.blendDuration = evaluated.manualBlend ? 1.0f : 0.0f;
-                player.blendTime = evaluated.manualBlend ? std::clamp(evaluated.alpha, 0.0f, 1.0f) : 0.0f;
-                player.manualBlend = evaluated.manualBlend;
+                if (evaluated.manualBlend && evaluated.clipB != nullptr)
+                {
+                    const bool pairChanged = !player.manualBlend
+                        || player.currentClip != evaluated.clipA
+                        || player.nextClip != evaluated.clipB;
+                    player.currentClip = evaluated.clipA;
+                    player.nextClip = evaluated.clipB;
+                    player.blendDuration = 1.0f;
+                    player.manualBlend = true;
+                    player.manualBlendTargetAlpha = std::clamp(evaluated.alpha, 0.0f, 1.0f);
+                    player.manualBlendFadeDuration = std::max(evaluated.manualBlendFadeDuration, 0.0f);
+                    if (pairChanged)
+                    {
+                        player.blendTime = player.manualBlendTargetAlpha;
+                    }
+                    player.nextClipTime = 0.0f;
+                }
+                else
+                {
+                    player.currentClip = evaluated.clipA;
+                    player.nextClip = nullptr;
+                    player.blendDuration = 0.0f;
+                    player.blendTime = 0.0f;
+                    player.nextClipTime = 0.0f;
+                    player.manualBlend = false;
+                    player.manualBlendTargetAlpha = 0.0f;
+                    player.manualBlendFadeDuration = 0.0f;
+                }
                 player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
 
                 animator.initialized = false;
@@ -1884,7 +1918,10 @@ void AnimatorSystem::Update(
                 player.nextClip = nullptr;
                 player.blendDuration = 0.0f;
                 player.blendTime = 0.0f;
+                player.nextClipTime = 0.0f;
                 player.manualBlend = false;
+                player.manualBlendTargetAlpha = 0.0f;
+                player.manualBlendFadeDuration = 0.0f;
                 player.speed = std::max(rootClipNode->playbackSpeed, 0.0f);
                 player.selectedClipIndex = std::max(rootClipNode->clipIndex, 0);
 
@@ -2041,11 +2078,22 @@ void AnimatorSystem::Update(
                 sourceClip = targetClip;
             }
 
+            const bool wasManualBlend = player.manualBlend;
             player.manualBlend = false;
+            const AnimationClip* nextClip = (sourceClip != targetClip) ? targetClip : nullptr;
+            const bool pairChanged = wasManualBlend
+                || player.currentClip != sourceClip
+                || player.nextClip != nextClip;
             player.currentClip = sourceClip;
-            player.nextClip = (sourceClip != targetClip) ? targetClip : nullptr;
+            player.nextClip = nextClip;
             player.blendDuration = std::max(animator.transitionDuration, 1e-6f);
             player.blendTime = std::clamp(animator.transitionTime, 0.0f, player.blendDuration);
+            if (pairChanged)
+            {
+                player.nextClipTime = 0.0f;
+            }
+            player.manualBlendTargetAlpha = 0.0f;
+            player.manualBlendFadeDuration = 0.0f;
             player.selectedClipIndex = std::max(sourcePrimary, 0);
             UpdateLayerSamples(animator, player);
             return;
@@ -2064,7 +2112,10 @@ void AnimatorSystem::Update(
             player.nextClip = nullptr;
             player.blendDuration = 0.0f;
             player.blendTime = 0.0f;
+            player.nextClipTime = 0.0f;
             player.manualBlend = false;
+            player.manualBlendTargetAlpha = 0.0f;
+            player.manualBlendFadeDuration = 0.0f;
             UpdateLayerSamples(animator, player);
             return;
         }
@@ -2073,11 +2124,20 @@ void AnimatorSystem::Update(
 
         if (evaluated.manualBlend && evaluated.clipB != nullptr)
         {
+            const bool pairChanged = !player.manualBlend
+                || player.currentClip != evaluated.clipA
+                || player.nextClip != evaluated.clipB;
             player.currentClip = evaluated.clipA;
             player.nextClip = evaluated.clipB;
             player.blendDuration = 1.0f;
-            player.blendTime = std::clamp(evaluated.alpha, 0.0f, 1.0f);
             player.manualBlend = true;
+            player.manualBlendTargetAlpha = std::clamp(evaluated.alpha, 0.0f, 1.0f);
+            player.manualBlendFadeDuration = std::max(evaluated.manualBlendFadeDuration, 0.0f);
+            if (pairChanged)
+            {
+                player.blendTime = player.manualBlendTargetAlpha;
+            }
+            player.nextClipTime = 0.0f;
             player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
             UpdateLayerSamples(animator, player);
             return;
@@ -2087,7 +2147,10 @@ void AnimatorSystem::Update(
         player.nextClip = nullptr;
         player.blendDuration = 0.0f;
         player.blendTime = 0.0f;
+        player.nextClipTime = 0.0f;
         player.manualBlend = false;
+        player.manualBlendTargetAlpha = 0.0f;
+        player.manualBlendFadeDuration = 0.0f;
         player.selectedClipIndex = std::max(ResolveClipIndexByPointer(animator, evaluated.clipA), 0);
         UpdateLayerSamples(animator, player);
     });

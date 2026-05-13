@@ -1116,8 +1116,96 @@ void AppendUniqueAnimationAssetId(std::vector<Asset::AssetID>& outAssetIds, Asse
     outAssetIds.push_back(assetId);
 }
 
+[[nodiscard]] Asset::AssetID ResolveOutputPoseInputPin(const Scene::NodeGraph& graph)
+{
+    for (const Scene::GraphNode& node : graph.nodes)
+    {
+        if (node.type == Scene::OutputPoseNode::kTypeName && !node.inputs.empty())
+        {
+            return node.inputs[0].id;
+        }
+    }
+
+    return Asset::AssetID::Invalid();
+}
+
+[[nodiscard]] const Scene::StateGraphNode* ResolveConnectedStateGraphNode(const Scene::AnimatorComponent& animator,
+                                                                          const Scene::NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const Scene::GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const Scene::GraphNode& graphNode : graph.nodes)
+        {
+            for (const Scene::GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindStateGraphNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] const Scene::PoseSourceNode* ResolveConnectedPoseSourceNode(const Scene::AnimatorComponent& animator,
+                                                                          const Scene::NodeGraph& graph)
+{
+    const Asset::AssetID outputPoseInputPin = ResolveOutputPoseInputPin(graph);
+    if (!outputPoseInputPin.IsValid())
+    {
+        return nullptr;
+    }
+
+    for (const Scene::GraphLink& link : graph.links)
+    {
+        if (link.inputPinId != outputPoseInputPin)
+        {
+            continue;
+        }
+
+        for (const Scene::GraphNode& graphNode : graph.nodes)
+        {
+            for (const Scene::GraphPin& outputPin : graphNode.outputs)
+            {
+                if (outputPin.id == link.outputPinId)
+                {
+                    return animator.graphAsset.FindPoseSourceNode(graphNode.id);
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 [[nodiscard]] const Scene::AnimatorStateMachine* ResolveBindingStateMachine(const Scene::AnimatorComponent& animator)
 {
+    if (const Scene::NodeGraph* rootGraph = animator.graphAsset.graphAsset.GetRootGraph())
+    {
+        if (const Scene::StateGraphNode* node = ResolveConnectedStateGraphNode(animator, *rootGraph))
+        {
+            return &node->stateMachine;
+        }
+
+        if (ResolveConnectedPoseSourceNode(animator, *rootGraph) != nullptr)
+        {
+            return nullptr;
+        }
+    }
+
     if (const Scene::StateMachineNode* node = animator.graph.GetRootStateMachineNode())
     {
         return &node->stateMachine;
@@ -1149,14 +1237,12 @@ void CollectAnimatorReferencedAnimationAssetIds(const Scene::AnimatorComponent& 
                                                 std::vector<Asset::AssetID>& outAssetIds)
 {
     const Scene::AnimatorStateMachine* stateMachine = ResolveBindingStateMachine(animator);
-    if (stateMachine == nullptr)
+    if (stateMachine != nullptr)
     {
-        return;
-    }
-
-    for (const Scene::AnimatorState& state : stateMachine->states)
-    {
-        CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+        for (const Scene::AnimatorState& state : stateMachine->states)
+        {
+            CollectBlendTreeReferencedAnimationAssetIds(state.blendTree, outAssetIds);
+        }
     }
 
     for (const Scene::PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)
@@ -5306,7 +5392,8 @@ void EditorApp::RunFrame()
                     {
                         if (!m_animationGraphPanel.OpenAnimatorAssetFromPath(
                                 selectedAnimatorPath.Data(),
-                                m_cachedProjectRootStr.c_str()))
+                            m_cachedProjectRootStr.c_str(),
+                            m_assetDatabase))
                         {
                             GEN_LOG_WARN(kLogCategory,
                                          "[EditorApp] Failed to open animator source asset: %.*s",
@@ -7601,6 +7688,11 @@ bool EditorApp::BeginRuntimePlaySession()
 
     m_runtimeRegistry = new ECS::Registry(m_ctx->systemAllocator);
     CopyRegistryToRegistry(*m_editorRegistry, *m_runtimeRegistry, m_ctx->systemAllocator);
+    if (!HydrateLinkedAnimatorControllers(*m_runtimeRegistry, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    {
+        GEN_LOG_WARN(kLogCategory,
+                     "[EditorApp] Entering play mode with one or more linked animator controllers unresolved.");
+    }
 
     // Deterministic startup order:
     // 1) Activate runtime world registry clone.

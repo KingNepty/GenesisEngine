@@ -931,6 +931,8 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         case Scene::AnimatorBlendTreeType::Blend1D:
         {
             static_cast<void>(DrawParameterCombo("Blend Parameter", *animator, tree.parameterX));
+            ImGui::DragFloat("Point Fade Duration", &tree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
+            tree.blendFadeDuration = std::max(tree.blendFadeDuration, 0.0f);
 
             i32 pointToRemove = -1;
             for (i32 i = 0; i < static_cast<i32>(tree.points1D.size()); ++i)

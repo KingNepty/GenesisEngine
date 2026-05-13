@@ -26,7 +26,8 @@ public:
     ~AnimationGraphPanel() = default;
 
     [[nodiscard]] bool OpenAnimatorAssetFromPath(const char* assetPath,
-                                                 const char* projectRoot);
+                                                 const char* projectRoot,
+                                                 const Asset::AssetDatabase* assetDatabase);
     void UseSelectedEntityAnimator();
 
     [[nodiscard]] bool HasStandaloneAnimator() const { return m_hasStandaloneAnimator; }
@@ -61,6 +62,7 @@ private:
     i32 m_selectedTransitionIndex = -1;
 
     bool m_hasStandaloneAnimator = false;
+    bool m_pendingStandaloneControllerSync = false;
     char m_standaloneAnimatorPath[1024] = {};
     Scene::AnimatorComponent m_standaloneAnimator{};
 

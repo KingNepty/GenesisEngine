@@ -1,3 +1,159 @@
+# TODO - Transition Target Clip Time Handoff Fix (2026-05-13)
+
+## Plan
+- [x] Confirm whether the apparent reset-to-key-0 comes from transition playback-time ownership rather than bone interpolation.
+- [x] Keep a separate target clip clock for non-manual transitions and preserve it when the target clip takes ownership after the crossfade.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build.
+
+## Review
+- Root cause: non-manual transition crossfades sampled the target clip using the shared `AnimationPlayerComponent::currentTime`, then reset that clock to `0.0f` when the target clip took ownership. That produced a visible restart after the blend had already begun.
+- Fix: `AnimationPlayerComponent` now tracks a separate `nextClipTime` for transition-driven target clips. `AnimationSystem` advances and samples that clock only for non-manual transitions, and adopts it as the new `currentTime` when the blend completes.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched animation runtime files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Blend1D Point Fade Duration Control (2026-05-13)
+
+## Plan
+- [x] Confirm whether Blend1D harshness comes from runtime writing parameter alpha directly every frame instead of using a smoothing target.
+- [x] Add an authored Blend1D point-fade duration and route Blend1D runtime through the existing target-alpha smoothing path.
+- [x] Persist the new field through animator serialization and validate with touched diagnostics plus a `GenesisEditor` build.
+
+## Review
+- Root cause: Blend1D evaluation was computing a valid authored alpha, but `AnimatorSystem` immediately copied that value into `AnimationPlayerComponent::blendTime` every frame, bypassing the existing manual-blend smoothing path in `AnimationSystem`.
+- Fix: Blend1D now carries an authored `blendFadeDuration`, runtime writes target alpha plus fade duration into the player, and both `.ganimator` plus scene serialization persist the new field.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched animation runtime and serializer files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Eased State Transition Crossfade Fix (2026-05-12)
+
+## Plan
+- [x] Confirm which runtime blend path drives state-transition crossfade alpha and separate it from authored blend-tree alpha.
+- [x] Ease transition crossfade alpha without altering manual 1D/2D blend-tree weights.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build.
+
+## Review
+- Root cause: `AnimationPlayerComponent::BlendAlpha()` used one linear `blendTime / blendDuration` ramp for both state-transition crossfades and authored manual blend-tree weights.
+- Effect: state transitions blended correctly but felt mechanically abrupt because the crossfade had no ease-in/ease-out, while the shared code path meant changing it carelessly would also distort 1D/2D blend-tree authoring.
+- Fix: `BlendAlpha()` now preserves raw linear alpha for `manualBlend` paths and applies a smoothstep easing curve only to transition-driven crossfades.
+- Validation:
+	- `get_errors` reported no diagnostics in `SkeletalAnimationComponent.h`.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Output Pose Authoring Default And Legacy Repair Fix (2026-05-12)
+
+## Plan
+- [x] Confirm whether the failing controller asset is missing the inner state-to-Output-Pose link inside the authored `StateGraphNode::stateMachine` payload.
+- [x] Fix the authoring default so newly created states in a state graph seed their required Output Pose link.
+- [x] Replace the unconditional repair with a version-gated legacy `.ganimator` migration so already-saved broken assets recover without overriding future intentional unlinks, then validate with a `GenesisEditor` build.
+
+## Review
+- Root cause: the state-graph authoring flow still created new states without a `state -> Output Pose` link unless the user added it manually through the hidden context-menu path. That let condition-driven transitions enter valid target states that still emitted no pose, which made linked-state playback look broken.
+- Effect: existing version `5` controllers could serialize correct linked-state transitions and conditions while some target states still had no output-emission link, so runtime changed state but returned no pose.
+- Fix: the Animation System panel now auto-seeds every newly created state in a state graph with an Output Pose link by default. `AnimatorSource.cpp` moved the compatibility repair behind a version gate so legacy version `5` and older state-graph payloads recover on load, while future intentional unlinks remain valid after saving with the new format version.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Play Mode Controller Hydration Fix (2026-05-12)
+
+## Plan
+- [x] Trace the play-mode world boot path and confirm whether controller-linked animators are hydrated there the same way they are on scene open/save.
+- [x] Fix the runtime registry startup path so play mode begins from current linked controller authoring instead of a stale or empty cloned animator.
+- [x] Validate with a `GenesisEditor` build.
+
+## Review
+- Root cause: `BeginRuntimePlaySession()` cloned the editor registry into `m_runtimeRegistry` and immediately started gameplay world setup, but it never called `HydrateLinkedAnimatorControllers(...)` on that runtime clone. Scene open/save and prefab flows already hydrated linked controllers, so play mode was the outlier path.
+- Effect: controller-linked animators could enter play mode with stale or unresolved authored graphs in the runtime registry, which is especially visible when the root output is a `StateGraphNode` owned by the linked `.ganimator` source.
+- Fix: play-mode boot now hydrates linked animator controllers on `m_runtimeRegistry` right after cloning the editor world and logs a warning if any controller source fails to resolve.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Standalone Animator Source Live Sync Fix (2026-05-12)
+
+## Plan
+- [x] Verify whether Asset Browser standalone `.ganimator` editing is mutating a different `AnimatorComponent` instance than the selected entity driving the viewport.
+- [x] Add the smallest safe refresh path so opening/saving a standalone controller source pushes authored data back into controller-linked entity animators.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build.
+
+## Review
+- Root cause: the Animation System panel's standalone `.ganimator` mode edits `m_standaloneAnimator`, but controller-linked scene entities only hydrate from source assets when their in-scene authoring is empty or when the controller asset is manually reassigned. Opening or saving a standalone controller therefore did not refresh the selected/simulated entity animator, so the viewport could keep running stale authoring data while the panel showed the updated asset.
+- Fix: standalone asset open now resolves and stores the source `controllerAssetId`, then schedules a one-shot sync into any registry animators linked to that controller. Saving the standalone `.ganimator` also pushes the edited authored animator data back into linked entity animators so the viewport uses the same controller source without requiring scene reopen or manual reassign.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched editor files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Root State Graph Output Pose Playback Fix (2026-05-12)
+
+## Plan
+- [x] Trace the root `StateGraphNode -> Output Pose` runtime path far enough to distinguish missing clip binding from state-machine transition/runtime defects.
+- [x] Fix the owning runtime slice so `Output Pose` marker links do not get treated as real state transitions during state-graph playback.
+- [x] Validate with a focused `GenesisEditor` build and record the regression rule.
+
+## Review
+- Root cause: state-graph `Output Pose` links are stored in the state machine as transitions to `kOutputPoseStateIndex = -2`. `AnimatorSystem::SelectTransitionCandidate(...)` was sending every transition target through `ClampStateIndex(...)` before filtering, so the output marker was being normalized to state `0` and treated as a real transition candidate.
+- Effect: root and nested state graphs could repeatedly select the output marker as a self-transition, resetting state time every update instead of letting the active motion graph advance. In practice that made graph-backed playback appear frozen or stuck on the clip's first pose when a `StateGraphNode` was linked to root `Output Pose`.
+- Fix: `SelectTransitionCandidate(...)` now skips transitions whose `toStateIndex` is `kOutputPoseStateIndex`, leaving those links as emission markers for `HasStateOutputPoseLink(...)` only.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Machine Persistence And Subtitle Parity (2026-05-12)
+
+## Plan
+- [x] Confirm whether graph-cache rebuild and `.ganimator` serialization drop `StateGraphNode::stateMachine` payloads and separate that from any UI-only state subtitle mismatch.
+- [x] Persist graph-backed state-machine payloads, preserve them through cache rebuilds, and keep the root legacy fallback synchronized with the first state-graph node.
+- [x] Fix state-node subtitle rendering to resolve motion-graph-authored pose sources, then validate diagnostics plus a `GenesisEditor` build.
+
+## Review
+- Root cause: `RebuildAnimationGraphNodeCaches(...)` cleared `graphAsset.stateGraphNodes` and rebuilt them only from generic `GraphNode` metadata, which erased every `StateGraphNode::stateMachine`. `.ganimator` persistence also only wrote the legacy `AG` state machine plus generic `NG` graph layout, so graph-backed state machines reloaded empty unless they happened to be mirrored through the first-node legacy fallback. Separately, the state-machine canvas subtitle still read `state.blendTree`, so graph-authored motion graphs showed `<no clip>` even when a connected pose-source node owned a clip.
+- Fix: `AnimatorSource.cpp` now preserves previous `StateGraphNode` payloads during cache rebuild, writes/reads per-state-graph state-machine payloads in `.ganimator` version `5`, and synchronizes the first/root state graph with legacy `animator.stateMachine` in both directions. `AnimationGraphPanel.cpp` now resolves the connected pose-source node from `motionGraphId` when building a state subtitle, so the canvas label reflects the same graph-authored motion source the runtime uses.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Canvas Wheel Verification Follow-up (2026-05-12)
+
+## Plan
+- [x] Confirm the state-graph canvas still claims wheel ownership on a `Dummy` item with no stable interactive ID.
+- [x] Replace the passive canvas coverage item with an overlap-safe invisible input item so `SetItemKeyOwner(...)` can bind wheel ownership to a real hovered canvas item without stealing node clicks.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then update the regression notes if the fix holds.
+
+## Review
+- Root cause: the state-graph subcanvas called `SetItemKeyOwner(...)` immediately after `ImGui::Dummy(canvasSize)`. `SetItemKeyOwner()` assigns ownership to the last item ID, but `Dummy` is only a passive layout item, so the subgraph path was not binding wheel ownership to a real interactive canvas item the way the main graph does.
+- Fix: the state-graph canvas now creates an overlap-safe invisible input item with a real ID (`AnimationGraphCanvasInput`) before claiming wheel ownership, and uses `SetNextItemAllowOverlap()` plus `ImGuiHoveredFlags_AllowWhenOverlappedByItem` so state-node widgets can still sit on top without losing canvas wheel routing.
+- Validation:
+	- `get_errors` reported no diagnostics in `AnimationGraphPanel.cpp`.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - State Graph Canvas Wheel Ownership Follow-up (2026-05-12)
+
+## Plan
+ [x] Confirm the state-graph canvas still keys wheel zoom off window hover instead of the hovered canvas item.
+ [x] Route state-graph zoom ownership through the canvas coverage item itself so wheel input stops leaking to ancestor panel scroll.
+ [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression note if the fix holds.
+
+## Review
+ - Root cause: the state-graph path claimed wheel keys on its canvas coverage item, but it still gated zoom ownership off `IsWindowHovered(...) && IsMouseHoveringRect(...)` instead of the hovered canvas item itself. That left the subgraph path out of sync with the established canvas-wheel contract and still allowed ancestor panel scroll leakage.
+ - Fix: the state-graph canvas now uses `ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)` on the canvas coverage item right after `ImGui::Dummy(canvasSize)`, so wheel ownership and local zoom are both scoped to the same hovered item.
+ - Validation:
+	- `get_errors` reported no diagnostics in `AnimationGraphPanel.cpp`.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Animation System Panel Wheel Scroll Regression (2026-05-12)
+
+## Plan
+- [x] Confirm the graph canvas child window is forwarding wheel input to the scrollable right-side panel while local zoom still runs.
+- [x] Stop parent-panel wheel forwarding at the graph canvas boundary so hovered canvas zoom no longer scrolls the Animation System panel.
+- [x] Validate touched diagnostics + `GenesisEditor` build, then record the regression lesson if the fix holds.
+
+## Review
+- Root cause: the animation graph surface lives inside a scrollable `AnimSysRight` child and a nested `AnimationGraphCanvas` child. `AnimationGraphCanvas` was opened with `ImGuiWindowFlags_NoScrollWithMouse`, which forwards hovered wheel input to the parent panel even while the canvas zoom path still consumes the same wheel locally, so zoom and panel scroll happened together.
+- Fix: removed `ImGuiWindowFlags_NoScrollWithMouse` from the `AnimationGraphCanvas` child so the hovered graph surface keeps wheel ownership inside the canvas path instead of forwarding it up to `AnimSysRight`.
+- Validation:
+	- `get_errors` reported no diagnostics in `AnimationGraphPanel.cpp`.
+	- `cmake --build build --config Debug --target GenesisEditor` recompiled `AnimationGraphPanel.cpp` successfully, but final link was blocked by `LNK1168` because `build/bin/Debug/GenesisEditor.exe` was locked for writing in the environment.
+
 # TODO - Standalone Animation Root Rebase Scope Narrowing (2026-05-12)
 
 ## Plan
@@ -52,6 +208,22 @@
 - Fix: introduced one shared `usesMeshImportPipeline` gate for Mesh and Animation imports so both paths now reuse the stored mesh-import settings, including `scaleFactor`, when building GenesisImporter command-line flags.
 - Validation:
 	- `get_errors` reported no diagnostics in the touched importer file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Root State Graph Playback Regression (2026-05-12)
+
+## Plan
+- [x] Trace root `StateGraphNode -> Output Pose` runtime evaluation and binding resolution paths.
+- [x] Fix the owning runtime/binding code path that still falls back to legacy state-machine data or misses graph-backed state output.
+- [x] Validate with touched diagnostics and a `GenesisEditor` build.
+- [x] Record the regression lesson if the fix lands cleanly.
+
+## Review
+- Root graph playback and clip binding were using different ownership rules: `AnimatorSystem` resolved the root state machine from the graph-connected `StateGraphNode`, while editor/runtime binding still resolved only legacy `animator.graph` / `animator.stateMachine` paths.
+- Both binding collectors now mirror the runtime root graph contract: root connected `StateGraphNode` wins, root connected pose-source returns no state machine, and legacy authored data remains the fallback.
+- Both collectors also continue scanning graph-owned `PoseSourceNode` blend trees even when there is no root state machine, so graph-authored roots and motion graphs can still contribute referenced animation assets to the clip library.
+- Validation:
+	- `get_errors` reported no diagnostics in touched files.
 	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
 
 # TODO - Animator Playback Regression: Root Pose Nodes + Apply Clips (2026-05-12)

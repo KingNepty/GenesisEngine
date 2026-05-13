@@ -150,19 +150,46 @@ void AnimationSystem::Update(
             {
                 if (!player.manualBlend)
                 {
+                    if (player.nextClip != nullptr)
+                    {
+                        player.nextClipTime += deltaTime * player.speed;
+                        player.nextClipTime = WrapTime(
+                            player.nextClipTime,
+                            std::max(player.nextClip->duration, 0.0f),
+                            player.nextClip->loop);
+                    }
+
                     player.blendTime += deltaTime;
                     if (player.blendTime >= player.blendDuration)
                     {
                         player.currentClip = player.nextClip;
                         player.nextClip = nullptr;
-                        player.currentTime = 0.0f;
+                        player.currentTime = player.nextClipTime;
+                        player.nextClipTime = 0.0f;
                         player.blendTime = 0.0f;
                         player.blendDuration = 0.0f;
                     }
                 }
                 else
                 {
-                    player.blendTime = std::clamp(player.blendTime, 0.0f, std::max(player.blendDuration, 0.0f));
+                    const f32 targetAlpha = std::clamp(player.manualBlendTargetAlpha, 0.0f, 1.0f);
+                    if (player.manualBlendFadeDuration <= 1e-6f)
+                    {
+                        player.blendTime = targetAlpha;
+                    }
+                    else
+                    {
+                        const f32 currentAlpha = std::clamp(player.blendTime, 0.0f, 1.0f);
+                        const f32 maxDelta = deltaTime / player.manualBlendFadeDuration;
+                        if (targetAlpha > currentAlpha)
+                        {
+                            player.blendTime = std::min(currentAlpha + maxDelta, targetAlpha);
+                        }
+                        else
+                        {
+                            player.blendTime = std::max(currentAlpha - maxDelta, targetAlpha);
+                        }
+                    }
                 }
             }
         }
@@ -176,7 +203,9 @@ void AnimationSystem::Update(
 
         const AnimationClip* clipB = blending ? player.nextClip : nullptr;
         const f32 timeB = (clipB != nullptr)
-            ? WrapTime(player.currentTime, std::max(clipB->duration, 0.0f), clipB->loop)
+            ? (player.manualBlend
+                ? WrapTime(player.currentTime, std::max(clipB->duration, 0.0f), clipB->loop)
+                : WrapTime(player.nextClipTime, std::max(clipB->duration, 0.0f), clipB->loop))
             : 0.0f;
 
         const bool hasLayerSamples = !freezeBindPose && !player.layerSamples.empty();
