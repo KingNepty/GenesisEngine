@@ -439,6 +439,10 @@ static void ClearViewportMeshViewCache()
                                             const ImVec2& imageMin,
                                             Genesis::f32 viewportWidth,
                                             Genesis::f32 viewportHeight,
+                                            Genesis::f32 uvMinX,
+                                            Genesis::f32 uvMinY,
+                                            Genesis::f32 uvMaxX,
+                                            Genesis::f32 uvMaxY,
                                             ImVec2& outPoint)
 {
     const glm::vec4 clip = static_cast<glm::mat4>(viewProj) * glm::vec4(worldPoint.Glm(), 1.0f);
@@ -453,8 +457,18 @@ static void ClearViewportMeshViewCache()
         return false;
     }
 
-    outPoint.x = imageMin.x + ((ndc.x * 0.5f) + 0.5f) * viewportWidth;
-    outPoint.y = imageMin.y + (1.0f - ((ndc.y * 0.5f) + 0.5f)) * viewportHeight;
+    const Genesis::f32 uvSpanX = uvMaxX - uvMinX;
+    const Genesis::f32 uvSpanY = uvMaxY - uvMinY;
+    if (uvSpanX <= 0.0f || uvSpanY <= 0.0f)
+    {
+        return false;
+    }
+
+    const Genesis::f32 normalizedX = (((ndc.x * 0.5f) + 0.5f) - uvMinX) / uvSpanX;
+    const Genesis::f32 normalizedY = ((1.0f - ((ndc.y * 0.5f) + 0.5f)) - uvMinY) / uvSpanY;
+
+    outPoint.x = imageMin.x + normalizedX * viewportWidth;
+    outPoint.y = imageMin.y + normalizedY * viewportHeight;
     return true;
 }
 
@@ -606,7 +620,16 @@ static void ClearViewportMeshViewCache()
     Genesis::u32 projectedCount = 0;
     for (Genesis::u32 i = 0; i < 8; ++i)
     {
-        if (ProjectWorldPoint(viewProj, corners[i], imageMin, viewportWidth, viewportHeight, screenPoints[i]))
+        if (ProjectWorldPoint(viewProj,
+                              corners[i],
+                              imageMin,
+                              viewportWidth,
+                              viewportHeight,
+                              state.viewportUvMinX,
+                              state.viewportUvMinY,
+                              state.viewportUvMaxX,
+                              state.viewportUvMaxY,
+                              screenPoints[i]))
         {
             projected[i] = true;
             ++projectedCount;
@@ -724,8 +747,26 @@ static void ClearViewportMeshViewCache()
     {
         ImVec2 startPoint{};
         ImVec2 endPoint{};
-        if (!ProjectWorldPoint(viewProj, line.start, imageMin, viewportWidth, viewportHeight, startPoint)
-            || !ProjectWorldPoint(viewProj, line.end, imageMin, viewportWidth, viewportHeight, endPoint))
+        if (!ProjectWorldPoint(viewProj,
+                               line.start,
+                               imageMin,
+                               viewportWidth,
+                               viewportHeight,
+                               state.viewportUvMinX,
+                               state.viewportUvMinY,
+                               state.viewportUvMaxX,
+                               state.viewportUvMaxY,
+                               startPoint)
+            || !ProjectWorldPoint(viewProj,
+                                  line.end,
+                                  imageMin,
+                                  viewportWidth,
+                                  viewportHeight,
+                                  state.viewportUvMinX,
+                                  state.viewportUvMinY,
+                                  state.viewportUvMaxX,
+                                  state.viewportUvMaxY,
+                                  endPoint))
         {
             continue;
         }
@@ -1571,13 +1612,21 @@ void ViewportPanel::Draw(EditorState& state,
     }
     const f32 sourceAspect = sourceWidth / sourceHeight;
 
+    f32 desiredRenderWidth = sourceWidth;
+    f32 desiredRenderHeight = sourceHeight;
     f32 desiredViewportWidth = availableWidth;
     f32 desiredViewportHeight = availableHeight;
+    f32 uvMinX = 0.0f;
+    f32 uvMinY = 0.0f;
+    f32 uvMaxX = 1.0f;
+    f32 uvMaxY = 1.0f;
 
     switch (m_scalingMode)
     {
         case ViewportScalingMode::StretchToFit:
         {
+            desiredRenderWidth = sourceWidth;
+            desiredRenderHeight = sourceHeight;
             desiredViewportWidth = availableWidth;
             desiredViewportHeight = availableHeight;
             break;
@@ -1592,30 +1641,37 @@ void ViewportPanel::Draw(EditorState& state,
                 desiredViewportHeight = availableHeight;
                 desiredViewportWidth = desiredViewportHeight * sourceAspect;
             }
+            desiredRenderWidth = desiredViewportWidth;
+            desiredRenderHeight = desiredViewportHeight;
             break;
         }
 
         case ViewportScalingMode::OriginalCentered:
         {
-            f32 scale = availableWidth / sourceWidth;
-            const f32 scaleY = availableHeight / sourceHeight;
-            if (scaleY < scale)
-            {
-                scale = scaleY;
-            }
-            if (scale > 1.0f)
-            {
-                scale = 1.0f;
-            }
-            if (scale <= 0.0f)
-            {
-                scale = 1.0f;
-            }
+            desiredRenderWidth = sourceWidth;
+            desiredRenderHeight = sourceHeight;
+            desiredViewportWidth = (sourceWidth < availableWidth) ? sourceWidth : availableWidth;
+            desiredViewportHeight = (sourceHeight < availableHeight) ? sourceHeight : availableHeight;
 
-            desiredViewportWidth = sourceWidth * scale;
-            desiredViewportHeight = sourceHeight * scale;
+            const f32 cropPixelsX = (sourceWidth - desiredViewportWidth) * 0.5f;
+            const f32 cropPixelsY = (sourceHeight - desiredViewportHeight) * 0.5f;
+            uvMinX = cropPixelsX / sourceWidth;
+            uvMinY = cropPixelsY / sourceHeight;
+            uvMaxX = 1.0f - uvMinX;
+            uvMaxY = 1.0f - uvMinY;
             break;
         }
+    }
+
+    u32 renderPixelWidth = static_cast<u32>(std::round(desiredRenderWidth));
+    u32 renderPixelHeight = static_cast<u32>(std::round(desiredRenderHeight));
+    if (renderPixelWidth == 0)
+    {
+        renderPixelWidth = 1;
+    }
+    if (renderPixelHeight == 0)
+    {
+        renderPixelHeight = 1;
     }
 
     u32 viewportPixelWidth = static_cast<u32>(std::round(desiredViewportWidth));
@@ -1632,17 +1688,19 @@ void ViewportPanel::Draw(EditorState& state,
     const f32 viewportWidth = static_cast<f32>(viewportPixelWidth);
     const f32 viewportHeight = static_cast<f32>(viewportPixelHeight);
 
-    camera.GetCamera().SetAspectRatio(viewportPixelWidth, viewportPixelHeight);
-
     state.viewportWidth = viewportWidth;
     state.viewportHeight = viewportHeight;
+    state.viewportUvMinX = uvMinX;
+    state.viewportUvMinY = uvMinY;
+    state.viewportUvMaxX = uvMaxX;
+    state.viewportUvMaxY = uvMaxY;
 
-    // Resize the offscreen render target when logical viewport render size changes.
-    if (viewportPixelWidth != m_lastRenderWidth || viewportPixelHeight != m_lastRenderHeight)
+    // Resize the offscreen render target when the chosen render size changes.
+    if (renderPixelWidth != m_lastRenderWidth || renderPixelHeight != m_lastRenderHeight)
     {
-        renderer.ResizeOffscreenViewport(viewportPixelWidth, viewportPixelHeight);
-        m_lastRenderWidth = viewportPixelWidth;
-        m_lastRenderHeight = viewportPixelHeight;
+        renderer.ResizeOffscreenViewport(renderPixelWidth, renderPixelHeight);
+        m_lastRenderWidth = renderPixelWidth;
+        m_lastRenderHeight = renderPixelHeight;
     }
 
     if (registry != nullptr)
@@ -1670,19 +1728,17 @@ void ViewportPanel::Draw(EditorState& state,
     ImVec2 imagePos = viewportRegionMin;
     const f32 horizontalPadding = (availableWidth - viewportWidth) * 0.5f;
     const f32 verticalPadding = (availableHeight - viewportHeight) * 0.5f;
-    if (horizontalPadding > 0.0f)
-    {
-        imagePos.x += horizontalPadding;
-    }
-    if (verticalPadding > 0.0f)
-    {
-        imagePos.y += verticalPadding;
-    }
+    imagePos.x += horizontalPadding;
+    imagePos.y += verticalPadding;
     ImGui::SetCursorScreenPos(imagePos);
 
     if (textureId != nullptr)
     {
-        ImGui::Image(reinterpret_cast<ImTextureID>(textureId), ImVec2(viewportWidth, viewportHeight));
+        ImGui::Image(
+            reinterpret_cast<ImTextureID>(textureId),
+            ImVec2(viewportWidth, viewportHeight),
+            ImVec2(uvMinX, uvMinY),
+            ImVec2(uvMaxX, uvMaxY));
     }
     else
     {
@@ -1725,8 +1781,16 @@ void ViewportPanel::Draw(EditorState& state,
                         else
                         {
                             const ImVec2 mousePos = ImGui::GetMousePos();
-                            const f32 localX = mousePos.x - imageMin.x;
-                            const f32 localY = mousePos.y - imageMin.y;
+                            f32 localX = mousePos.x - imageMin.x;
+                            f32 localY = mousePos.y - imageMin.y;
+                            if (viewportWidth > 0.0f)
+                            {
+                                localX = (uvMinX + (localX / viewportWidth) * (uvMaxX - uvMinX)) * static_cast<f32>(renderPixelWidth);
+                            }
+                            if (viewportHeight > 0.0f)
+                            {
+                                localY = (uvMinY + (localY / viewportHeight) * (uvMaxY - uvMinY)) * static_cast<f32>(renderPixelHeight);
+                            }
 
                             Vec3 spawnPosition = ComputeFallbackPlacement(camera.GetCamera());
                             if (!RaycastSceneAtMouse(
@@ -1734,8 +1798,8 @@ void ViewportPanel::Draw(EditorState& state,
                                     *registry,
                                     localX,
                                     localY,
-                                    viewportWidth,
-                                    viewportHeight,
+                                    static_cast<f32>(renderPixelWidth),
+                                    static_cast<f32>(renderPixelHeight),
                                     spawnPosition))
                             {
                                 spawnPosition = ComputeFallbackPlacement(camera.GetCamera());
@@ -1854,7 +1918,7 @@ void ViewportPanel::Draw(EditorState& state,
 
     if (selectionSystem.IsPointerDragActive() && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
     {
-        if (!selectionSystem.FinishPointerDrag(camera.GetCamera(), state, viewportWidth, viewportHeight))
+        if (!selectionSystem.FinishPointerDrag(camera.GetCamera(), state))
         {
             const ImVec2 mousePos = ImGui::GetMousePos();
             const bool insideImage = mousePos.x >= imageMin.x && mousePos.x <= imageMax.x &&
@@ -1863,13 +1927,21 @@ void ViewportPanel::Draw(EditorState& state,
             {
                 u32 pickX = static_cast<u32>(mousePos.x - imageMin.x);
                 u32 pickY = static_cast<u32>(mousePos.y - imageMin.y);
-                if (pickX >= viewportPixelWidth)
+                if (viewportWidth > 0.0f)
                 {
-                    pickX = viewportPixelWidth - 1;
+                    pickX = static_cast<u32>(std::floor((uvMinX + ((mousePos.x - imageMin.x) / viewportWidth) * (uvMaxX - uvMinX)) * static_cast<f32>(renderPixelWidth)));
                 }
-                if (pickY >= viewportPixelHeight)
+                if (viewportHeight > 0.0f)
                 {
-                    pickY = viewportPixelHeight - 1;
+                    pickY = static_cast<u32>(std::floor((uvMinY + ((mousePos.y - imageMin.y) / viewportHeight) * (uvMaxY - uvMinY)) * static_cast<f32>(renderPixelHeight)));
+                }
+                if (pickX >= renderPixelWidth)
+                {
+                    pickX = renderPixelWidth - 1;
+                }
+                if (pickY >= renderPixelHeight)
+                {
+                    pickY = renderPixelHeight - 1;
                 }
 
                 selectionSystem.RequestPick(
@@ -1892,13 +1964,13 @@ void ViewportPanel::Draw(EditorState& state,
     Mat4x4 view = cam.GetViewMatrix();
     Mat4x4 proj = cam.GetProjectionMatrix();
 
+    ImDrawList* overlayDrawList = ImGui::GetWindowDrawList();
+    overlayDrawList->PushClipRect(imageMin, imageMax, true);
+
     selectionSystem.DrawViewportOverlay(
         cam,
         preferences,
-        imageMin.x,
-        imageMin.y,
-        viewportWidth,
-        viewportHeight);
+        state);
 
     if (registry != nullptr)
     {
@@ -1911,6 +1983,8 @@ void ViewportPanel::Draw(EditorState& state,
             viewportWidth,
             viewportHeight);
     }
+
+            overlayDrawList->PopClipRect();
 
     if (registry != nullptr)
     {

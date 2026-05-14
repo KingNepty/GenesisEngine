@@ -4470,6 +4470,13 @@ void EditorApp::RunFrame()
 
     // ── Camera -> Renderer ──────────────────────────────────────────────
     {
+        const u32 renderViewportWidth = renderer.GetViewportWidth();
+        const u32 renderViewportHeight = renderer.GetViewportHeight();
+        if (renderViewportWidth > 0 && renderViewportHeight > 0)
+        {
+            m_camera.GetCamera().SetAspectRatio(renderViewportWidth, renderViewportHeight);
+        }
+
         const Scene::Camera* renderCamera = &m_camera.GetCamera();
         Scene::Camera runtimeCamera{};
 
@@ -4489,6 +4496,10 @@ void EditorApp::RunFrame()
                 }
 
                 runtimeCamera = camComponent.camera;
+                if (renderViewportWidth > 0 && renderViewportHeight > 0)
+                {
+                    runtimeCamera.SetAspectRatio(renderViewportWidth, renderViewportHeight);
+                }
 
                 const ECS::Entity orbitEntity = FindAttachedOrbitCameraEntity(*ctx.registry, entity);
                 if (!orbitEntity.IsValid())

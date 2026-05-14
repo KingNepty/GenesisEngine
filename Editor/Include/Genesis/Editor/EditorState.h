@@ -71,6 +71,10 @@ struct EditorState
     f32  viewportScreenY  = 0.0f;
     f32  viewportWidth    = 800.0f;
     f32  viewportHeight   = 600.0f;
+    f32  viewportUvMinX   = 0.0f;
+    f32  viewportUvMinY   = 0.0f;
+    f32  viewportUvMaxX   = 1.0f;
+    f32  viewportUvMaxY   = 1.0f;
 
     /// @brief Returns true if an entity is currently selected.
     [[nodiscard]] bool HasSelection() const { return selectedEntity.IsValid(); }

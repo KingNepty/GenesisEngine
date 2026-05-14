@@ -78,8 +78,18 @@ struct IconDescriptors
     // ImGui overlay mapping expects non-flipped NDC Y, same as ImGuizmo overlays.
     const f32 overlayNdcY = -ndc.y;
 
-    outPoint.x = state.viewportScreenX + ((ndc.x * 0.5f) + 0.5f) * state.viewportWidth;
-    outPoint.y = state.viewportScreenY + (1.0f - ((overlayNdcY * 0.5f) + 0.5f)) * state.viewportHeight;
+    const f32 uvSpanX = state.viewportUvMaxX - state.viewportUvMinX;
+    const f32 uvSpanY = state.viewportUvMaxY - state.viewportUvMinY;
+    if (uvSpanX <= 0.0f || uvSpanY <= 0.0f)
+    {
+        return false;
+    }
+
+    const f32 normalizedX = ((ndc.x * 0.5f) + 0.5f - state.viewportUvMinX) / uvSpanX;
+    const f32 normalizedY = ((1.0f - ((overlayNdcY * 0.5f) + 0.5f)) - state.viewportUvMinY) / uvSpanY;
+
+    outPoint.x = state.viewportScreenX + normalizedX * state.viewportWidth;
+    outPoint.y = state.viewportScreenY + normalizedY * state.viewportHeight;
     return true;
 }
 

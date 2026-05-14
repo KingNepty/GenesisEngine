@@ -2259,6 +2259,19 @@ Lua numeric variable channels must preserve per-script-slot isolation and privac
 
 ---
 
+### Editor/Viewport - Render Size Versus Display Size Contract
+
+❌ WRONG:
+Using one viewport size value for both offscreen render-target allocation and the drawn ImGui image rect, while only updating the editor camera aspect from that value. This makes `Stretch to Fit` behave like a camera reprojection in edit mode, leaves play mode on a different projection path, and collapses `Original Centered` into `Max Aspect Fit` whenever the render size follows the panel.
+
+✅ CORRECT:
+Keep a stable render-size source for the offscreen viewport, compute the drawn image rect separately per scaling mode, apply the current offscreen render size to the active render camera path used for both edit and play rendering, and for `Original Centered` preserve native-size presentation by cropping through a centered viewport UV window instead of scaling down to aspect-fit.
+
+RULE:
+Viewport scaling modes must separate render-target sizing from presentation sizing; the active render camera aspect must follow the offscreen render size, not the UI image rect, and centered/native presentation must crop through shared UV mapping so overlays, picks, and gizmos stay aligned.
+
+---
+
 ### Editor – Asset Browser View Parity
 
 ❌ WRONG:

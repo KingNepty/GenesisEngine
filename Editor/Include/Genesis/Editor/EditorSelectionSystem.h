@@ -86,9 +86,7 @@ public:
     [[nodiscard]] bool IsPointerDragActive() const { return m_dragActive; }
     [[nodiscard]] bool IsBoxSelecting() const;
     [[nodiscard]] bool FinishPointerDrag(const Scene::Camera& camera,
-                                         EditorState& state,
-                                         f32 viewportWidth,
-                                         f32 viewportHeight);
+                                         EditorState& state);
     [[nodiscard]] bool ComputeSelectedScreenBounds(const Scene::Camera& camera,
                                                    f32 viewportWidth,
                                                    f32 viewportHeight,
@@ -100,10 +98,7 @@ public:
 
     void DrawViewportOverlay(const Scene::Camera& camera,
                              const EditorPreferences& preferences,
-                             f32 viewportScreenX,
-                             f32 viewportScreenY,
-                             f32 viewportWidth,
-                             f32 viewportHeight) const;
+                             const EditorState& state) const;
 
     void ToggleIdBufferDebug();
     void ToggleMaskDebug();

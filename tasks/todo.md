@@ -2523,10 +2523,27 @@
 - Added mouse-look processing in `CharacterControllerSystem` using `GameplayWorld::GetLastInput()` mouse position deltas.
 - Active play camera now rotates from mouse axes with clamped pitch in play mode.
 - If active camera is attached under a `CharacterControllerComponent` ancestor, character yaw is updated to match camera yaw, and movement basis is updated accordingly.
+
 - Detached camera behavior keeps existing default world-direction movement fallback intact.
 - Verification:
 	- `get_errors` reports no diagnostics for touched files.
 	- `run_task` `build-genesiseditor` succeeded and produced `build/bin/Debug/GenesisEditor.exe`.
+
+# TODO - Viewport Scaling Behavior Fix (2026-05-14)
+
+## Plan
+- [x] Separate offscreen render size from displayed image size in `ViewportPanel` so stretch, aspect-fit, and original-centered are distinct behaviors.
+- [x] Apply render-target aspect ratio to the active render camera path in `EditorApp` so edit and play use the same projection contract.
+- [x] Validate touched-file diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Separated viewport render-target sizing from displayed image sizing in `ViewportPanel`.
+- `Stretch to Fit` now stretches the drawn image rect without redefining the offscreen render size, `Max Aspect Fit` still fits proportionally, and `Original Centered` now preserves the native offscreen render size while centering at 1:1 and cropping excess through centered UV selection when the native image exceeds the available viewport region.
+- Moved aspect-ratio updates to the active render-camera path in `EditorApp` so edit and play both project using the current offscreen render size.
+- Updated editor selection-pick, drag selection, and overlay/icon projection mapping to convert through the displayed viewport UV window when the image is stretched or cropped.
+- Verification:
+	- `get_errors` reports no diagnostics for touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
 
 # TODO - Character Controller Camera-Attached Direction Input (2026-04-16)
 

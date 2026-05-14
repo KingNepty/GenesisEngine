@@ -37,10 +37,7 @@ struct ScreenRect
 
 [[nodiscard]] bool ProjectWorldPoint(const Mat4x4& viewProj,
                                      Vec3 worldPoint,
-                                     f32 viewportScreenX,
-                                     f32 viewportScreenY,
-                                     f32 viewportWidth,
-                                     f32 viewportHeight,
+                                     const EditorState& state,
                                      ImVec2& outPoint)
 {
     const glm::vec4 clip = static_cast<glm::mat4>(viewProj) * glm::vec4(worldPoint.Glm(), 1.0f);
@@ -55,17 +52,24 @@ struct ScreenRect
         return false;
     }
 
-    outPoint.x = viewportScreenX + ((ndc.x * 0.5f) + 0.5f) * viewportWidth;
-    outPoint.y = viewportScreenY + (1.0f - ((ndc.y * 0.5f) + 0.5f)) * viewportHeight;
+    const f32 uvSpanX = state.viewportUvMaxX - state.viewportUvMinX;
+    const f32 uvSpanY = state.viewportUvMaxY - state.viewportUvMinY;
+    if (uvSpanX <= 0.0f || uvSpanY <= 0.0f)
+    {
+        return false;
+    }
+
+    const f32 normalizedX = ((ndc.x * 0.5f) + 0.5f - state.viewportUvMinX) / uvSpanX;
+    const f32 normalizedY = ((1.0f - ((ndc.y * 0.5f) + 0.5f)) - state.viewportUvMinY) / uvSpanY;
+
+    outPoint.x = state.viewportScreenX + normalizedX * state.viewportWidth;
+    outPoint.y = state.viewportScreenY + normalizedY * state.viewportHeight;
     return true;
 }
 
 [[nodiscard]] bool ProjectWorldBoundsToScreenRect(const Scene::Camera& camera,
                                                   const AABB& worldBounds,
-                                                  f32 viewportScreenX,
-                                                  f32 viewportScreenY,
-                                                  f32 viewportWidth,
-                                                  f32 viewportHeight,
+                                                  const EditorState& state,
                                                   ScreenRect& outRect)
 {
     if (!worldBounds.IsValid())
@@ -100,10 +104,7 @@ struct ScreenRect
     {
         if (!ProjectWorldPoint(viewProj,
                                corners[i],
-                               viewportScreenX,
-                               viewportScreenY,
-                               viewportWidth,
-                               viewportHeight,
+                               state,
                                point))
         {
             continue;
@@ -399,9 +400,7 @@ bool EditorSelectionSystem::IsBoxSelecting() const
 }
 
 bool EditorSelectionSystem::FinishPointerDrag(const Scene::Camera& camera,
-                                              EditorState& state,
-                                              f32 viewportWidth,
-                                              f32 viewportHeight)
+                                              EditorState& state)
 {
     if (!m_dragActive)
     {
@@ -430,10 +429,7 @@ bool EditorSelectionSystem::FinishPointerDrag(const Scene::Camera& camera,
         ScreenRect projectedRect{};
         if (!ProjectWorldBoundsToScreenRect(camera,
                                             visibleEntity.worldBounds,
-                                            0.0f,
-                                            0.0f,
-                                            viewportWidth,
-                                            viewportHeight,
+                                            state,
                                             projectedRect))
         {
             continue;
@@ -479,6 +475,12 @@ bool EditorSelectionSystem::ComputeSelectedScreenBounds(const Scene::Camera& cam
     aggregateRect.maxY = kF32Lowest;
     bool anyProjected = false;
 
+    EditorState projectionState{};
+    projectionState.viewportScreenX = 0.0f;
+    projectionState.viewportScreenY = 0.0f;
+    projectionState.viewportWidth = viewportWidth;
+    projectionState.viewportHeight = viewportHeight;
+
     for (const VisibleEntityBounds& visibleEntity : m_visibleEntities)
     {
         if (!ContainsEntity(visibleEntity.entity))
@@ -489,10 +491,7 @@ bool EditorSelectionSystem::ComputeSelectedScreenBounds(const Scene::Camera& cam
         ScreenRect projectedRect{};
         if (!ProjectWorldBoundsToScreenRect(camera,
                                             visibleEntity.worldBounds,
-                                            0.0f,
-                                            0.0f,
-                                            viewportWidth,
-                                            viewportHeight,
+                                            projectionState,
                                             projectedRect))
         {
             continue;
@@ -530,10 +529,7 @@ bool EditorSelectionSystem::ComputeSelectedScreenBounds(const Scene::Camera& cam
 
 void EditorSelectionSystem::DrawViewportOverlay(const Scene::Camera& camera,
                                                 const EditorPreferences& preferences,
-                                                f32 viewportScreenX,
-                                                f32 viewportScreenY,
-                                                f32 viewportWidth,
-                                                f32 viewportHeight) const
+                                                const EditorState& state) const
 {
     ImDrawList* drawList = ImGui::GetWindowDrawList();
     const ImU32 accentColor = ImGui::ColorConvertFloat4ToU32(
@@ -545,10 +541,10 @@ void EditorSelectionSystem::DrawViewportOverlay(const Scene::Camera& camera,
     if (m_dragActive)
     {
         const ScreenRect dragRect = BuildNormalizedRect(
-            m_dragStartX + viewportScreenX,
-            m_dragStartY + viewportScreenY,
-            m_dragCurrentX + viewportScreenX,
-            m_dragCurrentY + viewportScreenY);
+            m_dragStartX + state.viewportScreenX,
+            m_dragStartY + state.viewportScreenY,
+            m_dragCurrentX + state.viewportScreenX,
+            m_dragCurrentY + state.viewportScreenY);
         drawList->AddRect(
             ImVec2(dragRect.minX, dragRect.minY),
             ImVec2(dragRect.maxX, dragRect.maxY),
@@ -572,10 +568,7 @@ void EditorSelectionSystem::DrawViewportOverlay(const Scene::Camera& camera,
         ScreenRect projectedRect{};
         if (!ProjectWorldBoundsToScreenRect(camera,
                                             visibleEntity.worldBounds,
-                                            viewportScreenX,
-                                            viewportScreenY,
-                                            viewportWidth,
-                                            viewportHeight,
+                                            state,
                                             projectedRect))
         {
             continue;
