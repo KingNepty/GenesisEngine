@@ -563,6 +563,333 @@ void ApplyEntityActiveBinding(ECS::Entity entity, ECS::Registry& registry, bool 
     return changed;
 }
 
+enum class ComponentSectionHeaderAction
+{
+    None,
+    MoveUp,
+    MoveDown,
+    Remove,
+};
+
+struct ComponentSectionHeaderResult
+{
+    bool open = false;
+    ComponentSectionHeaderAction action = ComponentSectionHeaderAction::None;
+};
+
+[[nodiscard]] ComponentSectionHeaderResult DrawComponentSectionHeaderUi(const char* label,
+                                                                       bool canMoveUp,
+                                                                       bool canMoveDown,
+                                                                       bool canRemove)
+{
+    ComponentSectionHeaderResult result{};
+    result.open = ImGui::CollapsingHeader(label,
+                                          ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
+    ImGui::SetItemAllowOverlap();
+
+    const float buttonSize = ImGui::GetFrameHeight();
+    const float rightEdge = ImGui::GetWindowContentRegionMax().x;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX(), rightEdge - buttonSize));
+    if (ImGui::Button(ICON_FA_GEAR, ImVec2(buttonSize, buttonSize)))
+    {
+        ImGui::OpenPopup("ComponentSectionMenu");
+    }
+
+    if (ImGui::BeginPopup("ComponentSectionMenu"))
+    {
+        if (ImGui::MenuItem("Move Up", nullptr, false, canMoveUp))
+        {
+            result.action = ComponentSectionHeaderAction::MoveUp;
+        }
+        if (ImGui::MenuItem("Move Down", nullptr, false, canMoveDown))
+        {
+            result.action = ComponentSectionHeaderAction::MoveDown;
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Remove Component", nullptr, false, canRemove))
+        {
+            result.action = ComponentSectionHeaderAction::Remove;
+        }
+        ImGui::EndPopup();
+    }
+
+    return result;
+}
+
+[[nodiscard]] u64 BuildComponentOrderKey(ECS::Entity entity)
+{
+    return (static_cast<u64>(entity.generation) << 32) | static_cast<u64>(entity.index);
+}
+
+std::vector<InspectorPanel::ComponentSection>& InspectorPanel::GetOrCreateComponentOrder(ECS::Entity entity,
+                                                                                         ECS::Registry& registry)
+{
+    std::vector<ComponentSection>& order = m_componentOrderByEntity[BuildComponentOrderKey(entity)];
+    SyncComponentOrder(order, entity, registry);
+    return order;
+}
+
+void InspectorPanel::SyncComponentOrder(std::vector<ComponentSection>& order,
+                                        ECS::Entity entity,
+                                        ECS::Registry& registry) const
+{
+    static const std::array<ComponentSection, 17> kDefaultOrder = {
+        ComponentSection::Transform,
+        ComponentSection::Mesh,
+        ComponentSection::DirectionalLight,
+        ComponentSection::PointLight,
+        ComponentSection::SpotLight,
+        ComponentSection::Skylight,
+        ComponentSection::Skybox,
+        ComponentSection::Camera,
+        ComponentSection::Animator,
+        ComponentSection::AnimationPlayer,
+        ComponentSection::CharacterController,
+        ComponentSection::OrbitCamera,
+        ComponentSection::PhysicsBody,
+        ComponentSection::Script,
+        ComponentSection::Ability,
+        ComponentSection::ParticleSystem,
+        ComponentSection::Collider,
+    };
+
+    std::vector<ComponentSection> filtered{};
+    filtered.reserve(kDefaultOrder.size());
+    for (ComponentSection section : order)
+    {
+        if (!HasComponentSection(entity, registry, section))
+        {
+            continue;
+        }
+
+        if (std::find(filtered.begin(), filtered.end(), section) == filtered.end())
+        {
+            filtered.push_back(section);
+        }
+    }
+
+    for (ComponentSection section : kDefaultOrder)
+    {
+        if (!HasComponentSection(entity, registry, section))
+        {
+            continue;
+        }
+
+        if (std::find(filtered.begin(), filtered.end(), section) == filtered.end())
+        {
+            filtered.push_back(section);
+        }
+    }
+
+    order = static_cast<std::vector<ComponentSection>&&>(filtered);
+}
+
+bool InspectorPanel::HasComponentSection(ECS::Entity entity,
+                                         ECS::Registry& registry,
+                                         ComponentSection section) const
+{
+    switch (section)
+    {
+        case ComponentSection::Transform:
+            return registry.HasComponent<Scene::TransformComponent>(entity);
+        case ComponentSection::Mesh:
+            return registry.HasComponent<Scene::MeshComponent>(entity);
+        case ComponentSection::DirectionalLight:
+            return registry.HasComponent<Scene::DirectionalLightComponent>(entity);
+        case ComponentSection::PointLight:
+            return registry.HasComponent<Scene::PointLightComponent>(entity);
+        case ComponentSection::SpotLight:
+            return registry.HasComponent<Scene::SpotLightComponent>(entity);
+        case ComponentSection::Skylight:
+            return registry.HasComponent<Scene::SkylightComponent>(entity);
+        case ComponentSection::Skybox:
+            return registry.HasComponent<Scene::SkyboxComponent>(entity);
+        case ComponentSection::Camera:
+            return registry.HasComponent<Scene::CameraComponent>(entity);
+        case ComponentSection::Animator:
+            return registry.HasComponent<Scene::AnimatorComponent>(entity);
+        case ComponentSection::AnimationPlayer:
+            return registry.HasComponent<Scene::AnimationPlayerComponent>(entity);
+        case ComponentSection::CharacterController:
+            return registry.HasComponent<Gameplay::CharacterControllerComponent>(entity);
+        case ComponentSection::OrbitCamera:
+            return registry.HasComponent<Gameplay::OrbitCameraComponent>(entity);
+        case ComponentSection::PhysicsBody:
+            return registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
+        case ComponentSection::Script:
+            return registry.HasComponent<Gameplay::ScriptComponent>(entity);
+        case ComponentSection::Ability:
+            return registry.HasComponent<Gameplay::AbilityComponent>(entity);
+        case ComponentSection::ParticleSystem:
+            return registry.HasComponent<Scene::ParticleSystemComponent>(entity);
+        case ComponentSection::Collider:
+            return registry.HasComponent<Physics::ColliderComponent>(entity);
+        default:
+            return false;
+    }
+}
+
+void InspectorPanel::MoveComponentSection(ECS::Entity entity,
+                                          ECS::Registry& registry,
+                                          ComponentSection section,
+                                          i32 direction)
+{
+    std::vector<ComponentSection>& order = GetOrCreateComponentOrder(entity, registry);
+    auto it = std::find(order.begin(), order.end(), section);
+    if (it == order.end())
+    {
+        return;
+    }
+
+    const i32 index = static_cast<i32>(it - order.begin());
+    const i32 newIndex = index + direction;
+    if (newIndex < 0 || newIndex >= static_cast<i32>(order.size()))
+    {
+        return;
+    }
+
+    std::iter_swap(order.begin() + index, order.begin() + newIndex);
+}
+
+void InspectorPanel::RemoveComponentSectionState(ECS::Entity entity,
+                                                 ComponentSection section)
+{
+    auto it = m_componentOrderByEntity.find(BuildComponentOrderKey(entity));
+    if (it == m_componentOrderByEntity.end())
+    {
+        return;
+    }
+
+    std::vector<ComponentSection>& order = it->second;
+    order.erase(std::remove(order.begin(), order.end(), section), order.end());
+}
+
+bool InspectorPanel::BeginOrderedComponentSection(ECS::Entity entity,
+                                                  ECS::Registry& registry,
+                                                  ComponentSection section,
+                                                  const char* label,
+                                                  bool allowRemove,
+                                                  bool* pRemoveRequested)
+{
+    if (pRemoveRequested != nullptr)
+    {
+        *pRemoveRequested = false;
+    }
+
+    std::vector<ComponentSection>& order = GetOrCreateComponentOrder(entity, registry);
+    const auto it = std::find(order.begin(), order.end(), section);
+    const usize index = (it != order.end()) ? static_cast<usize>(it - order.begin()) : 0u;
+    const bool canMoveUp = it != order.end() && index > 0u;
+    const bool canMoveDown = it != order.end() && (index + 1u) < order.size();
+
+    ImGui::PushID(static_cast<int>(section));
+    const ComponentSectionHeaderResult header = DrawComponentSectionHeaderUi(label,
+                                                                             canMoveUp,
+                                                                             canMoveDown,
+                                                                             allowRemove);
+    ImGui::PopID();
+
+    switch (header.action)
+    {
+        case ComponentSectionHeaderAction::MoveUp:
+            MoveComponentSection(entity, registry, section, -1);
+            break;
+        case ComponentSectionHeaderAction::MoveDown:
+            MoveComponentSection(entity, registry, section, 1);
+            break;
+        case ComponentSectionHeaderAction::Remove:
+            if (pRemoveRequested != nullptr)
+            {
+                *pRemoveRequested = true;
+            }
+            break;
+        case ComponentSectionHeaderAction::None:
+        default:
+            break;
+    }
+
+    return header.open;
+}
+
+void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
+                                           EditorState& state,
+                                           ECS::Registry& registry,
+                                           UndoRedoSystem& undoRedo,
+                                           const Asset::AssetDatabase* assetDatabase,
+                                           const char* projectRoot,
+                                           MaterialEditorPanel* pMaterialEditorPanel,
+                                           bool* pShowMaterialEditor)
+{
+    const std::vector<ComponentSection> drawOrder = GetOrCreateComponentOrder(entity, registry);
+    for (ComponentSection section : drawOrder)
+    {
+        switch (section)
+        {
+            case ComponentSection::Transform:
+                DrawTransformComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Mesh:
+                DrawMeshComponent(entity,
+                                  state,
+                                  registry,
+                                  undoRedo,
+                                  assetDatabase,
+                                  projectRoot,
+                                  pMaterialEditorPanel,
+                                  pShowMaterialEditor);
+                break;
+            case ComponentSection::DirectionalLight:
+                DrawDirectionalLightComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::PointLight:
+                DrawPointLightComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::SpotLight:
+                DrawSpotLightComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Skylight:
+                DrawSkylightComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Skybox:
+                DrawSkyboxComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Camera:
+                DrawCameraComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Animator:
+                DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
+                break;
+            case ComponentSection::AnimationPlayer:
+                DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
+                break;
+            case ComponentSection::CharacterController:
+                DrawCharacterControllerComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::OrbitCamera:
+                DrawOrbitCameraComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::PhysicsBody:
+                DrawPhysicsBodyComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::Script:
+                DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
+                break;
+            case ComponentSection::Ability:
+                DrawAbilityComponent(entity, registry, undoRedo);
+                break;
+            case ComponentSection::ParticleSystem:
+                DrawParticleSystemComponent(entity, registry, undoRedo, assetDatabase);
+                break;
+            case ComponentSection::Collider:
+                DrawColliderComponent(entity, registry, undoRedo, false);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
 [[nodiscard]] bool IsAbsolutePath(const char* path)
 {
     if (path == nullptr || path[0] == '\0')
@@ -1303,26 +1630,14 @@ void InspectorPanel::Draw(EditorState& state,
             DrawAddComponentUI(entity, registry, undoRedo);
             ImGui::Spacing();
 
-            DrawTransformComponent(entity, registry, undoRedo);
-            DrawMeshComponent(entity,
-                              state,
-                              registry,
-                              undoRedo,
-                              assetDatabase,
-                              projectRoot,
-                              pMaterialEditorPanel,
-                              pShowMaterialEditor);
-            DrawLightComponent(entity, registry, undoRedo);
-            DrawCameraComponent(entity, registry, undoRedo);
-            DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
-            DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
-            DrawCharacterControllerComponent(entity, registry, undoRedo);
-            DrawOrbitCameraComponent(entity, registry, undoRedo);
-            DrawPhysicsBodyComponent(entity, registry, undoRedo);
-            DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
-            DrawAbilityComponent(entity, registry, undoRedo);
-            DrawParticleSystemComponent(entity, registry, undoRedo, assetDatabase);
-            DrawColliderComponent(entity, registry, undoRedo, false);
+            DrawOrderedComponents(entity,
+                                  state,
+                                  registry,
+                                  undoRedo,
+                                  assetDatabase,
+                                  projectRoot,
+                                  pMaterialEditorPanel,
+                                  pShowMaterialEditor);
 
             ImGui::EndTabItem();
         }
@@ -1490,6 +1805,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         {
             Physics::PhysicsBodyComponent newBody{};
             newBody.bodyType = Physics::BodyType::Kinematic;
+            newBody.interpolation = Physics::BodyInterpolation::Interpolate;
             newBody.useGravity = false;
             Physics::UpdateInverseMass(newBody);
             registry.AddComponent<Physics::PhysicsBodyComponent>(entity, newBody);
@@ -1497,7 +1813,10 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         else
         {
             body->bodyType = Physics::BodyType::Kinematic;
+            body->interpolation = Physics::BodyInterpolation::Interpolate;
             body->useGravity = false;
+            body->interpolationStateInitialized = false;
+            body->presentationApplied = false;
             Physics::UpdateInverseMass(*body);
         }
 
@@ -1589,13 +1908,16 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CUBE, "Transform"), ImGuiTreeNodeFlags_DefaultOpen))
+    if (!BeginOrderedComponentSection(entity,
+                                      registry,
+                                      ComponentSection::Transform,
+                                      ICON_TEXT(ICON_FA_CUBE, "Transform"),
+                                      false))
     {
         return;
     }
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("(required)");
+    ImGui::TextDisabled("Required component");
 
     // Statics for tracking drag start values (only one entity inspected at a time).
     static Vec3 dragStartPos  = Vec3::Zero();
@@ -1792,7 +2114,24 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         return mesh != nullptr;
     };
 
-    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CUBE, "Mesh"), ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Mesh,
+                                                   ICON_TEXT(ICON_FA_CUBE, "Mesh"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemoveMeshComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::Mesh);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -2574,236 +2913,312 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         ImGui::TreePop();
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Mesh"))
-    {
-        auto* cmd = new RemoveMeshComponentCommand();
-        cmd->registry = &registry;
-        cmd->entity = entity;
-        undoRedo.Execute(cmd);
-        return;
-    }
 }
 
 // ── DirectionalLight ────────────────────────────────────────────────────────
 
-void InspectorPanel::DrawLightComponent(ECS::Entity entity,
-                                         ECS::Registry& registry,
-                                         UndoRedoSystem& undoRedo)
+void InspectorPanel::DrawDirectionalLightComponent(ECS::Entity entity,
+                                                   ECS::Registry& registry,
+                                                   UndoRedoSystem& undoRedo)
 {
     auto* directional = registry.TryGetComponent<Scene::DirectionalLightComponent>(entity);
-    auto* point = registry.TryGetComponent<Scene::PointLightComponent>(entity);
-    auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(entity);
-    auto* skylight = registry.TryGetComponent<Scene::SkylightComponent>(entity);
-    auto* skybox = registry.TryGetComponent<Scene::SkyboxComponent>(entity);
-    if (directional == nullptr && point == nullptr && spot == nullptr && skylight == nullptr && skybox == nullptr)
+    if (directional == nullptr)
     {
         return;
     }
 
-    if (directional != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Directional Light"), ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::DirectionalLight,
+                                                   ICON_TEXT(ICON_FA_LIGHTBULB, "Directional Light"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
     {
-        if (ImGui::DragFloat3("Direction", &directional->direction.x, 0.01f, -1.0f, 1.0f))
-        {
-            f32 len = directional->direction.Length();
-            if (len > 0.0001f)
-            {
-                directional->direction = directional->direction / len;
-            }
-            else
-            {
-                directional->direction = Vec3(0.0f, -1.0f, 0.0f);
-            }
-        }
-        ImGui::ColorEdit3("Color", &directional->color.x);
-        ImGui::DragFloat("Intensity", &directional->intensity, 0.05f, 0.0f, 100.0f);
-        ImGui::Checkbox("Cast Shadows", &directional->castShadows);
-
-        if (directional->castShadows)
-        {
-            ImGui::DragFloat("Shadow Bias", &directional->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
-            ImGui::DragFloat("Normal Bias", &directional->shadowNormalBias, 0.001f, 0.0f, 0.1f, "%.3f");
-            ImGui::DragFloat("Cascade Lambda", &directional->cascadeSplitLambda, 0.01f, 0.0f, 1.0f);
-            ImGui::DragFloat("Shadow Distance", &directional->shadowDistance, 0.5f, 1.0f, 500.0f);
-            ImGui::DragFloat("RT Max Distance (0=Auto)", &directional->rtShadowMaxDistanceOverride, 1.0f, 0.0f, 2000.0f);
-            ImGui::Checkbox("Dynamic Distance Scaling", &directional->dynamicShadowDistanceScaling);
-        }
-
-        ImGui::Spacing();
-        if (ImGui::Button("Remove Component##DirectionalLight"))
-        {
-            auto* cmd = new RemoveDirectionalLightComponentCommand();
-            cmd->registry = &registry;
-            cmd->entity = entity;
-            undoRedo.Execute(cmd);
-            return;
-        }
+        auto* cmd = new RemoveDirectionalLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::DirectionalLight);
+        return;
     }
 
-    if (point != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Point Light"), ImGuiTreeNodeFlags_DefaultOpen))
+    if (!open)
     {
-        ImGui::ColorEdit3("Point Color", &point->color.x);
-        ImGui::DragFloat("Point Intensity", &point->intensity, 0.05f, 0.0f, 200.0f);
-        ImGui::DragFloat("Radius", &point->radius, 0.1f, 0.01f, 500.0f);
-        ImGui::Checkbox("Point Cast Shadows", &point->castShadows);
-        if (point->castShadows)
-        {
-            ImGui::DragFloat("Point Shadow Bias", &point->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
-            ImGui::TextDisabled("Point-light shadows are reserved for a future pass.");
-        }
-
-        ImGui::Spacing();
-        if (ImGui::Button("Remove Component##PointLight"))
-        {
-            auto* cmd = new RemovePointLightComponentCommand();
-            cmd->registry = &registry;
-            cmd->entity = entity;
-            undoRedo.Execute(cmd);
-            return;
-        }
+        return;
     }
 
-    if (spot != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Spot Light"), ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::DragFloat3("Direction", &directional->direction.x, 0.01f, -1.0f, 1.0f))
     {
-        if (ImGui::DragFloat3("Spot Direction", &spot->direction.x, 0.01f, -1.0f, 1.0f))
+        f32 len = directional->direction.Length();
+        if (len > 0.0001f)
         {
-            const f32 len = spot->direction.Length();
-            if (len > 0.0001f)
-            {
-                spot->direction = spot->direction / len;
-            }
-            else
-            {
-                spot->direction = Vec3(0.0f, -1.0f, 0.0f);
-            }
-        }
-        ImGui::ColorEdit3("Spot Color", &spot->color.x);
-        ImGui::DragFloat("Spot Intensity", &spot->intensity, 0.05f, 0.0f, 200.0f);
-        ImGui::DragFloat("Spot Range", &spot->range, 0.1f, 0.01f, 500.0f);
-
-        f32 innerDeg = RadToDeg(spot->innerAngle);
-        f32 outerDeg = RadToDeg(spot->outerAngle);
-        if (ImGui::DragFloat("Inner Angle (deg)", &innerDeg, 0.5f, 0.5f, 89.0f))
-        {
-            spot->innerAngle = DegToRad(innerDeg);
-        }
-        if (ImGui::DragFloat("Outer Angle (deg)", &outerDeg, 0.5f, 1.0f, 89.5f))
-        {
-            spot->outerAngle = DegToRad(outerDeg);
-        }
-        if (spot->outerAngle <= spot->innerAngle)
-        {
-            spot->outerAngle = spot->innerAngle + DegToRad(0.5f);
-        }
-
-        ImGui::Checkbox("Spot Cast Shadows", &spot->castShadows);
-        if (spot->castShadows)
-        {
-            ImGui::DragFloat("Spot Shadow Bias", &spot->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
-            ImGui::TextDisabled("Spot-light shadows are reserved for a future pass.");
-        }
-
-        ImGui::Spacing();
-        if (ImGui::Button("Remove Component##SpotLight"))
-        {
-            auto* cmd = new RemoveSpotLightComponentCommand();
-            cmd->registry = &registry;
-            cmd->entity = entity;
-            undoRedo.Execute(cmd);
-            return;
-        }
-    }
-
-    if (skylight != nullptr && ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LIGHTBULB, "Skylight"), ImGuiTreeNodeFlags_DefaultOpen))
-    {
-        const char* sourceItems[] = { "Capture Scene", "Specified Cubemap" };
-        i32 sourceMode = static_cast<i32>(static_cast<u32>(skylight->sourceType));
-        sourceMode = std::clamp(sourceMode, 0, 1);
-        if (ImGui::Combo("Source", &sourceMode, sourceItems, 2))
-        {
-            skylight->sourceType = static_cast<Scene::SkylightComponent::SourceType>(static_cast<u32>(sourceMode));
-        }
-
-        ImGui::Checkbox("Real-time Recapture", &skylight->realTimeRecapture);
-        if (!skylight->realTimeRecapture)
-        {
-            if (ImGui::Button("Recapture Now"))
-            {
-                ++skylight->captureRevision;
-            }
-            ImGui::SameLine();
-            ImGui::TextDisabled("Revision: %u", skylight->captureRevision);
-        }
-
-        if (skylight->sourceType == Scene::SkylightComponent::SourceType::SpecifiedCubemap)
-        {
-            ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
-            ImGui::InputScalar("Skylight +X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[0]);
-            ImGui::InputScalar("Skylight -X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[1]);
-            ImGui::InputScalar("Skylight +Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[2]);
-            ImGui::InputScalar("Skylight -Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[3]);
-            ImGui::InputScalar("Skylight +Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[4]);
-            ImGui::InputScalar("Skylight -Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[5]);
-        }
-
-        ImGui::ColorEdit3("Skylight Color", &skylight->color.x);
-        ImGui::DragFloat("Skylight Intensity", &skylight->intensity, 0.01f, 0.0f, 10.0f);
-
-        ImGui::Spacing();
-        if (ImGui::Button("Remove Component##Skylight"))
-        {
-            auto* cmd = new RemoveSkylightComponentCommand();
-            cmd->registry = &registry;
-            cmd->entity = entity;
-            undoRedo.Execute(cmd);
-            return;
-        }
-    }
-
-    if (skybox != nullptr && ImGui::CollapsingHeader("Skybox", ImGuiTreeNodeFlags_DefaultOpen))
-    {
-        const char* modeItems[] = { "Gradient", "Cubemap" };
-        i32 mode = static_cast<i32>(static_cast<u32>(skybox->mode));
-        mode = std::clamp(mode, 0, 1);
-        if (ImGui::Combo("Mode", &mode, modeItems, 2))
-        {
-            skybox->mode = static_cast<Scene::SkyboxMode>(static_cast<u32>(mode));
-        }
-
-        if (skybox->mode == Scene::SkyboxMode::Gradient)
-        {
-            ImGui::ColorEdit3("Top Color", &skybox->gradientTopColor.x);
-            ImGui::ColorEdit3("Horizon Color", &skybox->gradientHorizonColor.x);
-            ImGui::ColorEdit3("Bottom Color", &skybox->gradientBottomColor.x);
-            ImGui::DragFloat("Gradient Exponent", &skybox->gradientExponent, 0.01f, 0.01f, 8.0f, "%.2f");
+            directional->direction = directional->direction / len;
         }
         else
         {
-            ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
-            ImGui::InputScalar("+X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[0]);
-            ImGui::InputScalar("-X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[1]);
-            ImGui::InputScalar("+Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[2]);
-            ImGui::InputScalar("-Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[3]);
-            ImGui::InputScalar("+Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[4]);
-            ImGui::InputScalar("-Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[5]);
-            ImGui::ColorEdit3("Cubemap Tint", &skybox->cubemapTint.x);
-            ImGui::DragFloat("Cubemap Exposure", &skybox->cubemapExposure, 0.01f, 0.0f, 16.0f, "%.2f");
-        }
-
-        ImGui::Separator();
-        ImGui::ColorEdit3("Ambient Fallback Color", &skybox->ambientColor.x);
-        ImGui::DragFloat("Ambient Fallback Intensity", &skybox->ambientIntensity, 0.01f, 0.0f, 8.0f, "%.2f");
-
-        ImGui::Spacing();
-        if (ImGui::Button("Remove Component##Skybox"))
-        {
-            auto* cmd = new RemoveSkyboxComponentCommand();
-            cmd->registry = &registry;
-            cmd->entity = entity;
-            undoRedo.Execute(cmd);
-            return;
+            directional->direction = Vec3(0.0f, -1.0f, 0.0f);
         }
     }
+    ImGui::ColorEdit3("Color", &directional->color.x);
+    ImGui::DragFloat("Intensity", &directional->intensity, 0.05f, 0.0f, 100.0f);
+    ImGui::Checkbox("Cast Shadows", &directional->castShadows);
+
+    if (directional->castShadows)
+    {
+        ImGui::DragFloat("Shadow Bias", &directional->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+        ImGui::DragFloat("Normal Bias", &directional->shadowNormalBias, 0.001f, 0.0f, 0.1f, "%.3f");
+        ImGui::DragFloat("Cascade Lambda", &directional->cascadeSplitLambda, 0.01f, 0.0f, 1.0f);
+        ImGui::DragFloat("Shadow Distance", &directional->shadowDistance, 0.5f, 1.0f, 500.0f);
+        ImGui::DragFloat("RT Max Distance (0=Auto)", &directional->rtShadowMaxDistanceOverride, 1.0f, 0.0f, 2000.0f);
+        ImGui::Checkbox("Dynamic Distance Scaling", &directional->dynamicShadowDistanceScaling);
+    }
+}
+
+void InspectorPanel::DrawPointLightComponent(ECS::Entity entity,
+                                             ECS::Registry& registry,
+                                             UndoRedoSystem& undoRedo)
+{
+    auto* point = registry.TryGetComponent<Scene::PointLightComponent>(entity);
+    if (point == nullptr)
+    {
+        return;
+    }
+
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::PointLight,
+                                                   ICON_TEXT(ICON_FA_LIGHTBULB, "Point Light"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemovePointLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::PointLight);
+        return;
+    }
+
+    if (!open)
+    {
+        return;
+    }
+
+    ImGui::ColorEdit3("Point Color", &point->color.x);
+    ImGui::DragFloat("Point Intensity", &point->intensity, 0.05f, 0.0f, 200.0f);
+    ImGui::DragFloat("Radius", &point->radius, 0.1f, 0.01f, 500.0f);
+    ImGui::Checkbox("Point Cast Shadows", &point->castShadows);
+    if (point->castShadows)
+    {
+        ImGui::DragFloat("Point Shadow Bias", &point->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+        ImGui::TextDisabled("Point-light shadows are reserved for a future pass.");
+    }
+}
+
+void InspectorPanel::DrawSpotLightComponent(ECS::Entity entity,
+                                            ECS::Registry& registry,
+                                            UndoRedoSystem& undoRedo)
+{
+    auto* spot = registry.TryGetComponent<Scene::SpotLightComponent>(entity);
+    if (spot == nullptr)
+    {
+        return;
+    }
+
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::SpotLight,
+                                                   ICON_TEXT(ICON_FA_LIGHTBULB, "Spot Light"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemoveSpotLightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::SpotLight);
+        return;
+    }
+
+    if (!open)
+    {
+        return;
+    }
+
+    if (ImGui::DragFloat3("Spot Direction", &spot->direction.x, 0.01f, -1.0f, 1.0f))
+    {
+        const f32 len = spot->direction.Length();
+        if (len > 0.0001f)
+        {
+            spot->direction = spot->direction / len;
+        }
+        else
+        {
+            spot->direction = Vec3(0.0f, -1.0f, 0.0f);
+        }
+    }
+    ImGui::ColorEdit3("Spot Color", &spot->color.x);
+    ImGui::DragFloat("Spot Intensity", &spot->intensity, 0.05f, 0.0f, 200.0f);
+    ImGui::DragFloat("Spot Range", &spot->range, 0.1f, 0.01f, 500.0f);
+
+    f32 innerDeg = RadToDeg(spot->innerAngle);
+    f32 outerDeg = RadToDeg(spot->outerAngle);
+    if (ImGui::DragFloat("Inner Angle (deg)", &innerDeg, 0.5f, 0.5f, 89.0f))
+    {
+        spot->innerAngle = DegToRad(innerDeg);
+    }
+    if (ImGui::DragFloat("Outer Angle (deg)", &outerDeg, 0.5f, 1.0f, 89.5f))
+    {
+        spot->outerAngle = DegToRad(outerDeg);
+    }
+    if (spot->outerAngle <= spot->innerAngle)
+    {
+        spot->outerAngle = spot->innerAngle + DegToRad(0.5f);
+    }
+
+    ImGui::Checkbox("Spot Cast Shadows", &spot->castShadows);
+    if (spot->castShadows)
+    {
+        ImGui::DragFloat("Spot Shadow Bias", &spot->shadowBias, 0.0001f, 0.0f, 0.05f, "%.4f");
+        ImGui::TextDisabled("Spot-light shadows are reserved for a future pass.");
+    }
+}
+
+void InspectorPanel::DrawSkylightComponent(ECS::Entity entity,
+                                           ECS::Registry& registry,
+                                           UndoRedoSystem& undoRedo)
+{
+    auto* skylight = registry.TryGetComponent<Scene::SkylightComponent>(entity);
+    if (skylight == nullptr)
+    {
+        return;
+    }
+
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Skylight,
+                                                   ICON_TEXT(ICON_FA_LIGHTBULB, "Skylight"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemoveSkylightComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::Skylight);
+        return;
+    }
+
+    if (!open)
+    {
+        return;
+    }
+
+    const char* sourceItems[] = { "Capture Scene", "Specified Cubemap" };
+    i32 sourceMode = static_cast<i32>(static_cast<u32>(skylight->sourceType));
+    sourceMode = std::clamp(sourceMode, 0, 1);
+    if (ImGui::Combo("Source", &sourceMode, sourceItems, 2))
+    {
+        skylight->sourceType = static_cast<Scene::SkylightComponent::SourceType>(static_cast<u32>(sourceMode));
+    }
+
+    ImGui::Checkbox("Real-time Recapture", &skylight->realTimeRecapture);
+    if (!skylight->realTimeRecapture)
+    {
+        if (ImGui::Button("Recapture Now"))
+        {
+            ++skylight->captureRevision;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Revision: %u", skylight->captureRevision);
+    }
+
+    if (skylight->sourceType == Scene::SkylightComponent::SourceType::SpecifiedCubemap)
+    {
+        ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+        ImGui::InputScalar("Skylight +X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[0]);
+        ImGui::InputScalar("Skylight -X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[1]);
+        ImGui::InputScalar("Skylight +Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[2]);
+        ImGui::InputScalar("Skylight -Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[3]);
+        ImGui::InputScalar("Skylight +Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[4]);
+        ImGui::InputScalar("Skylight -Z", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[5]);
+    }
+
+    ImGui::ColorEdit3("Skylight Color", &skylight->color.x);
+    ImGui::DragFloat("Skylight Intensity", &skylight->intensity, 0.01f, 0.0f, 10.0f);
+}
+
+void InspectorPanel::DrawSkyboxComponent(ECS::Entity entity,
+                                         ECS::Registry& registry,
+                                         UndoRedoSystem& undoRedo)
+{
+    auto* skybox = registry.TryGetComponent<Scene::SkyboxComponent>(entity);
+    if (skybox == nullptr)
+    {
+        return;
+    }
+
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Skybox,
+                                                   "Skybox",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemoveSkyboxComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::Skybox);
+        return;
+    }
+
+    if (!open)
+    {
+        return;
+    }
+
+    const char* modeItems[] = { "Gradient", "Cubemap" };
+    i32 mode = static_cast<i32>(static_cast<u32>(skybox->mode));
+    mode = std::clamp(mode, 0, 1);
+    if (ImGui::Combo("Mode", &mode, modeItems, 2))
+    {
+        skybox->mode = static_cast<Scene::SkyboxMode>(static_cast<u32>(mode));
+    }
+
+    if (skybox->mode == Scene::SkyboxMode::Gradient)
+    {
+        ImGui::ColorEdit3("Top Color", &skybox->gradientTopColor.x);
+        ImGui::ColorEdit3("Horizon Color", &skybox->gradientHorizonColor.x);
+        ImGui::ColorEdit3("Bottom Color", &skybox->gradientBottomColor.x);
+        ImGui::DragFloat("Gradient Exponent", &skybox->gradientExponent, 0.01f, 0.01f, 8.0f, "%.2f");
+    }
+    else
+    {
+        ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+        ImGui::InputScalar("+X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[0]);
+        ImGui::InputScalar("-X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[1]);
+        ImGui::InputScalar("+Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[2]);
+        ImGui::InputScalar("-Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[3]);
+        ImGui::InputScalar("+Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[4]);
+        ImGui::InputScalar("-Z", ImGuiDataType_U32, &skybox->cubemapTextureIndices[5]);
+        ImGui::ColorEdit3("Cubemap Tint", &skybox->cubemapTint.x);
+        ImGui::DragFloat("Cubemap Exposure", &skybox->cubemapExposure, 0.01f, 0.0f, 16.0f, "%.2f");
+    }
+
+    ImGui::Separator();
+    ImGui::ColorEdit3("Ambient Fallback Color", &skybox->ambientColor.x);
+    ImGui::DragFloat("Ambient Fallback Intensity", &skybox->ambientIntensity, 0.01f, 0.0f, 8.0f, "%.2f");
 }
 
 // ── Camera ──────────────────────────────────────────────────────────────────
@@ -2818,7 +3233,24 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_CAMERA, "Camera"), ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Camera,
+                                                   ICON_TEXT(ICON_FA_CAMERA, "Camera"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        auto* cmd = new RemoveCameraComponentCommand();
+        cmd->registry = &registry;
+        cmd->entity = entity;
+        undoRedo.Execute(cmd);
+        RemoveComponentSectionState(entity, ComponentSection::Camera);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -2833,15 +3265,6 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
     ImGui::DragFloat("Far Plane", &cam->camera.farPlane, 1.0f, 1.0f, 100000.0f);
     ImGui::Checkbox("Active", &cam->isActive);
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Camera"))
-    {
-        auto* cmd = new RemoveCameraComponentCommand();
-        cmd->registry = &registry;
-        cmd->entity = entity;
-        undoRedo.Execute(cmd);
-        return;
-    }
 }
 
 void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
@@ -2857,7 +3280,22 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Animation Player", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::AnimationPlayer,
+                                                   "Animation Player",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        RestoreEntityBindPose(registry, entity);
+        registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::AnimationPlayer);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -2983,13 +3421,6 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
         }
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##AnimationPlayer"))
-    {
-        RestoreEntityBindPose(registry, entity);
-        registry.RemoveComponent<Scene::AnimationPlayerComponent>(entity);
-        return;
-    }
 }
 
 void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
@@ -3006,7 +3437,21 @@ void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Animator", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Animator,
+                                                   "Animator",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        registry.RemoveComponent<Scene::AnimatorComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::Animator);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3213,12 +3658,6 @@ void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
         }
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Animator"))
-    {
-        registry.RemoveComponent<Scene::AnimatorComponent>(entity);
-        return;
-    }
 }
 
 void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
@@ -3233,7 +3672,24 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_USER, "Character Controller"), ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::CharacterController,
+                                                   ICON_TEXT(ICON_FA_USER, "Character Controller"),
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        if (registry.HasComponent<Gameplay::CharacterControllerComponent>(entity))
+        {
+            registry.RemoveComponent<Gameplay::CharacterControllerComponent>(entity);
+        }
+        RemoveComponentSectionState(entity, ComponentSection::CharacterController);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3285,15 +3741,6 @@ void InspectorPanel::DrawCharacterControllerComponent(ECS::Entity entity,
     controller->lookSensitivity = std::max(controller->lookSensitivity, 0.0f);
     controller->lookPitchLimitDegrees = std::clamp(controller->lookPitchLimitDegrees, 1.0f, 89.0f);
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##CharacterController"))
-    {
-        if (registry.HasComponent<Gameplay::CharacterControllerComponent>(entity))
-        {
-            registry.RemoveComponent<Gameplay::CharacterControllerComponent>(entity);
-        }
-        return;
-    }
 }
 
 void InspectorPanel::DrawOrbitCameraComponent(ECS::Entity entity,
@@ -3308,7 +3755,24 @@ void InspectorPanel::DrawOrbitCameraComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Orbit Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::OrbitCamera,
+                                                   "Orbit Camera",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        if (registry.HasComponent<Gameplay::OrbitCameraComponent>(entity))
+        {
+            registry.RemoveComponent<Gameplay::OrbitCameraComponent>(entity);
+        }
+        RemoveComponentSectionState(entity, ComponentSection::OrbitCamera);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3375,15 +3839,6 @@ void InspectorPanel::DrawOrbitCameraComponent(ECS::Entity entity,
                 orbit->currentPosition.y,
                 orbit->currentPosition.z);
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##OrbitCamera"))
-    {
-        if (registry.HasComponent<Gameplay::OrbitCameraComponent>(entity))
-        {
-            registry.RemoveComponent<Gameplay::OrbitCameraComponent>(entity);
-        }
-        return;
-    }
 }
 
 void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
@@ -3398,7 +3853,24 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Physics Body", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::PhysicsBody,
+                                                   "Physics Body",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        if (registry.HasComponent<Physics::PhysicsBodyComponent>(entity))
+        {
+            registry.RemoveComponent<Physics::PhysicsBodyComponent>(entity);
+        }
+        RemoveComponentSectionState(entity, ComponentSection::PhysicsBody);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3411,6 +3883,7 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
 
     bool changed = false;
     const char* bodyTypeNames[] = { "Static", "Dynamic", "Kinematic" };
+    const char* interpolationNames[] = { "None", "Interpolate", "Extrapolate" };
     i32 bodyTypeIndex = static_cast<i32>(body->bodyType);
     bodyTypeIndex = std::clamp(bodyTypeIndex, 0, 2);
     if (ImGui::Combo("Body Type", &bodyTypeIndex, bodyTypeNames, 3))
@@ -3418,6 +3891,17 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
         body->bodyType = static_cast<Physics::BodyType>(bodyTypeIndex);
         changed = true;
     }
+
+    i32 interpolationIndex = static_cast<i32>(body->interpolation);
+    interpolationIndex = std::clamp(interpolationIndex, 0, 2);
+    if (ImGui::Combo("Interpolation", &interpolationIndex, interpolationNames, 3))
+    {
+        body->interpolation = static_cast<Physics::BodyInterpolation>(interpolationIndex);
+        body->interpolationStateInitialized = false;
+        body->presentationApplied = false;
+        changed = true;
+    }
+
     changed |= ImGui::Checkbox("Use Gravity", &body->useGravity);
 
     if (body->bodyType != Physics::BodyType::Dynamic)
@@ -3453,15 +3937,6 @@ void InspectorPanel::DrawPhysicsBodyComponent(ECS::Entity entity,
         body->sleepTimer = 0.0f;
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##PhysicsBody"))
-    {
-        if (registry.HasComponent<Physics::PhysicsBodyComponent>(entity))
-        {
-            registry.RemoveComponent<Physics::PhysicsBodyComponent>(entity);
-        }
-        return;
-    }
 }
 
 void InspectorPanel::DrawGameplayTagSetComponent(ECS::Entity entity,
@@ -3549,7 +4024,21 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Ability", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Ability,
+                                                   "Ability",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        registry.RemoveComponent<Gameplay::AbilityComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::Ability);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3602,12 +4091,6 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
         ImGui::PopID();
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Ability"))
-    {
-        registry.RemoveComponent<Gameplay::AbilityComponent>(entity);
-        return;
-    }
 }
 
 void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
@@ -3623,7 +4106,21 @@ void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Particle System", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::ParticleSystem,
+                                                   "Particle System",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        registry.RemoveComponent<Scene::ParticleSystemComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::ParticleSystem);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -3807,12 +4304,6 @@ void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
         particle->meshGeometryType = Scene::MeshGeometryType::Sphere;
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##ParticleSystem"))
-    {
-        registry.RemoveComponent<Scene::ParticleSystemComponent>(entity);
-        return;
-    }
 }
 
 void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
@@ -3829,7 +4320,21 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Script,
+                                                   "Script",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        registry.RemoveComponent<Gameplay::ScriptComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::Script);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -4150,12 +4655,6 @@ void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
         ImGui::TextDisabled("No scripts assigned.");
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Script"))
-    {
-        registry.RemoveComponent<Gameplay::ScriptComponent>(entity);
-        return;
-    }
 }
 
 void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
@@ -4171,7 +4670,24 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         return;
     }
 
-    if (!ImGui::CollapsingHeader("Collider", ImGuiTreeNodeFlags_DefaultOpen))
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::Collider,
+                                                   "Collider",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        if (registry.HasComponent<Physics::ColliderComponent>(entity))
+        {
+            registry.RemoveComponent<Physics::ColliderComponent>(entity);
+        }
+        RemoveComponentSectionState(entity, ComponentSection::Collider);
+        return;
+    }
+
+    if (!open)
     {
         return;
     }
@@ -4242,14 +4758,6 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         collider->dirty = true;
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Remove Component##Collider"))
-    {
-        if (registry.HasComponent<Physics::ColliderComponent>(entity))
-        {
-            registry.RemoveComponent<Physics::ColliderComponent>(entity);
-        }
-    }
 }
 
 } // namespace Genesis::Editor

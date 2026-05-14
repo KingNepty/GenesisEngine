@@ -5,6 +5,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/AABB.h>
+#include <Genesis/Core/Math/Quat.h>
 #include <Genesis/ECS/Entity.h>
 
 #include <glm/common.hpp>
@@ -28,6 +29,13 @@ enum class BodyType : u8
     Static = 0,
     Dynamic = 1,
     Kinematic = 2,
+};
+
+enum class BodyInterpolation : u8
+{
+    None = 0,
+    Interpolate = 1,
+    Extrapolate = 2,
 };
 
 enum Layer : u32
@@ -94,9 +102,17 @@ struct PhysicsBodyComponent
     glm::vec3 velocity = glm::vec3(0.0f);
     glm::vec3 angularVelocity = glm::vec3(0.0f);
     BodyType bodyType = BodyType::Dynamic;
+    BodyInterpolation interpolation = BodyInterpolation::None;
     bool useGravity = true;
     bool isSleeping = false;
     f32 sleepTimer = 0.0f;
+
+    Vec3 previousSimPosition = Vec3::Zero();
+    Quat previousSimRotation = Quat::Identity();
+    Vec3 currentSimPosition = Vec3::Zero();
+    Quat currentSimRotation = Quat::Identity();
+    bool interpolationStateInitialized = false;
+    bool presentationApplied = false;
 };
 
 struct ColliderComponent

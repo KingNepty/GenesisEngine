@@ -806,8 +806,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     {
         std::unordered_set<u64> pushedBodiesThisFrame;
 
-        if (PhysicsBodyComponent* body = registry->TryGetComponent<PhysicsBodyComponent>(entity);
-            body != nullptr)
+        PhysicsBodyComponent* body = registry->TryGetComponent<PhysicsBodyComponent>(entity);
+        if (body != nullptr)
         {
             body->bodyType = BodyType::Kinematic;
             body->useGravity = false;
@@ -1407,6 +1407,12 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         tx.localPosition = tx.localPosition + TransformWorldDirectionToParentLocal(*registry, tx, rootWorldDelta);
         tx.dirty = true;
         controller.grounded = finalGrounded;
+
+        if (body != nullptr)
+        {
+            body->velocity = glm::vec3(controller.velocity.x, controller.velocity.y, controller.velocity.z);
+            body->angularVelocity = glm::vec3(0.0f);
+        }
 
        // if (finalGrounded)
        // {

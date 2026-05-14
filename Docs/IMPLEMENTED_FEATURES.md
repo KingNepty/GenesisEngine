@@ -49,7 +49,7 @@ High-level snapshot of **what exists today** in the repository. For file-level m
 
 ## Physics
 
-- **Bodies & colliders**: ECS components; editor authoring, defaults on primitives, scene save/load.
+- **Bodies & colliders**: ECS components; editor authoring, defaults on primitives, scene save/load, and `PhysicsBodyComponent` presentation interpolation authoring/persistence (`None`, `Interpolate`, `Extrapolate`) for smoothing fixed-step body motion in frame-rate camera/render updates.
 - **Filtering**: 32-bit layer ownership + interaction masks for collision/query filtering; symmetric pair checks in simulation and mask-based query filtering in raycast/overlap/sweep.
 - **Simulation**: Uniform-grid broadphase, narrowphase for box/sphere/capsule/plane-style contacts, fixed-step solver.
 - **Queries**: Raycast, overlap sphere, sweep capsule.

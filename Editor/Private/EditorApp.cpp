@@ -2249,6 +2249,42 @@ void NormalizeSlashes(std::string& path)
     return allHydrated;
 }
 
+[[nodiscard]] bool FinalizeLoadedSceneRegistry(ECS::Registry& registry,
+                                               const Asset::AssetDatabase* assetDatabase,
+                                               Asset::AssetRegistry* assetRegistry,
+                                               Asset::AssetLoader* assetLoader,
+                                               const char* projectRoot,
+                                               bool reloadLinkedAnimatorControllers)
+{
+    HydrateMeshCollisionMetadata(registry, assetDatabase);
+    EnsureSceneSettingsEntities(registry);
+
+    bool allHydrated = true;
+    if (reloadLinkedAnimatorControllers)
+    {
+        allHydrated = HydrateLinkedAnimatorControllers(
+            registry,
+            assetDatabase,
+            projectRoot,
+            false);
+    }
+
+    if (assetDatabase != nullptr
+        && assetRegistry != nullptr
+        && projectRoot != nullptr
+        && projectRoot[0] != '\0')
+    {
+        Scene::RefreshSkeletalAnimationBindings(
+            registry,
+            *assetDatabase,
+            *assetRegistry,
+            assetLoader,
+            projectRoot);
+    }
+
+    return allHydrated;
+}
+
 [[nodiscard]] bool SaveLinkedAnimatorControllerSources(ECS::Registry& registry,
                                                        const Asset::AssetDatabase* assetDatabase,
                                                        const char* projectRoot)
@@ -3509,6 +3545,22 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
         m_currentScenePath.clear();
     }
 
+    if (m_ctx != nullptr && m_ctx->registry != nullptr)
+    {
+        const bool hasStartupScenePath =
+            config.startupScenePath != nullptr && config.startupScenePath[0] != '\0';
+        if (!FinalizeLoadedSceneRegistry(*m_ctx->registry,
+                                         m_assetDatabase,
+                                         m_ctx->assetRegistry,
+                                         m_ctx->assetLoader,
+                                         m_cachedProjectRootStr.c_str(),
+                                         hasStartupScenePath))
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[EditorApp] Initial scene loaded, but one or more linked animator controllers failed to hydrate.");
+        }
+    }
+
     m_defaultSceneCameraState = CaptureEditorCameraState();
     m_hasDefaultSceneCameraState = true;
 
@@ -4100,6 +4152,13 @@ void EditorApp::RunFrame()
     platform.BeginFrame();
     m_gameplayWorld.SyncInput(&ctx.GetInput());
 
+    // Honor a close request before synchronous hot-reload/import work can block the UI thread.
+    if (platform.GetWindow().ShouldClose())
+    {
+        m_quitRequested = true;
+        return;
+    }
+
     if (ctx.frameAllocator)
     {
         ctx.frameAllocator->Swap();
@@ -4132,13 +4191,6 @@ void EditorApp::RunFrame()
             Scene::ClearSkeletalAnimationBindingCaches();
             ViewportPanel::ClearMeshViewCache();
         }
-    }
-
-    // ── Quit check ──────────────────────────────────────────────────────
-    if (platform.GetWindow().ShouldClose())
-    {
-        m_quitRequested = true;
-        return;
     }
 
     // ── Delta time ──────────────────────────────────────────────────────
@@ -4214,7 +4266,15 @@ void EditorApp::RunFrame()
             u32 fixedSteps = 0;
             while (m_playFixedAccumulator >= fixedDt && fixedSteps < maxFixedSteps)
             {
+                if (ctx.registry != nullptr)
+                {
+                    Physics::RestorePhysicsBodySimulationTransforms(*ctx.registry);
+                }
                 m_gameplayWorld.TickFixed(static_cast<f32>(fixedDt), &ctx.GetInput());
+                if (ctx.registry != nullptr)
+                {
+                    Physics::AdvancePhysicsBodyInterpolationHistory(*ctx.registry);
+                }
                 m_playFixedAccumulator -= fixedDt;
                 ++fixedSteps;
             }
@@ -4235,7 +4295,15 @@ void EditorApp::RunFrame()
             u32 stepped = 0;
             while (m_pendingStepTicks > 0 && stepped < maxFixedSteps)
             {
+                if (ctx.registry != nullptr)
+                {
+                    Physics::RestorePhysicsBodySimulationTransforms(*ctx.registry);
+                }
                 m_gameplayWorld.TickFixed(static_cast<f32>(fixedDt), &ctx.GetInput());
+                if (ctx.registry != nullptr)
+                {
+                    Physics::AdvancePhysicsBodyInterpolationHistory(*ctx.registry);
+                }
                 --m_pendingStepTicks;
                 ++stepped;
             }
@@ -4247,6 +4315,16 @@ void EditorApp::RunFrame()
 
             // If user queued a lot of steps, keep work bounded this frame.
             m_playFixedAccumulator = 0.0;
+        }
+
+        if (ctx.registry != nullptr)
+        {
+            const f32 fixedAlpha = static_cast<f32>(
+                (fixedDt > 0.0)
+                    ? std::clamp(m_playFixedAccumulator / fixedDt, 0.0, 1.0)
+                    : 0.0);
+            Physics::ApplyPhysicsBodyPresentation(*ctx.registry, fixedAlpha, static_cast<f32>(fixedDt));
+            EvaluateTransformHierarchyImmediate(*ctx.registry);
         }
 
         m_gameplayWorld.TickUpdate(dtF);
@@ -7095,13 +7173,12 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
 
     ClearRegistryEntities(dst, m_ctx->systemAllocator);
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
-    HydrateMeshCollisionMetadata(dst, m_assetDatabase);
-    EnsureSceneSettingsEntities(dst);
-
-    if (!HydrateLinkedAnimatorControllers(dst,
-                                          m_assetDatabase,
-                                          m_cachedProjectRootStr.c_str(),
-                                          false))
+    if (!FinalizeLoadedSceneRegistry(dst,
+                                     m_assetDatabase,
+                                     m_ctx->assetRegistry,
+                                     m_ctx->assetLoader,
+                                     m_cachedProjectRootStr.c_str(),
+                                     true))
     {
         GEN_LOG_WARN(kLogCategory,
                      "[EditorApp] Scene opened, but one or more linked animator controllers failed to hydrate.");
@@ -8133,6 +8210,12 @@ void EditorApp::RestoreScene()
 
     ClearRegistryEntities(dst, m_ctx->systemAllocator);
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+    static_cast<void>(FinalizeLoadedSceneRegistry(dst,
+                                                  m_assetDatabase,
+                                                  m_ctx->assetRegistry,
+                                                  m_ctx->assetLoader,
+                                                  m_cachedProjectRootStr.c_str(),
+                                                  false));
 
     m_hasSnapshot = false;
     m_state.ClearSelection();

@@ -32,4 +32,8 @@ private:
     std::unordered_set<ECS::Entity, ECS::EntityHash> m_supportedDynamicBodies{};
 };
 
+void RestorePhysicsBodySimulationTransforms(ECS::Registry& registry);
+void AdvancePhysicsBodyInterpolationHistory(ECS::Registry& registry);
+void ApplyPhysicsBodyPresentation(ECS::Registry& registry, f32 alpha, f32 fixedDt);
+
 } // namespace Genesis::Physics

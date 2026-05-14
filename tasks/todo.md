@@ -1,3 +1,47 @@
+# TODO - Character Controller Physics Interpolation (2026-05-14)
+
+## Plan
+- [x] Confirm play-mode camera jitter comes from frame update sampling fixed-step body/controller transforms with no presentation interpolation.
+- [x] Add `PhysicsBodyComponent` interpolation mode authoring/persistence (`None`, `Interpolate`, `Extrapolate`) and a physics presentation helper that restores exact simulation poses before fixed ticks and applies interpolated/extrapolated poses for frame updates.
+- [x] Route editor play mode and runtime main loop through that presentation helper, expose the new mode in the inspector, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause: play-mode frame updates sampled controller/physics transforms directly after fixed-step writes, so the camera followed stepwise body motion at render rate instead of a presentation-smoothed pose. The editor play loop already had fixed-step accumulator state, but that alpha was discarded before gameplay update and render prep.
+- Fix: `PhysicsBodyComponent` now exposes `BodyInterpolation` (`None`, `Interpolate`, `Extrapolate`) with scene persistence and inspector authoring. Physics presentation helpers keep previous/current simulated poses, restore exact simulation transforms before each fixed tick, and apply interpolated or extrapolated presentation poses between fixed ticks. Editor play mode and the standalone runtime main loop now both apply that presentation layer before frame-rate camera/render work, and `CharacterControllerSystem` mirrors controller velocity into its kinematic body so extrapolation has a meaningful linear velocity source.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+	- Visual play-mode camera verification was not run in-editor during this pass.
+
+# TODO - Editor Close Hang + Reopen Character Mesh Regression (2026-05-14)
+
+## Plan
+- [x] Confirm the close hang is caused by blocking hot-reload/import work running before the window-close exit path.
+- [x] Move the quit path ahead of synchronous importer work and reuse one post-load scene finalization path for startup/open/restore hydration.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause 1: `EditorApp::RunFrame()` polled `Window::ShouldClose()` only after `AssetManager::Update()` and `AssetImporter::PumpCompleted()`. Because `PumpCompleted()` runs imports synchronously on the main thread and can wait up to 30 seconds for `GenesisImporter.exe`, closing the editor during pending reimport work could leave the UI apparently hung until the blocking import returned.
+- Root cause 2: editor startup/open/restore paths did not share one post-load finalization seam. Manual `OpenSceneFromPath(...)` force-hydrated linked animator controllers, but startup scene load came from `ModuleManager` earlier in initialization and restore only copied deserialized components back into the live registry. That left linked controller data and skeletal bindings dependent on later frame repair instead of being render-ready immediately after load.
+- Fix: `RunFrame()` now honors `ShouldClose()` immediately after `BeginFrame()` input sync, before synchronous hot-reload/import work can block the frame. `EditorApp.cpp` also now uses one `FinalizeLoadedSceneRegistry(...)` helper to repair mesh collision metadata, ensure scene settings entities, optionally reload linked controller sources, and refresh skeletal bindings immediately for startup, scene open, and scene restore.
+- Validation:
+	- `get_errors` reported no diagnostics in `Editor/Private/EditorApp.cpp`.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Inspector Component Header Menu + Reordering (2026-05-14)
+
+## Plan
+- [x] Confirm the inspector still hardcodes component draw order and owns the existing remove-component UI locally.
+- [x] Replace bottom-of-section remove buttons with a header settings menu that exposes Move Up, Move Down, and Remove Component.
+- [x] Route the components tab through one local ordered section list so supported components can be reordered without touching engine ECS/storage layout, then validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause: the Components tab rendered sections in one fixed call sequence inside `InspectorPanel::Draw(...)`, while each section owned its own bottom-aligned remove button. That meant there was no local ordering model the UI could move, and no shared place to hang move/remove actions beside the header.
+- Fix: `InspectorPanel` now keeps an editor-local ordered component section list per selected entity, renders the Components tab through that order, and uses one shared gear-menu header pattern for each supported component section. The menu exposes `Move Up`, `Move Down`, and `Remove Component`; transform stays non-removable but can still participate in ordering.
+- Light components were split into individual inspector sections so directional, point, spot, skylight, and skybox components can each move independently instead of remaining locked inside one bundled light drawer.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched inspector files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Character Controller Child Capsule Prefab Fix (2026-05-14)
 
 ## Follow-up Plan

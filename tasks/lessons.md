@@ -4,6 +4,45 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics/Gameplay - Fixed-Step Body Presentation Contract
+
+WRONG:
+Letting frame-rate camera/render updates sample raw `PhysicsBodyComponent` or character-controller transforms immediately after fixed-step writes, which presents stepwise motion as visible camera jitter.
+
+CORRECT:
+Keep simulated body/controller transforms authoritative for fixed-step simulation, restore them before each fixed tick, then apply interpolation/extrapolation only as a presentation overlay between fixed ticks using the frame accumulator alpha.
+
+RULE:
+Physics-body smoothing must live at the simulation-to-presentation seam. Do not make camera follow systems sample unsmoothed fixed-step transforms or overwrite the authoritative simulation pose permanently.
+
+---
+
+### Editor/Assets - Quit Must Preempt Blocking Reimport Work
+
+WRONG:
+Polling `Window::ShouldClose()` only after running synchronous asset hot-reload work on the editor main thread, so pending `AssetImporter::PumpCompleted()` work can block close for up to the importer timeout and make the editor look hung.
+
+CORRECT:
+Honor the window-close request immediately after `BeginFrame()` input sync, before any synchronous reimport/import pumping or other blocking editor-maintenance work runs on the UI thread.
+
+RULE:
+Editor close handling must preempt synchronous asset reimport work. Do not put blocking importer execution ahead of the quit path in the main frame loop.
+
+---
+
+### Editor/Scene - Loaded Registry Finalization Contract
+
+WRONG:
+Letting startup/open/restore paths install a deserialized registry into the editor world without running one shared post-load finalization step, which leaves linked animator controllers stale and skeletal bindings invalid until later frame updates happen to repair them.
+
+CORRECT:
+Every editor path that installs a loaded registry must immediately run one shared finalization seam that repairs mesh collision metadata, ensures scene-settings entities, reloads linked controller sources only when that path should treat source assets as authoritative, and refreshes skeletal animation bindings before rendering or simulation.
+
+RULE:
+Deserialized editor worlds must be finalized immediately at the load seam; do not rely on later frame ticks to make a loaded scene render-valid.
+
+---
+
 ### Physics - Mesh Triangle World Cache Transform Contract
 
 WRONG:

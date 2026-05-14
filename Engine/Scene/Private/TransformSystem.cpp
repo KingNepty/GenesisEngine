@@ -68,10 +68,7 @@ void TransformSystem::Shutdown()
     GEN_LOG_INFO(kLogCategory, "[TransformSystem] Shutdown");
 }
 
-void TransformSystem::Update(
-    [[maybe_unused]] f32 deltaTime,
-    ECS::Registry& registry,
-    [[maybe_unused]] ECS::CommandBuffer& commandBuffer)
+void EvaluateTransformHierarchyImmediate(ECS::Registry& registry)
 {
     Core::Memory::Allocator* allocator = registry.GetAllocator();
 
@@ -155,6 +152,14 @@ void TransformSystem::Update(
             }
         }
     }
+}
+
+void TransformSystem::Update(
+    [[maybe_unused]] f32 deltaTime,
+    ECS::Registry& registry,
+    [[maybe_unused]] ECS::CommandBuffer& commandBuffer)
+{
+    EvaluateTransformHierarchyImmediate(registry);
 }
 
 } // namespace Genesis::Scene

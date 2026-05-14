@@ -6,6 +6,9 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/ECS/Entity.h>
 
+#include <unordered_map>
+#include <vector>
+
 namespace Genesis::ECS { class Registry; }
 namespace Genesis::Asset { class AssetDatabase; }
 namespace Genesis::Editor { class MaterialEditorPanel; }
@@ -29,6 +32,27 @@ public:
     InspectorPanel() = default;
     ~InspectorPanel() = default;
 
+    enum class ComponentSection : u8
+    {
+        Transform,
+        Mesh,
+        DirectionalLight,
+        PointLight,
+        SpotLight,
+        Skylight,
+        Skybox,
+        Camera,
+        Animator,
+        AnimationPlayer,
+        CharacterController,
+        OrbitCamera,
+        PhysicsBody,
+        Script,
+        Ability,
+        ParticleSystem,
+        Collider,
+    };
+
     /// @brief Draws the inspector panel for the selected entity.
     /// @param state    Editor state (selected entity).
     /// @param registry ECS registry.
@@ -43,9 +67,44 @@ public:
               bool* pOpen = nullptr);
 
 private:
+    void DrawOrderedComponents(ECS::Entity entity,
+                               EditorState& state,
+                               ECS::Registry& registry,
+                               UndoRedoSystem& undoRedo,
+                               const Asset::AssetDatabase* assetDatabase,
+                               const char* projectRoot,
+                               MaterialEditorPanel* pMaterialEditorPanel,
+                               bool* pShowMaterialEditor);
+
     void DrawAddComponentUI(ECS::Entity entity,
                             ECS::Registry& registry,
                             UndoRedoSystem& undoRedo);
+
+    bool BeginOrderedComponentSection(ECS::Entity entity,
+                                      ECS::Registry& registry,
+                                      ComponentSection section,
+                                      const char* label,
+                                      bool allowRemove,
+                                      bool* pRemoveRequested = nullptr);
+
+    std::vector<ComponentSection>& GetOrCreateComponentOrder(ECS::Entity entity,
+                                                             ECS::Registry& registry);
+
+    void SyncComponentOrder(std::vector<ComponentSection>& order,
+                            ECS::Entity entity,
+                            ECS::Registry& registry) const;
+
+    bool HasComponentSection(ECS::Entity entity,
+                             ECS::Registry& registry,
+                             ComponentSection section) const;
+
+    void MoveComponentSection(ECS::Entity entity,
+                              ECS::Registry& registry,
+                              ComponentSection section,
+                              i32 direction);
+
+    void RemoveComponentSectionState(ECS::Entity entity,
+                                     ComponentSection section);
 
     void DrawTransformComponent(ECS::Entity entity,
                                 ECS::Registry& registry,
@@ -60,9 +119,25 @@ private:
                            MaterialEditorPanel* pMaterialEditorPanel,
                            bool* pShowMaterialEditor);
 
-    void DrawLightComponent(ECS::Entity entity,
-                            ECS::Registry& registry,
-                            UndoRedoSystem& undoRedo);
+    void DrawDirectionalLightComponent(ECS::Entity entity,
+                                       ECS::Registry& registry,
+                                       UndoRedoSystem& undoRedo);
+
+    void DrawPointLightComponent(ECS::Entity entity,
+                                 ECS::Registry& registry,
+                                 UndoRedoSystem& undoRedo);
+
+    void DrawSpotLightComponent(ECS::Entity entity,
+                                ECS::Registry& registry,
+                                UndoRedoSystem& undoRedo);
+
+    void DrawSkylightComponent(ECS::Entity entity,
+                               ECS::Registry& registry,
+                               UndoRedoSystem& undoRedo);
+
+    void DrawSkyboxComponent(ECS::Entity entity,
+                             ECS::Registry& registry,
+                             UndoRedoSystem& undoRedo);
 
     void DrawCameraComponent(ECS::Entity entity,
                              ECS::Registry& registry,
@@ -115,6 +190,8 @@ private:
                                ECS::Registry& registry,
                                UndoRedoSystem& undoRedo,
                                bool includeLayerControls = true);
+
+    std::unordered_map<u64, std::vector<ComponentSection>> m_componentOrderByEntity;
 };
 
 } // namespace Genesis::Editor

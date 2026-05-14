@@ -39,7 +39,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 52u;
+static constexpr unsigned int kCurrentSceneVersion = 53u;
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -2084,7 +2084,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         std::snprintf(
             line + pbStart,
             sizeof(line) - pbStart,
-            " PB %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %u",
+            " PB %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %u %u",
             rec.hasPhysicsBody ? 1u : 0u,
             pb.mass,
             pb.inverseMass,
@@ -2098,7 +2098,8 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             pb.angularVelocity.y,
             pb.angularVelocity.z,
             static_cast<u32>(pb.bodyType),
-            pb.useGravity ? 1u : 0u);
+            pb.useGravity ? 1u : 0u,
+            static_cast<u32>(pb.interpolation));
 
         const usize psStart = std::strlen(line);
         std::snprintf(
@@ -2357,6 +2358,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         unsigned int hasPhysicsBody = 0;
         unsigned int physicsBodyType = static_cast<unsigned int>(Physics::BodyType::Dynamic);
         unsigned int physicsBodyUseGravity = 1;
+        unsigned int physicsBodyInterpolation = static_cast<unsigned int>(Physics::BodyInterpolation::None);
         unsigned int animationPlaying = 1;
         f32 animationSpeed = 1.0f;
         int animationClipIndex = 0;
@@ -4387,24 +4389,53 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             const char* pbToken = std::strstr(line, " PB ");
             if (pbToken != nullptr)
             {
-                const int pbParsed = std::sscanf(
-                    pbToken,
-                    " PB %u %f %f %f %f %f %f %f %f %f %f %f %u %u",
-                    &hasPhysicsBody,
-                    &rec.physicsBody.mass,
-                    &rec.physicsBody.inverseMass,
-                    &rec.physicsBody.friction,
-                    &rec.physicsBody.linearDamping,
-                    &rec.physicsBody.angularDamping,
-                    &rec.physicsBody.velocity.x,
-                    &rec.physicsBody.velocity.y,
-                    &rec.physicsBody.velocity.z,
-                    &rec.physicsBody.angularVelocity.x,
-                    &rec.physicsBody.angularVelocity.y,
-                    &rec.physicsBody.angularVelocity.z,
-                    &physicsBodyType,
-                    &physicsBodyUseGravity);
-                if (pbParsed == 14)
+                int pbParsed = 0;
+                if (sceneVersion >= 53u)
+                {
+                    pbParsed = std::sscanf(
+                        pbToken,
+                        " PB %u %f %f %f %f %f %f %f %f %f %f %f %u %u %u",
+                        &hasPhysicsBody,
+                        &rec.physicsBody.mass,
+                        &rec.physicsBody.inverseMass,
+                        &rec.physicsBody.friction,
+                        &rec.physicsBody.linearDamping,
+                        &rec.physicsBody.angularDamping,
+                        &rec.physicsBody.velocity.x,
+                        &rec.physicsBody.velocity.y,
+                        &rec.physicsBody.velocity.z,
+                        &rec.physicsBody.angularVelocity.x,
+                        &rec.physicsBody.angularVelocity.y,
+                        &rec.physicsBody.angularVelocity.z,
+                        &physicsBodyType,
+                        &physicsBodyUseGravity,
+                        &physicsBodyInterpolation);
+                }
+                else
+                {
+                    pbParsed = std::sscanf(
+                        pbToken,
+                        " PB %u %f %f %f %f %f %f %f %f %f %f %f %u %u",
+                        &hasPhysicsBody,
+                        &rec.physicsBody.mass,
+                        &rec.physicsBody.inverseMass,
+                        &rec.physicsBody.friction,
+                        &rec.physicsBody.linearDamping,
+                        &rec.physicsBody.angularDamping,
+                        &rec.physicsBody.velocity.x,
+                        &rec.physicsBody.velocity.y,
+                        &rec.physicsBody.velocity.z,
+                        &rec.physicsBody.angularVelocity.x,
+                        &rec.physicsBody.angularVelocity.y,
+                        &rec.physicsBody.angularVelocity.z,
+                        &physicsBodyType,
+                        &physicsBodyUseGravity);
+                }
+
+                const bool pbParsedOk = (sceneVersion >= 53u)
+                    ? (pbParsed == 15)
+                    : (pbParsed == 14);
+                if (pbParsedOk)
                 {
                     rec.hasPhysicsBody = (hasPhysicsBody != 0u);
                     if (sceneVersion >= 32u)
@@ -4430,6 +4461,19 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                             : Physics::BodyType::Dynamic;
                     }
                     rec.physicsBody.useGravity = (physicsBodyUseGravity != 0u);
+                    switch (physicsBodyInterpolation)
+                    {
+                        case static_cast<unsigned int>(Physics::BodyInterpolation::Interpolate):
+                            rec.physicsBody.interpolation = Physics::BodyInterpolation::Interpolate;
+                            break;
+                        case static_cast<unsigned int>(Physics::BodyInterpolation::Extrapolate):
+                            rec.physicsBody.interpolation = Physics::BodyInterpolation::Extrapolate;
+                            break;
+                        case static_cast<unsigned int>(Physics::BodyInterpolation::None):
+                        default:
+                            rec.physicsBody.interpolation = Physics::BodyInterpolation::None;
+                            break;
+                    }
                 }
             }
         }
@@ -4938,6 +4982,14 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             {
                 rec.particleSystem.meshGeometryType = MeshGeometryType::Sphere;
             }
+        }
+
+        if (sceneVersion < 53u
+            && rec.hasCharacterController
+            && rec.hasPhysicsBody
+            && rec.physicsBody.interpolation == Physics::BodyInterpolation::None)
+        {
+            rec.physicsBody.interpolation = Physics::BodyInterpolation::Interpolate;
         }
 
         records.PushBack(rec);

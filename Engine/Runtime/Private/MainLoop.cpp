@@ -27,6 +27,7 @@
 #include <Genesis/Renderer/Renderer.h>
 #include <Genesis/ECS/SystemScheduler.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Scene/CameraComponent.h>
 #include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/MeshComponent.h>
@@ -1350,8 +1351,10 @@ void MainLoop::Run()
         {
             if (m_ctx->scheduler)
             {
+                Physics::RestorePhysicsBodySimulationTransforms(*m_ctx->registry);
                 CPU_SCOPED_TIMER("Scene update");
                 m_ctx->scheduler->Execute(static_cast<f32>(fixedDt), *m_ctx->registry);
+                Physics::AdvancePhysicsBodyInterpolationHistory(*m_ctx->registry);
             }
             m_accumulator -= fixedDt;
             ++fixedSteps;
@@ -1362,6 +1365,16 @@ void MainLoop::Run()
         {
             GEN_LOG_WARN(kLogCategory, "[MainLoop] Fixed update falling behind (accumulator=%.4fs)", m_accumulator);
             m_accumulator = 0.0;
+        }
+
+        if (m_ctx->registry != nullptr)
+        {
+            const f32 fixedAlpha = static_cast<f32>(
+                (fixedDt > 0.0)
+                    ? std::clamp(m_accumulator / fixedDt, 0.0, 1.0)
+                    : 0.0);
+            Physics::ApplyPhysicsBodyPresentation(*m_ctx->registry, fixedAlpha, static_cast<f32>(fixedDt));
+            Scene::EvaluateTransformHierarchyImmediate(*m_ctx->registry);
         }
 
         // ── Variable update (animation, camera, UI) ─────────────────────

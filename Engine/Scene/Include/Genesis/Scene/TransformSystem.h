@@ -15,6 +15,8 @@
 namespace Genesis::Scene
 {
 
+void EvaluateTransformHierarchyImmediate(ECS::Registry& registry);
+
 /// @brief ECS transform component for local + world transform state.
 struct TransformComponent
 {

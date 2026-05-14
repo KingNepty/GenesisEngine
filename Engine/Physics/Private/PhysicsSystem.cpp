@@ -31,6 +31,96 @@ static constexpr f32 kPositionalCorrectionSlop = 0.01f;
 static constexpr f32 kGroundedRelativeSpeedThreshold = 0.1f;
 static constexpr f32 kVelocityRestClamp = 0.01f;
 
+struct BodyPresentationPose
+{
+    Vec3 position = Vec3::Zero();
+    Quat rotation = Quat::Identity();
+};
+
+static void InitializeInterpolationState(const Scene::TransformComponent& tx, PhysicsBodyComponent& body)
+{
+    body.previousSimPosition = tx.localPosition;
+    body.previousSimRotation = tx.localRotation;
+    body.currentSimPosition = tx.localPosition;
+    body.currentSimRotation = tx.localRotation;
+    body.interpolationStateInitialized = true;
+    body.presentationApplied = false;
+}
+
+static void AssignTransformPose(Scene::TransformComponent& tx, const Vec3& position, const Quat& rotation)
+{
+    const bool positionChanged = !tx.localPosition.ApproxEqual(position);
+    const bool rotationChanged = !tx.localRotation.ApproxEqual(rotation);
+    if (!positionChanged && !rotationChanged)
+    {
+        return;
+    }
+
+    tx.localPosition = position;
+    tx.localRotation = rotation;
+    tx.dirty = true;
+}
+
+[[nodiscard]] static Quat IntegrateAngularVelocity(const Quat& rotation,
+                                                  const glm::vec3& angularVelocity,
+                                                  f32 dt)
+{
+    if (dt <= 0.0f || glm::length2(angularVelocity) <= kEpsilon)
+    {
+        return rotation;
+    }
+
+    const f32 angularSpeed = glm::length(angularVelocity);
+    if (angularSpeed <= kEpsilon)
+    {
+        return rotation;
+    }
+
+    const glm::vec3 axis = angularVelocity / angularSpeed;
+    const Quat deltaRotation = Quat::FromAxisAngle(
+        Vec3(axis.x, axis.y, axis.z),
+        angularSpeed * dt);
+    return Quat(deltaRotation * rotation).Normalized();
+}
+
+[[nodiscard]] static BodyPresentationPose ComputePresentationPose(const PhysicsBodyComponent& body,
+                                                                  f32 alpha,
+                                                                  f32 fixedDt)
+{
+    BodyPresentationPose pose{};
+    pose.position = body.currentSimPosition;
+    pose.rotation = body.currentSimRotation;
+
+    switch (body.interpolation)
+    {
+        case BodyInterpolation::Interpolate:
+        {
+            const f32 clampedAlpha = std::clamp(alpha, 0.0f, 1.0f);
+            pose.position = Vec3::Lerp(body.previousSimPosition, body.currentSimPosition, clampedAlpha);
+            pose.rotation = Quat::Slerp(body.previousSimRotation, body.currentSimRotation, clampedAlpha);
+            break;
+        }
+
+        case BodyInterpolation::Extrapolate:
+        {
+            const f32 clampedAlpha = std::max(alpha, 0.0f);
+            const Vec3 linearVelocity(body.velocity.x, body.velocity.y, body.velocity.z);
+            pose.position = body.currentSimPosition + linearVelocity * (fixedDt * clampedAlpha);
+            pose.rotation = IntegrateAngularVelocity(
+                body.currentSimRotation,
+                body.angularVelocity,
+                fixedDt * clampedAlpha);
+            break;
+        }
+
+        case BodyInterpolation::None:
+        default:
+            break;
+    }
+
+    return pose;
+}
+
 [[nodiscard]] static f32 ComputeAngularSupportRadius(const ColliderComponent& collider)
 {
     const f32 maxHalfExtent = std::max(collider.worldHalfExtents.x,
@@ -129,6 +219,76 @@ static void ApplyContactFrictionTorque(PhysicsBodyComponent& body,
     body.angularVelocity -= rollSpin * rollingFactor;
     body.angularVelocity -= spinAroundNormal * torsionalFactor;
 }
+}
+
+void RestorePhysicsBodySimulationTransforms(ECS::Registry& registry)
+{
+    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>> query(registry);
+    query.ForEach([](Scene::TransformComponent& tx, PhysicsBodyComponent& body)
+    {
+        if (!body.interpolationStateInitialized)
+        {
+            InitializeInterpolationState(tx, body);
+            return;
+        }
+
+        if (!body.presentationApplied)
+        {
+            const bool externalTransformEdit = !tx.localPosition.ApproxEqual(body.currentSimPosition)
+                || !tx.localRotation.ApproxEqual(body.currentSimRotation);
+            if (externalTransformEdit)
+            {
+                InitializeInterpolationState(tx, body);
+            }
+            return;
+        }
+
+        AssignTransformPose(tx, body.currentSimPosition, body.currentSimRotation);
+        body.presentationApplied = false;
+    });
+}
+
+void AdvancePhysicsBodyInterpolationHistory(ECS::Registry& registry)
+{
+    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>> query(registry);
+    query.ForEach([](Scene::TransformComponent& tx, PhysicsBodyComponent& body)
+    {
+        if (!body.interpolationStateInitialized)
+        {
+            InitializeInterpolationState(tx, body);
+            return;
+        }
+
+        body.previousSimPosition = body.currentSimPosition;
+        body.previousSimRotation = body.currentSimRotation;
+        body.currentSimPosition = tx.localPosition;
+        body.currentSimRotation = tx.localRotation;
+        body.presentationApplied = false;
+    });
+}
+
+void ApplyPhysicsBodyPresentation(ECS::Registry& registry, f32 alpha, f32 fixedDt)
+{
+    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>> query(registry);
+    query.ForEach([&](Scene::TransformComponent& tx, PhysicsBodyComponent& body)
+    {
+        if (!body.interpolationStateInitialized)
+        {
+            InitializeInterpolationState(tx, body);
+        }
+
+        if (body.interpolation == BodyInterpolation::None)
+        {
+            AssignTransformPose(tx, body.currentSimPosition, body.currentSimRotation);
+            body.presentationApplied = false;
+            return;
+        }
+
+        const BodyPresentationPose pose = ComputePresentationPose(body, alpha, fixedDt);
+        AssignTransformPose(tx, pose.position, pose.rotation);
+        body.presentationApplied = !pose.position.ApproxEqual(body.currentSimPosition)
+            || !pose.rotation.ApproxEqual(body.currentSimRotation);
+    });
 }
 
 PhysicsSystem::PhysicsSystem()
