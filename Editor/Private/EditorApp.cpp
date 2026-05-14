@@ -62,6 +62,7 @@
 #include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
@@ -120,12 +121,194 @@ static constexpr const char* kConsoleWindowName      = "Console";
 static constexpr const char* kAssetBrowserWindowName = "Asset Browser";
 static constexpr const char* kMaterialEditorWindowName = "Material Editor";
 static constexpr const char* kAnimationSystemWindowName = "Animation System";
+static constexpr const char* kTerrainWindowName = "Terrain";
+static constexpr const char* kFoliageWindowName = "Foliage";
 static constexpr const char* kRenderSettingsWindowName = "Render Settings";
 static constexpr const char* kPostProcessSettingsWindowName = "Post Process Settings";
 static constexpr const char* kImportSettingsWindowName = "Import Settings";
 static constexpr const char* kProfilerWindowName = "Profiler";
 
+static constexpr const char* kTerrainTypeLabels[] =
+{
+    "Static",
+    "Infinite",
+    "Voxel",
+    "Voxel (Infinite)",
+};
+
+static constexpr const char* kTerrainTypeDescriptions[] =
+{
+    "Fixed terrain mesh stored entirely in memory.",
+    "Streamed terrain chunks around the camera.",
+    "Editable volumetric terrain.",
+    "Streamed editable voxel world.",
+};
+
 static bool s_showPreferences = false;
+
+[[nodiscard]] const char* GetTerrainTypeLabel(Scene::TerrainType type)
+{
+    const u32 typeIndex = static_cast<u32>(type);
+    if (typeIndex >= static_cast<u32>(sizeof(kTerrainTypeLabels) / sizeof(kTerrainTypeLabels[0])))
+    {
+        return kTerrainTypeLabels[0];
+    }
+
+    return kTerrainTypeLabels[typeIndex];
+}
+
+[[nodiscard]] const char* GetTerrainTypeDescription(Scene::TerrainType type)
+{
+    const u32 typeIndex = static_cast<u32>(type);
+    if (typeIndex >= static_cast<u32>(sizeof(kTerrainTypeDescriptions) / sizeof(kTerrainTypeDescriptions[0])))
+    {
+        return kTerrainTypeDescriptions[0];
+    }
+
+    return kTerrainTypeDescriptions[typeIndex];
+}
+
+[[nodiscard]] bool ContainsIgnoreCaseAscii(const char* text, const char* filter)
+{
+    if (text == nullptr || filter == nullptr)
+    {
+        return false;
+    }
+
+    if (filter[0] == '\0')
+    {
+        return true;
+    }
+
+    const usize filterLength = std::strlen(filter);
+    for (usize i = 0; text[i] != '\0'; ++i)
+    {
+        usize matched = 0;
+        while (matched < filterLength)
+        {
+            const char textChar = text[i + matched];
+            if (textChar == '\0')
+            {
+                return false;
+            }
+
+            if (static_cast<char>(std::tolower(static_cast<unsigned char>(textChar)))
+                != static_cast<char>(std::tolower(static_cast<unsigned char>(filter[matched]))))
+            {
+                break;
+            }
+            ++matched;
+        }
+
+        if (matched == filterLength)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool IsSupportedHeightmapExtension(const std::string& path)
+{
+    if (path.empty())
+    {
+        return false;
+    }
+
+    std::string extension = std::filesystem::path(path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".png"
+        || extension == ".jpg"
+        || extension == ".jpeg"
+        || extension == ".raw";
+}
+
+[[nodiscard]] bool DrawTerrainMaterialAssetPicker(const Asset::AssetDatabase* assetDatabase,
+                                                  Asset::AssetID& ioSelectedAssetId)
+{
+    const Asset::AssetDescriptor* selectedDescriptor =
+        (assetDatabase != nullptr && ioSelectedAssetId.IsValid())
+            ? assetDatabase->FindByID(ioSelectedAssetId)
+            : nullptr;
+
+    ImGui::TextDisabled("Selected Material");
+    if (selectedDescriptor != nullptr && selectedDescriptor->assetType == Asset::GenaAssetType::Material)
+    {
+        ImGui::TextWrapped("%s", selectedDescriptor->sourcePath);
+    }
+    else
+    {
+        ImGui::TextDisabled("None");
+    }
+
+    const f32 width = ImGui::GetContentRegionAvail().x;
+    const f32 spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float browseWidth = (width - spacing) * 0.65f;
+    const float clearWidth = width - browseWidth - spacing;
+
+    bool changed = false;
+    if (ImGui::Button("Browse Material...", ImVec2(browseWidth, 0.0f)))
+    {
+        ImGui::OpenPopup("PickTerrainMaterialPopup");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear", ImVec2(clearWidth, 0.0f)))
+    {
+        if (ioSelectedAssetId.IsValid())
+        {
+            ioSelectedAssetId = Asset::AssetID::Invalid();
+            changed = true;
+        }
+    }
+
+    if (ImGui::BeginPopupModal("PickTerrainMaterialPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        static char materialFilter[128] = {};
+        ImGui::InputTextWithHint("##TerrainMaterialFilter", "Filter material assets...", materialFilter, sizeof(materialFilter));
+        ImGui::Separator();
+
+        const Asset::AssetDescriptor* descriptors[2048] = {};
+        u32 descriptorCount = 0;
+        if (assetDatabase != nullptr)
+        {
+            descriptorCount = assetDatabase->GetDescriptorsInDirectory(StringView("ProjectAssets"), descriptors, 2048);
+        }
+
+        ImGui::BeginChild("TerrainMaterialAssetList", ImVec2(520.0f, 300.0f), true);
+        for (u32 i = 0; i < descriptorCount; ++i)
+        {
+            const Asset::AssetDescriptor* descriptor = descriptors[i];
+            if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Material)
+            {
+                continue;
+            }
+
+            if (materialFilter[0] != '\0' && !ContainsIgnoreCaseAscii(descriptor->sourcePath, materialFilter))
+            {
+                continue;
+            }
+
+            if (ImGui::Selectable(descriptor->sourcePath, descriptor->assetId == ioSelectedAssetId))
+            {
+                ioSelectedAssetId = descriptor->assetId;
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndChild();
+
+        if (ImGui::Button("Close"))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::EndPopup();
+    }
+
+    return changed;
+}
 
 // Runtime cache: parsed mesh views keyed by runtime mesh handle key.
 // Invalidated on completed reimports and editor shutdown.
@@ -3254,6 +3437,10 @@ void CopyEntitySubtreeToRegistry(
     {
         registry.AddComponent<Scene::MaterialComponent>(dstEntity, *material);
     }
+    if (const auto* terrain = registry.TryGetComponent<Scene::TerrainComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::TerrainComponent>(dstEntity, *terrain);
+    }
     if (const auto* name = registry.TryGetComponent<Scene::NameComponent>(srcEntity))
     {
         registry.AddComponent<Scene::NameComponent>(dstEntity, *name);
@@ -3569,6 +3756,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     if (m_ctx != nullptr && m_ctx->renderer != nullptr)
     {
         static_cast<void>(m_gizmoRenderer.Initialize(*m_ctx->renderer, m_ProjectRoot));
+        static_cast<void>(m_toolbarIconManager.Initialize(*m_ctx->renderer, m_cachedProjectRootStr.c_str()));
     }
 
     // Ensure dedicated project asset folder exists.
@@ -3677,6 +3865,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
 
     // Panel visibility preferences.
     LoadPanelLayoutPreferences();
+    SetActiveToolbarTool(EditorToolbarTool::Selection);
     LoadRecentScenes();
 
     m_quitRequested = false;
@@ -3793,6 +3982,7 @@ void EditorApp::Shutdown()
 
     m_materialResolver.Reset();
     m_gizmoRenderer.Shutdown();
+    m_toolbarIconManager.Shutdown();
     s_meshViewCache.clear();
     s_animationViewCache.clear();
     Scene::ClearSkeletalAnimationBindingCaches();
@@ -3833,6 +4023,8 @@ void EditorApp::LoadPanelLayoutPreferences()
         else if (std::strcmp(key, "AnimationGraph") == 0)       { m_showAnimationSystemPanel = enabled; }
         else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimationSystemPanel = enabled; }
         else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimationSystemPanel = enabled; }
+        else if (std::strcmp(key, "Terrain") == 0)              { m_showTerrainPanel = enabled; }
+        else if (std::strcmp(key, "Foliage") == 0)              { m_showFoliagePanel = enabled; }
         else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
         else if (std::strcmp(key, "PostProcessSettings") == 0)  { m_showPostProcessSettingsPanel = enabled; }
         else if (std::strcmp(key, "ImportSettings") == 0)       { m_showImportSettingsPanel = enabled; }
@@ -3859,6 +4051,8 @@ void EditorApp::SavePanelLayoutPreferences() const
     std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
     std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
     std::fprintf(file, "AnimationSystem=%d\n", m_showAnimationSystemPanel ? 1 : 0);
+    std::fprintf(file, "Terrain=%d\n", m_showTerrainPanel ? 1 : 0);
+    std::fprintf(file, "Foliage=%d\n", m_showFoliagePanel ? 1 : 0);
     std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
     std::fprintf(file, "PostProcessSettings=%d\n", m_showPostProcessSettingsPanel ? 1 : 0);
     std::fprintf(file, "ImportSettings=%d\n", m_showImportSettingsPanel ? 1 : 0);
@@ -5568,6 +5762,7 @@ void EditorApp::RunFrame()
     SubmitParticleShapeVisualization(renderer);
     SubmitColliderVisualization(renderer);
     SubmitOrbitCameraDistanceVisualization(renderer);
+    SubmitTerrainPreviewVisualization(renderer);
     SubmitCameraPlaneVisualization(renderer);
 
     {
@@ -5665,6 +5860,15 @@ void EditorApp::RunFrame()
                     }
                     ImGui::End();
                 }
+                if (m_showTerrainPanel)
+                {
+                    DrawTerrainPanel();
+                }
+                if (m_showFoliagePanel)
+                {
+                    ImGui::Begin(kFoliageWindowName, &m_showFoliagePanel);
+                    ImGui::End();
+                }
                 if (m_showRenderSettingsPanel)
                 {
                     if (m_renderSettingsPanel.Draw(*ctx.registry, &m_showRenderSettingsPanel))
@@ -5708,6 +5912,15 @@ void EditorApp::RunFrame()
             {
                 m_state.viewportHovered = false;
                 m_state.viewportFocused = false;
+            }
+
+            if (m_activeToolbarTool == EditorToolbarTool::Terrain && !m_showTerrainPanel)
+            {
+                SetActiveToolbarTool(EditorToolbarTool::Selection);
+            }
+            else if (m_activeToolbarTool == EditorToolbarTool::Foliage && !m_showFoliagePanel)
+            {
+                SetActiveToolbarTool(EditorToolbarTool::Selection);
             }
 
             const bool shouldCapturePlayMouse =
@@ -6691,6 +6904,8 @@ void EditorApp::BeginDockSpace()
         ImGui::DockBuilderDockWindow(kViewportWindowName,  dockMain);
         ImGui::DockBuilderDockWindow(kInspectorWindowName, dockRight);
         ImGui::DockBuilderDockWindow(kMaterialEditorWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kTerrainWindowName, dockRight);
+        ImGui::DockBuilderDockWindow(kFoliageWindowName, dockRight);
         ImGui::DockBuilderDockWindow(kRenderSettingsWindowName, dockRight);
         ImGui::DockBuilderDockWindow(kPostProcessSettingsWindowName, dockRight);
         ImGui::DockBuilderDockWindow(kConsoleWindowName,   dockBottom);
@@ -6922,6 +7137,18 @@ void EditorApp::DrawMenuBar()
         ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
         ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
         ImGui::MenuItem(kAnimationSystemWindowName, nullptr, &m_showAnimationSystemPanel);
+        if (ImGui::MenuItem(kTerrainWindowName, nullptr, &m_showTerrainPanel)
+            && !m_showTerrainPanel
+            && m_activeToolbarTool == EditorToolbarTool::Terrain)
+        {
+            SetActiveToolbarTool(EditorToolbarTool::Selection);
+        }
+        if (ImGui::MenuItem(kFoliageWindowName, nullptr, &m_showFoliagePanel)
+            && !m_showFoliagePanel
+            && m_activeToolbarTool == EditorToolbarTool::Foliage)
+        {
+            SetActiveToolbarTool(EditorToolbarTool::Selection);
+        }
         ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
         ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &m_showPostProcessSettingsPanel);
         ImGui::MenuItem(kImportSettingsWindowName, nullptr, &m_showImportSettingsPanel);
@@ -7004,6 +7231,44 @@ void EditorApp::DrawMenuBar()
     ImGui::EndMenuBar();
 }
 
+const char* EditorApp::GetToolbarToolLabel(EditorToolbarTool tool)
+{
+    switch (tool)
+    {
+        case EditorToolbarTool::Selection:
+            return "Selection Tool";
+        case EditorToolbarTool::Terrain:
+            return "Terrain Tool";
+        case EditorToolbarTool::Foliage:
+            return "Foliage Tool";
+        default:
+            return "Selection Tool";
+    }
+}
+
+void EditorApp::SetActiveToolbarTool(EditorToolbarTool tool)
+{
+    m_activeToolbarTool = tool;
+
+    switch (tool)
+    {
+        case EditorToolbarTool::Selection:
+            m_showTerrainPanel = false;
+            m_showFoliagePanel = false;
+            break;
+        case EditorToolbarTool::Terrain:
+            m_showTerrainPanel = true;
+            m_showFoliagePanel = false;
+            break;
+        case EditorToolbarTool::Foliage:
+            m_showTerrainPanel = false;
+            m_showFoliagePanel = true;
+            break;
+        default:
+            break;
+    }
+}
+
 void EditorApp::DrawPlayModeToolbar()
 {
     const bool isPlaying = (m_state.mode == EditorMode::Play);
@@ -7011,6 +7276,7 @@ void EditorApp::DrawPlayModeToolbar()
     const bool canStep = isPlaying
         && (isPaused || m_state.simClockState == SimulationClockState::Stepping);
 
+    const char* saveLabel = ICON_FA_FILE_LINES "##SaveSceneToolbarButton";
     const char* playLabel = isPlaying ? ICON_FA_STOP : ICON_FA_PLAY;
     const char* pauseLabel = isPaused ? ICON_FA_PLAY : ICON_FA_PAUSE;
     const char* stepLabel = ICON_FA_FORWARD_STEP;
@@ -7020,18 +7286,181 @@ void EditorApp::DrawPlayModeToolbar()
     const float framePaddingWidth = style.FramePadding.x * 2.0f;
     const float spacing = style.ItemSpacing.x;
     const ImVec2 compactFramePadding(style.FramePadding.x, std::max(0.0f, style.FramePadding.y - 3.0f));
+    const float toolbarStartX = ImGui::GetCursorPosX();
+    const float toolbarStartY = ImGui::GetCursorPosY();
+    const float leftControlsInset = 26.0f;
+    const float leftControlsStartX = toolbarStartX + leftControlsInset;
+    const float toolIconSize = std::max(12.0f, compactButtonHeight - 6.0f);
+    const float toolIconPadding = 6.0f;
+    const float chevronWidth = ImGui::CalcTextSize(ICON_FA_CHEVRON_DOWN).x;
 
+    const auto getToolIconTextureId = [this](EditorToolbarTool tool) -> void*
+    {
+        if (!m_toolbarIconManager.IsInitialized())
+        {
+            return nullptr;
+        }
+
+        switch (tool)
+        {
+            case EditorToolbarTool::Selection:
+                return m_toolbarIconManager.GetIconTextureId(EditorIconKind::ToolbarSelection);
+            case EditorToolbarTool::Terrain:
+                return m_toolbarIconManager.GetIconTextureId(EditorIconKind::ToolbarTerrain);
+            case EditorToolbarTool::Foliage:
+                return m_toolbarIconManager.GetIconTextureId(EditorIconKind::ToolbarFoliage);
+            default:
+                return nullptr;
+        }
+    };
+
+    const float saveButtonWidth = ImGui::CalcTextSize(ICON_FA_FILE_LINES).x + framePaddingWidth + 10.0f;
     const float playButtonWidth = ImGui::CalcTextSize(playLabel).x + framePaddingWidth + 14.0f;
     const float pauseButtonWidth = ImGui::CalcTextSize(pauseLabel).x + framePaddingWidth + 14.0f;
     const float stepButtonWidth = ImGui::CalcTextSize(stepLabel).x + framePaddingWidth + 14.0f;
+    const float toolButtonWidth = std::max(
+        {
+            ImGui::CalcTextSize(GetToolbarToolLabel(EditorToolbarTool::Selection)).x,
+            ImGui::CalcTextSize(GetToolbarToolLabel(EditorToolbarTool::Terrain)).x,
+            ImGui::CalcTextSize(GetToolbarToolLabel(EditorToolbarTool::Foliage)).x,
+        })
+        + framePaddingWidth
+        + toolIconSize
+        + toolIconPadding
+        + chevronWidth
+        + 20.0f;
     const float controlsWidth = playButtonWidth + pauseButtonWidth + stepButtonWidth + (spacing * 2.0f);
 
     const float horizontalSpace = ImGui::GetContentRegionAvail().x;
-    const float centerOffset = std::max(0.0f, (horizontalSpace - controlsWidth) * 0.5f);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + centerOffset);
+    const float centeredControlsX = toolbarStartX + std::max(0.0f, (horizontalSpace - controlsWidth) * 0.5f);
 
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, compactFramePadding);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, 0.0f));
+
+    ImGui::SetCursorPos(ImVec2(leftControlsStartX, toolbarStartY));
+    if (ImGui::Button(saveLabel, ImVec2(saveButtonWidth, compactButtonHeight)))
+    {
+        static_cast<void>(SaveCurrentScene());
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Save Scene");
+    }
+
+    ImGui::SameLine(0.0f, spacing);
+    const void* activeToolIconTexture = getToolIconTextureId(m_activeToolbarTool);
+    const ImVec2 toolButtonSize(toolButtonWidth, compactButtonHeight);
+    if (ImGui::Button("##EditorToolbarToolButton", toolButtonSize))
+    {
+        ImGui::OpenPopup("##EditorToolbarToolPopup");
+    }
+
+    const ImVec2 toolButtonMin = ImGui::GetItemRectMin();
+    const ImVec2 toolButtonMax = ImGui::GetItemRectMax();
+    ImDrawList* const drawList = ImGui::GetWindowDrawList();
+    float toolTextStartX = toolButtonMin.x + style.FramePadding.x;
+    if (activeToolIconTexture != nullptr)
+    {
+        const ImVec2 iconMin(
+            toolButtonMin.x + style.FramePadding.x,
+            toolButtonMin.y + ((compactButtonHeight - toolIconSize) * 0.5f));
+        const ImVec2 iconMax(iconMin.x + toolIconSize, iconMin.y + toolIconSize);
+        drawList->AddImage(
+            reinterpret_cast<ImTextureID>(const_cast<void*>(activeToolIconTexture)),
+            iconMin,
+            iconMax,
+            ImVec2(0.0f, 0.0f),
+            ImVec2(1.0f, 1.0f),
+            IM_COL32_WHITE);
+        toolTextStartX = iconMax.x + toolIconPadding;
+    }
+
+    const char* activeToolLabel = GetToolbarToolLabel(m_activeToolbarTool);
+    const ImVec2 activeToolTextSize = ImGui::CalcTextSize(activeToolLabel);
+    const float chevronStartX = toolButtonMax.x - style.FramePadding.x - chevronWidth;
+    const ImVec2 toolTextPos(
+        toolTextStartX,
+        toolButtonMin.y + ((compactButtonHeight - activeToolTextSize.y) * 0.5f));
+    const ImVec2 chevronPos(
+        chevronStartX,
+        toolButtonMin.y + ((compactButtonHeight - ImGui::GetTextLineHeight()) * 0.5f));
+    drawList->AddText(toolTextPos, ImGui::GetColorU32(ImGuiCol_Text), activeToolLabel);
+    drawList->AddText(chevronPos, ImGui::GetColorU32(ImGuiCol_Text), ICON_FA_CHEVRON_DOWN);
+
+    ImGui::SetNextWindowSize(ImVec2(toolButtonWidth + style.WindowPadding.x * 2.0f, 0.0f));
+    if (ImGui::BeginPopup("##EditorToolbarToolPopup"))
+    {
+        ImDrawList* const popupDrawList = ImGui::GetWindowDrawList();
+        constexpr EditorToolbarTool toolbarTools[] = {
+            EditorToolbarTool::Selection,
+            EditorToolbarTool::Terrain,
+            EditorToolbarTool::Foliage,
+        };
+        const float popupItemHeight = compactButtonHeight + 4.0f;
+
+        for (EditorToolbarTool tool : toolbarTools)
+        {
+            const bool selected = (m_activeToolbarTool == tool);
+            void* const iconTexture = getToolIconTextureId(tool);
+
+            ImGui::PushID(static_cast<int>(tool));
+            if (ImGui::Selectable("##ToolbarToolItem", selected, 0, ImVec2(toolButtonWidth, popupItemHeight)))
+            {
+                SetActiveToolbarTool(tool);
+                ImGui::CloseCurrentPopup();
+            }
+
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+
+            const ImVec2 itemMin = ImGui::GetItemRectMin();
+            const ImVec2 itemMax = ImGui::GetItemRectMax();
+            float itemTextStartX = itemMin.x + style.FramePadding.x;
+            if (iconTexture != nullptr)
+            {
+                const ImVec2 iconMin(
+                    itemMin.x + style.FramePadding.x,
+                    itemMin.y + ((popupItemHeight - toolIconSize) * 0.5f));
+                const ImVec2 iconMax(iconMin.x + toolIconSize, iconMin.y + toolIconSize);
+                popupDrawList->AddImage(
+                    reinterpret_cast<ImTextureID>(iconTexture),
+                    iconMin,
+                    iconMax,
+                    ImVec2(0.0f, 0.0f),
+                    ImVec2(1.0f, 1.0f),
+                    IM_COL32_WHITE);
+                itemTextStartX = iconMax.x + toolIconPadding;
+            }
+
+            const char* itemLabel = GetToolbarToolLabel(tool);
+            const ImVec2 itemTextSize = ImGui::CalcTextSize(itemLabel);
+            const ImVec2 itemTextPos(
+                itemTextStartX,
+                itemMin.y + ((itemMax.y - itemMin.y - itemTextSize.y) * 0.5f));
+            popupDrawList->AddText(itemTextPos, ImGui::GetColorU32(ImGuiCol_Text), itemLabel);
+            ImGui::PopID();
+        }
+
+        ImGui::EndPopup();
+    }
+
+    const float toolButtonRightX = toolButtonMax.x - ImGui::GetCurrentWindow()->Pos.x;
+    const float leftControlsRightX = std::max(leftControlsStartX + saveButtonWidth + spacing + toolButtonWidth, toolButtonRightX);
+    const float maxControlsX = toolbarStartX + std::max(0.0f, horizontalSpace - controlsWidth);
+    const float minControlsX = leftControlsRightX + spacing * 2.0f;
+    float controlsX = centeredControlsX;
+    if (minControlsX <= maxControlsX)
+    {
+        controlsX = std::clamp(centeredControlsX, minControlsX, maxControlsX);
+    }
+    else
+    {
+        controlsX = maxControlsX;
+    }
+
+    ImGui::SetCursorPos(ImVec2(controlsX, toolbarStartY));
 
     if (ImGui::Button(playLabel, ImVec2(playButtonWidth, compactButtonHeight)))
     {
@@ -7081,7 +7510,7 @@ void EditorApp::DrawPlayModeToolbar()
     ImGui::EndDisabled();
     ImGui::PopStyleVar(2);
 
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 1.0f);
+    ImGui::SetCursorPos(ImVec2(toolbarStartX, toolbarStartY + compactButtonHeight - 1.0f));
     ImGui::Separator();
 }
 
@@ -7594,6 +8023,428 @@ void EditorApp::CreateEmptyEntity()
     m_ctx->registry->AddComponent<Scene::TransformComponent>(e);
     AssignUniqueEntityName(e, *m_ctx->registry, "Entity");
     m_state.selectedEntity = e;
+}
+
+bool EditorApp::IsTerrainEntitySelected() const
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.HasSelection())
+    {
+        return false;
+    }
+
+    const ECS::Registry& registry = *m_ctx->registry;
+    return registry.IsAlive(m_state.selectedEntity)
+        && registry.HasComponent<Scene::TerrainComponent>(m_state.selectedEntity);
+}
+
+bool EditorApp::IsTerrainCreationStateValid() const
+{
+    const TerrainCreationState& state = m_terrainCreationState;
+    if (state.width <= 0.0f || state.length <= 0.0f)
+    {
+        return false;
+    }
+
+    if (state.heightResolution <= 0 || state.detailResolution <= 0)
+    {
+        return false;
+    }
+
+    switch (state.terrainType)
+    {
+        case Scene::TerrainType::Static:
+            return state.maxHeight > 0.0f && state.lodDistance > 0.0f;
+        case Scene::TerrainType::Infinite:
+            return state.chunkSize > 0.0f && state.viewDistance > 0.0f && state.lodLevels > 0;
+        case Scene::TerrainType::Voxel:
+            return state.voxelSize > 0.0f && state.chunkResolution > 0;
+        case Scene::TerrainType::VoxelInfinite:
+            return state.voxelSize > 0.0f
+                && state.chunkResolution > 0
+                && state.viewDistance > 0.0f
+                && state.streamingRadius > 0.0f;
+        default:
+            return false;
+    }
+}
+
+bool EditorApp::IsTerrainImportStateValid() const
+{
+    const TerrainCreationState& state = m_terrainCreationState;
+    return IsSupportedHeightmapExtension(state.heightmapPath)
+        && state.width > 0.0f
+        && state.length > 0.0f
+        && state.maxHeight > 0.0f;
+}
+
+void EditorApp::DrawTerrainPanel()
+{
+    if (!ImGui::Begin(kTerrainWindowName, &m_showTerrainPanel))
+    {
+        ImGui::End();
+        return;
+    }
+
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float tabWidth = (availableWidth - spacing) * 0.5f;
+    const auto drawModeTab = [&](const char* label, TerrainCreationState::Mode mode)
+    {
+        const bool selected = (m_terrainCreationState.mode == mode);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 10.0f));
+        if (selected)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.46f, 0.27f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.54f, 0.31f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.40f, 0.24f, 1.0f));
+        }
+
+        if (ImGui::Button(label, ImVec2(tabWidth, 0.0f)))
+        {
+            m_terrainCreationState.mode = mode;
+        }
+
+        if (selected)
+        {
+            ImGui::PopStyleColor(3);
+        }
+        ImGui::PopStyleVar();
+    };
+
+    drawModeTab("Create New", TerrainCreationState::Mode::CreateNew);
+    ImGui::SameLine();
+    drawModeTab("Import Data", TerrainCreationState::Mode::ImportData);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (IsTerrainEntitySelected())
+    {
+        ImGui::TextWrapped("Terrain creation is hidden while a Terrain entity is selected.");
+        ImGui::TextDisabled("Select a non-terrain entity or clear selection to create another terrain.");
+        ImGui::End();
+        return;
+    }
+
+    if (m_terrainCreationState.mode == TerrainCreationState::Mode::CreateNew)
+    {
+        DrawCreateNewTerrainUI();
+    }
+    else
+    {
+        DrawImportTerrainUI();
+    }
+
+    ImGui::End();
+}
+
+void EditorApp::DrawCreateNewTerrainUI()
+{
+    TerrainCreationState& state = m_terrainCreationState;
+
+    if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::TextDisabled("Terrain Type");
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##TerrainType", GetTerrainTypeLabel(state.terrainType)))
+        {
+            for (u32 typeIndex = 0; typeIndex < 4u; ++typeIndex)
+            {
+                const Scene::TerrainType type = static_cast<Scene::TerrainType>(typeIndex);
+                const bool selected = (state.terrainType == type);
+                if (ImGui::Selectable(GetTerrainTypeLabel(type), selected))
+                {
+                    state.terrainType = type;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+                    ImGui::TextUnformatted(GetTerrainTypeDescription(type));
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextWrapped("%s", GetTerrainTypeDescription(state.terrainType));
+
+        ImGui::Spacing();
+        ImGui::TextDisabled("Terrain Dimensions");
+        ImGui::DragFloat("Width (m)", &state.width, 1.0f, 1.0f, 100000.0f, "%.1f");
+        ImGui::DragFloat("Length (m)", &state.length, 1.0f, 1.0f, 100000.0f, "%.1f");
+
+        ImGui::Spacing();
+        ImGui::TextDisabled("Resolution");
+        ImGui::InputInt("Height Resolution", &state.heightResolution);
+        state.heightResolution = std::max(state.heightResolution, 1);
+        ImGui::InputInt("Detail Resolution", &state.detailResolution);
+        state.detailResolution = std::max(state.detailResolution, 1);
+
+        ImGui::Spacing();
+        ImGui::TextDisabled("Type-Specific Settings");
+        switch (state.terrainType)
+        {
+            case Scene::TerrainType::Static:
+                ImGui::DragFloat("Max Height", &state.maxHeight, 1.0f, 1.0f, 100000.0f, "%.1f");
+                ImGui::DragFloat("LOD Distance", &state.lodDistance, 1.0f, 1.0f, 100000.0f, "%.1f");
+                break;
+            case Scene::TerrainType::Infinite:
+                ImGui::DragFloat("Chunk Size", &state.chunkSize, 1.0f, 1.0f, 100000.0f, "%.1f");
+                ImGui::DragFloat("View Distance", &state.viewDistance, 1.0f, 1.0f, 100000.0f, "%.1f");
+                ImGui::InputInt("LOD Levels", &state.lodLevels);
+                state.lodLevels = std::max(state.lodLevels, 1);
+                break;
+            case Scene::TerrainType::Voxel:
+                ImGui::DragFloat("Voxel Size", &state.voxelSize, 0.05f, 0.01f, 1000.0f, "%.2f");
+                ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
+                state.chunkResolution = std::max(state.chunkResolution, 1);
+                break;
+            case Scene::TerrainType::VoxelInfinite:
+                ImGui::DragFloat("Voxel Size", &state.voxelSize, 0.05f, 0.01f, 1000.0f, "%.2f");
+                ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
+                state.chunkResolution = std::max(state.chunkResolution, 1);
+                ImGui::DragFloat("View Distance", &state.viewDistance, 1.0f, 1.0f, 100000.0f, "%.1f");
+                ImGui::DragFloat("Streaming Radius", &state.streamingRadius, 1.0f, 1.0f, 100000.0f, "%.1f");
+                break;
+            default:
+                break;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::DragFloat3("Position", &state.position.x, 0.1f, -100000.0f, 100000.0f, "%.2f");
+        ImGui::DragFloat3("Rotation", &state.rotation.x, 0.25f, -360.0f, 360.0f, "%.2f deg");
+        ImGui::DragFloat3("Scale", &state.scale.x, 0.01f, -1000.0f, 1000.0f, "%.2f");
+    }
+
+    if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(DrawTerrainMaterialAssetPicker(m_assetDatabase, state.material));
+    }
+
+    if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        DrawTerrainPreview();
+    }
+
+    const bool canCreate = IsTerrainCreationStateValid();
+    if (!canCreate)
+    {
+        ImGui::TextDisabled("Enter positive dimensions and type-specific settings to enable terrain creation.");
+    }
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!canCreate);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.55f, 0.25f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.63f, 0.29f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.11f, 0.49f, 0.22f, 1.0f));
+    if (ImGui::Button("Create Terrain", ImVec2(-1.0f, 0.0f)))
+    {
+        CreateTerrainFromState(state);
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
+}
+
+void EditorApp::DrawImportTerrainUI()
+{
+    TerrainCreationState& state = m_terrainCreationState;
+
+    if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::TextDisabled("Import Source");
+        char heightmapPath[1024] = {};
+        std::snprintf(heightmapPath, sizeof(heightmapPath), "%s", state.heightmapPath.c_str());
+        if (ImGui::InputText("Heightmap File", heightmapPath, sizeof(heightmapPath)))
+        {
+            state.heightmapPath = heightmapPath;
+        }
+
+        if (ImGui::Button("Browse Heightmap...", ImVec2(-1.0f, 0.0f)))
+        {
+            std::vector<std::string> selectedPaths;
+            if (OpenNativeOpenFileDialog(
+                    "Select Heightmap",
+                    "Heightmap Files|*.png;*.jpg;*.jpeg;*.raw|Image Files|*.png;*.jpg;*.jpeg|RAW Files|*.raw|All Files|*.*|",
+                    false,
+                    selectedPaths)
+                && !selectedPaths.empty())
+            {
+                state.heightmapPath = selectedPaths.front();
+            }
+        }
+        ImGui::TextDisabled("Supported formats: PNG, JPG, RAW");
+
+        ImGui::Spacing();
+        ImGui::TextDisabled("Import Settings");
+        ImGui::DragFloat("Width", &state.width, 1.0f, 1.0f, 100000.0f, "%.1f");
+        ImGui::DragFloat("Length", &state.length, 1.0f, 1.0f, 100000.0f, "%.1f");
+        ImGui::DragFloat("Max Height", &state.maxHeight, 1.0f, 1.0f, 100000.0f, "%.1f");
+        ImGui::Checkbox("Flip X", &state.flipX);
+        ImGui::Checkbox("Flip Y", &state.flipY);
+    }
+
+    if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        DrawTerrainPreview();
+    }
+
+    const bool canImport = IsTerrainImportStateValid();
+    if (!canImport)
+    {
+        ImGui::TextDisabled("Select a supported heightmap and enter positive dimensions to enable import.");
+    }
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!canImport);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.43f, 0.69f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.50f, 0.78f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.13f, 0.38f, 0.61f, 1.0f));
+    if (ImGui::Button("Import Terrain", ImVec2(-1.0f, 0.0f)))
+    {
+        GEN_LOG_INFO(kLogCategory, "[Terrain] Terrain import is not implemented yet.");
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
+}
+
+void EditorApp::DrawTerrainPreview()
+{
+    const TerrainCreationState& state = m_terrainCreationState;
+    char dimensionLabel[128] = {};
+    std::snprintf(dimensionLabel, sizeof(dimensionLabel), "%.0fm x %.0fm", state.width, state.length);
+    ImGui::TextWrapped("Viewport preview is active while the Terrain tool is selected.");
+    ImGui::TextDisabled("Footprint: %s", dimensionLabel);
+    if (state.mode == TerrainCreationState::Mode::ImportData)
+    {
+        ImGui::TextDisabled(state.heightmapPath.empty()
+            ? "Heightmap preview placeholder shown as viewport bounds."
+            : "Selected heightmap uses viewport bounds placeholder preview.");
+    }
+    else
+    {
+        ImGui::TextDisabled("Static terrain preview is drawn in the viewport as a placeholder plane.");
+    }
+}
+
+void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer)
+{
+    if (m_ctx == nullptr
+        || m_ctx->registry == nullptr
+        || !m_showTerrainPanel
+        || m_activeToolbarTool != EditorToolbarTool::Terrain
+        || IsTerrainEntitySelected()
+        || m_state.mode != EditorMode::Edit)
+    {
+        return;
+    }
+
+    const TerrainCreationState& state = m_terrainCreationState;
+    if (state.width <= 0.0f || state.length <= 0.0f)
+    {
+        return;
+    }
+
+    const Vec3 previewScale(
+        std::max(std::fabs(state.width * state.scale.x), 0.001f),
+        std::max(std::fabs(state.scale.y) * 0.05f, 0.025f),
+        std::max(std::fabs(state.length * state.scale.z), 0.001f));
+
+    const Quat previewRotation = Quat::FromEuler(
+        DegToRad(state.rotation.x),
+        DegToRad(state.rotation.y),
+        DegToRad(state.rotation.z));
+
+    renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+        .primitive = Render::EditorWirePrimitive::Cube,
+        .transform = Mat4x4::TRS(state.position, previewRotation, previewScale),
+        .color = (state.mode == TerrainCreationState::Mode::ImportData)
+            ? Vec3(0.36f, 0.70f, 0.98f)
+            : Vec3(0.32f, 0.90f, 0.48f),
+    });
+}
+
+void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        return;
+    }
+
+    if (state.terrainType != Scene::TerrainType::Static)
+    {
+        GEN_LOG_INFO(kLogCategory, "[Terrain] Terrain type not implemented yet.");
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    ECS::Entity terrainEntity = ::Genesis::Editor::CreatePrimitiveEntity(registry, Scene::MeshGeometryType::Plane);
+
+    if (auto* transform = registry.TryGetComponent<Scene::TransformComponent>(terrainEntity))
+    {
+        transform->localPosition = state.position;
+        transform->localRotation = Quat::FromEuler(
+            DegToRad(state.rotation.x),
+            DegToRad(state.rotation.y),
+            DegToRad(state.rotation.z));
+        transform->localScale = Vec3(
+            state.width * state.scale.x,
+            state.scale.y,
+            state.length * state.scale.z);
+        transform->dirty = true;
+    }
+
+    if (auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(terrainEntity))
+    {
+        mesh->geometryType = Scene::MeshGeometryType::Plane;
+        mesh->materialAssetId = state.material;
+        if (mesh->materialSlots.empty())
+        {
+            mesh->materialSlots.resize(1, Asset::AssetID::Invalid());
+        }
+        mesh->materialSlots[0] = state.material;
+        if (mesh->subMeshCastShadows.empty())
+        {
+            mesh->subMeshCastShadows.resize(1, 1u);
+        }
+        if (mesh->subMeshEnableCollisions.empty())
+        {
+            mesh->subMeshEnableCollisions.resize(1, 1u);
+        }
+    }
+
+    Scene::TerrainComponent terrain{};
+    terrain.type = state.terrainType;
+    terrain.width = state.width;
+    terrain.length = state.length;
+    terrain.maxHeight = state.maxHeight;
+    terrain.lodDistance = state.lodDistance;
+    terrain.heightResolution = state.heightResolution;
+    terrain.detailResolution = state.detailResolution;
+    terrain.chunkSize = state.chunkSize;
+    terrain.viewDistance = state.viewDistance;
+    terrain.lodLevels = state.lodLevels;
+    terrain.voxelSize = state.voxelSize;
+    terrain.chunkResolution = state.chunkResolution;
+    terrain.streamingRadius = state.streamingRadius;
+    registry.AddComponent<Scene::TerrainComponent>(terrainEntity, terrain);
+
+    AssignUniqueEntityName(terrainEntity, registry, "Terrain");
+    m_state.selectedEntity = terrainEntity;
+    m_state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+    m_state.sceneDirty = true;
+
+    GEN_LOG_INFO(kLogCategory,
+                 "[Terrain] Created static terrain placeholder (%.1fm x %.1fm).",
+                 state.width,
+                 state.length);
 }
 
 void EditorApp::CreatePrimitiveEntity(i32 primitiveTypeRaw)

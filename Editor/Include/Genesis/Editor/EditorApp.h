@@ -4,9 +4,12 @@
 /// @brief Main editor application — owns all editor subsystems and runs the editor loop.
 
 #include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/Vec3.h>
+#include <Genesis/Asset/AssetID.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
 #include <Genesis/Editor/EditorCamera.h>
+#include <Genesis/Editor/EditorIconManager.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/Gizmos.h>
 #include <Genesis/Editor/GizmoRenderer.h>
@@ -25,6 +28,7 @@
 #include <Genesis/Editor/Panels/RenderSettingsPanel.h>
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
 #include <Genesis/Editor/Panels/ProfilerPanel.h>
+#include <Genesis/Scene/TerrainComponent.h>
 #include <Genesis/Runtime/MaterialResolver.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
 #include <Genesis/Gameplay/InputActionMap.h>
@@ -100,7 +104,7 @@ private:
     /// @brief Draws the main menu bar.
     void DrawMenuBar();
 
-    /// @brief Draws centered play controls below the main menu bar.
+    /// @brief Draws the editor toolbar with save/tool controls and centered play controls.
     void DrawPlayModeToolbar();
 
     /// @brief Sets up the ImGui docking space.
@@ -157,8 +161,64 @@ private:
     /// @brief Saves current scene to current path or prompts Save As when unset.
     [[nodiscard]] bool SaveCurrentScene();
 
+    enum class EditorToolbarTool : u8
+    {
+        Selection = 0,
+        Terrain,
+        Foliage,
+    };
+
+    void SetActiveToolbarTool(EditorToolbarTool tool);
+    [[nodiscard]] static const char* GetToolbarToolLabel(EditorToolbarTool tool);
+
+    struct TerrainCreationState
+    {
+        enum class Mode : u8
+        {
+            CreateNew = 0,
+            ImportData,
+        };
+
+        Mode mode = Mode::CreateNew;
+        Scene::TerrainType terrainType = Scene::TerrainType::Static;
+
+        Vec3 position = Vec3::Zero();
+        Vec3 rotation = Vec3::Zero();
+        Vec3 scale = Vec3::One();
+
+        f32 width = 1000.0f;
+        f32 length = 1000.0f;
+        f32 maxHeight = 100.0f;
+        f32 lodDistance = 500.0f;
+
+        i32 heightResolution = 512;
+        i32 detailResolution = 256;
+
+        f32 chunkSize = 256.0f;
+        f32 viewDistance = 2000.0f;
+        i32 lodLevels = 4;
+        f32 voxelSize = 1.0f;
+        i32 chunkResolution = 32;
+        f32 streamingRadius = 1024.0f;
+
+        Asset::AssetID material = Asset::AssetID::Invalid();
+
+        std::string heightmapPath{};
+        bool flipX = false;
+        bool flipY = false;
+    };
+
     /// @brief Returns true when path targets immutable shipped default scene.
     [[nodiscard]] bool IsProtectedDefaultScenePath(const char* scenePath) const;
+
+    void DrawTerrainPanel();
+    void DrawCreateNewTerrainUI();
+    void DrawImportTerrainUI();
+    void DrawTerrainPreview();
+    void CreateTerrainFromState(const TerrainCreationState& state);
+    [[nodiscard]] bool IsTerrainEntitySelected() const;
+    [[nodiscard]] bool IsTerrainCreationStateValid() const;
+    [[nodiscard]] bool IsTerrainImportStateValid() const;
 
     /// @brief Duplicates the selected entity and its core components.
     void DuplicateSelectedEntity();
@@ -198,6 +258,7 @@ private:
     void SubmitParticleShapeVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
     void SubmitOrbitCameraDistanceVisualization(Render::Renderer& renderer);
+    void SubmitTerrainPreviewVisualization(Render::Renderer& renderer);
     void SubmitCameraPlaneVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.
@@ -243,6 +304,7 @@ private:
     GizmoRenderer     m_gizmoRenderer;
     SubMeshProxyStore m_subMeshProxyStore;
     EditorPreferences m_preferences;
+    EditorIconManager m_toolbarIconManager;
 
     // ── Panels ───────────────────────────────────────────────────────────
     HierarchyPanel      m_hierarchyPanel;
@@ -267,12 +329,16 @@ private:
     bool m_showAssetBrowserPanel = true;
     bool m_showMaterialEditorPanel = true;
     bool m_showAnimationSystemPanel = true;
+    bool m_showTerrainPanel = false;
+    bool m_showFoliagePanel = false;
     bool m_showRenderSettingsPanel = true;
     bool m_showPostProcessSettingsPanel = true;
     bool m_showImportSettingsPanel = true;
     bool m_showProfilerPanel = true;
     bool m_showCameraPlanes = false;
+    EditorToolbarTool m_activeToolbarTool = EditorToolbarTool::Selection;
     Render::EditorViewportDebugView m_viewportDebugView = static_cast<Render::EditorViewportDebugView>(0);
+    TerrainCreationState m_terrainCreationState{};
 
     // ── Loop State ───────────────────────────────────────────────────────
     bool m_quitRequested = false;

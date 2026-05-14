@@ -1,3 +1,45 @@
+# TODO - Terrain Panel Follow-Up Fixes (2026-05-14)
+
+## Plan
+- [x] Force Terrain/Foliage tool panels closed on startup so Selection Tool remains authoritative even when panel layout prefs saved them open.
+- [x] Fix terrain type description rendering in the combo flow so descriptions display at a stable readable width.
+- [x] Move the terrain preview from the Terrain panel into the viewport overlay path, then validate with a focused `GenesisEditor` build.
+
+## Review
+- Startup ownership now reasserts `Selection Tool` immediately after panel-layout preferences load, so saved Terrain/Foliage panel visibility can no longer reopen tool panels on launch.
+- Terrain type descriptions now use a fixed wrap width inside the combo tooltip instead of the unstable wrapped-popup width that collapsed the text into a vertical column.
+- Terrain preview rendering moved out of the panel and into the existing viewport wire-overlay submission seam; the panel preview section now reports viewport preview status instead of drawing its own embedded canvas.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Creation Panel UI (2026-05-14)
+
+## Plan
+- [x] Confirm the empty Terrain window in `EditorApp` is the direct owning seam and that built-in plane mesh + transform/material assignment is enough for the first `Static` terrain create path.
+- [x] Add persistent terrain creation UI state and draw helpers for `Create New`, `Import Data`, type-specific settings, placeholder preview, and create/import actions without widening into terrain runtime systems.
+- [x] Add the minimal terrain entity create path for `Static` terrain, wire selection to the created entity, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Kept the implementation local to the existing Terrain window in `EditorApp`: the panel now exposes segmented `Create New` / `Import Data` modes, persistent terrain authoring state, terrain-type descriptions/tooltips, grouped collapsible sections, and a placeholder preview that scales with width/length.
+- Added the first terrain entity seam through a small `Scene::TerrainComponent` tag plus a `Static` create path that spawns a plane-backed terrain placeholder, applies authored transform/material settings, marks the scene dirty, and selects the created entity. Non-static create attempts and import actions now log that the feature is not implemented yet.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Editor Toolbar Save + Terrain/Foliage Tool Panels (2026-05-14)
+
+## Plan
+- [x] Confirm the play toolbar and panel visibility are both owned locally by `EditorApp`, so the new save button, tool selector, and empty panels can be added without introducing new subsystem coupling.
+- [x] Add a save-scene button at the left of the play toolbar, add a tool selector with icon-labeled entries for Selection/Terrain/Foliage, and make Terrain/Foliage tool selection open the matching panel.
+- [x] Add empty Terrain and Foliage editor panels, wire them into default dock/view/panel-layout handling, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Kept the change local to `EditorApp`: the existing play toolbar seam now renders a save-scene button on the left plus a tool combo with icon-labeled `Selection Tool`, `Terrain Tool`, and `Foliage Tool` entries while preserving the centered play/pause/step controls.
+- Added empty `Terrain` and `Foliage` windows, registered them in the View menu, default dock layout, and panel-layout persistence, and made tool selection open the matching panel while reverting back to `Selection Tool` if that active tool panel is closed.
+- Follow-up polish: nudged the save button and tool selector cluster slightly right from the dock edge, and replaced the temporary Font Awesome tool glyphs with the new PNG tool icons from `assets/icons` via the existing editor icon upload path.
+- Follow-up fix: moved the save/tool cluster farther right again and fixed the tool popup so custom icon/text rows render inside the popup window instead of being drawn into the parent toolbar window.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Focus Transition Final Frame Pose Fix (2026-05-14)
 
 ## Plan

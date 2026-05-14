@@ -69,7 +69,7 @@ private:
         OriginalCentered,
     };
 
-    ViewportScalingMode m_scalingMode = ViewportScalingMode::MaxAspectFit;
+    ViewportScalingMode m_scalingMode = ViewportScalingMode::OriginalCentered;
     u32 m_nativeWidth = 0;
     u32 m_nativeHeight = 0;
     u32 m_lastRenderWidth = 0;

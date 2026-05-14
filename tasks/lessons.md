@@ -4,6 +4,19 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Editor/Toolbar - Tool Panel Startup Ownership Contract
+
+WRONG:
+Restoring Terrain/Foliage panel visibility directly from saved panel layout prefs and treating embedded panel previews as the primary terrain preview surface, which lets tool-owned panels reopen on startup even though `Selection Tool` is the default and splits preview feedback away from the viewport.
+
+CORRECT:
+Reassert `Selection Tool` ownership after loading panel layout prefs so tool-owned panels start closed, and keep terrain preview feedback in the viewport overlay path while the panel only configures the preview state.
+
+RULE:
+Panels owned by editor tools must not override the default tool on startup; restore the tool state first, and keep interactive scene previews in the viewport rather than duplicating them inside configuration panels.
+
+---
+
 ### Physics/Gameplay - Fixed-Step Body Presentation Contract
 
 WRONG:
@@ -1814,6 +1827,19 @@ Always source gizmo rect from the actual rendered viewport image rectangle (`ima
 
 RULE:
 Any viewport UI chrome changes (toolbars/overlays) must not change gizmo/world projection mapping; gizmo rect must remain image-anchored
+
+---
+
+### Editor/UI - Popup Draw List Ownership Contract
+
+❌ WRONG:
+Rendering custom popup row text/icons through the parent toolbar window draw list after `BeginPopup(...)`, which leaves the popup hit targets alive but the visible content clipped or missing.
+
+✅ CORRECT:
+When a popup uses custom `AddText` or `AddImage` drawing, fetch the draw list from the popup window after `BeginPopup(...)` and render row visuals there.
+
+RULE:
+Custom-drawn ImGui popup content must use the popup window's draw list, not the parent control's draw list.
 
 ---
 

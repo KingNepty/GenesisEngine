@@ -25,6 +25,9 @@ enum class EditorIconKind : u8
     Animation,
     Animator,
     Audio,
+    ToolbarSelection,
+    ToolbarTerrain,
+    ToolbarFoliage,
     Unknown,
 };
 
@@ -70,6 +73,9 @@ private:
     IconHandle m_animationIcon{};
     IconHandle m_animatorIcon{};
     IconHandle m_audioIcon{};
+    IconHandle m_toolbarSelectionIcon{};
+    IconHandle m_toolbarTerrainIcon{};
+    IconHandle m_toolbarFoliageIcon{};
     IconHandle m_unknownIcon{};
 };
 

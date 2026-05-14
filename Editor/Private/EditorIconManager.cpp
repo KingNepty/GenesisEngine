@@ -120,6 +120,18 @@ bool EditorIconManager::Initialize(Render::Renderer& renderer, const char* proje
     {
         allLoaded = CreateFallbackIcon(renderer, 176, 126, 214, m_audioIcon) && allLoaded;
     }
+    if (!tryLoadAny({"SelectionTool.png", "selectionTool.png", "selectiontool.png"}, m_toolbarSelectionIcon))
+    {
+        allLoaded = CreateFallbackIcon(renderer, 96, 162, 224, m_toolbarSelectionIcon) && allLoaded;
+    }
+    if (!tryLoadAny({"terrainTool.png", "TerrainTool.png", "terraintool.png"}, m_toolbarTerrainIcon))
+    {
+        allLoaded = CreateFallbackIcon(renderer, 108, 186, 108, m_toolbarTerrainIcon) && allLoaded;
+    }
+    if (!tryLoadAny({"FoliageTool.png", "foliageTool.png", "foliagetool.png"}, m_toolbarFoliageIcon))
+    {
+        allLoaded = CreateFallbackIcon(renderer, 124, 182, 96, m_toolbarFoliageIcon) && allLoaded;
+    }
 
     if (!CreateFallbackIcon(renderer, 132, 132, 132, m_unknownIcon))
     {
@@ -147,6 +159,9 @@ void EditorIconManager::Shutdown()
     m_animationIcon = {};
     m_animatorIcon = {};
     m_audioIcon = {};
+    m_toolbarSelectionIcon = {};
+    m_toolbarTerrainIcon = {};
+    m_toolbarFoliageIcon = {};
     m_unknownIcon = {};
     m_initialized = false;
 }
@@ -166,6 +181,9 @@ void* EditorIconManager::GetIconTextureId(EditorIconKind kind) const
         case EditorIconKind::Animation:handle = &m_animationIcon; break;
         case EditorIconKind::Animator: handle = &m_animatorIcon; break;
         case EditorIconKind::Audio:    handle = &m_audioIcon; break;
+        case EditorIconKind::ToolbarSelection: handle = &m_toolbarSelectionIcon; break;
+        case EditorIconKind::ToolbarTerrain:   handle = &m_toolbarTerrainIcon; break;
+        case EditorIconKind::ToolbarFoliage:   handle = &m_toolbarFoliageIcon; break;
         case EditorIconKind::Unknown:  handle = &m_unknownIcon; break;
         default:                       handle = &m_unknownIcon; break;
     }
