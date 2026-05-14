@@ -8,6 +8,7 @@
 
 genesis_add_module(
     NAME Renderer
+    PCH Private/RendererPch.h
     SOURCES
         Private/Vulkan/VulkanDevice.cpp
         Private/Vulkan/VulkanSwapchain.cpp
@@ -30,6 +31,7 @@ genesis_add_module(
         Include/Genesis/Renderer/RHI.h
         Include/Genesis/Renderer/ShadowTypes.h
         Include/Genesis/Renderer/FrameGraph.h
+        Private/RendererPch.h
         Private/Vulkan/VulkanDevice.h
         Private/Vulkan/VulkanSwapchain.h
         Private/Vulkan/VulkanSync.h

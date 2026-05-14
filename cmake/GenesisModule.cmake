@@ -6,6 +6,7 @@
 
 # genesis_add_module(
 #   NAME        <module_name>       e.g., "Core", "Renderer", "ECS"
+#   PCH         <header_path>       Optional target-local precompiled header relative to module root
 #   SOURCES     <src1> <src2> ...   All .cpp files (explicit, no GLOB)
 #   HEADERS     <hdr1> <hdr2> ...   All .h files (explicit, no GLOB)
 #   PUBLIC_DEPS <dep1> <dep2> ...   PUBLIC target_link_libraries
@@ -19,7 +20,7 @@
 #
 function(genesis_add_module)
     # Parse arguments
-    set(oneValueArgs NAME)
+    set(oneValueArgs NAME PCH)
     set(multiValueArgs SOURCES HEADERS PUBLIC_DEPS PRIVATE_DEPS)
     cmake_parse_arguments(MOD "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -69,6 +70,13 @@ function(genesis_add_module)
 
     if(MOD_PRIVATE_DEPS)
         target_link_libraries(${TARGET_NAME} PRIVATE ${MOD_PRIVATE_DEPS})
+    endif()
+
+    if(MOD_PCH)
+        target_precompile_headers(${TARGET_NAME}
+            PRIVATE
+                "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/${MOD_PCH}>"
+        )
     endif()
 
     # Apply standard properties

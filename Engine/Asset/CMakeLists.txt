@@ -7,6 +7,7 @@
 
 genesis_add_module(
     NAME Asset
+    PCH Private/AssetPch.h
     SOURCES
         Private/AssetRegistry.cpp
         Private/AssetLoader.cpp
@@ -28,6 +29,7 @@ genesis_add_module(
         Include/Genesis/Asset/AssetID.h
         Include/Genesis/Asset/AssetDescriptor.h
         Include/Genesis/Asset/AssetDatabase.h
+        Private/AssetPch.h
     PUBLIC_DEPS
         Genesis::Core
         Genesis::JobSystem

@@ -4,6 +4,7 @@
 #include <Genesis/Editor/PreviewRenderer.h>
 
 #include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/GenaReader.h>
 #include <Genesis/Renderer/Renderer.h>
 #include <Genesis/Core/Containers/Span.h>
 #include <Genesis/Scene/MaterialSource.h>
@@ -16,6 +17,8 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <vector>
 
 namespace Genesis::Editor
@@ -128,6 +131,69 @@ struct CpuTexture2D
         {
             *p = '/';
         }
+    }
+
+    return true;
+}
+
+[[nodiscard]] bool ResolveRuntimePathAbsolute(const Asset::AssetDescriptor& descriptor,
+                                              const char* projectRoot,
+                                              char* outPath,
+                                              usize outPathSize)
+{
+    if (outPath == nullptr || outPathSize == 0 || descriptor.runtimePath[0] == '\0')
+    {
+        return false;
+    }
+
+    if (IsAbsolutePath(descriptor.runtimePath) || projectRoot == nullptr || projectRoot[0] == '\0')
+    {
+        std::snprintf(outPath, outPathSize, "%s", descriptor.runtimePath);
+    }
+    else
+    {
+        std::snprintf(outPath, outPathSize, "%s/%s", projectRoot, descriptor.runtimePath);
+    }
+
+    for (char* p = outPath; *p != '\0'; ++p)
+    {
+        if (*p == '\\')
+        {
+            *p = '/';
+        }
+    }
+
+    return true;
+}
+
+[[nodiscard]] bool LoadBinaryFile(const char* absolutePath,
+                                  std::vector<u8>& outBytes)
+{
+    outBytes.clear();
+
+    if (absolutePath == nullptr || absolutePath[0] == '\0')
+    {
+        return false;
+    }
+
+    std::ifstream stream(absolutePath, std::ios::binary | std::ios::ate);
+    if (!stream.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize byteCount = stream.tellg();
+    if (byteCount <= 0)
+    {
+        return false;
+    }
+
+    outBytes.resize(static_cast<usize>(byteCount));
+    stream.seekg(0, std::ios::beg);
+    if (!stream.read(reinterpret_cast<char*>(outBytes.data()), byteCount))
+    {
+        outBytes.clear();
+        return false;
     }
 
     return true;
@@ -247,6 +313,414 @@ struct CpuTexture2D
         static_cast<f32>(texture.pixels[offset + 0u]) / 255.0f,
         static_cast<f32>(texture.pixels[offset + 1u]) / 255.0f,
         static_cast<f32>(texture.pixels[offset + 2u]) / 255.0f);
+}
+
+[[nodiscard]] bool TryReadMeshIndex(const Asset::GenaMeshView& view,
+                                    u32 indexOffset,
+                                    u32& outVertexIndex)
+{
+    outVertexIndex = 0;
+
+    if (view.indexElementSize == sizeof(u16))
+    {
+        const usize byteOffset = static_cast<usize>(indexOffset) * sizeof(u16);
+        if (byteOffset > view.indexData.Size() || (view.indexData.Size() - byteOffset) < sizeof(u16))
+        {
+            return false;
+        }
+
+        u16 value = 0;
+        std::memcpy(&value, view.indexData.Data() + byteOffset, sizeof(u16));
+        outVertexIndex = static_cast<u32>(value);
+        return true;
+    }
+
+    if (view.indexElementSize == sizeof(u32))
+    {
+        const usize byteOffset = static_cast<usize>(indexOffset) * sizeof(u32);
+        if (byteOffset > view.indexData.Size() || (view.indexData.Size() - byteOffset) < sizeof(u32))
+        {
+            return false;
+        }
+
+        u32 value = 0;
+        std::memcpy(&value, view.indexData.Data() + byteOffset, sizeof(u32));
+        outVertexIndex = value;
+        return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool TryReadMeshPosition(const Asset::GenaMeshView& view,
+                                       u32 vertexIndex,
+                                       Vec3& outPosition)
+{
+    outPosition = Vec3::Zero();
+
+    if (view.vertexStride < sizeof(f32) * 3u)
+    {
+        return false;
+    }
+
+    const usize byteOffset = static_cast<usize>(vertexIndex) * static_cast<usize>(view.vertexStride);
+    if (byteOffset > view.vertexData.Size() || (view.vertexData.Size() - byteOffset) < (sizeof(f32) * 3u))
+    {
+        return false;
+    }
+
+    f32 xyz[3] = {};
+    std::memcpy(xyz, view.vertexData.Data() + byteOffset, sizeof(xyz));
+    outPosition = Vec3(xyz[0], xyz[1], xyz[2]);
+    return true;
+}
+
+[[nodiscard]] bool ComputeMeshBounds(const Asset::GenaMeshView& meshView,
+                                     Vec3& outMin,
+                                     Vec3& outMax)
+{
+    bool hasBounds = false;
+    outMin = Vec3::Zero();
+    outMax = Vec3::Zero();
+
+    auto expandBounds = [&](const Vec3& position)
+    {
+        if (!hasBounds)
+        {
+            outMin = position;
+            outMax = position;
+            hasBounds = true;
+            return;
+        }
+
+        outMin.x = std::min(outMin.x, position.x);
+        outMin.y = std::min(outMin.y, position.y);
+        outMin.z = std::min(outMin.z, position.z);
+        outMax.x = std::max(outMax.x, position.x);
+        outMax.y = std::max(outMax.y, position.y);
+        outMax.z = std::max(outMax.z, position.z);
+    };
+
+    if (meshView.subMeshCount > 0 && meshView.HasSubMeshBounds())
+    {
+        for (u32 i = 0; i < meshView.subMeshCount; ++i)
+        {
+            const AABB subMeshBounds = meshView.GetSubMeshBounds(i);
+            expandBounds(subMeshBounds.min);
+            expandBounds(subMeshBounds.max);
+        }
+    }
+
+    if (hasBounds)
+    {
+        return true;
+    }
+
+    for (u32 vertexIndex = 0; vertexIndex < meshView.vertexCount; ++vertexIndex)
+    {
+        Vec3 position = Vec3::Zero();
+        if (!TryReadMeshPosition(meshView, vertexIndex, position))
+        {
+            return false;
+        }
+
+        expandBounds(position);
+    }
+
+    return hasBounds;
+}
+
+[[nodiscard]] Vec3 RotatePreviewPosition(const Vec3& position)
+{
+    static constexpr f32 kYawRadians = -0.68f;
+    static constexpr f32 kPitchRadians = 0.52f;
+
+    const f32 yawCos = std::cos(kYawRadians);
+    const f32 yawSin = std::sin(kYawRadians);
+    const f32 pitchCos = std::cos(kPitchRadians);
+    const f32 pitchSin = std::sin(kPitchRadians);
+
+    const Vec3 yawRotated(
+        position.x * yawCos + position.z * yawSin,
+        position.y,
+        -position.x * yawSin + position.z * yawCos);
+
+    return Vec3(
+        yawRotated.x,
+        yawRotated.y * pitchCos - yawRotated.z * pitchSin,
+        yawRotated.y * pitchSin + yawRotated.z * pitchCos);
+}
+
+[[nodiscard]] f32 EdgeFunction(const Vec2& a,
+                               const Vec2& b,
+                               const Vec2& c)
+{
+    return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+}
+
+[[nodiscard]] bool BuildPreviewPixelsFromMesh(const Asset::GenaMeshView& meshView,
+                                              u32 previewSize,
+                                              std::vector<u8>& outPixels)
+{
+    if (previewSize < 16u)
+    {
+        previewSize = 16u;
+    }
+
+    if (meshView.vertexCount == 0 || meshView.indexCount < 3 || meshView.vertexStride < (sizeof(f32) * 3u))
+    {
+        return false;
+    }
+
+    Vec3 boundsMin = Vec3::Zero();
+    Vec3 boundsMax = Vec3::Zero();
+    if (!ComputeMeshBounds(meshView, boundsMin, boundsMax))
+    {
+        return false;
+    }
+
+    const Vec3 center = (boundsMin + boundsMax) * 0.5f;
+    const Vec3 extent = boundsMax - boundsMin;
+    f32 maxExtent = std::max(extent.x, std::max(extent.y, extent.z));
+    if (maxExtent < 1e-4f)
+    {
+        maxExtent = 1.0f;
+    }
+
+    struct MeshPreviewVertex
+    {
+        Vec3 viewPosition = Vec3::Zero();
+        Vec2 screenPosition = Vec2::Zero();
+    };
+
+    std::vector<MeshPreviewVertex> previewVertices(meshView.vertexCount);
+    Vec3 viewMin = Vec3::Zero();
+    Vec3 viewMax = Vec3::Zero();
+    bool hasViewBounds = false;
+    for (u32 vertexIndex = 0; vertexIndex < meshView.vertexCount; ++vertexIndex)
+    {
+        Vec3 position = Vec3::Zero();
+        if (!TryReadMeshPosition(meshView, vertexIndex, position))
+        {
+            return false;
+        }
+
+        const Vec3 normalized = (position - center) * (1.9f / maxExtent);
+        const Vec3 viewPosition = RotatePreviewPosition(normalized);
+        previewVertices[vertexIndex].viewPosition = viewPosition;
+
+        if (!hasViewBounds)
+        {
+            viewMin = viewPosition;
+            viewMax = viewPosition;
+            hasViewBounds = true;
+        }
+        else
+        {
+            viewMin.x = std::min(viewMin.x, viewPosition.x);
+            viewMin.y = std::min(viewMin.y, viewPosition.y);
+            viewMin.z = std::min(viewMin.z, viewPosition.z);
+            viewMax.x = std::max(viewMax.x, viewPosition.x);
+            viewMax.y = std::max(viewMax.y, viewPosition.y);
+            viewMax.z = std::max(viewMax.z, viewPosition.z);
+        }
+    }
+
+    if (!hasViewBounds)
+    {
+        return false;
+    }
+
+    const f32 viewWidth = std::max(viewMax.x - viewMin.x, 0.1f);
+    const f32 viewHeight = std::max(viewMax.y - viewMin.y, 0.1f);
+    const f32 screenScale = (0.74f * static_cast<f32>(previewSize)) / std::max(viewWidth, viewHeight);
+    const f32 targetCenterY = static_cast<f32>(previewSize) * 0.53f;
+    const f32 centerX = static_cast<f32>(previewSize) * 0.5f - ((viewMin.x + viewMax.x) * 0.5f * screenScale);
+    const f32 centerY = targetCenterY + ((viewMin.y + viewMax.y) * 0.5f * screenScale);
+
+    f32 meshBottomY = 0.0f;
+    bool hasBottom = false;
+    for (MeshPreviewVertex& previewVertex : previewVertices)
+    {
+        previewVertex.screenPosition = Vec2(
+            centerX + previewVertex.viewPosition.x * screenScale,
+            centerY - previewVertex.viewPosition.y * screenScale);
+
+        if (!hasBottom)
+        {
+            meshBottomY = previewVertex.screenPosition.y;
+            hasBottom = true;
+        }
+        else
+        {
+            meshBottomY = std::max(meshBottomY, previewVertex.screenPosition.y);
+        }
+    }
+
+    outPixels.clear();
+    outPixels.resize(static_cast<usize>(previewSize) * static_cast<usize>(previewSize) * 4u, 0u);
+    std::vector<f32> depthBuffer(
+        static_cast<usize>(previewSize) * static_cast<usize>(previewSize),
+        -std::numeric_limits<f32>::infinity());
+
+    const f32 invPreviewSize = 1.0f / static_cast<f32>(previewSize);
+    for (u32 y = 0; y < previewSize; ++y)
+    {
+        const f32 v = static_cast<f32>(y) * invPreviewSize;
+        for (u32 x = 0; x < previewSize; ++x)
+        {
+            const f32 u = static_cast<f32>(x) * invPreviewSize;
+            const f32 verticalMix = std::clamp(1.0f - v, 0.0f, 1.0f);
+            const f32 horizontalMix = 1.0f - std::abs(u - 0.5f) * 2.0f;
+            Vec3 color = Vec3(0.07f, 0.08f, 0.10f) * (1.0f - verticalMix)
+                + Vec3(0.16f, 0.18f, 0.21f) * verticalMix;
+            color += Vec3(0.03f, 0.04f, 0.05f) * std::max(horizontalMix, 0.0f);
+
+            const usize pixelOffset = (static_cast<usize>(y) * static_cast<usize>(previewSize) + static_cast<usize>(x)) * 4u;
+            outPixels[pixelOffset + 0u] = LinearToSrgbByte(color.x);
+            outPixels[pixelOffset + 1u] = LinearToSrgbByte(color.y);
+            outPixels[pixelOffset + 2u] = LinearToSrgbByte(color.z);
+            outPixels[pixelOffset + 3u] = 255u;
+        }
+    }
+
+    if (hasBottom)
+    {
+        const f32 shadowCenterX = static_cast<f32>(previewSize) * 0.5f;
+        const f32 shadowCenterY = std::min(meshBottomY + static_cast<f32>(previewSize) * 0.05f,
+                                           static_cast<f32>(previewSize) * 0.82f);
+        const f32 shadowRadiusX = static_cast<f32>(previewSize) * 0.24f;
+        const f32 shadowRadiusY = static_cast<f32>(previewSize) * 0.08f;
+
+        for (u32 y = 0; y < previewSize; ++y)
+        {
+            for (u32 x = 0; x < previewSize; ++x)
+            {
+                const f32 dx = (static_cast<f32>(x) + 0.5f - shadowCenterX) / shadowRadiusX;
+                const f32 dy = (static_cast<f32>(y) + 0.5f - shadowCenterY) / shadowRadiusY;
+                const f32 distance = dx * dx + dy * dy;
+                if (distance >= 1.0f)
+                {
+                    continue;
+                }
+
+                const f32 shadow = (1.0f - distance) * 0.18f;
+                const usize pixelOffset = (static_cast<usize>(y) * static_cast<usize>(previewSize) + static_cast<usize>(x)) * 4u;
+                const f32 currentR = static_cast<f32>(outPixels[pixelOffset + 0u]) / 255.0f;
+                const f32 currentG = static_cast<f32>(outPixels[pixelOffset + 1u]) / 255.0f;
+                const f32 currentB = static_cast<f32>(outPixels[pixelOffset + 2u]) / 255.0f;
+                outPixels[pixelOffset + 0u] = FloatToByte(currentR * (1.0f - shadow));
+                outPixels[pixelOffset + 1u] = FloatToByte(currentG * (1.0f - shadow));
+                outPixels[pixelOffset + 2u] = FloatToByte(currentB * (1.0f - shadow));
+            }
+        }
+    }
+
+    static constexpr u32 kMaxPreviewTriangles = 4096u;
+    const u32 triangleCount = meshView.indexCount / 3u;
+    const u32 triangleStep = (triangleCount > kMaxPreviewTriangles)
+        ? std::max(1u, triangleCount / kMaxPreviewTriangles)
+        : 1u;
+
+    const Vec3 lightDirection = NormalizeSafe(Vec3(-0.42f, 0.58f, 0.70f));
+    const Vec3 viewDirection = Vec3(0.0f, 0.0f, 1.0f);
+    bool renderedAnyTriangle = false;
+
+    // Keep the thumbnail generation CPU-only and deterministic so the browser
+    // can cache once per mesh without taking ownership of renderer scene state.
+    for (u32 triangleIndex = 0; triangleIndex < triangleCount; triangleIndex += triangleStep)
+    {
+        u32 index0 = 0;
+        u32 index1 = 0;
+        u32 index2 = 0;
+        if (!TryReadMeshIndex(meshView, triangleIndex * 3u + 0u, index0)
+            || !TryReadMeshIndex(meshView, triangleIndex * 3u + 1u, index1)
+            || !TryReadMeshIndex(meshView, triangleIndex * 3u + 2u, index2)
+            || index0 >= meshView.vertexCount
+            || index1 >= meshView.vertexCount
+            || index2 >= meshView.vertexCount)
+        {
+            continue;
+        }
+
+        const MeshPreviewVertex& v0 = previewVertices[index0];
+        const MeshPreviewVertex& v1 = previewVertices[index1];
+        const MeshPreviewVertex& v2 = previewVertices[index2];
+
+        const Vec3 edgeA = v1.viewPosition - v0.viewPosition;
+        const Vec3 edgeB = v2.viewPosition - v0.viewPosition;
+        const Vec3 normal = NormalizeSafe(Cross3(edgeA, edgeB));
+
+        const f32 minXf = std::floor(std::min(v0.screenPosition.x, std::min(v1.screenPosition.x, v2.screenPosition.x)));
+        const f32 minYf = std::floor(std::min(v0.screenPosition.y, std::min(v1.screenPosition.y, v2.screenPosition.y)));
+        const f32 maxXf = std::ceil(std::max(v0.screenPosition.x, std::max(v1.screenPosition.x, v2.screenPosition.x)));
+        const f32 maxYf = std::ceil(std::max(v0.screenPosition.y, std::max(v1.screenPosition.y, v2.screenPosition.y)));
+
+        const i32 minX = std::max(0, static_cast<i32>(minXf));
+        const i32 minY = std::max(0, static_cast<i32>(minYf));
+        const i32 maxX = std::min(static_cast<i32>(previewSize) - 1, static_cast<i32>(maxXf));
+        const i32 maxY = std::min(static_cast<i32>(previewSize) - 1, static_cast<i32>(maxYf));
+        if (minX > maxX || minY > maxY)
+        {
+            continue;
+        }
+
+        const f32 area = EdgeFunction(v0.screenPosition, v1.screenPosition, v2.screenPosition);
+        if (std::abs(area) <= 1e-5f)
+        {
+            continue;
+        }
+
+        const f32 triangleHeight = ((v0.viewPosition.y + v1.viewPosition.y + v2.viewPosition.y) / 3.0f) - viewMin.y;
+        const f32 heightAlpha = std::clamp(triangleHeight / std::max(viewHeight, 0.001f), 0.0f, 1.0f);
+        const Vec3 baseColor = Vec3(0.30f, 0.54f, 0.77f) * (1.0f - heightAlpha)
+            + Vec3(0.77f, 0.84f, 0.91f) * heightAlpha;
+        const f32 diffuse = 0.22f + 0.78f * std::max(0.0f, Dot3(normal, lightDirection));
+        const f32 rim = std::pow(1.0f - std::max(0.0f, Dot3(normal, viewDirection)), 2.4f);
+        const Vec3 triangleColor = baseColor * diffuse + Vec3(0.10f, 0.11f, 0.12f) * rim;
+
+        for (i32 pixelY = minY; pixelY <= maxY; ++pixelY)
+        {
+            for (i32 pixelX = minX; pixelX <= maxX; ++pixelX)
+            {
+                const Vec2 samplePoint(static_cast<f32>(pixelX) + 0.5f,
+                                       static_cast<f32>(pixelY) + 0.5f);
+                const f32 w0 = EdgeFunction(v1.screenPosition, v2.screenPosition, samplePoint);
+                const f32 w1 = EdgeFunction(v2.screenPosition, v0.screenPosition, samplePoint);
+                const f32 w2 = EdgeFunction(v0.screenPosition, v1.screenPosition, samplePoint);
+
+                const bool inside = (area > 0.0f)
+                    ? (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f)
+                    : (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f);
+                if (!inside)
+                {
+                    continue;
+                }
+
+                const f32 invArea = 1.0f / area;
+                const f32 bary0 = w0 * invArea;
+                const f32 bary1 = w1 * invArea;
+                const f32 bary2 = w2 * invArea;
+                const f32 depth = bary0 * v0.viewPosition.z + bary1 * v1.viewPosition.z + bary2 * v2.viewPosition.z;
+
+                const usize depthIndex = static_cast<usize>(pixelY) * static_cast<usize>(previewSize) + static_cast<usize>(pixelX);
+                if (depth <= depthBuffer[depthIndex])
+                {
+                    continue;
+                }
+
+                depthBuffer[depthIndex] = depth;
+                const usize pixelOffset = depthIndex * 4u;
+                outPixels[pixelOffset + 0u] = LinearToSrgbByte(triangleColor.x);
+                outPixels[pixelOffset + 1u] = LinearToSrgbByte(triangleColor.y);
+                outPixels[pixelOffset + 2u] = LinearToSrgbByte(triangleColor.z);
+                outPixels[pixelOffset + 3u] = 255u;
+                renderedAnyTriangle = true;
+            }
+        }
+    }
+
+    return renderedAnyTriangle;
 }
 
 [[nodiscard]] bool BuildPreviewPixelsFromMaterial(const Scene::MaterialComponent& material,
@@ -407,6 +881,7 @@ bool PreviewRenderer::IsConfigured() const
 void PreviewRenderer::InvalidateAll()
 {
     m_materialPreviewCache.clear();
+    m_meshPreviewCache.clear();
     m_defaultMaterialPreview = {};
     m_defaultMaterialPreviewSize = 0;
 }
@@ -419,6 +894,7 @@ void PreviewRenderer::Invalidate(Asset::AssetID assetId)
     }
 
     m_materialPreviewCache.erase(BuildAssetKey(assetId));
+    m_meshPreviewCache.erase(BuildAssetKey(assetId));
 }
 
 void* PreviewRenderer::GetMaterialPreviewTexture(Asset::AssetID materialAssetId,
@@ -467,6 +943,55 @@ void* PreviewRenderer::GetMaterialPreviewTexture(Asset::AssetID materialAssetId,
     entry.textureId = textureId;
     entry.valid = true;
     m_materialPreviewCache.emplace(key, entry);
+    return textureId;
+}
+
+void* PreviewRenderer::GetMeshPreviewTexture(Asset::AssetID meshAssetId,
+                                             u32 previewSize)
+{
+    if (!meshAssetId.IsValid() || !IsConfigured())
+    {
+        return nullptr;
+    }
+
+    const u64 key = BuildAssetKey(meshAssetId);
+    const auto cached = m_meshPreviewCache.find(key);
+    if (cached != m_meshPreviewCache.end())
+    {
+        return cached->second.valid ? cached->second.textureId : nullptr;
+    }
+
+    if (m_meshPreviewCache.size() >= kMaxMeshPreviewCacheEntries)
+    {
+        return nullptr;
+    }
+
+    std::vector<u8> pixels;
+    if (!BuildMeshPreviewPixels(meshAssetId, previewSize, pixels))
+    {
+        m_meshPreviewCache.emplace(key, PreviewCacheEntry{});
+        return nullptr;
+    }
+
+    u32 textureSlot = 0;
+    void* textureId = nullptr;
+    if (!m_renderer->RegisterRuntimeTextureRgba8ImGui(
+            Span<const u8>(pixels.data(), pixels.size()),
+            previewSize,
+            previewSize,
+            textureSlot,
+            textureId,
+            false)
+        || textureId == nullptr)
+    {
+        m_meshPreviewCache.emplace(key, PreviewCacheEntry{});
+        return nullptr;
+    }
+
+    PreviewCacheEntry entry{};
+    entry.textureId = textureId;
+    entry.valid = true;
+    m_meshPreviewCache.emplace(key, entry);
     return textureId;
 }
 
@@ -567,6 +1092,48 @@ bool PreviewRenderer::BuildMaterialPreviewPixels(Asset::AssetID materialAssetId,
         hasAlbedoTexture ? &albedoTexture : nullptr,
         hasNormalTexture ? &normalTexture : nullptr,
         outPixels);
+}
+
+bool PreviewRenderer::BuildMeshPreviewPixels(Asset::AssetID meshAssetId,
+                                             u32 previewSize,
+                                             std::vector<u8>& outPixels) const
+{
+    if (m_assetDatabase == nullptr || !meshAssetId.IsValid())
+    {
+        return false;
+    }
+
+    const Asset::AssetDescriptor* descriptor = m_assetDatabase->FindByID(meshAssetId);
+    if (descriptor == nullptr || descriptor->runtimePath[0] == '\0')
+    {
+        return false;
+    }
+
+    char runtimePath[1024] = {};
+    if (!ResolveRuntimePathAbsolute(*descriptor, m_projectRoot, runtimePath, sizeof(runtimePath)))
+    {
+        return false;
+    }
+
+    std::vector<u8> fileBytes;
+    if (!LoadBinaryFile(runtimePath, fileBytes))
+    {
+        return false;
+    }
+
+    const auto documentResult = Asset::ParseGenaDocument(Span<const u8>(fileBytes.data(), fileBytes.size()));
+    if (documentResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(documentResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    return BuildPreviewPixelsFromMesh(meshResult.Value(), previewSize, outPixels);
 }
 
 } // namespace Genesis::Editor

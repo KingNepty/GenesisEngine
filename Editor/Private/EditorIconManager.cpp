@@ -108,7 +108,15 @@ bool EditorIconManager::Initialize(Render::Renderer& renderer, const char* proje
     {
         allLoaded = CreateFallbackIcon(renderer, 108, 186, 108, m_textureIcon) && allLoaded;
     }
-    if (!tryLoadAny({"audio.png", "Audio.png"}, m_audioIcon))
+    if (!tryLoadAny({"animation.png", "Animation.png", "animations.png", "Animations.png", "file.png", "File.png"}, m_animationIcon))
+    {
+        allLoaded = CreateFallbackIcon(renderer, 255, 150, 120, m_animationIcon) && allLoaded;
+    }
+    if (!tryLoadAny({"animator.png", "Animator.png", "file.png", "File.png"}, m_animatorIcon))
+    {
+        allLoaded = CreateFallbackIcon(renderer, 202, 166, 88, m_animatorIcon) && allLoaded;
+    }
+    if (!tryLoadAny({"audioAsset.png", "AudioAsset.png", "audio.png", "Audio.png"}, m_audioIcon))
     {
         allLoaded = CreateFallbackIcon(renderer, 176, 126, 214, m_audioIcon) && allLoaded;
     }
@@ -136,6 +144,8 @@ void EditorIconManager::Shutdown()
     m_materialIcon = {};
     m_sceneIcon = {};
     m_textureIcon = {};
+    m_animationIcon = {};
+    m_animatorIcon = {};
     m_audioIcon = {};
     m_unknownIcon = {};
     m_initialized = false;
@@ -153,6 +163,8 @@ void* EditorIconManager::GetIconTextureId(EditorIconKind kind) const
         case EditorIconKind::Material: handle = &m_materialIcon; break;
         case EditorIconKind::Scene:    handle = &m_sceneIcon; break;
         case EditorIconKind::Texture:  handle = &m_textureIcon; break;
+        case EditorIconKind::Animation:handle = &m_animationIcon; break;
+        case EditorIconKind::Animator: handle = &m_animatorIcon; break;
         case EditorIconKind::Audio:    handle = &m_audioIcon; break;
         case EditorIconKind::Unknown:  handle = &m_unknownIcon; break;
         default:                       handle = &m_unknownIcon; break;

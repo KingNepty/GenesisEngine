@@ -226,6 +226,7 @@ If ANY answer is uncertain → NOT DONE
 * Fix root causes, not symptoms
 * Keep changes minimal, but fully correct
 * Maintain senior-level engineering standards at all times
+* Add useful comments when they improve understanding of engine architecture, ownership, rendering/UI contracts, or tweak-heavy ImGui styling values such as colors, spacing, and sizes
 
 ### Editor Panel Readability Rule
 

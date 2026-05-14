@@ -24,7 +24,7 @@ set_target_properties(Sandbox PROPERTIES
 # Avoid LNK1168 when a previous Sandbox instance is still running.
 if(WIN32)
     add_custom_command(TARGET Sandbox PRE_LINK
-        COMMAND cmd /c "taskkill /F /IM Sandbox.exe >NUL 2>NUL || exit /b 0"
+        COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (Get-Process -Name Sandbox -ErrorAction SilentlyContinue) { Stop-Process -Name Sandbox -Force }"
         VERBATIM
     )
 endif()
@@ -97,9 +97,5 @@ foreach(SHADER IN LISTS SHADER_SOURCES)
     list(APPEND SHADER_SPV_OUTPUTS "${SPV_OUTPUT}")
 endforeach()
 
-add_custom_target(CompileShaders ALL DEPENDS ${SHADER_SPV_OUTPUTS})
+add_custom_target(CompileShaders DEPENDS ${SHADER_SPV_OUTPUTS})
 add_dependencies(Sandbox CompileShaders)
-
-if(TARGET GenesisEditor)
-    add_dependencies(GenesisEditor CompileShaders)
-endif()

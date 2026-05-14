@@ -10,6 +10,7 @@
 
 genesis_add_module(
     NAME Runtime
+    PCH Private/RuntimePch.h
     SOURCES
         Private/AssetManager.cpp
         Private/EngineConfig.cpp
@@ -39,6 +40,7 @@ genesis_add_module(
         Include/Genesis/Runtime/Profiling/CPUTimer.h
         Include/Genesis/Runtime/Profiling/GPUTimer.h
         Include/Genesis/Runtime/Profiling/ProfilerManager.h
+        Private/RuntimePch.h
     PUBLIC_DEPS
         Genesis::Core
         Genesis::Platform
@@ -52,4 +54,9 @@ genesis_add_module(
     PRIVATE_DEPS
         imgui_impl
         Genesis::Lua
+)
+
+set_source_files_properties(
+    ${tracy_SOURCE_DIR}/public/TracyClient.cpp
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )

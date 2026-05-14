@@ -74,6 +74,7 @@
 #include <ImGuizmo.h>
 
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <array>
@@ -150,6 +151,171 @@ struct CachedAnimationView
 
 static std::unordered_map<u64, CachedMeshView> s_meshViewCache;
 static std::unordered_map<u64, CachedAnimationView> s_animationViewCache;
+
+[[nodiscard]] static std::filesystem::path ResolveMeshRuntimePath(const char* runtimePath)
+{
+    if (runtimePath == nullptr || runtimePath[0] == '\0')
+    {
+        return {};
+    }
+
+    std::filesystem::path direct(runtimePath);
+    if (direct.is_absolute() && std::filesystem::exists(direct))
+    {
+        return direct;
+    }
+
+    std::filesystem::path probe = std::filesystem::current_path();
+    for (u32 i = 0; i < 8u; ++i)
+    {
+        const std::filesystem::path candidate = probe / direct;
+        if (std::filesystem::exists(candidate))
+        {
+            return candidate;
+        }
+
+        if (!probe.has_parent_path())
+        {
+            break;
+        }
+        probe = probe.parent_path();
+    }
+
+    return direct;
+}
+
+[[nodiscard]] static bool TryResolveMeshBoundsFromDescriptor(const Asset::AssetDescriptor& descriptor,
+                                                             Vec3& outCenter,
+                                                             Vec3& outHalfExtents)
+{
+    outCenter = Vec3::Zero();
+    outHalfExtents = Vec3(0.5f);
+
+    std::filesystem::path runtimePath = ResolveMeshRuntimePath(descriptor.runtimePath);
+    if (runtimePath.empty() || !std::filesystem::exists(runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    if (meshView.subMeshCount == 0 || !meshView.HasSubMeshBounds())
+    {
+        return false;
+    }
+
+    AABB bounds{};
+    for (u32 subMeshIndex = 0; subMeshIndex < meshView.subMeshCount; ++subMeshIndex)
+    {
+        bounds.Expand(meshView.GetSubMeshBounds(subMeshIndex));
+    }
+
+    if (!bounds.IsValid())
+    {
+        return false;
+    }
+
+    outCenter = bounds.Center();
+    outHalfExtents = bounds.Extents();
+    return true;
+}
+
+static void HydrateMeshCollisionMetadata(ECS::Registry& registry,
+                                         const Asset::AssetDatabase* assetDatabase)
+{
+    if (assetDatabase == nullptr)
+    {
+        return;
+    }
+
+    ECS::Query<ECS::Read<Scene::MeshComponent>> meshQuery(registry);
+    meshQuery.ForEachWithEntity([&](ECS::Entity entity, const Scene::MeshComponent& mesh)
+    {
+        if (!mesh.meshAssetId.IsValid())
+        {
+            return;
+        }
+
+        const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(mesh.meshAssetId);
+        if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Mesh)
+        {
+            return;
+        }
+
+        Vec3 centerOffset = Vec3::Zero();
+        Vec3 halfExtents = Vec3(0.5f);
+        static_cast<void>(TryResolveMeshBoundsFromDescriptor(*descriptor, centerOffset, halfExtents));
+        halfExtents = Vec3::Max(halfExtents, Vec3(0.001f));
+
+        Physics::ColliderComponent* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+        if (collider == nullptr)
+        {
+            if (!descriptor->meshSettings.generateCollisions)
+            {
+                return;
+            }
+
+            Physics::ColliderComponent generated{};
+            generated.type = Physics::ColliderType::Mesh;
+            generated.centerOffset = centerOffset;
+            generated.useMeshBounds = true;
+            generated.meshBoundsHalfExtents = halfExtents;
+            generated.halfExtents = halfExtents;
+            std::snprintf(generated.meshRuntimePath,
+                          sizeof(generated.meshRuntimePath),
+                          "%s",
+                          descriptor->runtimePath);
+            generated.dirty = true;
+            registry.AddComponent<Physics::ColliderComponent>(entity, generated);
+            return;
+        }
+
+        if (collider->type != Physics::ColliderType::Mesh)
+        {
+            return;
+        }
+
+        collider->centerOffset = centerOffset;
+        collider->useMeshBounds = true;
+        collider->meshBoundsHalfExtents = halfExtents;
+        collider->halfExtents = halfExtents;
+        std::snprintf(collider->meshRuntimePath,
+                      sizeof(collider->meshRuntimePath),
+                      "%s",
+                      descriptor->runtimePath);
+        collider->dirty = true;
+    });
+}
 
 struct RuntimeParticleInstance
 {
@@ -2050,7 +2216,8 @@ void NormalizeSlashes(std::string& path)
 
 [[nodiscard]] bool HydrateLinkedAnimatorControllers(ECS::Registry& registry,
                                                     const Asset::AssetDatabase* assetDatabase,
-                                                    const char* projectRoot)
+                                                    const char* projectRoot,
+                                                    bool onlyWhenEmpty = true)
 {
     if (assetDatabase == nullptr || projectRoot == nullptr || projectRoot[0] == '\0')
     {
@@ -2061,7 +2228,7 @@ void NormalizeSlashes(std::string& path)
     ECS::Query<ECS::Write<Scene::AnimatorComponent>> animatorQuery(registry);
     animatorQuery.ForEach([&](Scene::AnimatorComponent& animator)
     {
-        if (!animator.controllerAssetId.IsValid() || !Scene::IsAnimatorAuthoringEmpty(animator))
+        if (!animator.controllerAssetId.IsValid())
         {
             return;
         }
@@ -2069,7 +2236,7 @@ void NormalizeSlashes(std::string& path)
         if (!Scene::HydrateAnimatorFromControllerAsset(assetDatabase,
                                                        projectRoot,
                                                        animator,
-                                                       true))
+                                                       onlyWhenEmpty))
         {
             GEN_LOG_WARN(kLogCategory,
                          "[EditorApp] Failed to hydrate linked animator controller %llu:%llu",
@@ -6928,9 +7095,13 @@ bool EditorApp::OpenSceneFromPath(const char* scenePath)
 
     ClearRegistryEntities(dst, m_ctx->systemAllocator);
     CopyRegistryToRegistry(src, dst, m_ctx->systemAllocator);
+    HydrateMeshCollisionMetadata(dst, m_assetDatabase);
     EnsureSceneSettingsEntities(dst);
 
-    if (!HydrateLinkedAnimatorControllers(dst, m_assetDatabase, m_cachedProjectRootStr.c_str()))
+    if (!HydrateLinkedAnimatorControllers(dst,
+                                          m_assetDatabase,
+                                          m_cachedProjectRootStr.c_str(),
+                                          false))
     {
         GEN_LOG_WARN(kLogCategory,
                      "[EditorApp] Scene opened, but one or more linked animator controllers failed to hydrate.");
@@ -7688,6 +7859,7 @@ bool EditorApp::BeginRuntimePlaySession()
 
     m_runtimeRegistry = new ECS::Registry(m_ctx->systemAllocator);
     CopyRegistryToRegistry(*m_editorRegistry, *m_runtimeRegistry, m_ctx->systemAllocator);
+    HydrateMeshCollisionMetadata(*m_runtimeRegistry, m_assetDatabase);
     if (!HydrateLinkedAnimatorControllers(*m_runtimeRegistry, m_assetDatabase, m_cachedProjectRootStr.c_str()))
     {
         GEN_LOG_WARN(kLogCategory,

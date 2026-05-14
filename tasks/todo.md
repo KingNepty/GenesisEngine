@@ -1,3 +1,131 @@
+# TODO - Character Controller Child Capsule Prefab Fix (2026-05-14)
+
+## Follow-up Plan
+- [x] Verify the live controller update path supports root-owned controller plus child capsule collider.
+- [x] Patch `CharacterControllerSystem` so it resolves an attached child capsule shape and drives the root transform.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Follow-up Review
+- Root cause confirmed in live code: `CharacterControllerSystem` still queried only entities with `TransformComponent`, `CharacterControllerComponent`, and capsule `ColliderComponent` on the same entity, so a root-owned controller with a child capsule never moved the root.
+- Fix: controller update now resolves a capsule shape from the controller entity or an attached child capsule, computes the capsule from the shape world transform, excludes the root and shape entity from sweeps, and applies the final world movement delta back to the controller/root transform.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Scene Open Linked Animator Source Authority Fix (2026-05-14)
+
+## Plan
+- [x] Confirm scene open is keeping serialized linked animator payloads instead of reloading the authoritative `.ganimator` source.
+- [x] Make the shared editor hydration helper support forced reload and use that mode only for scene open.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: `OpenSceneFromPath(...)` reused the shared linked-controller hydration helper, but that helper only reloaded controllers when the in-scene `AnimatorComponent` authoring was empty. Scene-opened entities with stale serialized animator payloads therefore kept the scene copy instead of the authoritative `.ganimator` source, which could leave graph-backed characters in T-pose and later cause scene saves to write the stale payload back into the controller asset.
+- Fix: `HydrateLinkedAnimatorControllers(...)` now accepts an `onlyWhenEmpty` mode. `OpenSceneFromPath(...)` calls it with `false`, so scene open force-reloads linked animators from their `.ganimator` sources, while save, prefab export, and play-mode clone flows keep the previous empty-only behavior.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## Plan
+- [x] Confirm the bug is caused by controller/root and capsule collider living on different entities in a transform hierarchy.
+- [x] Resolve the active capsule shape from the controller entity or an attached child capsule, then drive the controller root from that shape.
+- [x] Exclude both root and child capsule from character movement queries and validate with a focused editor build.
+
+## Review
+- Root cause: `CharacterControllerSystem` only processed entities that had `TransformComponent`, `CharacterControllerComponent`, and capsule `ColliderComponent` on the same entity. A cleaner prefab with the controller on the character root and the capsule collider on a child meant the gameplay root was not driven by the capsule shape.
+- Fix: the controller now resolves its active capsule from either the controller entity itself or an attached child capsule collider. Movement uses the resolved shape's world center and scaled dimensions, but writes the resulting movement delta back to the controller/root transform.
+- Self-collision guard: movement queries now exclude both the controller root and the resolved child capsule entity.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Mesh Collision Scale Cache Invalidation Fix (2026-05-14)
+
+## Plan
+- [x] Re-read physics/transform lessons and confirm this stays in engine physics code.
+- [x] Make mesh triangle collision/query caches invalidate from the effective world matrix, not only `TransformComponent::version`.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: mesh triangle collision caches used `TransformComponent::version` as their only transform invalidation signal. Root mesh entities can expose updated `localScale` through `EffectiveWorldMatrix(...)` before the transform system increments `version`, leaving cached world-space triangles at the old scale.
+- Fix: `PhysicsNarrowphase.cpp` and `PhysicsQueries.cpp` now store the effective world matrix used to build cached mesh triangles and rebuild when that matrix changes, in addition to the existing version/source/size checks.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Mesh Scale Collision Fix (2026-05-14)
+
+## Plan
+- [x] Confirm the terrain collision mismatch is owned by runtime mesh-contact handling rather than collider world-bounds scaling.
+- [x] Replace mesh-as-box runtime contact fallback with transformed mesh-triangle contact for the terrain-relevant primitive pairs.
+- [x] Validate with touched diagnostics and a focused `GenesisEditor` build.
+
+## Review
+- Root cause: `PhysicsNarrowphase::ComputeContact(...)` downgraded `ColliderType::Mesh` to `Box` before runtime contact generation, so fixed-step contacts resolved against scaled mesh bounds instead of transformed mesh triangles.
+- Additional play-mode seam: `CharacterControllerSystem` used unscaled authored capsule `radius`/`height` for sweeps and ground probes even though controller center offset already respected transform scale.
+- Additional scene/bootstrap seam: older or stale scene records could reach editor/runtime registries with missing mesh collider runtime path/bounds data, or without the generated mesh collider expected by the mesh asset descriptor.
+- Fix: runtime narrowphase now uses loaded runtime mesh triangles for `Sphere`/`Capsule` vs `Mesh` contacts, caches transformed world triangles per entity transform version, preserves submesh collision masks when the registry is available, and only falls back to bounds-based contact when no precise mesh source exists or the pair remains unsupported. `CharacterControllerSystem` now scales controller sweep/probe dimensions from the current transform before movement, overlap recovery, and ground probing. `EditorApp` now hydrates mesh collider metadata after scene open and before play-mode clone startup so mesh colliders carry valid runtime path/bounds data and descriptor-authored generated mesh colliders are restored.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched physics files.
+	- `get_errors` reported no diagnostics in the touched editor hydration file.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after both the physics and editor hydration fixes.
+
+# TODO - Asset Browser Mesh Preview Thumbnails (2026-05-13)
+
+## Plan
+- [x] Confirm the Asset Browser preview resolver currently routes only textures and materials through generated thumbnails.
+- [x] Add one editor-side cached mesh thumbnail path that reads the imported `.gena` mesh and rasterizes a small preview image without touching renderer runtime ownership.
+- [x] Validate touched diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Added a mesh preview path to `PreviewRenderer` that resolves the imported runtime `.gena` from the asset descriptor, parses mesh geometry, and rasterizes one small CPU-side thumbnail into the existing ImGui texture upload seam.
+- Routed `AssetBrowserPanel::ResolveEntryPreviewTexture(...)` through that mesh preview cache for `GenaAssetType::Mesh`, so mesh source assets now use generated thumbnails instead of the static mesh icon when a preview is available.
+- Kept the change editor-local and cache-backed: previews are keyed by `AssetID`, invalidated by the existing asset browser refresh path, and fall back to the existing icon if parsing or thumbnail generation fails.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched asset browser and preview renderer files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Build Time Regression Follow-up (2026-05-13)
+
+## Plan
+- [x] Add a minimal editor-only PCH on `GenesisEditor` to reduce repeated parse cost without changing runtime/module layering.
+- [x] Validate the PCH path with a focused `GenesisEditor` build before changing shader dependencies.
+- [x] Decouple `CompileShaders` from normal editor builds while preserving Sandbox shader compilation behavior.
+- [x] Rebuild `GenesisEditor` and `Sandbox`, then record the build regression lesson.
+- [x] Replace the Windows `PRE_LINK taskkill` hooks with a fast Windows-native process stop path.
+- [x] Validate the new Windows stop path with focused build/timing checks before widening PCH coverage.
+- [x] Extend the target-local PCH pattern to the heaviest engine/editor targets (`Runtime`, `Asset`, `Renderer`, `Scene`).
+- [x] Rebuild the affected targets and record the updated build-system lesson.
+
+## Review
+- Added a minimal editor-only precompiled header at `Editor/Private/EditorPch.h` and attached it to `GenesisEditor` with `target_precompile_headers(...)` so editor translation units share a stable parse cache for common ImGui/STL headers.
+- Verified the PCH path with a focused editor build; MSBuild generated and compiled `cmake_pch.cxx` for `GenesisEditor` successfully.
+- Removed the `GenesisEditor -> CompileShaders` dependency and dropped `CompileShaders` from the global `ALL` target. `Sandbox` still depends on `CompileShaders`, so shader compilation remains coupled to the game executable that consumes it.
+- Replaced the Windows `PRE_LINK` `taskkill /IM` hooks for `GenesisEditor` and `Sandbox` with a PowerShell-native `Get-Process`/`Stop-Process` path under the existing `WIN32` guards. The direct no-op timing check dropped from roughly 61.7 s to 13 ms on this machine.
+- Extended module-local PCH support through `genesis_add_module(...)` with an optional `PCH` argument, then added target-local PCH headers for `Genesis::Asset`, `Genesis::Renderer`, `Genesis::Scene`, and `Genesis::Runtime`. `GenesisRuntime` also skips PCH for external `TracyClient.cpp`.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched CMake and PCH files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after adding the PCH.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after shader decoupling without any `CompileShaders` step in the output.
+	- `cmake --build build --config Debug --target Sandbox` succeeded after shader decoupling.
+	- Generated build graph check: `build/Editor/GenesisEditor.vcxproj` no longer references `CompileShaders`, while `build/Editor/Games/Sandbox/Sandbox.vcxproj` still does.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after replacing the `PRE_LINK` hooks.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after rolling PCH out to `Asset`, `Renderer`, `Scene`, and `Runtime`, and each of those targets generated `cmake_pch.cxx` during the build.
+	- `cmake --build build --config Debug --target Sandbox` succeeded after the Windows hook and engine PCH rollout.
+	- Incremental `GenesisEditor` build with `/clp:PerformanceSummary` reported `PreLinkEvent` at about 373 ms instead of the previously observed ~61.9 s stall.
+
+# TODO - Asset Browser Grid Card Style Refresh (2026-05-13)
+
+## Plan
+- [x] Confirm the grid tile shape is owned entirely by `AssetBrowserPanel::DrawContentArea` and keep the change local to the grid branch.
+- [x] Replace the square icon button with a taller rounded card that reserves roughly 25% footer space for the logical asset type label.
+- [x] Validate touched diagnostics and rebuild `GenesisEditor`.
+
+## Review
+- Reworked the Asset Browser grid branch into one rounded, vertically oriented card per entry instead of a square image button plus external text.
+- The preview/icon treatment now occupies the top card body, the asset name is rendered below the icon as a smaller wrapped block so longer names can remain fully visible, and the bottom-left footer shows an even smaller logical type label inside the card itself.
+- Grid cards now keep one consistent height by reserving a fixed title region instead of growing per wrapped-name height, the preview/icon sits higher in the card, and folders render without the asset-style border/footer treatment.
+- Kept interaction ownership on a single card hit area so selection, double-click activation, context menu, drag source, tooltip, and directory drop-target behavior still come from the same item.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Transition Target Clip Time Handoff Fix (2026-05-13)
 
 ## Plan

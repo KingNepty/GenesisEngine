@@ -462,6 +462,24 @@ void ShowPathInExplorer(const char* path)
     }
 }
 
+[[nodiscard]] ImVec4 LerpColor(const ImVec4& a, const ImVec4& b, f32 t)
+{
+    if (t < 0.0f)
+    {
+        t = 0.0f;
+    }
+    else if (t > 1.0f)
+    {
+        t = 1.0f;
+    }
+
+    return ImVec4(
+        a.x + ((b.x - a.x) * t),
+        a.y + ((b.y - a.y) * t),
+        a.z + ((b.z - a.z) * t),
+        a.w + ((b.w - a.w) * t));
+}
+
 [[nodiscard]] u64 BuildAssetKey(Asset::AssetID assetId)
 {
     return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
@@ -606,6 +624,132 @@ void BuildLogicalDisplayName(const AssetBrowserEntry& entry, char* outLabel, usi
                   static_cast<int>(stemLen),
                   entry.name,
                   typeLabel);
+}
+
+void BuildGridCardFooterLabel(const AssetBrowserEntry& entry, char* outLabel, usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    if (entry.isDirectory)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", "Folder");
+        return;
+    }
+
+    if (EqualsIgnoreCase(entry.extension, ".lua"))
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", "Script File");
+        return;
+    }
+
+    if (IsAudioExtension(entry.extension))
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", "Audio File");
+        return;
+    }
+
+    if (entry.isSourceAsset || entry.assetType != Asset::GenaAssetType::Unknown)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", GetLogicalAssetTypeLabel(entry.assetType));
+        return;
+    }
+
+    std::snprintf(outLabel, outLabelSize, "%s", "File");
+}
+
+void BuildGridCardTitleLabel(const AssetBrowserEntry& entry, char* outLabel, usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    if (entry.isDirectory)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", entry.name);
+        return;
+    }
+
+    const char* ext = std::strrchr(entry.name, '.');
+    const usize nameLen = std::strlen(entry.name);
+    usize stemLen = nameLen;
+    if (ext != nullptr && ext > entry.name)
+    {
+        stemLen = static_cast<usize>(ext - entry.name);
+    }
+
+    if (stemLen == 0)
+    {
+        std::snprintf(outLabel, outLabelSize, "%s", entry.name);
+        return;
+    }
+
+    std::snprintf(outLabel,
+                  outLabelSize,
+                  "%.*s",
+                  static_cast<int>(stemLen),
+                  entry.name);
+}
+
+void BuildEllipsizedLabel(const char* text,
+                         f32 maxWidth,
+                         f32 fontSize,
+                         char* outLabel,
+                         usize outLabelSize)
+{
+    if (outLabel == nullptr || outLabelSize == 0)
+    {
+        return;
+    }
+
+    outLabel[0] = '\0';
+    if (text == nullptr || text[0] == '\0' || maxWidth <= 0.0f)
+    {
+        return;
+    }
+
+    ImFont* font = ImGui::GetFont();
+    const f32 resolvedFontSize = (fontSize > 0.0f) ? fontSize : ImGui::GetFontSize();
+
+    const usize sourceLen = std::strlen(text);
+    const usize copyLen = (sourceLen < outLabelSize - 1) ? sourceLen : (outLabelSize - 1);
+    std::memcpy(outLabel, text, copyLen);
+    outLabel[copyLen] = '\0';
+
+    if (font->CalcTextSizeA(resolvedFontSize, 10000.0f, 0.0f, outLabel).x <= maxWidth)
+    {
+        return;
+    }
+
+    if (outLabelSize <= 4)
+    {
+        return;
+    }
+
+    for (usize visibleLen = copyLen; visibleLen > 0; --visibleLen)
+    {
+        const usize prefixLen = (visibleLen > 3) ? (visibleLen - 3) : 0;
+        if (prefixLen == 0)
+        {
+            std::snprintf(outLabel, outLabelSize, "%s", "...");
+        }
+        else
+        {
+            std::memcpy(outLabel, text, prefixLen);
+            outLabel[prefixLen + 0] = '.';
+            outLabel[prefixLen + 1] = '.';
+            outLabel[prefixLen + 2] = '.';
+            outLabel[prefixLen + 3] = '\0';
+        }
+
+        if (font->CalcTextSizeA(resolvedFontSize, 10000.0f, 0.0f, outLabel).x <= maxWidth)
+        {
+            return;
+        }
+    }
 }
 
 [[nodiscard]] bool CanPublishLogicalAssetPayload(const AssetBrowserEntry& entry)
@@ -1966,6 +2110,14 @@ void* AssetBrowserPanel::ResolveEntryPreviewTexture(const AssetBrowserEntry& ent
         }
     }
 
+    if (entry.assetType == Asset::GenaAssetType::Mesh && entry.assetId.IsValid())
+    {
+        if (void* previewTexture = m_previewRenderer.GetMeshPreviewTexture(entry.assetId))
+        {
+            return previewTexture;
+        }
+    }
+
     if (IsGmatSourceEntry(entry))
     {
         return m_previewRenderer.GetDefaultMaterialPreviewTexture();
@@ -1991,9 +2143,24 @@ EditorIconKind AssetBrowserPanel::ResolveIconKind(const AssetBrowserEntry& entry
         return EditorIconKind::Folder;
     }
 
+    if (IsAudioExtension(entry.extension))
+    {
+        return EditorIconKind::Audio;
+    }
+
     if (EqualsIgnoreCase(entry.extension, ".lua"))
     {
         return EditorIconKind::Script;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Animation)
+    {
+        return EditorIconKind::Animation;
+    }
+
+    if (entry.assetType == Asset::GenaAssetType::Animator)
+    {
+        return EditorIconKind::Animator;
     }
 
     if (entry.assetType == Asset::GenaAssetType::Mesh)
@@ -2781,7 +2948,8 @@ void AssetBrowserPanel::DrawContentArea(
     else
     {
         // ── Grid view ───────────────────────────────────────────────────
-        const f32 cellSize = m_thumbnailSize + 8.0f;
+        const f32 cardWidth = m_thumbnailSize + 32.0f;
+        const f32 cellSize = cardWidth + 12.0f;
         const f32 panelWidth = ImGui::GetContentRegionAvail().x;
         u32 columns = static_cast<u32>(panelWidth / cellSize);
         if (columns < 1)
@@ -2811,59 +2979,186 @@ void AssetBrowserPanel::DrawContentArea(
 
             ImGui::BeginGroup();
 
+            const f32 titleFontSize = ImGui::GetFontSize() * 1.0f;
+            const f32 footerFontSize = ImGui::GetFontSize() * 0.90f;
+            const f32 cardRounding = 5.0f;
+            const f32 innerPadding = (m_thumbnailSize < 64.0f) ? 6.0f : 8.0f;
+            const f32 titleWrapWidth = cardWidth - (innerPadding * 2.0f);
+            const f32 titleGap = 5.0f;
+            const f32 previewTopOffset = 3.0f;
+            // Tweak these when adjusting Asset Browser card icon sizing/alignment.
+            const f32 previewMediaScale = 0.92f;
+            const f32 iconMediaScale = 1.18f;
+            const f32 glyphIconScale = 0.38f;
+
+            ImFont* font = ImGui::GetFont();
+            char titleLabel[192] = {};
+            char footerLabel[64] = {};
+            char footerLabelEllipsized[64] = {};
+            BuildGridCardTitleLabel(entry, titleLabel, sizeof(titleLabel));
+            BuildGridCardFooterLabel(entry, footerLabel, sizeof(footerLabel));
+            BuildEllipsizedLabel(footerLabel,
+                                 titleWrapWidth,
+                                 footerFontSize,
+                                 footerLabelEllipsized,
+                                 sizeof(footerLabelEllipsized));
+
+            const bool hasFooterLabel = !entry.isDirectory;
+            const f32 titleLineHeight = font->CalcTextSizeA(titleFontSize,
+                                                            10000.0f,
+                                                            0.0f,
+                                                            "Ag").y;
+            const f32 maxTitleLines = 4.0f;
+            const f32 titleBlockHeight = titleLineHeight * maxTitleLines;
+            const ImVec2 footerTextSize = font->CalcTextSizeA(footerFontSize,
+                                                              10000.0f,
+                                                              0.0f,
+                                                              footerLabelEllipsized);
+            const f32 footerHeight = hasFooterLabel
+                ? (footerTextSize.y + (innerPadding * 1.0f))
+                : 0.0f;
+            const f32 footerGap = hasFooterLabel ? 4.0f : 0.0f;
+            const f32 previewHeight = m_thumbnailSize + (innerPadding * 0.75f);
+            const f32 cardHeight = (innerPadding * 2.0f)
+                + previewHeight
+                + titleGap
+                + titleBlockHeight
+                + footerGap
+                + footerHeight;
+            const ImVec2 cardSize(cardWidth, cardHeight);
+            const ImVec2 cardMin = ImGui::GetCursorScreenPos();
+            const ImVec2 cardMax(cardMin.x + cardSize.x, cardMin.y + cardSize.y);
+            const ImVec2 footerMin(cardMin.x, cardMax.y - footerHeight);
+
+            ImGui::InvisibleButton("##Card", cardSize);
+
             void* previewTexture = ResolveEntryPreviewTexture(entry, ctx);
-            bool isSelected = IsPathSelected(entry.relativePath);
-            if (isSelected)
+            const bool isSelected = IsPathSelected(entry.relativePath);
+            const bool hovered = ImGui::IsItemHovered();
+            const bool pressed = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+            if (pressed)
             {
-                ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(200, 200, 255, 255));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
+                const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
+                HandleEntryPressed(entry, ctrlHeld);
+            }
+            const bool cardDoubleClicked = hovered && ImGui::IsMouseDoubleClicked(0);
+
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            const ImGuiStyle& style = ImGui::GetStyle();
+            const ImVec4 baseCardColor = LerpColor(
+                style.Colors[ImGuiCol_FrameBg],
+                style.Colors[ImGuiCol_Header],
+                isSelected ? 0.46f : (hovered ? 0.86f : 0.12f));
+            const ImVec4 footerColor = LerpColor(baseCardColor, style.Colors[ImGuiCol_WindowBg], 0.22f);
+            const ImVec4 previewSlotColor = LerpColor(style.Colors[ImGuiCol_FrameBg], style.Colors[ImGuiCol_WindowBg], 0.22f);
+            const ImVec4 borderColorVec = isSelected
+                ? ImVec4(0.78f, 0.84f, 0.98f, 1.0f)
+                : LerpColor(style.Colors[ImGuiCol_Border], style.Colors[ImGuiCol_TextDisabled], hovered ? 0.10f : 0.35f);
+
+            drawList->AddRectFilled(cardMin, cardMax, ImGui::GetColorU32(baseCardColor), cardRounding);
+            if (hasFooterLabel)
+            {
+                drawList->AddRectFilled(
+                    footerMin,
+                    cardMax,
+                    ImGui::GetColorU32(footerColor),
+                    cardRounding,
+                    ImDrawFlags_RoundCornersBottom);
+            }
+            if (!entry.isDirectory)
+            {
+                drawList->AddRect(
+                    cardMin,
+                    cardMax,
+                    ImGui::GetColorU32(borderColorVec),
+                    cardRounding,
+                    0,
+                    isSelected ? 2.0f : 1.0f);
             }
 
-            bool pressed = false;
+            const ImVec2 previewFrameMin(cardMin.x + innerPadding, cardMin.y + innerPadding);
+            const ImVec2 titleBlockMin(cardMin.x + innerPadding,
+                                       cardMax.y - innerPadding - footerHeight - footerGap - titleBlockHeight);
+            const ImVec2 titleBlockMax(cardMax.x - innerPadding,
+                                       titleBlockMin.y + titleBlockHeight);
+            const ImVec2 previewFrameMax(cardMax.x - innerPadding, titleBlockMin.y - titleGap);
+            drawList->AddRectFilled(
+                previewFrameMin,
+                previewFrameMax,
+                ImGui::GetColorU32(previewSlotColor),
+                cardRounding - 3.0f,
+                ImDrawFlags_RoundCornersTop);
+
+            const ImVec2 previewVisualMin(previewFrameMin.x, previewFrameMin.y + previewTopOffset);
+            const ImVec2 previewVisualMax(previewFrameMax.x, previewFrameMax.y);
+
+            const f32 previewVisualWidth = previewVisualMax.x - previewVisualMin.x;
+            const f32 previewVisualHeight = previewVisualMax.y - previewVisualMin.y;
+            f32 previewSize = previewVisualWidth;
+            if (previewVisualHeight < previewSize)
+            {
+                previewSize = previewVisualHeight;
+            }
+            const f32 renderedPreviewSize = previewSize * previewMediaScale;
+            f32 renderedIconSize = renderedPreviewSize * iconMediaScale;
+            if (renderedIconSize > previewVisualWidth)
+            {
+                renderedIconSize = previewVisualWidth;
+            }
+            if (renderedIconSize > previewVisualHeight)
+            {
+                renderedIconSize = previewVisualHeight;
+            }
+            const ImVec2 previewMin(
+                previewVisualMin.x + ((previewVisualWidth - renderedPreviewSize) * 0.5f),
+                previewVisualMin.y + ((previewVisualHeight - renderedPreviewSize) * 0.5f));
+            const ImVec2 previewMax(previewMin.x + renderedPreviewSize, previewMin.y + renderedPreviewSize);
+            const ImVec2 iconPreviewMin(
+                previewVisualMin.x + ((previewVisualWidth - renderedIconSize) * 0.5f),
+                previewVisualMin.y + ((previewVisualHeight - renderedIconSize) * 0.5f));
+            const ImVec2 iconPreviewMax(iconPreviewMin.x + renderedIconSize, iconPreviewMin.y + renderedIconSize);
+
             if (previewTexture != nullptr)
             {
-                pressed = ImGui::ImageButton(
-                    "##Preview",
+                drawList->AddImageRounded(
                     reinterpret_cast<ImTextureID>(previewTexture),
-                    ImVec2(m_thumbnailSize, m_thumbnailSize));
+                    previewMin,
+                    previewMax,
+                    ImVec2(0.0f, 0.0f),
+                    ImVec2(1.0f, 1.0f),
+                    IM_COL32_WHITE,
+                    8.0f);
             }
             else
             {
                 void* iconTexture = ResolveEntryIconTexture(entry);
                 if (iconTexture != nullptr)
                 {
-                    pressed = ImGui::ImageButton(
-                        "##Icon",
+                    drawList->AddImageRounded(
                         reinterpret_cast<ImTextureID>(iconTexture),
-                        ImVec2(m_thumbnailSize, m_thumbnailSize));
+                        iconPreviewMin,
+                        iconPreviewMax,
+                        ImVec2(0.0f, 0.0f),
+                        ImVec2(1.0f, 1.0f),
+                        IM_COL32_WHITE,
+                        8.0f);
                 }
                 else
                 {
                     const char* icon = GetEntryFontAwesomeIcon(entry);
-                    u32 color = entry.isDirectory ? IM_COL32(255, 200, 60, 255) : GetAssetTypeColor(entry.assetType);
-
-                    ImGui::PushStyleColor(ImGuiCol_Button, color);
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color);
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, color);
-                    pressed = ImGui::Button(icon, ImVec2(m_thumbnailSize, m_thumbnailSize));
-                    ImGui::PopStyleColor(3);
+                    const f32 glyphSize = renderedIconSize * glyphIconScale;
+                    const ImVec2 glyphTextSize = font->CalcTextSizeA(glyphSize, 1000.0f, 0.0f, icon);
+                    const ImVec2 glyphPos(
+                        iconPreviewMin.x + ((renderedIconSize - glyphTextSize.x) * 0.5f),
+                        iconPreviewMin.y + ((renderedIconSize - glyphTextSize.y) * 0.5f));
+                    const u32 glyphColor = entry.isDirectory
+                        ? IM_COL32(255, 209, 102, 255)
+                        : GetAssetTypeColor(entry.assetType);
+                    drawList->AddText(font, glyphSize, glyphPos, glyphColor, icon);
                 }
             }
 
-            if (pressed)
-            {
-                const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
-                HandleEntryPressed(entry, ctrlHeld);
-            }
-            const bool iconDoubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
-
             DrawEntryContextMenu(entry, importer);
-
-            if (isSelected)
-            {
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor();
-            }
 
             // Drag source for asset browser internal move operations plus logical asset consumers.
             if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
@@ -2905,7 +3200,7 @@ void AssetBrowserPanel::DrawContentArea(
             }
 
             // Tooltip on hover.
-            if (ImGui::IsItemHovered())
+            if (hovered)
             {
                 ImGui::BeginTooltip();
                 ImGui::Text("Name: %s", entry.name);
@@ -2925,33 +3220,34 @@ void AssetBrowserPanel::DrawContentArea(
                 ImGui::EndTooltip();
             }
 
-            // Truncate label to fit under the icon.
-            char truncName[32] = {};
-            char displayName[192] = {};
-            BuildLogicalDisplayName(entry, displayName, sizeof(displayName));
-
-            const usize maxLabelLen = static_cast<usize>(m_thumbnailSize / 7.0f);
-            usize nameLenVal = std::strlen(displayName);
-            if (nameLenVal > maxLabelLen && maxLabelLen > 3)
+            const ImVec2 titleTextPos(titleBlockMin.x, titleBlockMin.y);
+            const ImVec2 footerTextPos(cardMin.x + innerPadding,
+                                       cardMax.y - innerPadding - footerTextSize.y);
+            const ImVec4 titleTextColor = isSelected
+                ? style.Colors[ImGuiCol_Text]
+                : LerpColor(style.Colors[ImGuiCol_Text], style.Colors[ImGuiCol_TextDisabled], 0.08f);
+            const ImVec4 footerTextColor = isSelected
+                ? LerpColor(style.Colors[ImGuiCol_Text], style.Colors[ImGuiCol_TextDisabled], 0.38f)
+                : LerpColor(style.Colors[ImGuiCol_Text], style.Colors[ImGuiCol_TextDisabled], 0.54f);
+            drawList->PushClipRect(titleBlockMin, titleBlockMax, true);
+            drawList->AddText(font,
+                              titleFontSize,
+                              titleTextPos,
+                              ImGui::GetColorU32(titleTextColor),
+                              titleLabel,
+                              nullptr,
+                              titleWrapWidth);
+            drawList->PopClipRect();
+            if (hasFooterLabel)
             {
-                std::memcpy(truncName, displayName, maxLabelLen - 3);
-                truncName[maxLabelLen - 3] = '.';
-                truncName[maxLabelLen - 2] = '.';
-                truncName[maxLabelLen - 1] = '.';
-                truncName[maxLabelLen]     = '\0';
-            }
-            else
-            {
-                const usize copyLen = (nameLenVal < sizeof(truncName) - 1)
-                                        ? nameLenVal
-                                        : sizeof(truncName) - 1;
-                std::memcpy(truncName, displayName, copyLen);
-                truncName[copyLen] = '\0';
+                drawList->AddText(font,
+                                  footerFontSize,
+                                  footerTextPos,
+                                  ImGui::GetColorU32(footerTextColor),
+                                  footerLabelEllipsized);
             }
 
-            ImGui::TextWrapped("%s", truncName);
-            const bool labelDoubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
-            if (iconDoubleClicked || labelDoubleClicked)
+            if (cardDoubleClicked)
             {
                 HandleEntryDoubleClicked(entry);
             }

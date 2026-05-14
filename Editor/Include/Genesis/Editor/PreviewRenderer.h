@@ -43,6 +43,9 @@ public:
     [[nodiscard]] void* GetMaterialPreviewTexture(Asset::AssetID materialAssetId,
                                                   u32 previewSize = 128u);
 
+    [[nodiscard]] void* GetMeshPreviewTexture(Asset::AssetID meshAssetId,
+                                              u32 previewSize = 128u);
+
     [[nodiscard]] void* GetDefaultMaterialPreviewTexture(u32 previewSize = 128u);
 
 private:
@@ -56,13 +59,18 @@ private:
     [[nodiscard]] bool BuildMaterialPreviewPixels(Asset::AssetID materialAssetId,
                                                   u32 previewSize,
                                                   std::vector<u8>& outPixels) const;
+    [[nodiscard]] bool BuildMeshPreviewPixels(Asset::AssetID meshAssetId,
+                                              u32 previewSize,
+                                              std::vector<u8>& outPixels) const;
 
     static constexpr u32 kMaxMaterialPreviewCacheEntries = 256;
+    static constexpr u32 kMaxMeshPreviewCacheEntries = 256;
 
     Render::Renderer* m_renderer = nullptr;
     const Asset::AssetDatabase* m_assetDatabase = nullptr;
     char m_projectRoot[512] = {};
     std::unordered_map<u64, PreviewCacheEntry> m_materialPreviewCache{};
+    std::unordered_map<u64, PreviewCacheEntry> m_meshPreviewCache{};
     PreviewCacheEntry m_defaultMaterialPreview{};
     u32 m_defaultMaterialPreviewSize = 0;
 };

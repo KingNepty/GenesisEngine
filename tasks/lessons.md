@@ -4,6 +4,32 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Physics - Mesh Triangle World Cache Transform Contract
+
+WRONG:
+Invalidating cached world-space mesh collision triangles only from `TransformComponent::version`, which can miss editor/runtime frames where root local TRS changed before the transform version was bumped.
+
+CORRECT:
+Invalidate mesh triangle collision/query caches from the effective world matrix used to transform vertices, while still tracking transform version and mesh source identity.
+
+RULE:
+Mesh triangle collision caches must rebuild whenever the effective world transform matrix changes; version counters alone are not sufficient for scaled mesh collision correctness.
+
+---
+
+### Physics/Gameplay - Character Controller Child Capsule Contract
+
+WRONG:
+Requiring `CharacterControllerComponent`, `TransformComponent`, and capsule `ColliderComponent` to live on the same entity, which makes clean root-plus-child-capsule character prefabs leave the root at its authored origin while gameplay appears to collide from the wrong place.
+
+CORRECT:
+Let the controller entity own movement state and resolve its active capsule shape from either its own capsule collider or an attached child capsule collider; movement writes the controller/root transform by the shape center delta and excludes both root and shape entities from self-collision queries.
+
+RULE:
+Character controller movement must support root-owned controller prefabs with child capsule colliders; do not assume the controller transform and physical capsule are always the same entity.
+
+---
+
 ### Physics/Gameplay - Character Controller Capsule Center Offset Contract
 
 ❌ WRONG:
@@ -225,6 +251,19 @@ Asset Browser standalone controller editing must not drift from controller-linke
 
 ---
 
+### Editor/Animation - Scene Open Controller Source Authority Contract
+
+❌ WRONG:
+Keeping the serialized in-scene `AnimatorComponent` payload on scene open whenever it is non-empty, even when the animator has a valid `controllerAssetId` pointing at an authored `.ganimator` source.
+
+✅ CORRECT:
+On scene open, treat the linked `.ganimator` controller as authoritative and rehydrate the entity animator from that source even if the serialized scene payload is non-empty. Keep save, prefab, and play-mode clone paths on empty-only hydration so they preserve the current in-memory authoring before explicit persistence.
+
+RULE:
+Scene open must treat valid `controllerAssetId` animator sources as authoritative over serialized scene animator payloads.
+
+---
+
 ### Editor/Animation - Play Mode Controller Hydration Contract
 
 ❌ WRONG:
@@ -252,6 +291,19 @@ RULE:
 Inspector transform rotation editing must avoid per-frame quaternion->Euler->quaternion feedback loops and absolute Euler writeback near singularities; use cached Euler display + quaternion delta writes with stable yaw-axis handling.
 
 Inspector Euler display must preserve axis intent across equivalent Euler solutions; avoid presenting mathematically equivalent but misleading axis-spill triples for single-axis rotations.
+
+---
+
+### Editor/Asset Browser - Icon Mapping Contract
+
+❌ WRONG:
+Treating the Asset Browser's thumbnail icon resolver as if generic file fallback were sufficient for newly added asset-specific artwork, leaving audio extensions, animation assets, or `.ganimator` controller sources mapped to the default file icon even after dedicated icons were added.
+
+✅ CORRECT:
+Keep `AssetBrowserPanel::ResolveIconKind` aligned with the supported icon set in `EditorIconManager`, including explicit handling for audio file extensions plus `GenaAssetType::Animation` and `GenaAssetType::Animator`, and let the icon manager prefer newly introduced icon filenames while keeping compatibility fallbacks.
+
+RULE:
+When adding or replacing Asset Browser artwork, update both the icon loader candidates and the entry-to-icon-kind mapping so the new icon can actually appear for the intended asset classes.
 
 ---
 
@@ -1336,6 +1388,32 @@ Orbit pivot authority always belongs to the `OrbitCameraComponent` owner, and pl
 
 ---
 
+### Build/CMake - Editor Incremental Dependency Contract
+
+❌ WRONG:
+Coupling `GenesisEditor` to the shared `CompileShaders` custom target and leaving editor compilation to repeatedly parse the same heavy common headers without a target-local PCH.
+
+✅ CORRECT:
+Keep shader compilation owned by the executable that consumes those runtime shader outputs (`Sandbox` here), and give `GenesisEditor` a minimal editor-only precompiled header for stable high-fanout headers such as ImGui and common STL includes.
+
+RULE:
+Incremental editor builds must not depend on unrelated shader targets. Shared build helpers should be attached only to the targets that need them, and heavy stable editor headers should be centralized through a target-local PCH instead of being reparsed in every translation unit.
+
+---
+
+### Build/CMake - Windows Pre-Link Process Stop Contract
+
+❌ WRONG:
+Using `taskkill /F /IM <name>.exe` as an unconditional `PRE_LINK` cleanup step, which can turn a no-op incremental relink into a minute-scale stall even when the process is not running.
+
+✅ CORRECT:
+Keep the cleanup path behind `WIN32` guards and use a fast native query/stop sequence (`Get-Process` with `Stop-Process`) that returns quickly when the target process is absent.
+
+RULE:
+Windows-only pre-link process cleanup must use a fast no-op path. Do not attach broad shell commands that can dominate incremental build time when nothing needs to be terminated.
+
+---
+
 ### Gameplay/Camera - Orbit Self-Collision Exclusion Contract
 
 ❌ WRONG:
@@ -1765,6 +1843,45 @@ Dense-mesh gameplay queries must perform triangle-level candidate filtering; ful
 
 ---
 
+### Physics/Gameplay - Runtime Mesh Contact Shape Contract
+
+❌ WRONG:
+Treating authored `ColliderType::Mesh` runtime contacts as primitive box bounds in fixed-step narrowphase, which makes scaled terrain and other transformed mesh colliders resolve against their coarse bounds instead of the transformed mesh surface
+
+✅ CORRECT:
+Use transformed runtime mesh triangles for supported primitive-vs-mesh runtime contacts, and only fall back to bounds-based contact when no mesh triangle source is available or the pair is still unsupported
+
+RULE:
+Runtime physics must not silently downgrade mesh colliders to bounds-only contacts when a valid mesh collision source exists; scaled mesh terrain must resolve against transformed mesh geometry
+
+---
+
+### Physics/Gameplay - Character Controller Capsule Scale Contract
+
+❌ WRONG:
+Using authored capsule `radius` and `height` directly for character-controller sweeps, overlap recovery, and ground probes while the same controller already applies transform scale to `centerOffset`, which makes play-mode collision feel offset or undersized when the controller entity is scaled
+
+✅ CORRECT:
+Derive controller sweep/probe capsule dimensions from the current transform scale: use planar scale for radius, vertical scale for body height, and reuse those scaled dimensions consistently for feet-center offset, movement sweeps, overlap recovery, and ground probes
+
+RULE:
+Character-controller query dimensions must stay in the same scaled space as the resolved controller center; do not mix scaled center offsets with unscaled capsule radius or height
+
+---
+
+### Editor/Physics - Mesh Collider Load Hydration Contract
+
+❌ WRONG:
+Opening or cloning older scenes into play mode without repairing mesh-collider metadata from the referenced mesh asset, leaving `ColliderType::Mesh` entries with missing runtime path/bounds data or omitting auto-generated mesh colliders that the asset descriptor expects
+
+✅ CORRECT:
+After scene load and before play-mode simulation, hydrate mesh collider metadata from the owning mesh asset: repair runtime path and imported bounds for existing mesh colliders, and add the generated mesh collider when the mesh asset is authored with `generateCollisions`
+
+RULE:
+Scene-open and play-mode bootstrap must repair mesh-collider asset metadata before physics runs; stale or legacy scene records must not silently degrade mesh collision to bounds fallback or no-collider behavior
+
+---
+
 ### Physics/Gameplay - Query Path Must Reuse Broadphase
 
 ❌ WRONG:
@@ -2165,6 +2282,19 @@ Handle source-asset activation only inside list/grid double-click branches, with
 
 RULE:
 Source-asset activation must be explicit, double-click gated, and behaviorally identical across Asset Browser list/grid views.
+
+---
+
+### Editor/UI - Asset Browser Grid Card Layout Contract
+
+❌ WRONG:
+Keeping grid entries as square icon buttons with the logical asset label rendered outside the card, or letting wrapped asset names change each card's height independently, which leaves no dedicated footer space for type information and makes card restyling drift from the actual interactive hit area.
+
+✅ CORRECT:
+Treat each grid entry as one taller rounded card item with one fixed height, keep the preview/icon anchored high in the card, reserve a fixed in-card title region for wrapped asset names, and use the footer area for logical asset type labels only on asset cards that need it.
+
+RULE:
+Asset Browser grid styling changes must preserve one unified card hit area, fixed card height across entries, and footer/border treatments that match the entry kind instead of forcing asset-specific chrome onto folders.
 
 ---
 

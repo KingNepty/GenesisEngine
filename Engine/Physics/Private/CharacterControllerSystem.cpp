@@ -81,9 +81,26 @@ struct MouseLookState
 
 static std::unordered_map<u64, MouseLookState> s_mouseLookByCamera;
 
+struct CharacterCapsuleShape
+{
+    ECS::Entity entity = ECS::Entity::Invalid();
+    Scene::TransformComponent* transform = nullptr;
+    PhysicsColliderComponent* collider = nullptr;
+};
+
 [[nodiscard]] static u64 CameraMemoryKey(ECS::Entity entity)
 {
     return (static_cast<u64>(entity.generation) << 32u) | static_cast<u64>(entity.index);
+}
+
+[[nodiscard]] static Mat4x4 EffectiveWorldMatrix(const Scene::TransformComponent& transform)
+{
+    if (!transform.parent.IsValid())
+    {
+        return Mat4x4::TRS(transform.localPosition, transform.localRotation, transform.localScale);
+    }
+
+    return transform.worldMatrix;
 }
 
 [[nodiscard]] static Vec3 BuildPlanarDirectionOrFallback(const Vec3& direction, const Vec3& fallback)
@@ -520,10 +537,36 @@ static void ApplyMouseLookToActivePlayCamera(
     return std::max(collider.height - collider.radius * 2.0f, 0.0f);
 }
 
-[[nodiscard]] static f32 ComputeFeetToCenterOffset(const PhysicsColliderComponent& collider)
+[[nodiscard]] static f32 ComputeCapsuleRadiusScale(const Scene::TransformComponent& transform)
 {
-    // Height here is the cylindrical body height, while radius accounts for caps.
-    return collider.radius + ComputeCapsuleBodyHeight(collider) * 0.5f;
+    const Mat4x4 world = EffectiveWorldMatrix(transform);
+    const f32 scaleX = world.TransformDirection(Vec3::Right()).Length();
+    const f32 scaleZ = world.TransformDirection(Vec3::Forward()).Length();
+    return std::max(scaleX, scaleZ);
+}
+
+[[nodiscard]] static f32 ComputeCapsuleHeightScale(const Scene::TransformComponent& transform)
+{
+    return EffectiveWorldMatrix(transform).TransformDirection(Vec3::Up()).Length();
+}
+
+[[nodiscard]] static f32 ComputeScaledCapsuleRadius(
+    const Scene::TransformComponent& transform,
+    const PhysicsColliderComponent& collider)
+{
+    return std::max(collider.radius * ComputeCapsuleRadiusScale(transform), 0.01f);
+}
+
+[[nodiscard]] static f32 ComputeScaledCapsuleBodyHeight(
+    const Scene::TransformComponent& transform,
+    const PhysicsColliderComponent& collider)
+{
+    return std::max(ComputeCapsuleBodyHeight(collider) * ComputeCapsuleHeightScale(transform), 0.0f);
+}
+
+[[nodiscard]] static f32 ComputeFeetToCenterOffset(f32 radius, f32 bodyHeight)
+{
+    return radius + bodyHeight * 0.5f;
 }
 
 [[nodiscard]] static Vec3 CenterFromFeet(const Vec3& feetPosition, f32 feetToCenter)
@@ -536,19 +579,90 @@ static void ApplyMouseLookToActivePlayCamera(
     return centerPosition - Vec3::Up() * feetToCenter;
 }
 
-[[nodiscard]] static Vec3 ComputeCharacterCenterOffset(
+[[nodiscard]] static Vec3 ComputeCharacterWorldCenter(
     const Scene::TransformComponent& transform,
     const PhysicsColliderComponent& collider)
 {
-    // Keep the character sweep center aligned with the authored collider offset
-    // after local rotation/scale are applied.
-    const Mat4x4 localShapeTransform = Mat4x4::TRS(Vec3::Zero(), transform.localRotation, transform.localScale);
-    return localShapeTransform.TransformPoint(collider.centerOffset);
+    return EffectiveWorldMatrix(transform).TransformPoint(collider.centerOffset);
+}
+
+[[nodiscard]] static Vec3 TransformWorldDirectionToParentLocal(
+    ECS::Registry& registry,
+    const Scene::TransformComponent& transform,
+    const Vec3& worldDirection)
+{
+    if (!transform.parent.IsValid())
+    {
+        return worldDirection;
+    }
+
+    const Scene::TransformComponent* parentTransform =
+        registry.TryGetComponent<Scene::TransformComponent>(transform.parent);
+    if (parentTransform == nullptr)
+    {
+        return worldDirection;
+    }
+
+    const Mat4x4 parentInverse = EffectiveWorldMatrix(*parentTransform).Inverse();
+    return parentInverse.TransformDirection(worldDirection);
+}
+
+[[nodiscard]] static bool IsAttachedToRoot(
+    ECS::Registry& registry,
+    ECS::Entity child,
+    ECS::Entity root)
+{
+    return child == root || IsEntityAttachedTo(registry, child, root);
+}
+
+[[nodiscard]] static CharacterCapsuleShape ResolveCharacterCapsuleShape(
+    ECS::Registry& registry,
+    ECS::Entity controllerEntity)
+{
+    CharacterCapsuleShape out{};
+
+    if (Scene::TransformComponent* transform =
+            registry.TryGetComponent<Scene::TransformComponent>(controllerEntity);
+        transform != nullptr)
+    {
+        PhysicsColliderComponent* collider = registry.TryGetComponent<PhysicsColliderComponent>(controllerEntity);
+        if (collider != nullptr && collider->type == ColliderType::Capsule)
+        {
+            out.entity = controllerEntity;
+            out.transform = transform;
+            out.collider = collider;
+            return out;
+        }
+    }
+
+    ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
+    query.ForEachWithEntity(
+        [&](ECS::Entity candidate,
+            Scene::TransformComponent& transform,
+            PhysicsColliderComponent& collider)
+        {
+            if (out.entity.IsValid() || candidate == controllerEntity || collider.type != ColliderType::Capsule)
+            {
+                return;
+            }
+
+            if (!IsEntityAttachedTo(registry, candidate, controllerEntity))
+            {
+                return;
+            }
+
+            out.entity = candidate;
+            out.transform = &transform;
+            out.collider = &collider;
+        });
+
+    return out;
 }
 
 [[nodiscard]] static bool SweepForDisplacement(
     ECS::Registry& registry,
-    const PhysicsColliderComponent& collider,
+    f32 capsuleBodyHalfHeight,
+    f32 capsuleRadius,
     Vec3 capsuleCenter,
     const Vec3& displacement,
     const PhysicsQueryFilter& filter,
@@ -565,8 +679,8 @@ static void ApplyMouseLookToActivePlayCamera(
     const bool hasHit = SweepCapsule(
         registry,
         capsuleCenter,
-        std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-        std::max(collider.radius, 0.01f),
+        capsuleBodyHalfHeight,
+        capsuleRadius,
         direction,
         moveDistance,
         filter,
@@ -685,12 +799,10 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
     BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
 
     ECS::Query<ECS::Write<Scene::TransformComponent>,
-               ECS::Write<Gameplay::CharacterControllerComponent>,
-               ECS::Write<PhysicsColliderComponent>> query(*registry);
+               ECS::Write<Gameplay::CharacterControllerComponent>> query(*registry);
     query.ForEachWithEntity([&](ECS::Entity entity,
                                 Scene::TransformComponent& tx,
-                                Gameplay::CharacterControllerComponent& controller,
-                                PhysicsColliderComponent& collider)
+                                Gameplay::CharacterControllerComponent& controller)
     {
         std::unordered_set<u64> pushedBodiesThisFrame;
 
@@ -704,26 +816,35 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             UpdateInverseMass(*body);
         }
 
-        if (collider.type != ColliderType::Capsule)
+        CharacterCapsuleShape capsuleShape = ResolveCharacterCapsuleShape(*registry, entity);
+        if (!capsuleShape.entity.IsValid()
+            || capsuleShape.transform == nullptr
+            || capsuleShape.collider == nullptr)
         {
             controller.grounded = false;
             return;
         }
 
+        PhysicsColliderComponent& collider = *capsuleShape.collider;
+        Scene::TransformComponent& shapeTx = *capsuleShape.transform;
+
         // STEP 0: Read state (feet position + velocity + capsule).
         collider.radius = std::max(collider.radius, 0.01f);
         collider.height = std::max(collider.height, collider.radius * 2.0f + 0.001f);
 
-        const f32 feetToCenter = ComputeFeetToCenterOffset(collider);
-        const Vec3 up = Vec3::Up();
-        const Vec3 initialCenterOffset = ComputeCharacterCenterOffset(tx, collider);
-        Vec3 center = tx.localPosition + initialCenterOffset;
+        const f32 capsuleRadius = ComputeScaledCapsuleRadius(shapeTx, collider);
+        const f32 capsuleBodyHeight = ComputeScaledCapsuleBodyHeight(shapeTx, collider);
+        const f32 capsuleBodyHalfHeight = std::max(capsuleBodyHeight * 0.5f, 0.0f);
+        const f32 feetToCenter = ComputeFeetToCenterOffset(capsuleRadius, capsuleBodyHeight);
+        const Vec3 initialCenter = ComputeCharacterWorldCenter(shapeTx, collider);
+        Vec3 center = initialCenter;
         Vec3 position = FeetFromCenter(center, feetToCenter);
 
         const PhysicsQueryFilter collisionFilter{
             .mask = 0xFFFFFFFFu,
             .includeTriggers = false,
             .excludeEntity = entity,
+            .excludeEntitySecondary = (capsuleShape.entity != entity) ? capsuleShape.entity : ECS::Entity::Invalid(),
         };
         const u64 controllerMemoryKey = GroundMemoryKey(entity);
         f32& jumpImpulseRemaining = s_jumpImpulseRemaining[controllerMemoryKey];
@@ -834,14 +955,14 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     const bool hasOverlap = SweepCapsule(
                         *registry,
                         center,
-                        std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-                        collider.radius,
+                        capsuleBodyHalfHeight,
+                        capsuleRadius,
                         Vec3::Up(),
                         kOverlapRecoverySweepDistance,
                         recoverFilter,
                         overlapHit);
 
-                    if (!hasOverlap || overlapHit.entity == entity)
+                    if (!hasOverlap || IsAttachedToRoot(*registry, overlapHit.entity, entity))
                     {
                         break;
                     }
@@ -920,14 +1041,15 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                 f32 hitDistance = -1.0f;
                 const bool hasHit = SweepForDisplacement(
                     *registry,
-                    collider,
+                    capsuleBodyHalfHeight,
+                    capsuleRadius,
                     center,
                     remaining,
                     moveFilter,
                     hit,
                     hitDistance);
 
-                if (!hasHit || hit.entity == entity)
+                if (!hasHit || IsAttachedToRoot(*registry, hit.entity, entity))
                 {
                     position = Vec3(position + remaining);
                     center = CenterFromFeet(position, feetToCenter);
@@ -1094,14 +1216,14 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
                     const bool hasHit = SweepCapsule(
                         *registry,
                         sampleCenter,
-                        std::max(ComputeCapsuleBodyHeight(collider) * 0.5f, 0.0f),
-                        collider.radius,
+                        capsuleBodyHalfHeight,
+                        capsuleRadius,
                         probeDir,
                         kGroundProbeDistance,
                         groundFilter,
                         hit);
 
-                    if (!hasHit || hit.entity == entity)
+                    if (!hasHit || IsAttachedToRoot(*registry, hit.entity, entity))
                     {
                         return false;
                     }
@@ -1187,7 +1309,7 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
 
             // If center sample catches wall-normal start overlap, probe a few
             // lateral points to find a valid floor normal under the capsule.
-            const f32 lateral = std::max(collider.radius * 0.35f, 0.02f);
+            const f32 lateral = std::max(capsuleRadius * 0.35f, 0.02f);
             const Vec3 offsets[] = {
                 Vec3(lateral, 0.0f, 0.0f),
                 Vec3(-lateral, 0.0f, 0.0f),
@@ -1281,8 +1403,8 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             }
         }
 
-        const Vec3 finalCenterOffset = ComputeCharacterCenterOffset(tx, collider);
-        tx.localPosition = center - finalCenterOffset;
+        const Vec3 rootWorldDelta = center - initialCenter;
+        tx.localPosition = tx.localPosition + TransformWorldDirectionToParentLocal(*registry, tx, rootWorldDelta);
         tx.dirty = true;
         controller.grounded = finalGrounded;
 

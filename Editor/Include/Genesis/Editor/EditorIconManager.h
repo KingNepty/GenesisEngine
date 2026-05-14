@@ -22,6 +22,8 @@ enum class EditorIconKind : u8
     Material,
     Scene,
     Texture,
+    Animation,
+    Animator,
     Audio,
     Unknown,
 };
@@ -65,6 +67,8 @@ private:
     IconHandle m_materialIcon{};
     IconHandle m_sceneIcon{};
     IconHandle m_textureIcon{};
+    IconHandle m_animationIcon{};
+    IconHandle m_animatorIcon{};
     IconHandle m_audioIcon{};
     IconHandle m_unknownIcon{};
 };

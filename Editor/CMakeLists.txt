@@ -8,6 +8,7 @@
 
 add_executable(GenesisEditor
     Private/Main.cpp
+    Private/EditorPch.h
     Private/EditorApp.cpp
     Private/EditorState.cpp
     Private/EditorSelectionSystem.cpp
@@ -72,6 +73,11 @@ target_include_directories(GenesisEditor
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include"
 )
 
+target_precompile_headers(GenesisEditor
+    PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/Private/EditorPch.h>"
+)
+
 target_link_libraries(GenesisEditor
     PRIVATE
         Genesis::Runtime
@@ -90,14 +96,9 @@ set_target_properties(GenesisEditor PROPERTIES
 # Avoid LNK1168 when a previous instance is still running.
 if(WIN32)
     add_custom_command(TARGET GenesisEditor PRE_LINK
-        COMMAND cmd /c "taskkill /F /IM GenesisEditor.exe >NUL 2>NUL || exit /b 0"
+        COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (Get-Process -Name GenesisEditor -ErrorAction SilentlyContinue) { Stop-Process -Name GenesisEditor -Force }"
         VERBATIM
     )
-endif()
-
-# Depend on shader compilation (shared with Sandbox).
-if(TARGET CompileShaders)
-    add_dependencies(GenesisEditor CompileShaders)
 endif()
 
 # Copy fonts to project root Fonts/ so they're accessible at runtime (same convention as Shaders/).

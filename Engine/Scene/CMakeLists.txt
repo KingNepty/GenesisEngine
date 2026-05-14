@@ -7,6 +7,7 @@
 
 genesis_add_module(
     NAME Scene
+    PCH Private/ScenePch.h
     SOURCES
         Private/NodeGraph.cpp
         Private/AnimatorSource.cpp
@@ -44,6 +45,7 @@ genesis_add_module(
         Include/Genesis/Scene/Prefab.h
         Include/Genesis/Scene/SceneSerializer.h
         Include/Genesis/Scene/SceneManager.h
+        Private/ScenePch.h
     PUBLIC_DEPS
         Genesis::Core
         Genesis::ECS
