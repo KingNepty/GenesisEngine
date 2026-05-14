@@ -18,6 +18,15 @@ namespace Genesis::Editor
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
+static constexpr f32 kMinFlyReferenceDistance = 1.0f;
+static constexpr f32 kMaxFlyReferenceDistance = 50.0f;
+static constexpr f32 kPanSensitivityMultiplier = 1.25f;
+static constexpr f32 kZoomSensitivityMultiplier = 48.0f;
+
+[[nodiscard]] static bool HasMouseMotion(f64 dx, f64 dy)
+{
+    return std::fabs(dx) > static_cast<f64>(kEpsilon) || std::fabs(dy) > static_cast<f64>(kEpsilon);
+}
 } // anonymous namespace
 
 void EditorCamera::Initialize(Runtime::EngineContext& ctx)
@@ -81,6 +90,8 @@ void EditorCamera::Update(f32 deltaTime,
         UpdateOrbitMode(deltaTime);
         break;
     }
+
+    UpdateFocusTransition(deltaTime);
 }
 
 void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
@@ -88,20 +99,49 @@ void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
     using Genesis::Platform::Key;
     using Genesis::Platform::MouseButton;
 
-    // Scroll wheel adjusts move speed.
+    const f32 flyReferenceDistance = Genesis::Clamp(
+        m_camera.position.Distance(m_focusPoint),
+        kMinFlyReferenceDistance,
+        kMaxFlyReferenceDistance);
+
+    // Scroll wheel zooms forward/backward in fly mode.
     f64 scrollY = m_input->ScrollDeltaY();
     if (scrollY != 0.0)
     {
-        m_moveSpeed += static_cast<f32>(scrollY) * m_scrollSpeedStep;
-        m_moveSpeed = Genesis::Clamp(m_moveSpeed, m_minSpeed, m_maxSpeed);
+        CancelFocusTransition();
+        m_camera.position = m_camera.position + m_camera.Forward() * (static_cast<f32>(scrollY) * ComputeZoomStep(flyReferenceDistance));
+    }
+
+    bool middleMouseDown = m_input->IsMouseButtonDown(MouseButton::Middle);
+
+    if (middleMouseDown)
+    {
+        const f64 dx = m_input->MouseDeltaX();
+        const f64 dy = m_input->MouseDeltaY();
+        if (HasMouseMotion(dx, dy))
+        {
+            CancelFocusTransition();
+
+            const f32 panSpeed = ComputePanSpeed(flyReferenceDistance);
+            const Vec3 panDelta = (-m_camera.Right() * static_cast<f32>(dx) * panSpeed)
+                + (m_camera.Up() * static_cast<f32>(dy) * panSpeed);
+            m_camera.position = m_camera.position + panDelta;
+            m_focusPoint = m_focusPoint + panDelta;
+        }
     }
 
     // Mouse look (right mouse button held).
     bool rightMouseDown = m_input->IsMouseButtonDown(MouseButton::Right);
-    if (rightMouseDown)
+    if (rightMouseDown && !middleMouseDown)
     {
         f64 dx = m_input->MouseDeltaX();
         f64 dy = m_input->MouseDeltaY();
+
+        if (HasMouseMotion(dx, dy))
+        {
+            CancelFocusTransition();
+            SyncLookAnglesFromCamera();
+        }
 
         m_yaw   -= static_cast<f32>(dx) * m_lookSensitivity;
         m_pitch -= static_cast<f32>(dy) * m_lookSensitivity;
@@ -133,6 +173,7 @@ void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
 
     if (moveDir.LengthSquared() > kEpsilon)
     {
+        CancelFocusTransition();
         moveDir = moveDir.NormalizedSafe();
         m_camera.position = m_camera.position + moveDir * speed * dt;
     }
@@ -158,59 +199,190 @@ void EditorCamera::UpdateOrbitMode(f32 dt)
 
     if (middleMouseDown && altHeld)
     {
-        // Alt + middle mouse: pan the focus point.
+        // Alt + middle mouse: orbit around focus point.
         f64 dx = m_input->MouseDeltaX();
         f64 dy = m_input->MouseDeltaY();
 
-        f32 panSpeed = m_orbitDistance * 0.002f;
+        if (HasMouseMotion(dx, dy))
+        {
+            CancelFocusTransition();
+            SyncLookAnglesFromCamera();
+        }
+
+        m_yaw   -= static_cast<f32>(dx) * m_lookSensitivity;
+        m_pitch -= static_cast<f32>(dy) * m_lookSensitivity;
+        m_pitch  = Genesis::Clamp(m_pitch, kMinPitch, kMaxPitch);
+    }
+    else if (middleMouseDown)
+    {
+        // Middle mouse drag: pan in the camera plane.
+        f64 dx = m_input->MouseDeltaX();
+        f64 dy = m_input->MouseDeltaY();
+
+        if (HasMouseMotion(dx, dy))
+        {
+            CancelFocusTransition();
+        }
+
+        f32 panSpeed = ComputePanSpeed(m_orbitDistance);
         Vec3 right = m_camera.Right();
         Vec3 up    = m_camera.Up();
 
         m_focusPoint = m_focusPoint - right * static_cast<f32>(dx) * panSpeed;
         m_focusPoint = m_focusPoint + up    * static_cast<f32>(dy) * panSpeed;
     }
-    else if (middleMouseDown)
-    {
-        // Middle mouse drag: orbit around focus point.
-        f64 dx = m_input->MouseDeltaX();
-        f64 dy = m_input->MouseDeltaY();
-
-        m_yaw   -= static_cast<f32>(dx) * m_lookSensitivity;
-        m_pitch -= static_cast<f32>(dy) * m_lookSensitivity;
-        m_pitch  = Genesis::Clamp(m_pitch, kMinPitch, kMaxPitch);
-    }
 
     // Recompute camera position from spherical coordinates around focus point.
-    f32 cosP = std::cos(m_pitch);
-    f32 sinP = std::sin(m_pitch);
-    f32 cosY = std::cos(m_yaw);
-    f32 sinY = std::sin(m_yaw);
-
-    Vec3 offset(sinY * cosP * m_orbitDistance,
-                sinP * m_orbitDistance,
-                cosY * cosP * m_orbitDistance);
-
-    m_camera.position = m_focusPoint + offset;
+    m_camera.position = m_focusPoint + ComputeOrbitOffset(m_orbitDistance, m_yaw, m_pitch);
     m_camera.LookAt(m_focusPoint);
 }
 
-void EditorCamera::FocusOn(const Vec3& target, f32 distance)
+void EditorCamera::UpdateFocusTransition(f32 dt)
 {
-    m_focusPoint    = target;
-    m_orbitDistance  = distance;
+    if (!m_focusTransitionActive)
+    {
+        return;
+    }
 
-    // Position the camera at the current yaw/pitch from the target.
-    f32 cosP = std::cos(m_pitch);
-    f32 sinP = std::sin(m_pitch);
-    f32 cosY = std::cos(m_yaw);
-    f32 sinY = std::sin(m_yaw);
+    m_focusTransitionElapsed += Genesis::Max(dt, 0.0f);
+    const f32 duration = Genesis::Max(m_focusTransitionDuration, 0.001f);
+    const f32 alpha = Genesis::Clamp(m_focusTransitionElapsed / duration, 0.0f, 1.0f);
+    const f32 easedAlpha = Genesis::SmoothStep(alpha);
 
-    Vec3 offset(sinY * cosP * m_orbitDistance,
-                sinP * m_orbitDistance,
-                cosY * cosP * m_orbitDistance);
-
-    m_camera.position = m_focusPoint + offset;
+    m_focusPoint = Vec3::Lerp(m_focusTransitionStartPoint, m_focusTransitionTargetPoint, easedAlpha);
+    m_orbitDistance = Genesis::Lerp(m_focusTransitionStartDistance, m_focusTransitionTargetDistance, easedAlpha);
+    m_camera.position = Vec3::Lerp(m_focusTransitionStartPosition, m_focusTransitionTargetPosition, easedAlpha);
     m_camera.LookAt(m_focusPoint);
+    if (m_mode == CameraMode::Orbit)
+    {
+        SyncOrbitAnglesFromFocus();
+    }
+    else
+    {
+        SyncLookAnglesFromCamera();
+    }
+
+    if (alpha >= 1.0f)
+    {
+        m_focusTransitionActive = false;
+        m_focusTransitionElapsed = 0.0f;
+        m_focusPoint = m_focusTransitionTargetPoint;
+        m_orbitDistance = m_focusTransitionTargetDistance;
+        m_camera.position = m_focusTransitionTargetPosition;
+        m_camera.LookAt(m_focusPoint);
+
+        if (m_mode == CameraMode::Orbit)
+        {
+            SyncOrbitAnglesFromFocus();
+        }
+        else
+        {
+            SyncLookAnglesFromCamera();
+        }
+    }
+}
+
+void EditorCamera::CancelFocusTransition()
+{
+    m_focusTransitionActive = false;
+    m_focusTransitionElapsed = 0.0f;
+}
+
+Vec3 EditorCamera::ComputeOrbitOffset(f32 distance, f32 yaw, f32 pitch) const
+{
+    const f32 cosP = std::cos(pitch);
+    const f32 sinP = std::sin(pitch);
+    const f32 cosY = std::cos(yaw);
+    const f32 sinY = std::sin(yaw);
+
+    return Vec3(sinY * cosP * distance,
+                sinP * distance,
+                cosY * cosP * distance);
+}
+
+f32 EditorCamera::ComputePanSpeed(f32 referenceDistance) const
+{
+    const f32 distance = Genesis::Max(referenceDistance, 0.0f);
+    return Genesis::Max(distance * Genesis::Max(m_lookSensitivity, 0.0001f) * kPanSensitivityMultiplier, 0.01f);
+}
+
+f32 EditorCamera::ComputeZoomStep(f32 referenceDistance) const
+{
+    const f32 distance = Genesis::Max(referenceDistance, kMinFlyReferenceDistance);
+    return Genesis::Max(distance * Genesis::Max(m_lookSensitivity, 0.0001f) * kZoomSensitivityMultiplier * m_scrollSpeedStep, 0.1f);
+}
+
+void EditorCamera::ApplyFocusPose(const Vec3& target, f32 distance, f32 yaw, f32 pitch)
+{
+    m_focusPoint = target;
+    m_orbitDistance = Genesis::Clamp(distance, 0.5f, 500.0f);
+    m_yaw = yaw;
+    m_pitch = Genesis::Clamp(pitch, kMinPitch, kMaxPitch);
+    m_camera.position = m_focusPoint + ComputeOrbitOffset(m_orbitDistance, m_yaw, m_pitch);
+    m_camera.LookAt(m_focusPoint);
+
+    if (m_mode == CameraMode::Orbit)
+    {
+        SyncOrbitAnglesFromFocus();
+    }
+    else
+    {
+        SyncLookAnglesFromCamera();
+    }
+}
+
+void EditorCamera::SyncOrbitAnglesFromFocus()
+{
+    const Vec3 offset = m_camera.position - m_focusPoint;
+    const f32 distance = offset.Length();
+    if (distance <= kEpsilon)
+    {
+        return;
+    }
+
+    m_yaw = std::atan2(offset.x, offset.z);
+    m_pitch = Genesis::Clamp(std::asin(Genesis::Clamp(offset.y / distance, -1.0f, 1.0f)), kMinPitch, kMaxPitch);
+}
+
+void EditorCamera::SyncLookAnglesFromCamera()
+{
+    const Vec3 forward = m_camera.Forward().NormalizedSafe();
+    if (forward.LengthSquared() <= kEpsilon)
+    {
+        return;
+    }
+
+    m_yaw = std::atan2(-forward.x, -forward.z);
+    m_pitch = Genesis::Clamp(std::asin(Genesis::Clamp(forward.y, -1.0f, 1.0f)), kMinPitch, kMaxPitch);
+}
+
+void EditorCamera::FocusOn(const Vec3& target, f32 distance, bool instant)
+{
+    FocusOn(target, distance, m_yaw, m_pitch, instant);
+}
+
+void EditorCamera::FocusOn(const Vec3& target, f32 distance, f32 yaw, f32 pitch, bool instant)
+{
+    const f32 clampedDistance = Genesis::Clamp(distance, 0.5f, 500.0f);
+    const f32 clampedPitch = Genesis::Clamp(pitch, kMinPitch, kMaxPitch);
+    const Vec3 targetPosition = target + ComputeOrbitOffset(clampedDistance, yaw, clampedPitch);
+
+    if (instant || !m_isInitialized)
+    {
+        CancelFocusTransition();
+        ApplyFocusPose(target, clampedDistance, yaw, clampedPitch);
+    }
+    else
+    {
+        m_focusTransitionActive = true;
+        m_focusTransitionElapsed = 0.0f;
+        m_focusTransitionStartPoint = m_focusPoint;
+        m_focusTransitionTargetPoint = target;
+        m_focusTransitionStartPosition = m_camera.position;
+        m_focusTransitionTargetPosition = targetPosition;
+        m_focusTransitionStartDistance = Genesis::Clamp(m_orbitDistance, 0.5f, 500.0f);
+        m_focusTransitionTargetDistance = clampedDistance;
+    }
 
     GEN_LOG_INFO(kLogCategory,
                  "[EditorCamera] FocusOn (%.1f,%.1f,%.1f) dist=%.1f",

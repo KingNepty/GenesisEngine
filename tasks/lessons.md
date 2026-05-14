@@ -1245,6 +1245,19 @@ Gameplay subsystems that depend on same-tick world pose after local transform wr
 
 ---
 
+### Editor/Viewport - MMB Pan and Framed Focus Contract
+
+❌ WRONG:
+Keeping editor pan hidden behind `Alt + MMB`, letting framed focus use the wrong pitch sign, reusing orbit-position yaw/pitch as fly-look yaw/pitch after focus, or recomputing a new focus pose on the last transition frame instead of preserving the interpolated target pose, which makes viewport navigation feel inconsistent and can place the camera below the target or make the final focus frame flip away from the intended view.
+
+✅ CORRECT:
+Treat `MMB` drag as direct viewport-plane pan in editor navigation, scale pan from the active look sensitivity, keep orbit rotation on modified input, drive `F` focus from the selected entity's world bounds through the editor-camera seam with a short eased transition and an above-target framing pitch, keep separate sync paths for orbit-position angles versus fly-look angles so post-focus RMB rotation starts from the live camera pose, and finish the transition from the already interpolated target pose instead of rebuilding it again on the last frame. In fly navigation, use the mouse wheel for forward/back dolly zoom instead of unrelated speed changes.
+
+RULE:
+Editor viewport navigation must expose direct middle-mouse pan, keep pan/zoom scaling aligned with the active camera sensitivity model, and make selection focus frame actual bounds from a stable above-target pose without mixing orbit-position state with fly-look state or recomputing a different pose at transition completion.
+
+---
+
 ### Physics/Gameplay - Fixed-Substep Mouse Sample Integration Contract
 
 ❌ WRONG:

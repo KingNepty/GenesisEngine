@@ -2065,6 +2065,115 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
     return outBounds.IsValid();
 }
 
+[[nodiscard]] static bool ComputeEntityWorldBoundsForFocus(ECS::Entity entity,
+                                                           ECS::Registry& registry,
+                                                           const Asset::AssetDatabase* assetDatabase,
+                                                           AABB& outWorldBounds)
+{
+    outWorldBounds = AABB{};
+
+    const auto* transform = registry.TryGetComponent<Scene::TransformComponent>(entity);
+    if (transform == nullptr)
+    {
+        return false;
+    }
+
+    const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+    if (mesh != nullptr)
+    {
+        if (mesh->meshAssetId.IsValid() && assetDatabase != nullptr)
+        {
+            if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(mesh->meshAssetId))
+            {
+                Vec3 centerOffset = Vec3::Zero();
+                Vec3 halfExtents = Vec3(0.5f);
+                if (TryResolveMeshBoundsFromDescriptor(*descriptor, centerOffset, halfExtents))
+                {
+                    const AABB localBounds = AABB::FromCenterExtents(centerOffset, Vec3::Max(halfExtents, Vec3(0.001f)));
+                    outWorldBounds = TransformBounds(localBounds, transform->worldMatrix);
+                    if (outWorldBounds.IsValid())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        const AABB localBounds = GetMeshLocalBounds(mesh->geometryType);
+        if (localBounds.IsValid())
+        {
+            outWorldBounds = TransformBounds(localBounds, transform->worldMatrix);
+            if (outWorldBounds.IsValid())
+            {
+                return true;
+            }
+        }
+    }
+
+    const auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+    if (collider != nullptr)
+    {
+        Vec3 halfExtents = Vec3(0.5f);
+        switch (collider->type)
+        {
+            case Physics::ColliderType::Sphere:
+                halfExtents = Vec3(Genesis::Max(collider->radius, 0.1f));
+                break;
+            case Physics::ColliderType::Capsule:
+            {
+                const f32 radius = Genesis::Max(collider->radius, 0.1f);
+                const f32 halfHeight = Genesis::Max(collider->height * 0.5f, radius);
+                halfExtents = Vec3(radius, halfHeight, radius);
+                break;
+            }
+            case Physics::ColliderType::Mesh:
+                halfExtents = Vec3::Max(collider->meshBoundsHalfExtents, Vec3(0.1f));
+                break;
+            case Physics::ColliderType::Box:
+            default:
+                halfExtents = Vec3::Max(collider->halfExtents, Vec3(0.1f));
+                break;
+        }
+
+        const AABB localBounds = AABB::FromCenterExtents(collider->centerOffset, halfExtents);
+        outWorldBounds = TransformBounds(localBounds, transform->worldMatrix);
+        if (outWorldBounds.IsValid())
+        {
+            return true;
+        }
+    }
+
+    outWorldBounds = AABB::FromCenterExtents(transform->worldMatrix.GetTranslation(), Vec3(0.5f));
+    return true;
+}
+
+static void ComputeFocusViewFromBounds(const AABB& worldBounds,
+                                       const Scene::Camera& camera,
+                                       f32 currentYaw,
+                                       f32 currentPitch,
+                                       Vec3& outFocusPoint,
+                                       f32& outDistance,
+                                       f32& outYaw,
+                                       f32& outPitch)
+{
+    const Vec3 extents = Vec3::Max(worldBounds.Extents(), Vec3(0.1f));
+    const f32 halfVerticalFov = Genesis::Clamp(camera.fovY * 0.5f, Genesis::DegToRad(10.0f), Genesis::DegToRad(89.0f));
+    const f32 halfHorizontalFov = std::atan(std::tan(halfVerticalFov) * Genesis::Max(camera.aspectRatio, 0.1f));
+    const f32 limitingHalfFov = Genesis::Max(Genesis::Min(halfVerticalFov, halfHorizontalFov), Genesis::DegToRad(10.0f));
+    const f32 sphereRadius = Genesis::Max(extents.Length(), 0.25f);
+
+    outFocusPoint = worldBounds.Center();
+    outFocusPoint.y += extents.y * 0.12f;
+    outDistance = Genesis::Max((sphereRadius / std::tan(limitingHalfFov)) * 1.35f, sphereRadius + 0.5f);
+    outDistance = Genesis::Clamp(outDistance, 1.0f, 500.0f);
+    outYaw = currentYaw;
+
+    const f32 minPitch = Genesis::DegToRad(20.0f);
+    const f32 maxPitch = Genesis::DegToRad(55.0f);
+    outPitch = currentPitch < minPitch ? minPitch : currentPitch;
+    outPitch = Genesis::Clamp(outPitch, minPitch, maxPitch);
+}
+
 [[nodiscard]] static bool IsSubMeshVisibleInFrustum(
     const Frustum& cameraFrustum,
     bool hasCameraFrustum,
@@ -3916,7 +4025,7 @@ void EditorApp::ApplyEditorCameraState(const EditorCameraState& state)
 
     if (state.mode == CameraMode::Orbit)
     {
-        m_camera.FocusOn(state.focusPoint, state.orbitDistance);
+        m_camera.FocusOn(state.focusPoint, state.orbitDistance, true);
     }
     else
     {
@@ -7084,13 +7193,27 @@ void EditorApp::ProcessShortcuts()
         {
             if (m_ctx->registry != nullptr)
             {
-                const auto* transform =
-                    m_ctx->registry->TryGetComponent<Scene::TransformComponent>(
-                        m_state.selectedEntity);
-                if (transform != nullptr)
+                AABB worldBounds{};
+                if (ComputeEntityWorldBoundsForFocus(
+                        m_state.selectedEntity,
+                        *m_ctx->registry,
+                        m_assetDatabase,
+                        worldBounds)
+                    && worldBounds.IsValid())
                 {
-                    Vec3 target = transform->worldMatrix.GetTranslation();
-                    m_camera.FocusOn(target, 5.0f);
+                    Vec3 focusPoint = worldBounds.Center();
+                    f32 focusDistance = 5.0f;
+                    f32 focusYaw = m_camera.GetYaw();
+                    f32 focusPitch = m_camera.GetPitch();
+                    ComputeFocusViewFromBounds(worldBounds,
+                                               m_camera.GetCamera(),
+                                               focusYaw,
+                                               focusPitch,
+                                               focusPoint,
+                                               focusDistance,
+                                               focusYaw,
+                                               focusPitch);
+                    m_camera.FocusOn(focusPoint, focusDistance, focusYaw, focusPitch);
                 }
             }
         }

@@ -59,7 +59,10 @@ public:
     [[nodiscard]] const Vec3& GetFocusPoint() const { return m_focusPoint; }
 
     /// @brief Frames the camera to look at a given point from a distance.
-    void FocusOn(const Vec3& target, f32 distance);
+    void FocusOn(const Vec3& target, f32 distance, bool instant = false);
+
+    /// @brief Frames the camera using an explicit orbit yaw/pitch.
+    void FocusOn(const Vec3& target, f32 distance, f32 yaw, f32 pitch, bool instant = false);
 
     void SetMoveSpeed(f32 speed) { m_moveSpeed = speed; }
     [[nodiscard]] f32 GetMoveSpeed() const { return m_moveSpeed; }
@@ -79,6 +82,14 @@ public:
 private:
     void UpdateFlyMode(f32 dt, bool allowKeyboardInput);
     void UpdateOrbitMode(f32 dt);
+    void UpdateFocusTransition(f32 dt);
+    void CancelFocusTransition();
+    void ApplyFocusPose(const Vec3& target, f32 distance, f32 yaw, f32 pitch);
+    [[nodiscard]] Vec3 ComputeOrbitOffset(f32 distance, f32 yaw, f32 pitch) const;
+    void SyncOrbitAnglesFromFocus();
+    void SyncLookAnglesFromCamera();
+    [[nodiscard]] f32 ComputePanSpeed(f32 referenceDistance) const;
+    [[nodiscard]] f32 ComputeZoomStep(f32 referenceDistance) const;
 
     Scene::Camera    m_camera;
     Platform::Input* m_input           = nullptr;
@@ -96,6 +107,16 @@ private:
     f32 m_scrollSpeedStep  = 1.0f;
     f32 m_minSpeed         = 0.5f;
     f32 m_maxSpeed         = 100.0f;
+    f32 m_focusTransitionDuration = 0.28f;
+
+    bool m_focusTransitionActive = false;
+    f32  m_focusTransitionElapsed = 0.0f;
+    Vec3 m_focusTransitionStartPoint = Vec3::Zero();
+    Vec3 m_focusTransitionTargetPoint = Vec3::Zero();
+    Vec3 m_focusTransitionStartPosition = Vec3::Zero();
+    Vec3 m_focusTransitionTargetPosition = Vec3::Zero();
+    f32  m_focusTransitionStartDistance = 10.0f;
+    f32  m_focusTransitionTargetDistance = 10.0f;
 
     static constexpr f32 kMaxPitch =  1.5533f;
     static constexpr f32 kMinPitch = -1.5533f;

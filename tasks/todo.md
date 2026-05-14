@@ -1,3 +1,60 @@
+# TODO - Focus Transition Final Frame Pose Fix (2026-05-14)
+
+## Plan
+- [x] Confirm the focus transition reaches the right target pose before the completion path recomputes a different pose on the final frame.
+- [x] Finalize focus transitions from the already interpolated camera pose instead of re-running `ApplyFocusPose(...)` with mixed angle state.
+- [x] Validate with a focused `GenesisEditor` build and extend the viewport regression note.
+
+## Review
+- Root cause: the focus transition already reached the intended target position/orientation by interpolation, but `UpdateFocusTransition(...)` immediately called `ApplyFocusPose(...)` on completion. That rebuilt a second pose from cached angle state on the last frame and reintroduced the bad orientation right as the transition ended.
+- Fix: transition completion now finalizes the already interpolated target focus point, orbit distance, and camera position directly, then resynchronizes the correct angle representation for the active mode without recomputing a new pose.
+- Validation:
+	- `get_errors` reported no diagnostics in `EditorCamera.cpp`.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Viewport RMB Rotation Sync Fix (2026-05-14)
+
+## Plan
+- [x] Confirm the current focus path mixes orbit-position pitch with fly-look pitch, causing RMB rotation to jump after focus.
+- [x] Restore separate sync paths for orbit framing versus fly look-state so focused camera pose and manual rotate use the same convention.
+- [x] Validate with a focused `GenesisEditor` build and fold the regression into the viewport lesson.
+
+## Review
+- Root cause: the focus/framing code reused one shared `m_yaw`/`m_pitch` pair for two different meanings. Orbit framing stored pitch as camera-position elevation around the focus point, while RMB look in fly mode interpreted the same field as orientation pitch. After focus, the first manual rotate therefore started from the wrong convention and jumped.
+- Fix: `EditorCamera` now keeps separate resync paths for orbit-position angles versus fly-look angles. Focus transitions and focus application choose the sync path based on current camera mode, and fly-look extraction now derives orientation pitch directly from the live camera forward vector.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched editor camera files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Viewport Focus Orientation + Wheel Zoom Follow-up (2026-05-14)
+
+## Plan
+- [x] Confirm the current framed focus pitch sign places the camera below the target and that manual look still integrates from stale cached yaw/pitch after focus.
+- [x] Sync editor look state from the live focused camera pose, make pan scale from look sensitivity, and add viewport wheel zoom in fly navigation.
+- [x] Validate with a focused `GenesisEditor` build and update the viewport navigation lesson.
+
+## Review
+- Root cause: the first framing pass clamped focus pitch into a negative range, which positioned the camera below the selection instead of above it. The same change also left manual look integrating from cached yaw/pitch state rather than the live focused pose, so the first RMB rotate after focus could snap away from the view that `F` had just established.
+- Fix: bounds framing now uses a positive pitch band so focus lands above the entity, `EditorCamera` resynchronizes yaw/pitch from the current camera forward vector before manual rotation, pan distance scales from the active look sensitivity, and fly navigation now uses the mouse wheel to dolly along the current forward direction.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched editor camera and app files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Viewport MMB Pan + Framed Focus (2026-05-14)
+
+## Plan
+- [x] Confirm the viewport camera input path owns middle-mouse behavior and the F shortcut is hard-snapping to a fixed distance.
+- [x] Add middle-mouse pan to the editor viewport camera and move focus transitions into `EditorCamera` so focus can interpolate without touching renderer/runtime ownership.
+- [x] Replace fixed-distance F focus with bounds-based framing for the selected entity, validate with a focused `GenesisEditor` build, and record the lesson.
+
+## Review
+- Root cause: editor viewport pan lived behind `Alt + MMB` in orbit mode, while the `F` shortcut focused only the selected transform origin and hardcoded a `5.0f` camera distance. That made middle-mouse navigation less direct than expected and produced abrupt, poorly framed focus jumps on larger or smaller selections.
+- Fix: `EditorCamera` now treats `MMB` drag as camera-plane pan in both fly and orbit navigation, keeps orbit rotation on `Alt + MMB`, and owns a short eased focus transition so focus motion is interpolated locally at the camera seam. The `F` shortcut now computes selected-entity world bounds, derives a padded framing distance from the editor camera FOV/aspect, and biases pitch slightly downward for a more useful 3/4-style view.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched editor camera and app files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded after the initial viewport/focus change.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded again after preserving instant camera-state restore.
+
 # TODO - Character Controller Physics Interpolation (2026-05-14)
 
 ## Plan
