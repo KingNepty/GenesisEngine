@@ -41,6 +41,7 @@ namespace Scene
 {
 struct MaterialComponent;
 struct MeshComponent;
+struct TerrainComponent;
 struct TransformComponent;
 }
 } // namespace Genesis
@@ -134,9 +135,11 @@ private:
         bool                    transparent = false;
         bool                    castShadows = true;
         bool                    meshResident = false;
+        Scene::TerrainComponent* terrain = nullptr;
     };
 
     [[nodiscard]] bool TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCacheEntry& outMesh);
+    void InvalidateMeshViewCache(Asset::AssetHandleBase handle);
     void ClearMeshViewCache();
     [[nodiscard]] bool TryResolveSubmissionMaterial(const Scene::MeshComponent& mesh,
                                                     Asset::AssetID slotMaterialAssetId,
@@ -145,6 +148,7 @@ private:
                                                     Scene::MaterialComponent& outMaterial);
     [[nodiscard]] bool TryGetEntitySkinningMatrices(ECS::Entity entity,
                                                     Span<const Mat4x4>& outBoneMatrices);
+    void UploadTerrainWeightmapsIfDirty(Scene::TerrainComponent& terrain);
     void ApplyPreparedMaterialToDraw(const VisibleMeshSubmission& submission,
                                      Render::BindlessMeshDrawDesc& ioDraw);
     void QueueMeshViewSubmissions(ECS::Entity entity,
@@ -154,7 +158,8 @@ private:
                                   const MeshViewCacheEntry& meshView,
                                   const Frustum& cameraFrustum,
                                   bool hasCameraFrustum,
-                                  bool enableFrustumCulling);
+                                  bool enableFrustumCulling,
+                                  Scene::TerrainComponent* terrainOverride = nullptr);
     void BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
                                           bool hasCameraFrustum,
                                           bool enableFrustumCulling);

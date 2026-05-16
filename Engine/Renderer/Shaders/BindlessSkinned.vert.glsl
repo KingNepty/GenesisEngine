@@ -32,6 +32,7 @@ layout(location = 1) out flat uint fragMaterialIndex;
 layout(location = 2) out vec3      fragWorldPos;
 layout(location = 3) out vec3      fragWorldNormal;
 layout(location = 4) out flat uint fragSelectionIndex;
+layout(location = 5) out flat uint fragDrawIndex;
 
 const uint kWindDistributionVertexColor = 0u;
 const uint kWindDistributionUniform = 1u;
@@ -181,4 +182,5 @@ void main()
     fragWorldPos      = worldPos.xyz;
     fragWorldNormal   = normalize(mat3(model) * skinnedNormal);
     fragSelectionIndex = drawParamsData.selectionIndex;
+    fragDrawIndex = drawIndex;
 }

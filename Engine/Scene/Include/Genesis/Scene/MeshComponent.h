@@ -20,6 +20,7 @@ enum class MeshGeometryType : u32
     Cone = 4,
     Grid = 5,
     Capsule = 6,
+    TerrainPatch = 7,
 };
 
 /// @brief Mesh-specific metadata for entities with renderable mesh geometry.

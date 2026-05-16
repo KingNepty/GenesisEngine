@@ -15,6 +15,7 @@
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Log/Log.h>
@@ -1345,6 +1346,67 @@ void RemoveMaterialComponentCommand::Undo()
     }
 
     registry->AddComponent<Scene::MaterialComponent>(entity, removedValue);
+}
+
+// ── TerrainHeightEditCommand ──────────────────────────────────────────────
+
+namespace
+{
+
+static bool CanMutateTerrainHeightEdit(const TerrainHeightEditCommand& command)
+{
+    if (command.registry == nullptr
+        || !command.terrainEntity.IsValid()
+        || !command.registry->IsAlive(command.terrainEntity)
+        || command.indices.empty()
+        || command.beforeHeights.size() != command.indices.size()
+        || command.afterHeights.size() != command.indices.size())
+    {
+        return false;
+    }
+
+    return command.registry->TryGetComponent<Scene::TerrainComponent>(command.terrainEntity) != nullptr;
+}
+
+static void ApplyTerrainHeightEdit(const TerrainHeightEditCommand& command,
+                                   const std::vector<f32>& heights)
+{
+    if (!CanMutateTerrainHeightEdit(command))
+    {
+        return;
+    }
+
+    Scene::TerrainComponent& terrain = command.registry->GetComponent<Scene::TerrainComponent>(command.terrainEntity);
+    const usize sampleCount = terrain.heightData.size();
+    bool appliedAny = false;
+    for (usize i = 0; i < command.indices.size(); ++i)
+    {
+        const usize sampleIndex = static_cast<usize>(command.indices[i]);
+        if (sampleIndex >= sampleCount)
+        {
+            continue;
+        }
+
+        terrain.heightData[sampleIndex] = heights[i];
+        appliedAny = true;
+    }
+
+    if (appliedAny)
+    {
+        Scene::MarkChunksDirty(terrain, command.minX, command.minZ, command.maxX, command.maxZ);
+    }
+}
+
+} // namespace
+
+void TerrainHeightEditCommand::Execute()
+{
+    ApplyTerrainHeightEdit(*this, afterHeights);
+}
+
+void TerrainHeightEditCommand::Undo()
+{
+    ApplyTerrainHeightEdit(*this, beforeHeights);
 }
 
 } // namespace Genesis::Editor

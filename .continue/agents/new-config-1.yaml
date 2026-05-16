@@ -1,0 +1,27 @@
+name: Genesis Engine AI
+version: 0.0.1
+schema: v1
+
+models:
+
+  # =========================================
+  # MAIN ENGINE DEVELOPMENT MODEL
+  # =========================================
+  - name: Qwen3 Coder Next
+    provider: ollama
+    model: qwen3-coder-next
+
+    roles:
+      - chat
+      - edit
+      - apply
+
+  # =========================================
+  # FAST AUTOCOMPLETE
+  # =========================================
+  - name: Qwen Autocomplete
+    provider: ollama
+    model: qwen2.5-coder:1.5b
+
+    roles:
+      - autocomplete

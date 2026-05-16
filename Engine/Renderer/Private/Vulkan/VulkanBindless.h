@@ -144,16 +144,33 @@ struct GpuSelectionMetadata
 /// @brief Per-draw indirection record that maps draw order to stable data tables.
 struct GpuDrawParameters
 {
+    static constexpr u32 kMaxTerrainPaintLayers = 4u;
+    static constexpr u32 kMaxTerrainSplatMaps = 1u;
+
     u32 materialIndex = 0;
     u32 selectionIndex = 0;
-    u32 pad0 = 0;
-    u32 pad1 = 0;
+    u32 terrainPaintLayerCount = 0;
+    u32 terrainSplatMapCount = 0;
+    u32 terrainSplatTextureIndices[kMaxTerrainSplatMaps] = {};
+    u32 terrainLayerAlbedoTextureIndices[kMaxTerrainPaintLayers] = {};
+    u32 terrainLayerNormalTextureIndices[kMaxTerrainPaintLayers] = {};
+    u32 terrainLayerOrmTextureIndices[kMaxTerrainPaintLayers] = {};
+    u32 terrainLayerPadding[3] = {};
+    f32 terrainLayerBaseColors[kMaxTerrainPaintLayers][4] = {};
+    f32 terrainLayerTiling[kMaxTerrainPaintLayers] = {};
 };
-static_assert(sizeof(GpuDrawParameters) == 16, "GpuDrawParameters ABI must match GLSL std430 (16 bytes)");
+static_assert(sizeof(GpuDrawParameters) == 160, "GpuDrawParameters ABI must match GLSL std430 (160 bytes)");
 static_assert(offsetof(GpuDrawParameters, materialIndex) == 0, "GpuDrawParameters.materialIndex ABI drift");
 static_assert(offsetof(GpuDrawParameters, selectionIndex) == 4, "GpuDrawParameters.selectionIndex ABI drift");
-static_assert(offsetof(GpuDrawParameters, pad0) == 8, "GpuDrawParameters.pad0 ABI drift");
-static_assert(offsetof(GpuDrawParameters, pad1) == 12, "GpuDrawParameters.pad1 ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainPaintLayerCount) == 8, "GpuDrawParameters.terrainPaintLayerCount ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainSplatMapCount) == 12, "GpuDrawParameters.terrainSplatMapCount ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainSplatTextureIndices) == 16, "GpuDrawParameters.terrainSplatTextureIndices ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerAlbedoTextureIndices) == 20, "GpuDrawParameters.terrainLayerAlbedoTextureIndices ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerNormalTextureIndices) == 36, "GpuDrawParameters.terrainLayerNormalTextureIndices ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerOrmTextureIndices) == 52, "GpuDrawParameters.terrainLayerOrmTextureIndices ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerPadding) == 68, "GpuDrawParameters.terrainLayerPadding ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerBaseColors) == 80, "GpuDrawParameters.terrainLayerBaseColors ABI drift");
+static_assert(offsetof(GpuDrawParameters, terrainLayerTiling) == 144, "GpuDrawParameters.terrainLayerTiling ABI drift");
 
 /// @brief Per-frame TAA camera reprojection payload.
 /// @details Used by TAA to generate stable motion/reprojection using

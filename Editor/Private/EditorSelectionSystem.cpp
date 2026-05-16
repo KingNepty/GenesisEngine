@@ -387,6 +387,11 @@ void EditorSelectionSystem::UpdatePointerDrag(f32 localMouseX, f32 localMouseY)
     m_dragCurrentY = localMouseY;
 }
 
+void EditorSelectionSystem::CancelPointerDrag()
+{
+    m_dragActive = false;
+}
+
 bool EditorSelectionSystem::IsBoxSelecting() const
 {
     if (!m_dragActive)

@@ -31,6 +31,7 @@
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Math/Frustum.h>
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Core/Memory/SystemAllocator.h>
 #include <Genesis/Core/Memory/FrameAllocator.h>
 #include <Genesis/Platform/Platform.h>
 #include <Genesis/Platform/Window.h>
@@ -63,6 +64,10 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/TerrainComponent.h>
+#include <Genesis/Scene/TerrainEditing.h>
+#include <Genesis/Scene/TerrainHeightmap.h>
+#include <Genesis/Scene/TerrainInteraction.h>
+#include <Genesis/Scene/TerrainSystem.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
@@ -73,6 +78,10 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <ImGuizmo.h>
+
+#include <glm/common.hpp>
+
+#include <tracy/Tracy.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -113,6 +122,7 @@ static constexpr const char* kRecentScenesFileName = ".editor_recent_scenes.cfg"
 static constexpr const char* kEditorSettingsFileName = ".editor_settings.cfg";
 static constexpr const char* kSceneCameraStateFileSuffix = ".editorcam.cfg";
 static constexpr usize kMaxRecentScenes = 10;
+static constexpr f32 kTerrainHeightEqualityEpsilon = 1e-6f;
 
 static constexpr const char* kHierarchyWindowName    = "Hierarchy";
 static constexpr const char* kInspectorWindowName    = "Inspector";
@@ -127,6 +137,11 @@ static constexpr const char* kRenderSettingsWindowName = "Render Settings";
 static constexpr const char* kPostProcessSettingsWindowName = "Post Process Settings";
 static constexpr const char* kImportSettingsWindowName = "Import Settings";
 static constexpr const char* kProfilerWindowName = "Profiler";
+
+[[nodiscard]] static bool TerrainHeightsDiffer(f32 lhs, f32 rhs)
+{
+    return std::fabs(lhs - rhs) > kTerrainHeightEqualityEpsilon;
+}
 
 static constexpr const char* kTerrainTypeLabels[] =
 {
@@ -166,6 +181,483 @@ static bool s_showPreferences = false;
     }
 
     return kTerrainTypeDescriptions[typeIndex];
+}
+
+[[nodiscard]] const char* GetTerrainBuildToolLabel(TerrainBuildTool tool)
+{
+    switch (tool)
+    {
+        case TerrainBuildTool::Sculpt:  return "Sculpt";
+        case TerrainBuildTool::Smooth:  return "Smooth";
+        case TerrainBuildTool::Flatten: return "Flatten";
+        case TerrainBuildTool::Noise:   return "Noise";
+        default:                        return "Sculpt";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainBrushShapeLabel(TerrainBrushShape shape)
+{
+    switch (shape)
+    {
+        case TerrainBrushShape::Circle:       return "Circle";
+        case TerrainBrushShape::Square:       return "Square";
+        case TerrainBrushShape::AlphaTexture: return "Alpha Texture";
+        default:                              return "Circle";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainBrushFalloffLabel(TerrainBrushFalloff falloff)
+{
+    switch (falloff)
+    {
+        case TerrainBrushFalloff::Smooth:   return "Smooth";
+        case TerrainBrushFalloff::Linear:   return "Linear";
+        case TerrainBrushFalloff::Constant: return "Constant";
+        default:                            return "Smooth";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainSculptDirectionLabel(TerrainSculptDirection direction)
+{
+    switch (direction)
+    {
+        case TerrainSculptDirection::Raise: return "Raise";
+        case TerrainSculptDirection::Lower: return "Lower";
+        default:                            return "Raise";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainFlattenModeLabel(TerrainFlattenMode mode)
+{
+    switch (mode)
+    {
+        case TerrainFlattenMode::Both:      return "Both";
+        case TerrainFlattenMode::RaiseOnly: return "Raise Only";
+        case TerrainFlattenMode::LowerOnly: return "Lower Only";
+        default:                            return "Both";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainFlattenTargetModeLabel(TerrainFlattenTargetMode mode)
+{
+    switch (mode)
+    {
+        case TerrainFlattenTargetMode::BrushSample:  return "Auto Flat";
+        case TerrainFlattenTargetMode::TargetHeight: return "Target Height";
+        default:                                     return "Auto Flat";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainNoiseModeLabel(TerrainNoiseMode mode)
+{
+    switch (mode)
+    {
+        case TerrainNoiseMode::Both:      return "Both";
+        case TerrainNoiseMode::RaiseOnly: return "Raise Only";
+        case TerrainNoiseMode::LowerOnly: return "Lower Only";
+        default:                          return "Both";
+    }
+}
+
+[[nodiscard]] const char* GetTerrainBaseHeightModeLabel(Scene::TerrainBaseHeightMode mode)
+{
+    switch (mode)
+    {
+        case Scene::TerrainBaseHeightMode::Flat:  return "Flat";
+        case Scene::TerrainBaseHeightMode::Noise: return "Noise";
+        default:                                  return "Flat";
+    }
+}
+
+[[nodiscard]] const char* GetNoiseTypeLabel(Scene::NoiseType type)
+{
+    switch (type)
+    {
+        case Scene::NoiseType::Perlin:  return "Perlin";
+        case Scene::NoiseType::Simplex: return "Simplex";
+        case Scene::NoiseType::Value:   return "Value";
+        default:                        return "Perlin";
+    }
+}
+
+[[nodiscard]] bool DrawTerrainNoiseSettingsControls(Scene::TerrainNoiseSettings& noise, const char* id)
+{
+    ImGui::PushID(id);
+    bool changed = false;
+
+    if (ImGui::BeginCombo("Noise Type", GetNoiseTypeLabel(noise.type)))
+    {
+        for (u32 i = 0; i < 3u; ++i)
+        {
+            const Scene::NoiseType type = static_cast<Scene::NoiseType>(i);
+            const bool selected = (noise.type == type);
+            if (ImGui::Selectable(GetNoiseTypeLabel(type), selected))
+            {
+                noise.type = type;
+                changed = true;
+            }
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    int seed = static_cast<int>(noise.seed);
+    if (ImGui::InputInt("Seed", &seed))
+    {
+        noise.seed = static_cast<u32>(std::max(seed, 0));
+        changed = true;
+    }
+
+    if (ImGui::DragFloat("Frequency", &noise.frequency, 0.001f, 0.000001f, 1000.0f, "%.6f"))
+    {
+        noise.frequency = std::max(noise.frequency, 0.000001f);
+        changed = true;
+    }
+
+    int octaves = static_cast<int>(noise.octaves);
+    if (ImGui::InputInt("Octaves", &octaves))
+    {
+        noise.octaves = static_cast<u32>(std::max(octaves, 1));
+        changed = true;
+    }
+
+    if (ImGui::DragFloat("Lacunarity", &noise.lacunarity, 0.01f, 0.000001f, 16.0f, "%.3f"))
+    {
+        noise.lacunarity = std::max(noise.lacunarity, 0.000001f);
+        changed = true;
+    }
+    if (ImGui::DragFloat("Persistence", &noise.persistence, 0.01f, 0.0f, 1.0f, "%.3f"))
+    {
+        noise.persistence = std::max(noise.persistence, 0.0f);
+        changed = true;
+    }
+    if (ImGui::DragFloat("Height Scale", &noise.heightScale, 0.01f, 0.0f, 1000.0f, "%.3f"))
+    {
+        noise.heightScale = std::max(noise.heightScale, 0.0f);
+        changed = true;
+    }
+    if (ImGui::DragFloat("Height Offset", &noise.heightOffset, 0.01f, -1000.0f, 1000.0f, "%.3f"))
+    {
+        changed = true;
+    }
+    if (ImGui::Checkbox("Normalize", &noise.normalize))
+    {
+        changed = true;
+    }
+
+    ImGui::PopID();
+    return changed;
+}
+
+[[nodiscard]] static Scene::TerrainBuildTool ToSceneTerrainBuildTool(TerrainBuildTool tool)
+{
+    switch (tool)
+    {
+        case TerrainBuildTool::Sculpt:  return Scene::TerrainBuildTool::Sculpt;
+        case TerrainBuildTool::Smooth:  return Scene::TerrainBuildTool::Smooth;
+        case TerrainBuildTool::Flatten: return Scene::TerrainBuildTool::Flatten;
+        case TerrainBuildTool::Noise:   return Scene::TerrainBuildTool::Noise;
+        default:                        return Scene::TerrainBuildTool::Sculpt;
+    }
+}
+
+[[nodiscard]] static Scene::BrushShape ToSceneBrushShape(TerrainBrushShape shape)
+{
+    switch (shape)
+    {
+        case TerrainBrushShape::Circle:       return Scene::BrushShape::Circle;
+        case TerrainBrushShape::Square:       return Scene::BrushShape::Square;
+        case TerrainBrushShape::AlphaTexture: return Scene::BrushShape::AlphaTexture;
+        default:                              return Scene::BrushShape::Circle;
+    }
+}
+
+[[nodiscard]] static Scene::BrushFalloff ToSceneBrushFalloff(TerrainBrushFalloff falloff)
+{
+    switch (falloff)
+    {
+        case TerrainBrushFalloff::Smooth:   return Scene::BrushFalloff::Smooth;
+        case TerrainBrushFalloff::Linear:   return Scene::BrushFalloff::Linear;
+        case TerrainBrushFalloff::Constant: return Scene::BrushFalloff::Constant;
+        default:                            return Scene::BrushFalloff::Smooth;
+    }
+}
+
+[[nodiscard]] static Scene::TerrainFlattenMode ToSceneFlattenMode(TerrainFlattenMode mode)
+{
+    switch (mode)
+    {
+        case TerrainFlattenMode::Both:      return Scene::TerrainFlattenMode::Both;
+        case TerrainFlattenMode::RaiseOnly: return Scene::TerrainFlattenMode::RaiseOnly;
+        case TerrainFlattenMode::LowerOnly: return Scene::TerrainFlattenMode::LowerOnly;
+        default:                            return Scene::TerrainFlattenMode::Both;
+    }
+}
+
+[[nodiscard]] static Scene::TerrainNoiseMode ToSceneNoiseMode(TerrainNoiseMode mode)
+{
+    switch (mode)
+    {
+        case TerrainNoiseMode::Both:      return Scene::TerrainNoiseMode::Both;
+        case TerrainNoiseMode::RaiseOnly: return Scene::TerrainNoiseMode::RaiseOnly;
+        case TerrainNoiseMode::LowerOnly: return Scene::TerrainNoiseMode::LowerOnly;
+        default:                          return Scene::TerrainNoiseMode::Both;
+    }
+}
+
+[[nodiscard]] static f32 ComputeTerrainBrushLocalRadius(const Mat4x4& terrainWorldMatrix, f32 worldRadius)
+{
+    const Vec3 worldScale = terrainWorldMatrix.GetScale();
+    const f32 safeScaleX = std::max(std::fabs(worldScale.x), 0.001f);
+    const f32 safeScaleZ = std::max(std::fabs(worldScale.z), 0.001f);
+    const f32 averageHorizontalScale = std::max((safeScaleX + safeScaleZ) * 0.5f, 0.001f);
+    return std::max(worldRadius, 0.1f) / averageHorizontalScale;
+}
+
+[[nodiscard]] static bool TerrainBrushCanModifySamples(TerrainBuildTool tool,
+                                                       f32 brushStrength,
+                                                       f32 noiseStrength,
+                                                       f32 deltaTime)
+{
+    const f32 safeStrength = std::max(brushStrength, 0.0f);
+    if (safeStrength <= 0.0f)
+    {
+        return false;
+    }
+
+    switch (tool)
+    {
+        case TerrainBuildTool::Sculpt:
+            return deltaTime > 0.0f;
+        case TerrainBuildTool::Smooth:
+        case TerrainBuildTool::Flatten:
+            return true;
+        case TerrainBuildTool::Noise:
+            return noiseStrength > 0.0f;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] static bool TerrainPaintCanModifySplat(const Scene::TerrainComponent& terrain,
+                                                     f32 brushStrength)
+{
+    const f32 safeStrength = std::clamp(brushStrength, 0.0f, 1.0f);
+    if (safeStrength <= 0.0f
+        || terrain.splatMapResolution == 0u
+        || terrain.selectedPaintLayer < 0
+        || static_cast<u32>(terrain.selectedPaintLayer) >= Scene::kMaxTerrainPaintLayers)
+    {
+        return false;
+    }
+
+    const u32 selectedLayer = static_cast<u32>(terrain.selectedPaintLayer);
+    if (!terrain.paintLayerUsed[selectedLayer])
+    {
+        return false;
+    }
+
+    const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[selectedLayer];
+    return layer.visible && !layer.locked;
+}
+
+[[nodiscard]] static bool ApproximatelyEqualFloat(f32 a, f32 b, f32 epsilon = 0.01f)
+{
+    return std::fabs(a - b) <= epsilon;
+}
+
+[[nodiscard]] static f32 SignOrOne(f32 value)
+{
+    return (value < 0.0f) ? -1.0f : 1.0f;
+}
+
+[[nodiscard]] static bool IsTerrainPatchEntity(const ECS::Registry& registry, ECS::Entity entity)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return false;
+    }
+
+    const Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+    return mesh != nullptr && mesh->geometryType == Scene::MeshGeometryType::TerrainPatch;
+}
+
+[[nodiscard]] static bool NormalizeTerrainFootprintScale(Scene::TransformComponent& transform,
+                                                         const Scene::TerrainComponent& terrain)
+{
+    const f32 absScaleX = std::fabs(transform.localScale.x);
+    const f32 absScaleZ = std::fabs(transform.localScale.z);
+    const bool duplicatesFootprint =
+        ApproximatelyEqualFloat(absScaleX, terrain.width)
+        && ApproximatelyEqualFloat(absScaleZ, terrain.length);
+    if (!duplicatesFootprint)
+    {
+        return false;
+    }
+
+    transform.localScale.x = SignOrOne(transform.localScale.x);
+    transform.localScale.z = SignOrOne(transform.localScale.z);
+    transform.dirty = true;
+    return true;
+}
+
+static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& registry, ECS::Entity entity)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return nullptr;
+    }
+
+    if (Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(entity))
+    {
+        return terrain;
+    }
+
+    Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
+    if (mesh == nullptr || mesh->geometryType != Scene::MeshGeometryType::TerrainPatch)
+    {
+        return nullptr;
+    }
+
+    Scene::TerrainComponent terrain{};
+    terrain.type = Scene::TerrainType::Static;
+    terrain.chunkResolution = 64u;
+    terrain.Initialize(512u);
+
+    f32 recoveredWidth = 1000.0f;
+    f32 recoveredLength = 1000.0f;
+    bool normalizeTransformScale = false;
+
+    if (const Physics::ColliderComponent* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
+    {
+        if (collider->type == Physics::ColliderType::Plane
+            && (std::fabs(collider->planeExtents.x - 0.5f) > 0.0001f
+                || std::fabs(collider->planeExtents.z - 0.5f) > 0.0001f))
+        {
+            recoveredWidth = std::max(std::fabs(collider->planeExtents.x) * 2.0f, 1.0f);
+            recoveredLength = std::max(std::fabs(collider->planeExtents.z) * 2.0f, 1.0f);
+        }
+        else if (const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(entity))
+        {
+            recoveredWidth = std::max(std::fabs(transform->localScale.x), 1.0f);
+            recoveredLength = std::max(std::fabs(transform->localScale.z), 1.0f);
+            normalizeTransformScale = true;
+        }
+    }
+    else if (const Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(entity))
+    {
+        recoveredWidth = std::max(std::fabs(transform->localScale.x), 1.0f);
+        recoveredLength = std::max(std::fabs(transform->localScale.z), 1.0f);
+        normalizeTransformScale = true;
+    }
+
+    terrain.SetDimensions(recoveredWidth, recoveredLength, 100.0f);
+    terrain.material = mesh->materialAssetId;
+    terrain.castShadows = mesh->castShadows;
+    terrain.receiveShadows = true;
+
+    registry.AddComponent<Scene::TerrainComponent>(entity, terrain);
+    Scene::TerrainComponent* recovered = registry.TryGetComponent<Scene::TerrainComponent>(entity);
+    if (recovered == nullptr)
+    {
+        return nullptr;
+    }
+
+    if (normalizeTransformScale)
+    {
+        if (Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(entity))
+        {
+            static_cast<void>(NormalizeTerrainFootprintScale(*transform, *recovered));
+        }
+    }
+
+    return recovered;
+}
+
+[[nodiscard]] static bool BuildViewportPickRay(const EditorState& state,
+                                              const Platform::Input& input,
+                                              const Scene::Camera& camera,
+                                              u32 renderWidth,
+                                              u32 renderHeight,
+                                              Ray& outRay)
+{
+    if (renderWidth == 0u
+        || renderHeight == 0u
+        || state.viewportWidth <= 0.0f
+        || state.viewportHeight <= 0.0f)
+    {
+        return false;
+    }
+
+    const f32 mouseX = static_cast<f32>(input.MouseX());
+    const f32 mouseY = static_cast<f32>(input.MouseY());
+    const f32 viewportMaxX = state.viewportScreenX + state.viewportWidth;
+    const f32 viewportMaxY = state.viewportScreenY + state.viewportHeight;
+    if (mouseX < state.viewportScreenX || mouseX > viewportMaxX || mouseY < state.viewportScreenY || mouseY > viewportMaxY)
+    {
+        return false;
+    }
+
+    const f32 localViewportX = mouseX - state.viewportScreenX;
+    const f32 localViewportY = mouseY - state.viewportScreenY;
+    const f32 uvSpanX = state.viewportUvMaxX - state.viewportUvMinX;
+    const f32 uvSpanY = state.viewportUvMaxY - state.viewportUvMinY;
+    if (uvSpanX <= kEpsilon || uvSpanY <= kEpsilon)
+    {
+        return false;
+    }
+
+    const f32 normalizedX = std::clamp(localViewportX / state.viewportWidth, 0.0f, 1.0f);
+    const f32 normalizedY = std::clamp(localViewportY / state.viewportHeight, 0.0f, 1.0f);
+    const f32 renderMouseX = (state.viewportUvMinX + normalizedX * uvSpanX) * static_cast<f32>(renderWidth);
+    const f32 renderMouseY = (state.viewportUvMinY + normalizedY * uvSpanY) * static_cast<f32>(renderHeight);
+
+    const f32 ndcX = (renderMouseX / static_cast<f32>(renderWidth)) * 2.0f - 1.0f;
+    const f32 ndcY = 1.0f - (renderMouseY / static_cast<f32>(renderHeight)) * 2.0f;
+    const f32 tanHalfFov = std::tan(camera.fovY * 0.5f);
+    const Vec3 direction = Vec3(
+        camera.Right() * (ndcX * camera.aspectRatio * tanHalfFov)
+        + camera.Up() * (ndcY * tanHalfFov)
+        + camera.Forward()).NormalizedSafe();
+    if (direction.LengthSquared() <= kEpsilon * kEpsilon)
+    {
+        return false;
+    }
+
+    outRay = Ray(camera.position, direction);
+    return true;
+}
+
+[[nodiscard]] static Quat BuildRotationFromUpToNormal(Vec3 normal)
+{
+    const Vec3 target = normal.NormalizedSafe();
+    if (target.LengthSquared() <= kEpsilon * kEpsilon)
+    {
+        return Quat::Identity();
+    }
+
+    const Vec3 from = Vec3::Up();
+    const f32 dot = std::clamp(from.Dot(target), -1.0f, 1.0f);
+    if (dot >= 1.0f - 1e-5f)
+    {
+        return Quat::Identity();
+    }
+
+    if (dot <= -1.0f + 1e-5f)
+    {
+        return Quat::FromAxisAngle(Vec3::Right(), kPi);
+    }
+
+    const Vec3 axis = from.Cross(target).NormalizedSafe();
+    if (axis.LengthSquared() <= kEpsilon * kEpsilon)
+    {
+        return Quat::Identity();
+    }
+
+    return Quat::FromAxisAngle(axis, std::acos(dot)).Normalized();
 }
 
 [[nodiscard]] bool ContainsIgnoreCaseAscii(const char* text, const char* filter)
@@ -222,19 +714,35 @@ static bool s_showPreferences = false;
     return extension == ".png"
         || extension == ".jpg"
         || extension == ".jpeg"
-        || extension == ".raw";
+        || extension == ".bmp"
+        || extension == ".tga";
 }
 
-[[nodiscard]] bool DrawTerrainMaterialAssetPicker(const Asset::AssetDatabase* assetDatabase,
-                                                  Asset::AssetID& ioSelectedAssetId)
+[[nodiscard]] const char* GetTerrainAssetTypeLabel(Asset::GenaAssetType assetType)
 {
+    switch (assetType)
+    {
+        case Asset::GenaAssetType::Material: return "Material";
+        case Asset::GenaAssetType::Texture: return "Texture";
+        default: return "Asset";
+    }
+}
+
+[[nodiscard]] bool DrawTerrainAssetPicker(const char* label,
+                                          const char* popupId,
+                                          const Asset::AssetDatabase* assetDatabase,
+                                          Asset::GenaAssetType assetType,
+                                          Asset::AssetID& ioSelectedAssetId)
+{
+    ImGui::PushID(popupId);
+
     const Asset::AssetDescriptor* selectedDescriptor =
         (assetDatabase != nullptr && ioSelectedAssetId.IsValid())
             ? assetDatabase->FindByID(ioSelectedAssetId)
             : nullptr;
 
-    ImGui::TextDisabled("Selected Material");
-    if (selectedDescriptor != nullptr && selectedDescriptor->assetType == Asset::GenaAssetType::Material)
+    ImGui::TextDisabled("%s", label);
+    if (selectedDescriptor != nullptr && selectedDescriptor->assetType == assetType)
     {
         ImGui::TextWrapped("%s", selectedDescriptor->sourcePath);
     }
@@ -249,9 +757,11 @@ static bool s_showPreferences = false;
     const float clearWidth = width - browseWidth - spacing;
 
     bool changed = false;
-    if (ImGui::Button("Browse Material...", ImVec2(browseWidth, 0.0f)))
+    char browseLabel[96] = {};
+    std::snprintf(browseLabel, sizeof(browseLabel), "Browse %s...", GetTerrainAssetTypeLabel(assetType));
+    if (ImGui::Button(browseLabel, ImVec2(browseWidth, 0.0f)))
     {
-        ImGui::OpenPopup("PickTerrainMaterialPopup");
+        ImGui::OpenPopup(popupId);
     }
     ImGui::SameLine();
     if (ImGui::Button("Clear", ImVec2(clearWidth, 0.0f)))
@@ -263,10 +773,12 @@ static bool s_showPreferences = false;
         }
     }
 
-    if (ImGui::BeginPopupModal("PickTerrainMaterialPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        static char materialFilter[128] = {};
-        ImGui::InputTextWithHint("##TerrainMaterialFilter", "Filter material assets...", materialFilter, sizeof(materialFilter));
+        static char assetFilter[128] = {};
+        char hint[96] = {};
+        std::snprintf(hint, sizeof(hint), "Filter %s assets...", GetTerrainAssetTypeLabel(assetType));
+        ImGui::InputTextWithHint("##TerrainAssetFilter", hint, assetFilter, sizeof(assetFilter));
         ImGui::Separator();
 
         const Asset::AssetDescriptor* descriptors[2048] = {};
@@ -280,12 +792,12 @@ static bool s_showPreferences = false;
         for (u32 i = 0; i < descriptorCount; ++i)
         {
             const Asset::AssetDescriptor* descriptor = descriptors[i];
-            if (descriptor == nullptr || descriptor->assetType != Asset::GenaAssetType::Material)
+            if (descriptor == nullptr || descriptor->assetType != assetType)
             {
                 continue;
             }
 
-            if (materialFilter[0] != '\0' && !ContainsIgnoreCaseAscii(descriptor->sourcePath, materialFilter))
+            if (assetFilter[0] != '\0' && !ContainsIgnoreCaseAscii(descriptor->sourcePath, assetFilter))
             {
                 continue;
             }
@@ -307,7 +819,219 @@ static bool s_showPreferences = false;
         ImGui::EndPopup();
     }
 
+    ImGui::PopID();
     return changed;
+}
+
+[[nodiscard]] bool DrawTerrainMaterialAssetPicker(const Asset::AssetDatabase* assetDatabase,
+                                                  Asset::AssetID& ioSelectedAssetId)
+{
+    return DrawTerrainAssetPicker(
+        "Selected Material",
+        "PickTerrainMaterialPopup",
+        assetDatabase,
+        Asset::GenaAssetType::Material,
+        ioSelectedAssetId);
+}
+
+[[nodiscard]] bool UploadTerrainWeightmapsIfDirty(Render::Renderer& renderer,
+                                                  Scene::TerrainComponent& terrain)
+{
+    Scene::EnsureTerrainSplatMaps(terrain);
+
+    if (terrain.weightmaps.empty())
+    {
+        return false;
+    }
+
+    for (Scene::TerrainWeightmap& weightmap : terrain.weightmaps)
+    {
+        if (!weightmap.dirty)
+        {
+            continue;
+        }
+
+        const u32 width = std::max(weightmap.resolution, 1u);
+        const usize texelCount = static_cast<usize>(width) * static_cast<usize>(width);
+        if (weightmap.weights.size() < texelCount)
+        {
+            continue;
+        }
+
+        // Float upload path is not currently exposed by Renderer; use normalized RGBA8.
+        std::vector<u8> pixels{};
+        pixels.resize(texelCount * 4u);
+        for (usize i = 0; i < texelCount; ++i)
+        {
+            const glm::vec4 weight = glm::clamp(weightmap.weights[i], glm::vec4(0.0f), glm::vec4(1.0f));
+            pixels[i * 4u + 0u] = static_cast<u8>(std::lround(weight.x * 255.0f));
+            pixels[i * 4u + 1u] = static_cast<u8>(std::lround(weight.y * 255.0f));
+            pixels[i * 4u + 2u] = static_cast<u8>(std::lround(weight.z * 255.0f));
+            pixels[i * 4u + 3u] = static_cast<u8>(std::lround(weight.w * 255.0f));
+        }
+
+        u32 textureIndex = 0u;
+        if (!renderer.RegisterRuntimeTextureRgba8(
+                Span<const u8>(pixels.data(), pixels.size()),
+                width,
+                width,
+                textureIndex,
+                false))
+        {
+            continue;
+        }
+
+        weightmap.gpuTexture = Asset::AssetHandleBase{textureIndex, 1u};
+        weightmap.dirty = false;
+    }
+
+    return terrain.weightmaps[0].gpuTexture.IsValid();
+}
+
+void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
+                                 Runtime::MaterialResolver& materialResolver,
+                                 Render::Renderer& renderer,
+                                 Render::BindlessMeshDrawDesc& draw)
+{
+    Scene::EnsureTerrainSplatMaps(terrain);
+
+    const u32 maxLayerCount = std::min(
+        static_cast<u32>(Scene::TerrainComponent::MaxPaintLayers),
+        Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers);
+    u32 terrainLayerSpan = 0u;
+    for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
+    {
+        if (terrain.paintLayerUsed[layerIndex])
+        {
+            terrainLayerSpan = layerIndex + 1u;
+        }
+    }
+
+    draw.terrainPaintLayerCount = terrainLayerSpan;
+    draw.terrainSplatMapCount = 0u;
+
+    std::fill(
+        draw.terrainSplatTextureIndices,
+        draw.terrainSplatTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainSplatMaps,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerAlbedoTextureIndices,
+        draw.terrainLayerAlbedoTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerNormalTextureIndices,
+        draw.terrainLayerNormalTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerOrmTextureIndices,
+        draw.terrainLayerOrmTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerBaseColors,
+        draw.terrainLayerBaseColors + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Vec4(0.0f));
+    std::fill(
+        draw.terrainLayerTiling,
+        draw.terrainLayerTiling + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        1.0f);
+
+    if (UploadTerrainWeightmapsIfDirty(renderer, terrain)
+        && !terrain.weightmaps.empty()
+        && terrain.weightmaps[0].gpuTexture.IsValid())
+    {
+        draw.terrainSplatMapCount = 1u;
+        draw.terrainSplatTextureIndices[0] = terrain.weightmaps[0].gpuTexture.index;
+    }
+
+    auto resolveTextureAsset = [&](Asset::AssetID textureAssetId, u32& outTextureIndex)
+    {
+        outTextureIndex = Genesis::kInvalidIndex;
+        if (!textureAssetId.IsValid())
+        {
+            return;
+        }
+
+        u32 resolvedTextureIndex = 0u;
+        if (materialResolver.TryResolveTextureIndex(textureAssetId, renderer, resolvedTextureIndex))
+        {
+            outTextureIndex = resolvedTextureIndex;
+        }
+    };
+
+    bool assignedFallbackMaterial = false;
+    for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
+    {
+        if (!terrain.paintLayerUsed[layerIndex])
+        {
+            continue;
+        }
+
+        if (terrain.paintLayers[layerIndex].weightmapIndex != 0u
+            || terrain.paintLayers[layerIndex].channelIndex != layerIndex)
+        {
+            GEN_LOG_WARN(
+                kLogCategory,
+                "[TerrainPaint] Unexpected layer mapping in draw prep. slot=%u weightmap=%u channel=%u (expected 0/%u).",
+                layerIndex,
+                terrain.paintLayers[layerIndex].weightmapIndex,
+                terrain.paintLayers[layerIndex].channelIndex,
+                layerIndex);
+        }
+
+        const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
+        if (!layer.visible)
+        {
+            continue;
+        }
+
+        // Keep unresolved but visible layers paint-visible via a flat fallback color.
+        draw.terrainLayerBaseColors[layerIndex] = Vec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+        if (!layer.material.IsValid())
+        {
+            continue;
+        }
+
+        Scene::MaterialComponent layerMaterial{};
+        if (!materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial))
+        {
+            continue;
+        }
+
+        draw.terrainLayerBaseColors[layerIndex] = layerMaterial.baseColor;
+
+        u32 albedoTextureIndex = layerMaterial.textureIndex;
+        if (layerMaterial.albedoTextureAssetId.IsValid())
+        {
+            u32 resolvedAlbedo = 0u;
+            if (materialResolver.TryResolveTextureIndex(layerMaterial.albedoTextureAssetId, renderer, resolvedAlbedo))
+            {
+                albedoTextureIndex = resolvedAlbedo;
+            }
+        }
+        draw.terrainLayerAlbedoTextureIndices[layerIndex] = albedoTextureIndex;
+
+        if (layerMaterial.normalTextureAssetId.IsValid())
+        {
+            resolveTextureAsset(layerMaterial.normalTextureAssetId, draw.terrainLayerNormalTextureIndices[layerIndex]);
+        }
+        else
+        {
+            resolveTextureAsset(layer.normalTexture, draw.terrainLayerNormalTextureIndices[layerIndex]);
+        }
+        resolveTextureAsset(layer.ormTexture, draw.terrainLayerOrmTextureIndices[layerIndex]);
+
+        if (!assignedFallbackMaterial)
+        {
+            draw.textureIndex = albedoTextureIndex;
+            draw.uvTiling = Vec2(draw.terrainLayerTiling[layerIndex], draw.terrainLayerTiling[layerIndex]);
+            draw.roughness = layerMaterial.roughness;
+            draw.specular = layerMaterial.specular;
+            draw.metallic = layerMaterial.metallic;
+            assignedFallbackMaterial = true;
+        }
+    }
 }
 
 // Runtime cache: parsed mesh views keyed by runtime mesh handle key.
@@ -1082,6 +1806,11 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
             collider.type = Physics::ColliderType::Plane;
             collider.planeExtents = Vec3(0.5f, 0.05f, 0.5f);
             break;
+        case Scene::MeshGeometryType::TerrainPatch:
+            collider.type = Physics::ColliderType::Plane;
+            collider.centerOffset = Vec3(0.5f, 0.0f, 0.5f);
+            collider.planeExtents = Vec3(0.5f, 0.05f, 0.5f);
+            break;
         default:
             collider.type = Physics::ColliderType::Box;
             collider.halfExtents = Vec3(0.5f);
@@ -1095,6 +1824,9 @@ void EnsureSceneSettingsEntities(ECS::Registry& registry)
                                                   Asset::GenaMeshView& outMesh,
                                                   bool& outValid)
 {
+    ZoneScopedN("Editor/ParseMeshViewFromOwnedBytes");
+    ZoneValue(static_cast<uint64_t>(ownedBytes.size()));
+
     outMesh = Asset::GenaMeshView{};
     outValid = false;
 
@@ -2036,6 +2768,7 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
     {
         case Scene::MeshGeometryType::Cube:     return ctx.cubeMeshHandle;
         case Scene::MeshGeometryType::Plane:    return ctx.planeMeshHandle;
+        case Scene::MeshGeometryType::TerrainPatch: return ctx.terrainMeshHandle;
         case Scene::MeshGeometryType::Sphere:   return ctx.sphereMeshHandle;
         case Scene::MeshGeometryType::Cylinder: return ctx.cylinderMeshHandle;
         case Scene::MeshGeometryType::Cone:     return ctx.coneMeshHandle;
@@ -2054,12 +2787,26 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
     return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
 }
 
+static void InvalidateMeshViewCache(Asset::AssetHandleBase handle)
+{
+    ZoneScopedN("Editor/Terrain/InvalidateMeshViewCache");
+
+    if (!handle.IsValid())
+    {
+        return;
+    }
+
+    s_meshViewCache.erase(BuildMeshKey(handle));
+}
+
 [[nodiscard]] static AABB GetMeshLocalBounds(Scene::MeshGeometryType type)
 {
     switch (type)
     {
         case Scene::MeshGeometryType::Plane:
             return AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Scene::MeshGeometryType::TerrainPatch:
+            return AABB(Vec3(0.0f, -0.02f, 0.0f), Vec3(1.0f, 0.02f, 1.0f));
         case Scene::MeshGeometryType::Sphere:
         case Scene::MeshGeometryType::Cylinder:
         case Scene::MeshGeometryType::Cone:
@@ -2071,6 +2818,35 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
         default:
             return AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
     }
+}
+
+[[nodiscard]] static AABB GetTerrainChunkLocalBounds(const Scene::TerrainComponent& terrain,
+                                                     const Scene::TerrainChunk& chunk)
+{
+    if (!terrain.IsValid() || terrain.heightResolution < 2u || chunk.startX >= terrain.heightResolution || chunk.startZ >= terrain.heightResolution)
+    {
+        return AABB{};
+    }
+
+    const u32 resolutionX = std::min(std::max(chunk.resolution, 2u), terrain.heightResolution - chunk.startX);
+    const u32 resolutionZ = std::min(std::max(chunk.resolution, 2u), terrain.heightResolution - chunk.startZ);
+    if (resolutionX < 2u || resolutionZ < 2u)
+    {
+        return AABB{};
+    }
+
+    const f32 denom = static_cast<f32>(terrain.heightResolution - 1u);
+    const u32 endX = chunk.startX + resolutionX - 1u;
+    const u32 endZ = chunk.startZ + resolutionZ - 1u;
+    return AABB(
+        Vec3(
+            (static_cast<f32>(chunk.startX) / denom) * terrain.width,
+            -std::max(terrain.maxHeight, 0.001f),
+            (static_cast<f32>(chunk.startZ) / denom) * terrain.length),
+        Vec3(
+            (static_cast<f32>(endX) / denom) * terrain.width,
+            std::max(terrain.maxHeight, 0.001f),
+            (static_cast<f32>(endZ) / denom) * terrain.length));
 }
 
 [[nodiscard]] static AABB TransformBounds(const AABB& local, const Mat4x4& world)
@@ -2264,6 +3040,21 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
     const auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
     if (mesh != nullptr)
     {
+        if (const auto* terrain = registry.TryGetComponent<Scene::TerrainComponent>(entity))
+        {
+            const AABB localBounds(
+                Vec3(0.0f, -std::max(terrain->maxHeight, 0.001f), 0.0f),
+                Vec3(
+                    std::max(terrain->width, 0.001f),
+                    std::max(terrain->maxHeight, 0.001f),
+                    std::max(terrain->length, 0.001f)));
+            outWorldBounds = TransformBounds(localBounds, transform->worldMatrix);
+            if (outWorldBounds.IsValid())
+            {
+                return true;
+            }
+        }
+
         if (mesh->meshAssetId.IsValid() && assetDatabase != nullptr)
         {
             if (const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(mesh->meshAssetId))
@@ -2964,6 +3755,23 @@ void CopyRegistryToRegistry(ECS::Registry& src,
         {
             dst.AddComponent<Scene::MeshComponent>(*dstEntity, *mesh);
         }
+        if (const auto* terrain = src.TryGetComponent<Scene::TerrainComponent>(srcEntity))
+        {
+            Scene::TerrainComponent copy = *terrain;
+            for (Scene::TerrainChunk& chunk : copy.chunks)
+            {
+                chunk.mesh = Asset::AssetHandleBase::Invalid();
+                chunk.dirty = true;
+            }
+            for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
+            {
+                weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
+                weightmap.dirty = true;
+            }
+            copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
+            copy.nextChunkRebuildIndex = 0u;
+            dst.AddComponent<Scene::TerrainComponent>(*dstEntity, copy);
+        }
         if (const auto* skelMesh = src.TryGetComponent<Scene::SkeletalMeshComponent>(srcEntity))
         {
             dst.AddComponent<Scene::SkeletalMeshComponent>(*dstEntity, *skelMesh);
@@ -3439,7 +4247,20 @@ void CopyEntitySubtreeToRegistry(
     }
     if (const auto* terrain = registry.TryGetComponent<Scene::TerrainComponent>(srcEntity))
     {
-        registry.AddComponent<Scene::TerrainComponent>(dstEntity, *terrain);
+        Scene::TerrainComponent copy = *terrain;
+        for (Scene::TerrainChunk& chunk : copy.chunks)
+        {
+            chunk.mesh = Asset::AssetHandleBase::Invalid();
+            chunk.dirty = true;
+        }
+        for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
+        {
+            weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
+            weightmap.dirty = true;
+        }
+        copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
+        copy.nextChunkRebuildIndex = 0u;
+        registry.AddComponent<Scene::TerrainComponent>(dstEntity, copy);
     }
     if (const auto* name = registry.TryGetComponent<Scene::NameComponent>(srcEntity))
     {
@@ -3734,6 +4555,17 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
             }))
     {
         GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire hemisphere mesh");
+    }
+
+    const EditorAssets::WireMeshData wireTerrainBrushMesh = EditorAssets::WireTerrainBrushMesh();
+    if (!m_ctx->renderer->InitializeEditorWireMesh(
+            Render::EditorWirePrimitive::TerrainBrush,
+            Render::EditorWireMeshDesc{
+                .vertices = wireTerrainBrushMesh.vertices,
+                .indices = wireTerrainBrushMesh.indices,
+            }))
+    {
+        GEN_LOG_WARN(kLogCategory, "[EditorApp] Failed to initialize editor wire terrain brush mesh");
     }
 
     // Editor camera.
@@ -4517,6 +5349,42 @@ void EditorApp::RunFrame()
             *ctx.assetRegistry,
             ctx.assetLoader,
             m_cachedProjectRootStr.c_str());
+
+        ECS::Query<ECS::Read<Scene::TerrainComponent>> terrainPresentationQuery(*ctx.registry);
+        terrainPresentationQuery.ForEachWithEntity(
+            [&](ECS::Entity entity, const Scene::TerrainComponent& terrain)
+            {
+                if (terrain.chunks.empty())
+                {
+                    SyncTerrainEntityPresentation(entity);
+                }
+            });
+
+        Scene::TerrainRebuildResult terrainRebuildResult{};
+        Scene::TerrainSystem terrainSystem(ctx.assetRegistry, ctx.systemAllocator);
+        {
+            ZoneScopedN("Editor/TerrainSystemUpdate");
+            if (terrainSystem.Update(*ctx.registry, &terrainRebuildResult))
+            {
+                TracyPlot(
+                    "Editor/Terrain/RebuiltMeshCount",
+                    static_cast<int64_t>(terrainRebuildResult.rebuiltMeshCount));
+                if (terrainRebuildResult.overflowed)
+                {
+                    ZoneScopedN("Editor/Terrain/ClearMeshViewCacheOverflow");
+                    s_meshViewCache.clear();
+                }
+                else
+                {
+                    ZoneScopedN("Editor/Terrain/InvalidateRebuiltMeshes");
+                    for (u32 i = 0; i < terrainRebuildResult.rebuiltMeshCount; ++i)
+                    {
+                        InvalidateMeshViewCache(terrainRebuildResult.rebuiltMeshes[i]);
+                        renderer.InvalidateBindlessMeshResident(BuildMeshKey(terrainRebuildResult.rebuiltMeshes[i]));
+                    }
+                }
+            }
+        }
     }
 
     // ── Transform updates in edit mode ──────────────────────────────────
@@ -5172,8 +6040,12 @@ void EditorApp::RunFrame()
             Asset::GenaMeshView mesh{};
         };
 
-        constexpr u32 kBuiltInPrimitiveCount = static_cast<u32>(Scene::MeshGeometryType::Capsule) + 1u;
+        constexpr u32 kBuiltInPrimitiveCount = static_cast<u32>(Scene::MeshGeometryType::TerrainPatch) + 1u;
         CachedPrimitiveMesh primitiveMeshCache[kBuiltInPrimitiveCount]{};
+        const bool viewportWireframeDebug =
+            m_viewportDebugView == Render::EditorViewportDebugView::Wireframe;
+        const bool viewportEdgedFacesDebug =
+            m_viewportDebugView == Render::EditorViewportDebugView::EdgedFaces;
 
         // ── PERF: Hoist project root string once per frame ────────────
         // m_ProjectRoot.string() heap-allocates each call.  For a dense
@@ -5185,7 +6057,16 @@ void EditorApp::RunFrame()
 
         ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*ctx.registry);
         meshQuery.ForEachWithEntity(
-            [this, &renderer, &cameraFrustum, hasCameraFrustum, enableFrustumCulling, &primitiveMeshCache, projectRootCStr, hasProjectRoot](
+            [this,
+             &renderer,
+             &cameraFrustum,
+             hasCameraFrustum,
+             enableFrustumCulling,
+             &primitiveMeshCache,
+             projectRootCStr,
+             hasProjectRoot,
+                 viewportWireframeDebug,
+                 viewportEdgedFacesDebug](
                 ECS::Entity entity,
                 const Scene::MeshComponent& mesh,
                 const Scene::TransformComponent& transform)
@@ -5195,8 +6076,383 @@ void EditorApp::RunFrame()
                     return;
                 }
 
+                auto submitResolvedMeshHandle = [&](Asset::AssetHandleBase handle,
+                                                    bool usingBuiltInPrimitiveMesh,
+                                                    Asset::AssetID sourceMeshAssetId,
+                                                    const AABB* localBoundsOverride = nullptr,
+                                                    Scene::TerrainComponent* terrainOverride = nullptr)
+                {
+                    if (!handle.IsValid())
+                    {
+                        return;
+                    }
+
+                    Asset::GenaMeshView meshView{};
+                    bool meshValid = false;
+                    const u64 meshKey = sourceMeshAssetId.IsValid()
+                        ? BuildAssetKey(sourceMeshAssetId)
+                        : BuildMeshKey(handle);
+
+                    const auto cachedMeshView = s_meshViewCache.find(meshKey);
+                    if (cachedMeshView != s_meshViewCache.end())
+                    {
+                        meshView = cachedMeshView->second.mesh;
+                        meshValid = cachedMeshView->second.valid;
+                    }
+
+                    if (!meshValid && usingBuiltInPrimitiveMesh)
+                    {
+                        const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
+                        if (primitiveIndex >= kBuiltInPrimitiveCount)
+                        {
+                            return;
+                        }
+
+                        auto& cached = primitiveMeshCache[primitiveIndex];
+                        if (!cached.resolved)
+                        {
+                            cached.resolved = true;
+                            const auto stateResult = m_ctx->assetRegistry->GetState(handle);
+                            if (stateResult.IsOk() &&
+                                stateResult.Value() == Asset::AssetLoadState::Loaded)
+                            {
+                                const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
+                                if (dataResult.IsOk())
+                                {
+                                    const Span<const u8> data = dataResult.Value();
+                                    if (data.Data() != nullptr && data.Size() > 0)
+                                    {
+                                        cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                        (void)TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid);
+                                    }
+                                }
+                            }
+                        }
+
+                        meshView = cached.mesh;
+                        meshValid = cached.valid;
+                    }
+                    else if (!meshValid)
+                    {
+                        const auto stateResult = m_ctx->assetRegistry->GetState(handle);
+                        if (stateResult.IsOk() &&
+                            stateResult.Value() == Asset::AssetLoadState::Loaded)
+                        {
+                            const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
+                            if (dataResult.IsOk())
+                            {
+                                const Span<const u8> data = dataResult.Value();
+                                if (data.Data() != nullptr && data.Size() > 0)
+                                {
+                                    CachedMeshView cached{};
+                                    cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                    if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                                    {
+                                        cached.hasSkeletalData = TryParseSkeletalDataFromMeshView(
+                                            sourceMeshAssetId,
+                                            cached.mesh,
+                                            cached.skeleton,
+                                            cached.clips);
+                                        if (cached.hasSkeletalData)
+                                        {
+                                            cached.skeleton.assetId = sourceMeshAssetId;
+                                            for (Scene::AnimationClip& clip : cached.clips)
+                                            {
+                                                clip.skeleton = &cached.skeleton;
+                                                clip.skeletonAssetId = cached.skeleton.assetId;
+                                            }
+                                        }
+                                        meshView = cached.mesh;
+                                        meshValid = true;
+                                        s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!meshValid || meshView.indexCount == 0)
+                    {
+                        return;
+                    }
+
+                    Render::BindlessMeshDrawDesc draw{};
+                    draw.meshKey          = meshKey;
+                    draw.vertexData       = meshView.vertexData;
+                    draw.indexData        = meshView.indexData;
+                    draw.vertexStride     = meshView.vertexStride;
+                    draw.indexElementSize = meshView.indexElementSize;
+                    draw.model            = transform.worldMatrix;
+
+                    Scene::SkeletalMeshComponent* skeletalMeshComp =
+                        m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
+                    const Scene::SkeletalPoseComponent* skeletalPoseComp =
+                        m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
+                    bool entityEnableSkinning = false;
+                    u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
+                    u32 entityBoneCount = 0;
+                    if (skeletalMeshComp != nullptr
+                        && skeletalMeshComp->IsValid()
+                        && skeletalPoseComp != nullptr
+                        && skeletalPoseComp->poseValid
+                        && !skeletalPoseComp->finalBoneMatrices.empty())
+                    {
+                        entityBonePaletteOffset = renderer.UploadBoneMatrices(
+                            Span<const Mat4x4>(
+                                skeletalPoseComp->finalBoneMatrices.data(),
+                                skeletalPoseComp->finalBoneMatrices.size()));
+                        if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
+                        {
+                            entityEnableSkinning = true;
+                            entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
+                        }
+                    }
+
+                    const auto* entityMaterial = m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
+                    const u32 subMeshCount = meshView.subMeshCount > 0 ? meshView.subMeshCount : 1u;
+                    const bool applyEditorSubMeshProxy =
+                        (m_state.mode == EditorMode::Edit) && meshView.subMeshCount > 0;
+                    if (meshView.subMeshCount == 0 && sourceMeshAssetId.IsValid() && mesh.materialSlots.size() > 1)
+                    {
+                        static u64 s_lastNoSubmeshWarnMeshKey = 0;
+                        if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
+                        {
+                            s_lastNoSubmeshWarnMeshKey = draw.meshKey;
+                            GEN_LOG_WARN(
+                                kLogCategory,
+                                "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; viewport will render as single material range. Reimport mesh to regenerate .gena with submeshes.",
+                                static_cast<unsigned long long>(draw.meshKey),
+                                static_cast<unsigned int>(mesh.materialSlots.size()));
+                        }
+                    }
+
+                    for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
+                    {
+                        Render::BindlessMeshDrawDesc subDraw = draw;
+                        const bool isTerrainDebugDraw = localBoundsOverride != nullptr;
+                        if (viewportWireframeDebug)
+                        {
+                            subDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::Wireframe;
+                            subDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                            subDraw.textureIndex = 0u;
+                            subDraw.baseColor = Vec4(0.08f, 0.92f, 0.72f, 1.0f);
+                            subDraw.roughness = 1.0f;
+                            subDraw.metallic = 0.0f;
+                            subDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                        }
+                        else if (viewportEdgedFacesDebug && isTerrainDebugDraw)
+                        {
+                            subDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::EdgedFaces;
+                            subDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                            subDraw.textureIndex = 0u;
+                            subDraw.baseColor = Vec4(0.02f, 0.02f, 0.02f, 1.0f);
+                            subDraw.roughness = 1.0f;
+                            subDraw.metallic = 0.0f;
+                            subDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                        }
+                        const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
+                        subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
+                        subDraw.enableSkinning = entityEnableSkinning;
+                        subDraw.bonePaletteOffset = entityBonePaletteOffset;
+                        subDraw.boneCount = entityBoneCount;
+                        Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                        u32 debugMaterialIndex = 0;
+                        AABB localBounds{};
+                        bool hasLocalBounds = false;
+
+                        if (meshView.subMeshCount > 0)
+                        {
+                            const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
+                            subDraw.indexOffset = subMesh.indexOffset;
+                            subDraw.indexCount = subMesh.indexCount;
+                            debugMaterialIndex = subMesh.materialIndex;
+
+                            if (meshView.HasSubMeshBounds())
+                            {
+                                localBounds = meshView.GetSubMeshBounds(subMeshIndex);
+                                hasLocalBounds = localBounds.IsValid();
+                            }
+                            else
+                            {
+                                hasLocalBounds = ComputeIndexRangeLocalBounds(
+                                    meshView,
+                                    subMesh.indexOffset,
+                                    subMesh.indexCount,
+                                    localBounds);
+                            }
+
+                            if (applyEditorSubMeshProxy)
+                            {
+                                const Vec3 localPivot = GetSubMeshLocalPivot(localBounds);
+                                const SubMeshProxyTransform proxy =
+                                    m_subMeshProxyStore.Get(entity, subMeshIndex);
+                                subDraw.model = ComposeSubMeshProxyRenderMatrix(
+                                    transform.worldMatrix,
+                                    localPivot,
+                                    proxy);
+                                subDraw.rayTracingModel = transform.worldMatrix;
+                                subDraw.hasRayTracingModelOverride = true;
+                            }
+
+                            if (subMesh.materialIndex < mesh.materialSlots.size())
+                            {
+                                slotMaterialAssetId = mesh.materialSlots[subMesh.materialIndex];
+                            }
+                        }
+                        else
+                        {
+                            subDraw.indexOffset = 0;
+                            subDraw.indexCount = meshView.indexCount;
+                            if (localBoundsOverride != nullptr && localBoundsOverride->IsValid())
+                            {
+                                localBounds = *localBoundsOverride;
+                                hasLocalBounds = true;
+                            }
+                            else
+                            {
+                                hasLocalBounds = ComputeIndexRangeLocalBounds(
+                                    meshView,
+                                    subDraw.indexOffset,
+                                    subDraw.indexCount,
+                                    localBounds);
+                            }
+                            if (!hasLocalBounds)
+                            {
+                                localBounds = GetMeshLocalBounds(mesh.geometryType);
+                                hasLocalBounds = localBounds.IsValid();
+                            }
+                        }
+
+                        if (subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None)
+                        {
+                            subDraw.textureIndex = 0;
+                            subDraw.baseColor = Vec4::One();
+                        }
+
+                        Scene::MaterialComponent liveMaterialOverride{};
+                        const Scene::MaterialComponent* explicitOverride = nullptr;
+                        if (subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None
+                            && slotMaterialAssetId.IsValid()
+                            && m_materialEditorPanel.TryGetLiveOverrideForAsset(slotMaterialAssetId, liveMaterialOverride))
+                        {
+                            explicitOverride = &liveMaterialOverride;
+                        }
+
+                        Scene::MaterialComponent resolvedMaterial{};
+                        bool hasResolvedMaterial = false;
+                        if (subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None)
+                        {
+                            const Runtime::MaterialResolveRequest materialRequest{
+                                sourceMeshAssetId,
+                                mesh.materialAssetId,
+                                slotMaterialAssetId,
+                                (meshView.subMeshCount > 0) ? debugMaterialIndex : Runtime::MaterialResolver::kInvalidSlotIndex,
+                                entityMaterial,
+                                explicitOverride};
+                            hasResolvedMaterial =
+                                m_materialResolver.TryResolveEffectiveMaterial(materialRequest, resolvedMaterial);
+                        }
+
+                        if (hasResolvedMaterial)
+                        {
+                            const u32 albedoTextureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
+                            const u32 emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
+                            Runtime::MaterialResolver::ApplyMaterialToDraw(
+                                resolvedMaterial,
+                                albedoTextureIndex,
+                                emissiveTextureIndex,
+                                subDraw);
+                        }
+
+                        if (terrainOverride != nullptr
+                            && subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None)
+                        {
+                            PrepareTerrainPaintDrawData(
+                                *terrainOverride,
+                                m_materialResolver,
+                                renderer,
+                                subDraw);
+                        }
+
+                        if (hasLocalBounds)
+                        {
+                            const AABB worldBounds = TransformBounds(localBounds, subDraw.model);
+                            if (!IsSubMeshVisibleInFrustum(
+                                    cameraFrustum,
+                                    hasCameraFrustum,
+                                    enableFrustumCulling,
+                                    localBounds,
+                                    subDraw.model))
+                            {
+                                continue;
+                            }
+
+                            subDraw.editorSelectionObjectId = m_selectionSystem.RegisterRenderable(
+                                entity,
+                                meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex,
+                                worldBounds);
+                            if (subDraw.editorSelectionObjectId != 0)
+                            {
+                                subDraw.editorSelectionFlags =
+                                    m_selectionSystem.IsRenderableSelected(
+                                        entity,
+                                        meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex)
+                                        ? 1u
+                                        : 0u;
+                            }
+                        }
+
+                        LogStressMapSubmissionOnce(
+                            entity,
+                            draw.meshKey,
+                            subMeshIndex,
+                            debugMaterialIndex,
+                            subDraw.indexOffset,
+                            subDraw.indexCount);
+                        renderer.SubmitBindlessMeshDraw(subDraw);
+
+                        if (viewportEdgedFacesDebug && !isTerrainDebugDraw)
+                        {
+                            Render::BindlessMeshDrawDesc overlayDraw = subDraw;
+                            overlayDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::Wireframe;
+                            overlayDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                            overlayDraw.textureIndex = 0u;
+                            overlayDraw.baseColor = Vec4(0.02f, 0.02f, 0.02f, 1.0f);
+                            overlayDraw.roughness = 1.0f;
+                            overlayDraw.metallic = 0.0f;
+                            overlayDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                            overlayDraw.castShadows = false;
+                            renderer.SubmitBindlessMeshDraw(overlayDraw);
+                        }
+                    }
+                };
+
+                Scene::TerrainComponent* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(entity);
+                if (terrain != nullptr)
+                {
+                    ZoneScopedN("Editor/TerrainSubmitChunks");
+                    u32 validChunkCount = 0u;
+                    for (const Scene::TerrainChunk& chunk : terrain->chunks)
+                    {
+                        if (!chunk.mesh.IsValid())
+                        {
+                            continue;
+                        }
+
+                        ++validChunkCount;
+                        const AABB chunkLocalBounds = GetTerrainChunkLocalBounds(*terrain, chunk);
+                        submitResolvedMeshHandle(chunk.mesh, false, Asset::AssetID::Invalid(), &chunkLocalBounds, terrain);
+                    }
+                    TracyPlot("Editor/Terrain/SubmittedChunks", static_cast<int64_t>(validChunkCount));
+                    TracyPlot(
+                        "Editor/Terrain/PendingChunks",
+                        static_cast<int64_t>(terrain->pendingChunkRebuildCount));
+
+                    return;
+                }
+
                 Asset::AssetHandleBase handle = Asset::AssetHandleBase::Invalid();
-                bool usingBuiltInPrimitiveMesh = !mesh.meshAssetId.IsValid();
+                const bool usingBuiltInPrimitiveMesh = !mesh.meshAssetId.IsValid();
 
                 if (mesh.meshAssetId.IsValid())
                 {
@@ -5208,298 +6464,13 @@ void EditorApp::RunFrame()
                     const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(
                         mesh.meshAssetId);
                     handle = runtimeHandle.ToBase();
-                    if (!handle.IsValid())
-                    {
-                        return;
-                    }
                 }
                 else
                 {
                     handle = GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
-                    if (!handle.IsValid())
-                    {
-                        return;
-                    }
                 }
 
-                Asset::GenaMeshView meshView{};
-                bool meshValid = false;
-                // Imported mesh runtime handles can churn; key imported meshes by stable AssetID
-                // so identical entities share one renderer mesh cache entry and can instance.
-                const u64 meshKey = mesh.meshAssetId.IsValid()
-                    ? BuildAssetKey(mesh.meshAssetId)
-                    : BuildMeshKey(handle);
-
-                const auto cachedMeshView = s_meshViewCache.find(meshKey);
-                if (cachedMeshView != s_meshViewCache.end())
-                {
-                    meshView = cachedMeshView->second.mesh;
-                    meshValid = cachedMeshView->second.valid;
-                }
-
-                if (!meshValid && usingBuiltInPrimitiveMesh)
-                {
-                    const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
-                    if (primitiveIndex >= kBuiltInPrimitiveCount)
-                    {
-                        return;
-                    }
-
-                    auto& cached = primitiveMeshCache[primitiveIndex];
-                    if (!cached.resolved)
-                    {
-                        cached.resolved = true;
-                        const auto stateResult = m_ctx->assetRegistry->GetState(handle);
-                        if (stateResult.IsOk() &&
-                            stateResult.Value() == Asset::AssetLoadState::Loaded)
-                        {
-                            const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
-                            if (dataResult.IsOk())
-                            {
-                                const Span<const u8> data = dataResult.Value();
-                                if (data.Data() != nullptr && data.Size() > 0)
-                                {
-                                    cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
-                                    (void)TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid);
-                                }
-                            }
-                        }
-                    }
-
-                    meshView = cached.mesh;
-                    meshValid = cached.valid;
-                }
-                else if (!meshValid)
-                {
-                    const auto stateResult = m_ctx->assetRegistry->GetState(handle);
-                    if (stateResult.IsOk() &&
-                        stateResult.Value() == Asset::AssetLoadState::Loaded)
-                    {
-                        const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
-                        if (dataResult.IsOk())
-                        {
-                            const Span<const u8> data = dataResult.Value();
-                            if (data.Data() != nullptr && data.Size() > 0)
-                            {
-                                CachedMeshView cached{};
-                                cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
-                                if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
-                                {
-                                    cached.hasSkeletalData = TryParseSkeletalDataFromMeshView(
-                                        mesh.meshAssetId,
-                                        cached.mesh,
-                                        cached.skeleton,
-                                        cached.clips);
-                                    if (cached.hasSkeletalData)
-                                    {
-                                        cached.skeleton.assetId = mesh.meshAssetId;
-                                        for (Scene::AnimationClip& clip : cached.clips)
-                                        {
-                                            clip.skeleton = &cached.skeleton;
-                                            clip.skeletonAssetId = cached.skeleton.assetId;
-                                        }
-                                    }
-                                    meshView = cached.mesh;
-                                    meshValid = true;
-                                    s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!meshValid || meshView.indexCount == 0)
-                {
-                    return;
-                }
-
-                Render::BindlessMeshDrawDesc draw{};
-                draw.meshKey          = meshKey;
-                draw.vertexData       = meshView.vertexData;
-                draw.indexData        = meshView.indexData;
-                draw.vertexStride     = meshView.vertexStride;
-                draw.indexElementSize = meshView.indexElementSize;
-                draw.model            = transform.worldMatrix;
-
-                Scene::SkeletalMeshComponent* skeletalMeshComp =
-                    m_ctx->registry->TryGetComponent<Scene::SkeletalMeshComponent>(entity);
-                const Scene::SkeletalPoseComponent* skeletalPoseComp =
-                    m_ctx->registry->TryGetComponent<Scene::SkeletalPoseComponent>(entity);
-                bool entityEnableSkinning = false;
-                u32 entityBonePaletteOffset = Render::Renderer::kInvalidBonePaletteOffset;
-                u32 entityBoneCount = 0;
-                if (skeletalMeshComp != nullptr
-                    && skeletalMeshComp->IsValid()
-                    && skeletalPoseComp != nullptr
-                    && skeletalPoseComp->poseValid
-                    && !skeletalPoseComp->finalBoneMatrices.empty())
-                {
-                    entityBonePaletteOffset = renderer.UploadBoneMatrices(
-                        Span<const Mat4x4>(
-                            skeletalPoseComp->finalBoneMatrices.data(),
-                            skeletalPoseComp->finalBoneMatrices.size()));
-                    if (entityBonePaletteOffset != Render::Renderer::kInvalidBonePaletteOffset)
-                    {
-                        entityEnableSkinning = true;
-                        entityBoneCount = static_cast<u32>(skeletalPoseComp->finalBoneMatrices.size());
-                    }
-                }
-
-                const auto* entityMaterial = m_ctx->registry->TryGetComponent<Scene::MaterialComponent>(entity);
-                const u32 subMeshCount = meshView.subMeshCount > 0 ? meshView.subMeshCount : 1u;
-                const bool applyEditorSubMeshProxy =
-                    (m_state.mode == EditorMode::Edit) && meshView.subMeshCount > 0;
-                if (meshView.subMeshCount == 0 && mesh.meshAssetId.IsValid() && mesh.materialSlots.size() > 1)
-                {
-                    static u64 s_lastNoSubmeshWarnMeshKey = 0;
-                    if (s_lastNoSubmeshWarnMeshKey != draw.meshKey)
-                    {
-                        s_lastNoSubmeshWarnMeshKey = draw.meshKey;
-                        GEN_LOG_WARN(
-                            kLogCategory,
-                            "[SubmeshDebug] meshKey=%llu has materialSlotCount=%u but no submesh metadata; viewport will render as single material range. Reimport mesh to regenerate .gena with submeshes.",
-                            static_cast<unsigned long long>(draw.meshKey),
-                            static_cast<unsigned int>(mesh.materialSlots.size()));
-                    }
-                }
-                for (u32 subMeshIndex = 0; subMeshIndex < subMeshCount; ++subMeshIndex)
-                {
-                    Render::BindlessMeshDrawDesc subDraw = draw;
-                    const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
-                    subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
-                    subDraw.enableSkinning = entityEnableSkinning;
-                    subDraw.bonePaletteOffset = entityBonePaletteOffset;
-                    subDraw.boneCount = entityBoneCount;
-                    Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
-                    u32 debugMaterialIndex = 0;
-                    AABB localBounds{};
-                    bool hasLocalBounds = false;
-
-                    if (meshView.subMeshCount > 0)
-                    {
-                        const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
-                        subDraw.indexOffset = subMesh.indexOffset;
-                        subDraw.indexCount = subMesh.indexCount;
-                        debugMaterialIndex = subMesh.materialIndex;
-
-                        if (meshView.HasSubMeshBounds())
-                        {
-                            localBounds = meshView.GetSubMeshBounds(subMeshIndex);
-                            hasLocalBounds = localBounds.IsValid();
-                        }
-                        else
-                        {
-                            hasLocalBounds = ComputeIndexRangeLocalBounds(
-                                meshView,
-                                subMesh.indexOffset,
-                                subMesh.indexCount,
-                                localBounds);
-                        }
-
-                        if (applyEditorSubMeshProxy)
-                        {
-                            const Vec3 localPivot = GetSubMeshLocalPivot(localBounds);
-                            const SubMeshProxyTransform proxy =
-                                m_subMeshProxyStore.Get(entity, subMeshIndex);
-                            subDraw.model = ComposeSubMeshProxyRenderMatrix(
-                                transform.worldMatrix,
-                                localPivot,
-                                proxy);
-                            subDraw.rayTracingModel = transform.worldMatrix;
-                            subDraw.hasRayTracingModelOverride = true;
-                        }
-
-                        if (subMesh.materialIndex < mesh.materialSlots.size())
-                        {
-                            slotMaterialAssetId = mesh.materialSlots[subMesh.materialIndex];
-                        }
-                    }
-                    else
-                    {
-                        subDraw.indexOffset = 0;
-                        subDraw.indexCount = meshView.indexCount;
-                        hasLocalBounds = ComputeIndexRangeLocalBounds(
-                            meshView,
-                            subDraw.indexOffset,
-                            subDraw.indexCount,
-                            localBounds);
-                        if (!hasLocalBounds)
-                        {
-                            localBounds = GetMeshLocalBounds(mesh.geometryType);
-                            hasLocalBounds = localBounds.IsValid();
-                        }
-                    }
-
-                    subDraw.textureIndex = 0;
-                    subDraw.baseColor = Vec4::One();
-
-                    Scene::MaterialComponent liveMaterialOverride{};
-                    const Scene::MaterialComponent* explicitOverride = nullptr;
-                    if (slotMaterialAssetId.IsValid()
-                        && m_materialEditorPanel.TryGetLiveOverrideForAsset(slotMaterialAssetId, liveMaterialOverride))
-                    {
-                        explicitOverride = &liveMaterialOverride;
-                    }
-
-                    Scene::MaterialComponent resolvedMaterial{};
-                    const Runtime::MaterialResolveRequest materialRequest{
-                        mesh.meshAssetId,
-                        mesh.materialAssetId,
-                        slotMaterialAssetId,
-                        (meshView.subMeshCount > 0) ? debugMaterialIndex : Runtime::MaterialResolver::kInvalidSlotIndex,
-                        entityMaterial,
-                        explicitOverride};
-                    const bool hasResolvedMaterial =
-                        m_materialResolver.TryResolveEffectiveMaterial(materialRequest, resolvedMaterial);
-
-                    if (hasResolvedMaterial)
-                    {
-                        const u32 albedoTextureIndex = ResolveMaterialTextureIndex(resolvedMaterial, renderer);
-                        const u32 emissiveTextureIndex = ResolveEmissiveTextureIndex(resolvedMaterial, renderer);
-                        Runtime::MaterialResolver::ApplyMaterialToDraw(
-                            resolvedMaterial,
-                            albedoTextureIndex,
-                            emissiveTextureIndex,
-                            subDraw);
-                    }
-
-                    if (hasLocalBounds)
-                    {
-                        const AABB worldBounds = TransformBounds(localBounds, subDraw.model);
-                        if (!IsSubMeshVisibleInFrustum(
-                                cameraFrustum,
-                                hasCameraFrustum,
-                                enableFrustumCulling,
-                                localBounds,
-                                subDraw.model))
-                        {
-                            continue;
-                        }
-
-                        subDraw.editorSelectionObjectId = m_selectionSystem.RegisterRenderable(
-                            entity,
-                            meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex,
-                            worldBounds);
-                        if (subDraw.editorSelectionObjectId != 0)
-                        {
-                            subDraw.editorSelectionFlags =
-                                m_selectionSystem.IsRenderableSelected(
-                                    entity,
-                                    meshView.subMeshCount > 0 ? subMeshIndex : EditorSelectionSystem::kInvalidSubMeshIndex)
-                                    ? 1u
-                                    : 0u;
-                        }
-                    }
-
-                    LogStressMapSubmissionOnce(
-                        entity,
-                        draw.meshKey,
-                        subMeshIndex,
-                        debugMaterialIndex,
-                        subDraw.indexOffset,
-                        subDraw.indexCount);
-                    renderer.SubmitBindlessMeshDraw(subDraw);
-                }
+                submitResolvedMeshHandle(handle, usingBuiltInPrimitiveMesh, mesh.meshAssetId);
             });
 
         auto tryResolvePrimitiveMesh = [&](Scene::MeshGeometryType primitiveType,
@@ -5762,7 +6733,7 @@ void EditorApp::RunFrame()
     SubmitParticleShapeVisualization(renderer);
     SubmitColliderVisualization(renderer);
     SubmitOrbitCameraDistanceVisualization(renderer);
-    SubmitTerrainPreviewVisualization(renderer);
+    SubmitTerrainPreviewVisualization(renderer, dtF);
     SubmitCameraPlaneVisualization(renderer);
 
     {
@@ -5894,6 +6865,7 @@ void EditorApp::RunFrame()
                     m_assetManager,
                     m_camera,
                     m_viewportDebugView,
+                    m_activeToolbarTool == EditorToolbarTool::Selection,
                     m_selectionSystem,
                     m_preferences,
                     m_gizmoRenderer,
@@ -7190,6 +8162,8 @@ void EditorApp::DrawMenuBar()
 
             drawDebugBufferItem("Scene Color", Render::EditorViewportDebugView::SceneColor);
             drawDebugBufferItem("HDR Scene", Render::EditorViewportDebugView::HdrScene);
+            drawDebugBufferItem("Wireframe", Render::EditorViewportDebugView::Wireframe);
+            drawDebugBufferItem("Edged Faces", Render::EditorViewportDebugView::EdgedFaces);
             drawDebugBufferItem("Depth", Render::EditorViewportDebugView::Depth);
             drawDebugBufferItem("GBuffer: Albedo + AO", Render::EditorViewportDebugView::GBufferAlbedoAo);
             drawDebugBufferItem("GBuffer: Normal", Render::EditorViewportDebugView::GBufferNormal);
@@ -7248,6 +8222,11 @@ const char* EditorApp::GetToolbarToolLabel(EditorToolbarTool tool)
 
 void EditorApp::SetActiveToolbarTool(EditorToolbarTool tool)
 {
+    if (tool != EditorToolbarTool::Terrain)
+    {
+        CancelTerrainBrushStroke();
+    }
+
     m_activeToolbarTool = tool;
 
     switch (tool)
@@ -7529,6 +8508,12 @@ void EditorApp::ProcessShortcuts()
     if (m_state.mode == EditorMode::Play && input.IsPhysicalKeyPressed(Platform::Key::Escape))
     {
         ExitPlayMode();
+        return;
+    }
+
+    if (m_terrainBrushStrokeState.active && input.IsPhysicalKeyPressed(Platform::Key::Escape))
+    {
+        CancelTerrainBrushStroke();
         return;
     }
 
@@ -8034,7 +9019,8 @@ bool EditorApp::IsTerrainEntitySelected() const
 
     const ECS::Registry& registry = *m_ctx->registry;
     return registry.IsAlive(m_state.selectedEntity)
-        && registry.HasComponent<Scene::TerrainComponent>(m_state.selectedEntity);
+        && (registry.HasComponent<Scene::TerrainComponent>(m_state.selectedEntity)
+            || IsTerrainPatchEntity(registry, m_state.selectedEntity));
 }
 
 bool EditorApp::IsTerrainCreationStateValid() const
@@ -8045,7 +9031,7 @@ bool EditorApp::IsTerrainCreationStateValid() const
         return false;
     }
 
-    if (state.heightResolution <= 0 || state.detailResolution <= 0)
+    if (state.heightResolution <= 1 || state.detailResolution <= 0)
     {
         return false;
     }
@@ -8074,7 +9060,10 @@ bool EditorApp::IsTerrainImportStateValid() const
     return IsSupportedHeightmapExtension(state.heightmapPath)
         && state.width > 0.0f
         && state.length > 0.0f
-        && state.maxHeight > 0.0f;
+        && state.maxHeight > 0.0f
+        && state.heightResolution > 1
+        && state.detailResolution > 0
+        && state.chunkResolution > 1;
 }
 
 void EditorApp::DrawTerrainPanel()
@@ -8084,6 +9073,15 @@ void EditorApp::DrawTerrainPanel()
         ImGui::End();
         return;
     }
+
+    if (IsTerrainEntitySelected())
+    {
+        DrawSelectedTerrainUI(m_state.selectedEntity);
+        ImGui::End();
+        return;
+    }
+
+    m_lastTerrainEditorEntity = ECS::Entity::Invalid();
 
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -8119,14 +9117,6 @@ void EditorApp::DrawTerrainPanel()
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (IsTerrainEntitySelected())
-    {
-        ImGui::TextWrapped("Terrain creation is hidden while a Terrain entity is selected.");
-        ImGui::TextDisabled("Select a non-terrain entity or clear selection to create another terrain.");
-        ImGui::End();
-        return;
-    }
-
     if (m_terrainCreationState.mode == TerrainCreationState::Mode::CreateNew)
     {
         DrawCreateNewTerrainUI();
@@ -8137,6 +9127,886 @@ void EditorApp::DrawTerrainPanel()
     }
 
     ImGui::End();
+}
+
+void EditorApp::DrawSelectedTerrainUI(ECS::Entity terrainEntity)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        ImGui::TextDisabled("Terrain editor is unavailable without an active registry.");
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    Scene::TerrainComponent* terrain = TryGetOrRecoverTerrainComponent(registry, terrainEntity);
+    if (terrain == nullptr)
+    {
+        ImGui::TextDisabled("Selected entity is missing its Terrain component.");
+        return;
+    }
+
+    if (terrainEntity != m_lastTerrainEditorEntity)
+    {
+        m_lastTerrainEditorEntity = terrainEntity;
+        m_terrainEditorState.activeTab = TerrainEditorState::Tab::Build;
+    }
+
+    SyncTerrainEntityPresentation(terrainEntity);
+
+    if (const auto* name = registry.TryGetComponent<Scene::NameComponent>(terrainEntity))
+    {
+        ImGui::TextDisabled("Selected Terrain");
+        ImGui::TextUnformatted(name->name);
+    }
+    ImGui::TextWrapped("The terrain transform origin stays pinned to the lower-left terrain corner, so the gizmo origin and world-space footprint start at the same point.");
+    ImGui::Spacing();
+
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float tabWidth = (availableWidth - spacing * 2.0f) / 3.0f;
+    const auto drawTabButton = [&](const char* label, TerrainEditorState::Tab tab)
+    {
+        const bool selected = (m_terrainEditorState.activeTab == tab);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 10.0f));
+        if (selected)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.46f, 0.27f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.54f, 0.31f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.40f, 0.24f, 1.0f));
+        }
+
+        if (ImGui::Button(label, ImVec2(tabWidth, 0.0f)))
+        {
+            m_terrainEditorState.activeTab = tab;
+        }
+
+        if (selected)
+        {
+            ImGui::PopStyleColor(3);
+        }
+        ImGui::PopStyleVar();
+    };
+
+    drawTabButton("Build", TerrainEditorState::Tab::Build);
+    ImGui::SameLine();
+    drawTabButton("Paint", TerrainEditorState::Tab::Paint);
+    ImGui::SameLine();
+    drawTabButton("Manage", TerrainEditorState::Tab::Manage);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    switch (m_terrainEditorState.activeTab)
+    {
+        case TerrainEditorState::Tab::Build:
+            DrawTerrainBuildTab(*terrain);
+            break;
+        case TerrainEditorState::Tab::Paint:
+            DrawTerrainPaintTab(*terrain);
+            break;
+        case TerrainEditorState::Tab::Manage:
+            DrawTerrainManageTab(*terrain);
+            break;
+        default:
+            DrawTerrainBuildTab(*terrain);
+            break;
+    }
+}
+
+void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
+{
+    if (ImGui::CollapsingHeader("Tool Selection", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float buttonWidth = (availableWidth - spacing * 3.0f) / 4.0f;
+
+        const auto drawToolButton = [&](TerrainBuildTool tool)
+        {
+            const bool selected = (m_terrainEditorState.buildTool == tool);
+            if (selected)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.19f, 0.47f, 0.29f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.23f, 0.55f, 0.34f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.41f, 0.26f, 1.0f));
+            }
+
+            if (ImGui::Button(GetTerrainBuildToolLabel(tool), ImVec2(buttonWidth, 0.0f)))
+            {
+                m_terrainEditorState.buildTool = tool;
+            }
+
+            if (selected)
+            {
+                ImGui::PopStyleColor(3);
+            }
+        };
+
+        drawToolButton(TerrainBuildTool::Sculpt);
+        ImGui::SameLine();
+        drawToolButton(TerrainBuildTool::Smooth);
+        ImGui::SameLine();
+        drawToolButton(TerrainBuildTool::Flatten);
+        ImGui::SameLine();
+        drawToolButton(TerrainBuildTool::Noise);
+    }
+
+    if (ImGui::CollapsingHeader("Brush Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        DrawBrushSettings();
+    }
+
+    if (ImGui::CollapsingHeader("Tool Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        switch (m_terrainEditorState.buildTool)
+        {
+            case TerrainBuildTool::Sculpt:
+                if (ImGui::BeginCombo("Direction", GetTerrainSculptDirectionLabel(m_terrainEditorState.sculptDirection)))
+                {
+                    for (u32 i = 0; i < 2u; ++i)
+                    {
+                        const TerrainSculptDirection direction = static_cast<TerrainSculptDirection>(i);
+                        const bool selected = (m_terrainEditorState.sculptDirection == direction);
+                        if (ImGui::Selectable(GetTerrainSculptDirectionLabel(direction), selected))
+                        {
+                            m_terrainEditorState.sculptDirection = direction;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::Checkbox("Use Invert Shortcut (Shift)", &m_terrainEditorState.useInvertShortcut);
+                break;
+            case TerrainBuildTool::Smooth:
+                ImGui::InputInt("Iterations", &m_terrainEditorState.smoothIterations);
+                m_terrainEditorState.smoothIterations = std::max(m_terrainEditorState.smoothIterations, 1);
+                break;
+            case TerrainBuildTool::Flatten:
+                if (ImGui::BeginCombo("Flatten Source", GetTerrainFlattenTargetModeLabel(m_terrainEditorState.flattenTargetMode)))
+                {
+                    for (u32 i = 0; i < 2u; ++i)
+                    {
+                        const TerrainFlattenTargetMode mode = static_cast<TerrainFlattenTargetMode>(i);
+                        const bool selected = (m_terrainEditorState.flattenTargetMode == mode);
+                        if (ImGui::Selectable(GetTerrainFlattenTargetModeLabel(mode), selected))
+                        {
+                            m_terrainEditorState.flattenTargetMode = mode;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                if (m_terrainEditorState.flattenTargetMode == TerrainFlattenTargetMode::TargetHeight)
+                {
+                    ImGui::DragFloat("Target Height", &m_terrainEditorState.flattenTargetHeight, 0.1f, -100000.0f, 100000.0f, "%.2f");
+                }
+                if (ImGui::BeginCombo("Mode", GetTerrainFlattenModeLabel(m_terrainEditorState.flattenMode)))
+                {
+                    for (u32 i = 0; i < 3u; ++i)
+                    {
+                        const TerrainFlattenMode mode = static_cast<TerrainFlattenMode>(i);
+                        const bool selected = (m_terrainEditorState.flattenMode == mode);
+                        if (ImGui::Selectable(GetTerrainFlattenModeLabel(mode), selected))
+                        {
+                            m_terrainEditorState.flattenMode = mode;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                break;
+            case TerrainBuildTool::Noise:
+            {
+                ImGui::DragFloat("Noise Scale", &m_terrainEditorState.noiseScale, 0.25f, 0.01f, 100000.0f, "%.2f");
+                ImGui::DragFloat("Noise Strength", &m_terrainEditorState.noiseStrength, 0.25f, 0.0f, 100000.0f, "%.2f");
+                if (ImGui::BeginCombo("Noise Mode", GetTerrainNoiseModeLabel(m_terrainEditorState.noiseMode)))
+                {
+                    for (u32 i = 0; i < 3u; ++i)
+                    {
+                        const TerrainNoiseMode mode = static_cast<TerrainNoiseMode>(i);
+                        const bool selected = (m_terrainEditorState.noiseMode == mode);
+                        if (ImGui::Selectable(GetTerrainNoiseModeLabel(mode), selected))
+                        {
+                            m_terrainEditorState.noiseMode = mode;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                int noiseSeed = static_cast<int>(m_terrainEditorState.noiseSeed);
+                if (ImGui::InputInt("Seed", &noiseSeed))
+                {
+                    m_terrainEditorState.noiseSeed = static_cast<u32>(std::max(noiseSeed, 0));
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::Checkbox("Show Chunk Bounds", &m_terrainEditorState.showChunkBoundsDebug);
+        ImGui::Checkbox("Show Hit Point", &m_terrainEditorState.showHitPointDebug);
+        ImGui::Checkbox("Show Surface Normal", &m_terrainEditorState.showSurfaceNormalDebug);
+
+        if (m_terrainBrushPreview.visible && m_terrainBrushHitValid)
+        {
+            ImGui::Text("Hovered Sample: %u, %u", m_terrainBrushSampleX, m_terrainBrushSampleZ);
+            ImGui::Text("Chunk: %u, %u", m_terrainBrushChunkX, m_terrainBrushChunkZ);
+            ImGui::Text("Hit Distance: %.2f m", m_terrainBrushHitDistance);
+            ImGui::TextDisabled("Brush preview follows the hovered terrain surface for the active %s tool.", GetTerrainBuildToolLabel(m_terrainEditorState.buildTool));
+        }
+        else
+        {
+            ImGui::TextDisabled("Hover the selected terrain in the viewport to preview the active brush.");
+            ImGui::TextDisabled("Preview hides while right mouse look is active.");
+        }
+
+        ImGui::TextDisabled("Terrain interaction targets %u x %u height samples.", terrain.heightResolution, terrain.heightResolution);
+    }
+}
+
+void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
+{
+    Scene::EnsureTerrainSplatMaps(terrain);
+    constexpr const char* kLayerChannelLabels[Scene::kMaxTerrainPaintLayers] = { "R", "G", "B", "A" };
+    u32 activeLayerCount = 0u;
+    for (bool used : terrain.paintLayerUsed)
+    {
+        activeLayerCount += used ? 1u : 0u;
+    }
+
+    if (terrain.selectedPaintLayer < 0
+        || static_cast<u32>(terrain.selectedPaintLayer) >= Scene::kMaxTerrainPaintLayers
+        || !terrain.paintLayerUsed[static_cast<usize>(terrain.selectedPaintLayer)])
+    {
+        int firstUsedLayer = -1;
+        for (u32 layerIndex = 0; layerIndex < Scene::kMaxTerrainPaintLayers; ++layerIndex)
+        {
+            if (terrain.paintLayerUsed[layerIndex])
+            {
+                firstUsedLayer = static_cast<int>(layerIndex);
+                break;
+            }
+        }
+
+        Scene::SelectTerrainPaintLayer(terrain, firstUsedLayer);
+    }
+
+    bool changed = false;
+
+    if (ImGui::CollapsingHeader("Brush Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::DragFloat("Brush Size", &m_terrainEditorState.brushSize, 0.25f, 0.1f, 100000.0f, "%.2f");
+        m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
+        ImGui::SliderFloat("Brush Strength", &m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f");
+
+        if (ImGui::BeginCombo("Brush Falloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
+        {
+            for (u32 i = 0; i < 3u; ++i)
+            {
+                const TerrainBrushFalloff falloff = static_cast<TerrainBrushFalloff>(i);
+                const bool selected = (m_terrainEditorState.brushFalloff == falloff);
+                if (ImGui::Selectable(GetTerrainBrushFalloffLabel(falloff), selected))
+                {
+                    m_terrainEditorState.brushFalloff = falloff;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        if (ImGui::BeginCombo("Brush Shape", GetTerrainBrushShapeLabel(m_terrainEditorState.brushShape)))
+        {
+            for (u32 i = 0; i < 3u; ++i)
+            {
+                const TerrainBrushShape shape = static_cast<TerrainBrushShape>(i);
+                const bool selected = (m_terrainEditorState.brushShape == shape);
+                if (ImGui::Selectable(GetTerrainBrushShapeLabel(shape), selected))
+                {
+                    m_terrainEditorState.brushShape = shape;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        if (terrain.selectedPaintLayer >= 0
+            && static_cast<u32>(terrain.selectedPaintLayer) < Scene::kMaxTerrainPaintLayers
+            && terrain.paintLayerUsed[static_cast<usize>(terrain.selectedPaintLayer)])
+        {
+            const Scene::TerrainMaterialLayer& selectedLayer = terrain.paintLayers[static_cast<usize>(terrain.selectedPaintLayer)];
+            ImGui::Text("Selected Layer: %s", selectedLayer.name.c_str());
+        }
+        else
+        {
+            ImGui::TextDisabled("Selected Layer: None");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Selected Layer Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const int selectedLayerIndex = terrain.selectedPaintLayer;
+        if (selectedLayerIndex >= 0
+            && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
+            && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)])
+        {
+            Scene::TerrainMaterialLayer& layer = terrain.paintLayers[static_cast<usize>(selectedLayerIndex)];
+
+            char nameBuffer[128] = {};
+            std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", layer.name.c_str());
+            if (ImGui::InputText("Name", nameBuffer, sizeof(nameBuffer)))
+            {
+                layer.name = nameBuffer[0] != '\0' ? nameBuffer : "Layer";
+                changed = true;
+            }
+
+            char materialPopupId[64] = {};
+            std::snprintf(materialPopupId, sizeof(materialPopupId), "PickTerrainPaintMaterial%d", selectedLayerIndex);
+            changed |= DrawTerrainAssetPicker("Material", materialPopupId, m_assetDatabase, Asset::GenaAssetType::Material, layer.material);
+            changed |= ImGui::Checkbox("Visible", &layer.visible);
+            changed |= ImGui::Checkbox("Locked", &layer.locked);
+        }
+        else
+        {
+            ImGui::TextDisabled("No paint layer selected.");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Paint Layers", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::TextDisabled("%u / %u slots used", activeLayerCount, Scene::kMaxTerrainPaintLayers);
+
+        if (ImGui::BeginChild("TerrainPaintLayersScroll", ImVec2(0.0f, 260.0f), true))
+        {
+            bool removedLayer = false;
+            for (u32 layerIndex = 0; layerIndex < Scene::kMaxTerrainPaintLayers; ++layerIndex)
+            {
+                const bool slotUsed = terrain.paintLayerUsed[layerIndex];
+                Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+                const bool selected = terrain.selectedPaintLayer == static_cast<int>(layerIndex);
+
+                ImGui::PushID(static_cast<int>(layerIndex));
+                if (selected)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.13f, 0.27f, 0.18f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.63f, 0.38f, 1.0f));
+                }
+
+                if (ImGui::BeginChild("LayerRow", ImVec2(0.0f, 78.0f), true))
+                {
+                    char materialName[128] = "None";
+                    if (slotUsed && m_assetDatabase != nullptr && layer.material.IsValid())
+                    {
+                        if (const Asset::AssetDescriptor* materialDescriptor = m_assetDatabase->FindByID(layer.material))
+                        {
+                            std::snprintf(materialName, sizeof(materialName), "%s", materialDescriptor->sourcePath);
+                        }
+                    }
+
+                    ImGui::Text("Slot %u (%s)", layerIndex + 1u, kLayerChannelLabels[layerIndex]);
+                    ImGui::Text("Layer: %s", slotUsed ? layer.name.c_str() : "Empty");
+                    ImGui::Text("Material: %s", slotUsed ? materialName : "None");
+                    if (slotUsed)
+                    {
+                        const u32 debugChannel = std::min(layer.channelIndex, Scene::kMaxTerrainPaintLayers - 1u);
+                        ImGui::Text("Weightmap %u | Channel %s", layer.weightmapIndex, kLayerChannelLabels[debugChannel]);
+                    }
+                    else
+                    {
+                        ImGui::TextDisabled("Weightmap -- | Channel --");
+                    }
+
+                    if (!slotUsed)
+                    {
+                        ImGui::BeginDisabled();
+                    }
+                    if (ImGui::Checkbox("Visible", &layer.visible))
+                    {
+                        changed = true;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Checkbox("Locked", &layer.locked))
+                    {
+                        changed = true;
+                    }
+                    if (!slotUsed)
+                    {
+                        ImGui::EndDisabled();
+                    }
+
+                    const float buttonWidth = 64.0f;
+                    if (!slotUsed)
+                    {
+                        ImGui::BeginDisabled();
+                    }
+                    if (ImGui::Button(selected ? "Selected" : "Select", ImVec2(buttonWidth, 0.0f)))
+                    {
+                        Scene::SelectTerrainPaintLayer(terrain, static_cast<int>(layerIndex));
+                        changed = true;
+                    }
+                    if (!slotUsed)
+                    {
+                        ImGui::EndDisabled();
+                    }
+                    ImGui::SameLine();
+
+                    const bool canRemove = slotUsed && !(layerIndex == 0u && activeLayerCount > 1u);
+                    if (!canRemove)
+                    {
+                        ImGui::BeginDisabled();
+                    }
+                    if (ImGui::Button("Remove", ImVec2(buttonWidth, 0.0f)))
+                    {
+                        if (Scene::RemoveTerrainPaintLayer(terrain, layerIndex))
+                        {
+                            changed = true;
+                            removedLayer = true;
+                            if (activeLayerCount > 0u)
+                            {
+                                --activeLayerCount;
+                            }
+                        }
+                    }
+                    if (!canRemove)
+                    {
+                        ImGui::EndDisabled();
+                    }
+                }
+                ImGui::EndChild();
+
+                if (selected)
+                {
+                    ImGui::PopStyleColor(2);
+                }
+                ImGui::PopID();
+
+                if (removedLayer)
+                {
+                    break;
+                }
+            }
+        }
+        ImGui::EndChild();
+    }
+
+    if (ImGui::CollapsingHeader("Add Layer", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static char s_newLayerName[128] = "Layer";
+        static Asset::AssetID s_newMaterial = Asset::AssetID::Invalid();
+        ImGui::InputText("Layer Name", s_newLayerName, sizeof(s_newLayerName));
+        static_cast<void>(DrawTerrainAssetPicker("Material", "PickTerrainAddPaintMaterial", m_assetDatabase, Asset::GenaAssetType::Material, s_newMaterial));
+
+        const bool canAddLayer = activeLayerCount < Scene::kMaxTerrainPaintLayers && terrain.splatMapResolution > 0u;
+        if (!canAddLayer)
+        {
+            ImGui::BeginDisabled();
+        }
+        if (ImGui::Button("Add Layer", ImVec2(-1.0f, 0.0f)))
+        {
+            Scene::TerrainMaterialLayer layer{};
+            layer.name = s_newLayerName[0] != '\0' ? s_newLayerName : "Layer";
+            layer.material = s_newMaterial;
+
+            if (Scene::AddTerrainPaintLayer(terrain, layer))
+            {
+                std::snprintf(s_newLayerName, sizeof(s_newLayerName), "Layer");
+                s_newMaterial = Asset::AssetID::Invalid();
+                changed = true;
+            }
+        }
+        if (!canAddLayer)
+        {
+            ImGui::EndDisabled();
+            ImGui::TextDisabled("Terrain paint supports up to %u layers.", Scene::kMaxTerrainPaintLayers);
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Debug Tools"))
+    {
+        const int selectedLayerIndex = terrain.selectedPaintLayer;
+        const bool hasSelectedLayer = selectedLayerIndex >= 0
+            && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
+            && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)];
+
+        bool selectedLockedOrHidden = false;
+        if (hasSelectedLayer)
+        {
+            const Scene::TerrainMaterialLayer& selectedLayer = terrain.paintLayers[static_cast<usize>(selectedLayerIndex)];
+            selectedLockedOrHidden = selectedLayer.locked || !selectedLayer.visible;
+            const u32 debugChannel = std::min(selectedLayer.channelIndex, Scene::kMaxTerrainPaintLayers - 1u);
+            ImGui::Text("Selected Layer Channel: %s", kLayerChannelLabels[debugChannel]);
+            ImGui::Text("Selected Layer Mapping: weightmap=%u channel=%u",
+                        selectedLayer.weightmapIndex,
+                        selectedLayer.channelIndex);
+        }
+        else
+        {
+            ImGui::TextDisabled("Selected Layer Channel: None");
+        }
+
+        if (m_terrainBrushHitValid)
+        {
+            ImGui::Text("Brush Hit Sample: %u, %u", m_terrainBrushSampleX, m_terrainBrushSampleZ);
+        }
+        else
+        {
+            ImGui::TextDisabled("Brush Hit Sample: none");
+        }
+
+        bool weightmapDirty = false;
+        if (!terrain.weightmaps.empty())
+        {
+            weightmapDirty = terrain.weightmaps[0].dirty;
+        }
+        ImGui::Text("Weightmap[0] Dirty: %s", weightmapDirty ? "true" : "false");
+        ImGui::Text("Selected Layer Locked/Hidden: %s", selectedLockedOrHidden ? "true" : "false");
+
+        static bool s_showSelectedLayerWeightPreview = false;
+        ImGui::Checkbox("Preview Selected Layer Weightmap", &s_showSelectedLayerWeightPreview);
+        if (s_showSelectedLayerWeightPreview && hasSelectedLayer && !terrain.weightmaps.empty())
+        {
+            const Scene::TerrainWeightmap& weightmap = terrain.weightmaps[0];
+            if (!weightmap.weights.empty() && weightmap.resolution > 0u)
+            {
+                constexpr i32 kPreviewResolution = 48;
+                const ImVec2 previewSize(168.0f, 168.0f);
+                const ImVec2 topLeft = ImGui::GetCursorScreenPos();
+                ImGui::InvisibleButton("SelectedLayerWeightPreview", previewSize);
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                if (drawList != nullptr)
+                {
+                    const f32 cellWidth = previewSize.x / static_cast<f32>(kPreviewResolution);
+                    const f32 cellHeight = previewSize.y / static_cast<f32>(kPreviewResolution);
+                    const u32 channel = terrain.paintLayers[static_cast<usize>(selectedLayerIndex)].channelIndex;
+                    auto readChannel = [](const glm::vec4& pixel, u32 channelIndex)
+                    {
+                        switch (channelIndex)
+                        {
+                            case 0u: return pixel.x;
+                            case 1u: return pixel.y;
+                            case 2u: return pixel.z;
+                            default: return pixel.w;
+                        }
+                    };
+
+                    for (i32 previewZ = 0; previewZ < kPreviewResolution; ++previewZ)
+                    {
+                        for (i32 previewX = 0; previewX < kPreviewResolution; ++previewX)
+                        {
+                            const u32 srcX = (kPreviewResolution > 1)
+                                ? static_cast<u32>(std::lround(
+                                    static_cast<f32>(previewX) * static_cast<f32>(weightmap.resolution - 1u)
+                                    / static_cast<f32>(kPreviewResolution - 1)))
+                                : 0u;
+                            const u32 srcZ = (kPreviewResolution > 1)
+                                ? static_cast<u32>(std::lround(
+                                    static_cast<f32>(previewZ) * static_cast<f32>(weightmap.resolution - 1u)
+                                    / static_cast<f32>(kPreviewResolution - 1)))
+                                : 0u;
+                            const usize srcIndex = static_cast<usize>(srcZ) * static_cast<usize>(weightmap.resolution)
+                                + static_cast<usize>(srcX);
+                            if (srcIndex >= weightmap.weights.size())
+                            {
+                                continue;
+                            }
+
+                            const f32 value = std::clamp(readChannel(weightmap.weights[srcIndex], channel), 0.0f, 1.0f);
+                            const ImU32 color = ImGui::GetColorU32(ImVec4(value, value, value, 1.0f));
+                            const ImVec2 cellMin(
+                                topLeft.x + static_cast<f32>(previewX) * cellWidth,
+                                topLeft.y + static_cast<f32>(previewZ) * cellHeight);
+                            const ImVec2 cellMax(cellMin.x + cellWidth + 1.0f, cellMin.y + cellHeight + 1.0f);
+                            drawList->AddRectFilled(cellMin, cellMax, color);
+                        }
+                    }
+
+                    drawList->AddRect(topLeft, ImVec2(topLeft.x + previewSize.x, topLeft.y + previewSize.y), IM_COL32(255, 255, 255, 255));
+                }
+            }
+            else
+            {
+                ImGui::TextDisabled("Weightmap preview unavailable.");
+            }
+        }
+    }
+
+    if (changed)
+    {
+        Scene::EnsureTerrainSplatMaps(terrain);
+        if (m_state.selectedEntity.IsValid())
+        {
+            SyncTerrainEntityPresentation(m_state.selectedEntity);
+        }
+        m_state.sceneDirty = true;
+    }
+}
+
+void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_state.selectedEntity.IsValid())
+    {
+        ImGui::TextDisabled("Terrain management is unavailable without an active selection.");
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity terrainEntity = m_state.selectedEntity;
+    Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(terrainEntity);
+    if (mesh == nullptr)
+    {
+        ImGui::TextDisabled("Selected terrain is missing its mesh component.");
+        return;
+    }
+
+    bool changed = false;
+
+    if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::TextDisabled("Terrain Type");
+        ImGui::TextUnformatted(GetTerrainTypeLabel(terrain.type));
+        ImGui::Spacing();
+
+        const bool materialChanged = DrawTerrainMaterialAssetPicker(m_assetDatabase, terrain.material);
+        if (materialChanged)
+        {
+            terrain.SetMaterial(terrain.material);
+            changed = true;
+        }
+
+        f32 width = terrain.width;
+        f32 length = terrain.length;
+        f32 maxHeight = terrain.maxHeight;
+        const bool dimensionsChanged =
+            ImGui::DragFloat("Width", &width, 1.0f, 1.0f, 100000.0f, "%.1f")
+            | ImGui::DragFloat("Length", &length, 1.0f, 1.0f, 100000.0f, "%.1f")
+            | ImGui::DragFloat("Max Height", &maxHeight, 1.0f, 1.0f, 100000.0f, "%.1f");
+        if (dimensionsChanged)
+        {
+            terrain.SetDimensions(width, length, maxHeight);
+            changed = true;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Resolution", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        int heightResolution = static_cast<int>(terrain.heightResolution);
+        int detailResolution = static_cast<int>(terrain.detailResolution);
+        const bool heightResolutionChanged = ImGui::InputInt("Height Resolution", &heightResolution);
+        const bool detailResolutionChanged = ImGui::InputInt("Detail Resolution", &detailResolution);
+        heightResolution = std::max(heightResolution, 2);
+        detailResolution = std::max(detailResolution, 1);
+
+        if (heightResolutionChanged)
+        {
+            terrain.SetHeightResolution(static_cast<u32>(heightResolution));
+            changed = true;
+        }
+        if (detailResolutionChanged)
+        {
+            terrain.SetDetailResolution(static_cast<u32>(detailResolution));
+            changed = true;
+        }
+
+        ImGui::TextDisabled("Height Samples: %u", terrain.GetSampleCount());
+    }
+
+    if (ImGui::CollapsingHeader("LOD", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        f32 lodDistance = terrain.lodDistance;
+        if (ImGui::DragFloat("LOD Distance", &lodDistance, 1.0f, 1.0f, 100000.0f, "%.1f"))
+        {
+            terrain.SetLodDistance(lodDistance);
+            changed = true;
+        }
+        ImGui::TextDisabled("Additional terrain LOD controls will land here.");
+    }
+
+    if (ImGui::CollapsingHeader("Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::Checkbox("Flip X", &m_terrainEditorState.heightmapFlipX);
+        ImGui::Checkbox("Flip Z", &m_terrainEditorState.heightmapFlipZ);
+        ImGui::Checkbox("Invert", &m_terrainEditorState.heightmapInvert);
+        ImGui::Checkbox("Normalize Import", &m_terrainEditorState.heightmapImportNormalize);
+        ImGui::Checkbox("Normalize Export", &m_terrainEditorState.heightmapExportNormalize);
+        ImGui::DragFloat("Import Height Scale", &m_terrainEditorState.heightmapImportScale, 0.01f, 0.0f, 1000.0f, "%.3f");
+        ImGui::DragFloat("Import Height Offset", &m_terrainEditorState.heightmapImportOffset, 0.01f, -1000.0f, 1000.0f, "%.3f");
+
+        if (ImGui::Button("Import Heightmap", ImVec2(-1.0f, 0.0f)))
+        {
+            std::vector<std::string> selectedPaths;
+            if (OpenNativeOpenFileDialog(
+                    "Import Terrain Heightmap",
+                    "Heightmap Files|*.png;*.jpg;*.jpeg;*.bmp;*.tga|Image Files|*.png;*.jpg;*.jpeg;*.bmp;*.tga|All Files|*.*|",
+                    false,
+                    selectedPaths)
+                && !selectedPaths.empty())
+            {
+                CancelTerrainBrushStroke();
+                Scene::TerrainHeightmapImportSettings importSettings{};
+                importSettings.filePath = selectedPaths.front();
+                importSettings.resizeToTerrainResolution = true;
+                importSettings.flipX = m_terrainEditorState.heightmapFlipX;
+                importSettings.flipZ = m_terrainEditorState.heightmapFlipZ;
+                importSettings.invert = m_terrainEditorState.heightmapInvert;
+                importSettings.heightScale = m_terrainEditorState.heightmapImportScale;
+                importSettings.heightOffset = m_terrainEditorState.heightmapImportOffset;
+                importSettings.normalize = m_terrainEditorState.heightmapImportNormalize;
+                if (Scene::ImportTerrainHeightmap(terrain, importSettings))
+                {
+                    m_state.sceneDirty = true;
+                }
+            }
+        }
+
+        if (ImGui::Button("Export Heightmap", ImVec2(-1.0f, 0.0f)))
+        {
+            std::string exportPath;
+            if (OpenNativeSaveFileDialog(
+                    "Export Terrain Heightmap",
+                    "PNG Image|*.png|All Files|*.*|",
+                    "png",
+                    exportPath))
+            {
+                Scene::TerrainHeightmapExportSettings exportSettings{};
+                exportSettings.filePath = exportPath;
+                exportSettings.normalize = m_terrainEditorState.heightmapExportNormalize;
+                exportSettings.invert = m_terrainEditorState.heightmapInvert;
+                exportSettings.flipX = m_terrainEditorState.heightmapFlipX;
+                exportSettings.flipZ = m_terrainEditorState.heightmapFlipZ;
+                static_cast<void>(Scene::ExportTerrainHeightmap(terrain, exportSettings));
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Noise Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(DrawTerrainNoiseSettingsControls(
+            m_terrainEditorState.heightmapNoiseSettings,
+            "ManageNoiseHeightmap"));
+
+        if (ImGui::Button("Generate Noise Heightmap", ImVec2(-1.0f, 0.0f)))
+        {
+            CancelTerrainBrushStroke();
+            Scene::GenerateNoiseHeightmap(terrain, m_terrainEditorState.heightmapNoiseSettings);
+            m_state.sceneDirty = true;
+        }
+        ImGui::TextDisabled("Generation runs only when applied; chunk rebuilds stay budgeted by Auto Rebuild.");
+    }
+
+    if (ImGui::CollapsingHeader("Actions", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool autoRebuild = terrain.autoRebuild;
+        if (ImGui::Checkbox("Auto Rebuild", &autoRebuild))
+        {
+            terrain.autoRebuild = autoRebuild;
+            changed = true;
+        }
+
+        if (ImGui::Button("Rebuild Terrain", ImVec2(-1.0f, 0.0f)))
+        {
+            SyncTerrainEntityPresentation(terrainEntity);
+            if (m_ctx->assetRegistry != nullptr && m_ctx->systemAllocator != nullptr)
+            {
+                Scene::TerrainSystem terrainSystem(m_ctx->assetRegistry, m_ctx->systemAllocator);
+                if (terrainSystem.RebuildTerrainMesh(terrain))
+                {
+                    s_meshViewCache.clear();
+                    ViewportPanel::ClearMeshViewCache();
+                    if (m_ctx->renderer != nullptr)
+                    {
+                        for (const Scene::TerrainChunk& chunk : terrain.chunks)
+                        {
+                            if (chunk.mesh.IsValid())
+                            {
+                                m_ctx->renderer->InvalidateBindlessMeshResident(BuildMeshKey(chunk.mesh));
+                            }
+                        }
+                    }
+                }
+            }
+            m_state.sceneDirty = true;
+        }
+        if (ImGui::Button("Reset Terrain", ImVec2(-1.0f, 0.0f)))
+        {
+            GEN_LOG_INFO(kLogCategory, "[Terrain] Reset Terrain is not implemented yet.");
+        }
+    }
+
+    if (changed)
+    {
+        SyncTerrainEntityPresentation(terrainEntity);
+        m_state.sceneDirty = true;
+    }
+}
+
+void EditorApp::DrawBrushSettings()
+{
+    ImGui::DragFloat("Brush Size", &m_terrainEditorState.brushSize, 0.25f, 0.1f, 100000.0f, "%.2f");
+    m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
+    ImGui::SliderFloat("Brush Strength", &m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f");
+
+    if (ImGui::BeginCombo("Brush Type", GetTerrainBrushShapeLabel(m_terrainEditorState.brushShape)))
+    {
+        for (u32 i = 0; i < 3u; ++i)
+        {
+            const TerrainBrushShape shape = static_cast<TerrainBrushShape>(i);
+            const bool selected = (m_terrainEditorState.brushShape == shape);
+            if (ImGui::Selectable(GetTerrainBrushShapeLabel(shape), selected))
+            {
+                m_terrainEditorState.brushShape = shape;
+            }
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    if (ImGui::BeginCombo("Brush Falloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
+    {
+        for (u32 i = 0; i < 3u; ++i)
+        {
+            const TerrainBrushFalloff falloff = static_cast<TerrainBrushFalloff>(i);
+            const bool selected = (m_terrainEditorState.brushFalloff == falloff);
+            if (ImGui::Selectable(GetTerrainBrushFalloffLabel(falloff), selected))
+            {
+                m_terrainEditorState.brushFalloff = falloff;
+            }
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    if (m_terrainEditorState.brushShape == TerrainBrushShape::AlphaTexture)
+    {
+        ImGui::TextDisabled("Alpha texture brush masks are reserved for a future terrain painting pass.");
+    }
 }
 
 void EditorApp::DrawCreateNewTerrainUI()
@@ -8182,7 +10052,7 @@ void EditorApp::DrawCreateNewTerrainUI()
         ImGui::Spacing();
         ImGui::TextDisabled("Resolution");
         ImGui::InputInt("Height Resolution", &state.heightResolution);
-        state.heightResolution = std::max(state.heightResolution, 1);
+        state.heightResolution = std::max(state.heightResolution, 2);
         ImGui::InputInt("Detail Resolution", &state.detailResolution);
         state.detailResolution = std::max(state.detailResolution, 1);
 
@@ -8193,6 +10063,8 @@ void EditorApp::DrawCreateNewTerrainUI()
             case Scene::TerrainType::Static:
                 ImGui::DragFloat("Max Height", &state.maxHeight, 1.0f, 1.0f, 100000.0f, "%.1f");
                 ImGui::DragFloat("LOD Distance", &state.lodDistance, 1.0f, 1.0f, 100000.0f, "%.1f");
+                ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
+                state.chunkResolution = std::max(state.chunkResolution, 2);
                 break;
             case Scene::TerrainType::Infinite:
                 ImGui::DragFloat("Chunk Size", &state.chunkSize, 1.0f, 1.0f, 100000.0f, "%.1f");
@@ -8222,6 +10094,32 @@ void EditorApp::DrawCreateNewTerrainUI()
         ImGui::DragFloat3("Position", &state.position.x, 0.1f, -100000.0f, 100000.0f, "%.2f");
         ImGui::DragFloat3("Rotation", &state.rotation.x, 0.25f, -360.0f, 360.0f, "%.2f deg");
         ImGui::DragFloat3("Scale", &state.scale.x, 0.01f, -1000.0f, 1000.0f, "%.2f");
+    }
+
+    if (ImGui::CollapsingHeader("Base Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::BeginCombo("Base Heightmap Mode", GetTerrainBaseHeightModeLabel(state.baseHeightMode)))
+        {
+            for (u32 i = 0; i < 2u; ++i)
+            {
+                const Scene::TerrainBaseHeightMode mode = static_cast<Scene::TerrainBaseHeightMode>(i);
+                const bool selected = (state.baseHeightMode == mode);
+                if (ImGui::Selectable(GetTerrainBaseHeightModeLabel(mode), selected))
+                {
+                    state.baseHeightMode = mode;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        if (state.baseHeightMode == Scene::TerrainBaseHeightMode::Noise)
+        {
+            static_cast<void>(DrawTerrainNoiseSettingsControls(state.noiseSettings, "CreateBaseNoise"));
+        }
     }
 
     if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen))
@@ -8256,6 +10154,7 @@ void EditorApp::DrawCreateNewTerrainUI()
 void EditorApp::DrawImportTerrainUI()
 {
     TerrainCreationState& state = m_terrainCreationState;
+    state.terrainType = Scene::TerrainType::Static;
 
     if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -8272,7 +10171,7 @@ void EditorApp::DrawImportTerrainUI()
             std::vector<std::string> selectedPaths;
             if (OpenNativeOpenFileDialog(
                     "Select Heightmap",
-                    "Heightmap Files|*.png;*.jpg;*.jpeg;*.raw|Image Files|*.png;*.jpg;*.jpeg|RAW Files|*.raw|All Files|*.*|",
+                    "Heightmap Files|*.png;*.jpg;*.jpeg;*.bmp;*.tga|Image Files|*.png;*.jpg;*.jpeg;*.bmp;*.tga|All Files|*.*|",
                     false,
                     selectedPaths)
                 && !selectedPaths.empty())
@@ -8280,15 +10179,30 @@ void EditorApp::DrawImportTerrainUI()
                 state.heightmapPath = selectedPaths.front();
             }
         }
-        ImGui::TextDisabled("Supported formats: PNG, JPG, RAW");
+        ImGui::TextDisabled("Supported formats: PNG, JPG, BMP, TGA");
 
         ImGui::Spacing();
         ImGui::TextDisabled("Import Settings");
         ImGui::DragFloat("Width", &state.width, 1.0f, 1.0f, 100000.0f, "%.1f");
         ImGui::DragFloat("Length", &state.length, 1.0f, 1.0f, 100000.0f, "%.1f");
         ImGui::DragFloat("Max Height", &state.maxHeight, 1.0f, 1.0f, 100000.0f, "%.1f");
+        ImGui::InputInt("Height Resolution", &state.heightResolution);
+        state.heightResolution = std::max(state.heightResolution, 2);
+        ImGui::InputInt("Detail Resolution", &state.detailResolution);
+        state.detailResolution = std::max(state.detailResolution, 1);
+        ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
+        state.chunkResolution = std::max(state.chunkResolution, 2);
         ImGui::Checkbox("Flip X", &state.flipX);
-        ImGui::Checkbox("Flip Y", &state.flipY);
+        ImGui::Checkbox("Flip Z", &state.flipZ);
+        ImGui::Checkbox("Invert", &state.invertHeightmap);
+        ImGui::Checkbox("Normalize", &state.normalizeHeightmap);
+        ImGui::DragFloat("Height Scale", &state.importHeightScale, 0.01f, 0.0f, 1000.0f, "%.3f");
+        ImGui::DragFloat("Height Offset", &state.importHeightOffset, 0.01f, -1000.0f, 1000.0f, "%.3f");
+    }
+
+    if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(DrawTerrainMaterialAssetPicker(m_assetDatabase, state.material));
     }
 
     if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
@@ -8309,7 +10223,7 @@ void EditorApp::DrawImportTerrainUI()
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.13f, 0.38f, 0.61f, 1.0f));
     if (ImGui::Button("Import Terrain", ImVec2(-1.0f, 0.0f)))
     {
-        GEN_LOG_INFO(kLogCategory, "[Terrain] Terrain import is not implemented yet.");
+        CreateTerrainFromState(state);
     }
     ImGui::PopStyleColor(3);
     ImGui::EndDisabled();
@@ -8322,6 +10236,7 @@ void EditorApp::DrawTerrainPreview()
     std::snprintf(dimensionLabel, sizeof(dimensionLabel), "%.0fm x %.0fm", state.width, state.length);
     ImGui::TextWrapped("Viewport preview is active while the Terrain tool is selected.");
     ImGui::TextDisabled("Footprint: %s", dimensionLabel);
+    ImGui::TextDisabled("Origin: terrain corner aligns to the entity transform origin.");
     if (state.mode == TerrainCreationState::Mode::ImportData)
     {
         ImGui::TextDisabled(state.heightmapPath.empty()
@@ -8334,17 +10249,419 @@ void EditorApp::DrawTerrainPreview()
     }
 }
 
-void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer)
+void EditorApp::RenderTerrainBrushPreview(const TerrainBrushPreview& preview)
 {
-    if (m_ctx == nullptr
-        || m_ctx->registry == nullptr
-        || !m_showTerrainPanel
-        || m_activeToolbarTool != EditorToolbarTool::Terrain
-        || IsTerrainEntitySelected()
-        || m_state.mode != EditorMode::Edit)
+    if (m_ctx == nullptr || m_ctx->renderer == nullptr || !preview.visible)
     {
         return;
     }
+
+    Render::Renderer& renderer = *m_ctx->renderer;
+    const Vec3 previewNormal = preview.normal.NormalizedSafe();
+    if (previewNormal.LengthSquared() <= kEpsilon * kEpsilon)
+    {
+        return;
+    }
+
+    const Quat previewRotation = BuildRotationFromUpToNormal(previewNormal);
+    const Vec3 previewPosition = preview.position + previewNormal * 0.03f;
+    const f32 outerRadius = std::max(preview.radius, 0.1f);
+    const f32 innerRadius = std::max(preview.radius * (0.45f + 0.35f * std::clamp(preview.strength, 0.0f, 1.0f)), 0.05f);
+
+    renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+        .primitive = Render::EditorWirePrimitive::TerrainBrush,
+        .transform = Mat4x4::TRS(previewPosition, previewRotation, Vec3(outerRadius, 1.0f, outerRadius)),
+        .color = Vec3(0.98f, 0.84f, 0.30f),
+    });
+
+    renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+        .primitive = Render::EditorWirePrimitive::TerrainBrush,
+        .transform = Mat4x4::TRS(previewPosition + previewNormal * 0.01f, previewRotation, Vec3(innerRadius, 1.0f, innerRadius)),
+        .color = Vec3(0.38f, 0.92f, 0.55f),
+    });
+
+    renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+        .primitive = Render::EditorWirePrimitive::Sphere,
+        .transform = Mat4x4::TRS(previewPosition + previewNormal * 0.015f, Quat::Identity(), Vec3(std::max(outerRadius * 0.05f, 0.05f))),
+        .color = Vec3(0.96f, 0.96f, 0.98f),
+    });
+}
+
+void EditorApp::BeginTerrainBrushStroke(ECS::Entity terrainEntity)
+{
+    if (!terrainEntity.IsValid())
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    if (m_terrainBrushStrokeState.active && m_terrainBrushStrokeState.terrainEntity == terrainEntity)
+    {
+        return;
+    }
+
+    CancelTerrainBrushStroke();
+    m_terrainBrushStrokeState.active = true;
+    m_terrainBrushStrokeState.terrainEntity = terrainEntity;
+    m_terrainBrushStrokeState.hasFlattenSampleHeight = false;
+    m_terrainBrushStrokeState.flattenSampleHeight = 0.0f;
+}
+
+void EditorApp::RecordTerrainSampleBeforeEdit(Scene::TerrainComponent& terrain, u32 index, f32 currentHeight)
+{
+    if (!m_terrainBrushStrokeState.active || terrain.heightResolution == 0u)
+    {
+        return;
+    }
+
+    m_terrainBrushStrokeState.modifiedIndices.insert(index);
+    const auto [_, inserted] = m_terrainBrushStrokeState.beforeHeights.emplace(index, currentHeight);
+    if (!inserted)
+    {
+        return;
+    }
+
+    const u32 sampleX = index % terrain.heightResolution;
+    const u32 sampleZ = index / terrain.heightResolution;
+    m_terrainBrushStrokeState.minX = std::min(m_terrainBrushStrokeState.minX, sampleX);
+    m_terrainBrushStrokeState.minZ = std::min(m_terrainBrushStrokeState.minZ, sampleZ);
+    m_terrainBrushStrokeState.maxX = std::max(m_terrainBrushStrokeState.maxX, sampleX);
+    m_terrainBrushStrokeState.maxZ = std::max(m_terrainBrushStrokeState.maxZ, sampleZ);
+}
+
+void EditorApp::EndTerrainBrushStroke()
+{
+    if (!m_terrainBrushStrokeState.active)
+    {
+        return;
+    }
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity terrainEntity = m_terrainBrushStrokeState.terrainEntity;
+    if (!terrainEntity.IsValid() || !registry.IsAlive(terrainEntity))
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(terrainEntity);
+    if (terrain == nullptr || !terrain->IsValid() || m_terrainBrushStrokeState.beforeHeights.empty())
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    auto* command = new TerrainHeightEditCommand{};
+    command->registry = &registry;
+    command->terrainEntity = terrainEntity;
+    command->minX = std::numeric_limits<u32>::max();
+    command->minZ = std::numeric_limits<u32>::max();
+
+    std::vector<u32> sortedIndices{};
+    sortedIndices.reserve(m_terrainBrushStrokeState.modifiedIndices.size());
+    for (const u32 index : m_terrainBrushStrokeState.modifiedIndices)
+    {
+        sortedIndices.push_back(index);
+    }
+    std::sort(sortedIndices.begin(), sortedIndices.end());
+
+    for (const u32 index : sortedIndices)
+    {
+        const auto beforeIt = m_terrainBrushStrokeState.beforeHeights.find(index);
+        if (beforeIt == m_terrainBrushStrokeState.beforeHeights.end())
+        {
+            continue;
+        }
+
+        const usize sampleIndex = static_cast<usize>(index);
+        if (sampleIndex >= terrain->heightData.size())
+        {
+            continue;
+        }
+
+        const f32 beforeHeight = beforeIt->second;
+        const f32 afterHeight = terrain->heightData[sampleIndex];
+        if (!TerrainHeightsDiffer(beforeHeight, afterHeight))
+        {
+            continue;
+        }
+
+        command->indices.push_back(index);
+        command->beforeHeights.push_back(beforeHeight);
+        command->afterHeights.push_back(afterHeight);
+
+        const u32 sampleX = index % terrain->heightResolution;
+        const u32 sampleZ = index / terrain->heightResolution;
+        command->minX = std::min(command->minX, sampleX);
+        command->minZ = std::min(command->minZ, sampleZ);
+        command->maxX = std::max(command->maxX, sampleX);
+        command->maxZ = std::max(command->maxZ, sampleZ);
+    }
+
+    CancelTerrainBrushStroke();
+
+    if (command->indices.empty() || command->minX == std::numeric_limits<u32>::max())
+    {
+        delete command;
+        return;
+    }
+
+    m_undoRedo.Execute(command);
+    m_state.sceneDirty = true;
+}
+
+void EditorApp::CancelTerrainBrushStroke()
+{
+    m_terrainBrushStrokeState.active = false;
+    m_terrainBrushStrokeState.terrainEntity = ECS::Entity::Invalid();
+    m_terrainBrushStrokeState.beforeHeights.clear();
+    m_terrainBrushStrokeState.modifiedIndices.clear();
+    m_terrainBrushStrokeState.hasFlattenSampleHeight = false;
+    m_terrainBrushStrokeState.flattenSampleHeight = 0.0f;
+    m_terrainBrushStrokeState.minX = std::numeric_limits<u32>::max();
+    m_terrainBrushStrokeState.minZ = std::numeric_limits<u32>::max();
+    m_terrainBrushStrokeState.maxX = 0;
+    m_terrainBrushStrokeState.maxZ = 0;
+}
+
+void EditorApp::RecordTerrainSampleBeforeEditCallback(void* userData,
+                                                      Scene::TerrainComponent& terrain,
+                                                      u32 index,
+                                                      f32 currentHeight)
+{
+    if (userData == nullptr)
+    {
+        return;
+    }
+
+    static_cast<EditorApp*>(userData)->RecordTerrainSampleBeforeEdit(terrain, index, currentHeight);
+}
+
+void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f32 deltaTime)
+{
+    m_terrainBrushPreview.visible = false;
+    m_terrainBrushHitValid = false;
+    m_terrainBrushHitDistance = 0.0f;
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    const Platform::Input& input = m_ctx->GetInput();
+    if (input.IsMouseButtonReleased(Platform::MouseButton::Left) && m_terrainBrushStrokeState.active)
+    {
+        EndTerrainBrushStroke();
+    }
+
+    if (!m_showTerrainPanel
+        || m_activeToolbarTool != EditorToolbarTool::Terrain
+        || m_state.mode != EditorMode::Edit)
+    {
+        CancelTerrainBrushStroke();
+        return;
+    }
+
+    if (IsTerrainEntitySelected())
+    {
+        if ((m_terrainEditorState.activeTab != TerrainEditorState::Tab::Build
+                && m_terrainEditorState.activeTab != TerrainEditorState::Tab::Paint)
+            || !m_state.selectedEntity.IsValid())
+        {
+            CancelTerrainBrushStroke();
+            return;
+        }
+
+        ECS::Registry& registry = *m_ctx->registry;
+        Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(m_state.selectedEntity);
+        Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(m_state.selectedEntity);
+        if (terrain == nullptr || transform == nullptr)
+        {
+            CancelTerrainBrushStroke();
+            return;
+        }
+
+        const bool mouseCaptured = (m_ctx->platform != nullptr)
+            && (m_ctx->platform->GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured);
+        if (mouseCaptured || input.IsMouseButtonDown(Platform::MouseButton::Right) || !m_showViewportPanel)
+        {
+            return;
+        }
+
+        Ray terrainRay{};
+        if (!BuildViewportPickRay(
+                m_state,
+                input,
+                m_camera.GetCamera(),
+                renderer.GetViewportWidth(),
+                renderer.GetViewportHeight(),
+                terrainRay))
+        {
+            return;
+        }
+
+        const Scene::TerrainRaycastHit hit = Scene::RaycastTerrain(*terrain, transform->worldMatrix, terrainRay);
+        if (!hit.hit)
+        {
+            return;
+        }
+
+        m_terrainBrushPreview.visible = true;
+        m_terrainBrushPreview.position = hit.worldPosition;
+        m_terrainBrushPreview.normal = hit.normal;
+        m_terrainBrushPreview.radius = std::max(m_terrainEditorState.brushSize, 0.1f);
+        m_terrainBrushPreview.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+        m_terrainBrushHitValid = true;
+        m_terrainBrushSampleX = hit.sampleX;
+        m_terrainBrushSampleZ = hit.sampleZ;
+        m_terrainBrushHitDistance = hit.distance;
+        if (hit.chunk != nullptr)
+        {
+            m_terrainBrushChunkX = hit.chunk->chunkX;
+            m_terrainBrushChunkZ = hit.chunk->chunkZ;
+        }
+        else
+        {
+            m_terrainBrushChunkX = 0u;
+            m_terrainBrushChunkZ = 0u;
+        }
+
+        RenderTerrainBrushPreview(m_terrainBrushPreview);
+
+        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
+            && input.IsMouseButtonPressed(Platform::MouseButton::Left)
+            && TerrainBrushCanModifySamples(
+                m_terrainEditorState.buildTool,
+                m_terrainEditorState.brushStrength,
+                m_terrainEditorState.noiseStrength,
+                deltaTime))
+        {
+            BeginTerrainBrushStroke(m_state.selectedEntity);
+        }
+
+        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
+            && input.IsMouseButtonPressed(Platform::MouseButton::Left)
+            && TerrainPaintCanModifySplat(*terrain, m_terrainEditorState.brushStrength))
+        {
+            BeginTerrainBrushStroke(m_state.selectedEntity);
+        }
+
+        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
+            && (m_state.viewportHovered || m_terrainBrushStrokeState.active)
+            && input.IsMouseButtonDown(Platform::MouseButton::Left)
+            && TerrainBrushCanModifySamples(
+                m_terrainEditorState.buildTool,
+                m_terrainEditorState.brushStrength,
+                m_terrainEditorState.noiseStrength,
+                deltaTime))
+        {
+            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(hit.worldPosition);
+            const bool shiftInvert = m_terrainEditorState.useInvertShortcut
+                && (input.IsPhysicalKeyDown(Platform::Key::LeftShift)
+                    || input.IsPhysicalKeyDown(Platform::Key::RightShift));
+            const bool invertSculpt = (m_terrainEditorState.sculptDirection == TerrainSculptDirection::Lower) ^ shiftInvert;
+            f32 flattenTargetHeight = m_terrainEditorState.flattenTargetHeight;
+            if (m_terrainEditorState.buildTool == TerrainBuildTool::Flatten
+                && m_terrainEditorState.flattenTargetMode == TerrainFlattenTargetMode::BrushSample)
+            {
+                if (!m_terrainBrushStrokeState.hasFlattenSampleHeight)
+                {
+                    m_terrainBrushStrokeState.flattenSampleHeight = terrain->GetWorldHeight(hit.sampleX, hit.sampleZ);
+                    m_terrainBrushStrokeState.hasFlattenSampleHeight = true;
+                }
+                flattenTargetHeight = m_terrainBrushStrokeState.flattenSampleHeight;
+            }
+
+            Scene::TerrainBrushContext brushContext{};
+            brushContext.worldPosition = localHitPosition.Glm();
+            brushContext.centerX = hit.sampleX;
+            brushContext.centerZ = hit.sampleZ;
+            brushContext.radius = ComputeTerrainBrushLocalRadius(transform->worldMatrix, m_terrainEditorState.brushSize);
+            brushContext.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+            brushContext.brushShape = ToSceneBrushShape(m_terrainEditorState.brushShape);
+            brushContext.brushFalloff = ToSceneBrushFalloff(m_terrainEditorState.brushFalloff);
+            brushContext.invert = invertSculpt;
+            brushContext.deltaTime = std::max(deltaTime, 0.0f);
+            brushContext.smoothIterations = static_cast<u32>(std::max(m_terrainEditorState.smoothIterations, 1));
+            brushContext.flattenTargetHeight = flattenTargetHeight;
+            brushContext.flattenMode = ToSceneFlattenMode(m_terrainEditorState.flattenMode);
+            brushContext.noiseScale = std::max(m_terrainEditorState.noiseScale, 0.01f);
+            brushContext.noiseStrength = std::max(m_terrainEditorState.noiseStrength, 0.0f);
+            brushContext.noiseMode = ToSceneNoiseMode(m_terrainEditorState.noiseMode);
+            brushContext.noiseSeed = m_terrainEditorState.noiseSeed;
+            brushContext.recordSampleBeforeEdit = &EditorApp::RecordTerrainSampleBeforeEditCallback;
+            brushContext.recordSampleBeforeEditUserData = this;
+
+            Scene::ApplyTerrainBrush(*terrain, ToSceneTerrainBuildTool(m_terrainEditorState.buildTool), brushContext);
+            m_state.sceneDirty = true;
+        }
+
+        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
+            && (m_state.viewportHovered || m_terrainBrushStrokeState.active)
+            && input.IsMouseButtonDown(Platform::MouseButton::Left)
+            && TerrainPaintCanModifySplat(*terrain, m_terrainEditorState.brushStrength))
+        {
+            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(hit.worldPosition);
+
+            Scene::TerrainPaintBrushContext paintContext{};
+            paintContext.worldPosition = localHitPosition.Glm();
+            paintContext.centerX = hit.sampleX;
+            paintContext.centerZ = hit.sampleZ;
+            paintContext.radius = ComputeTerrainBrushLocalRadius(transform->worldMatrix, m_terrainEditorState.brushSize);
+            paintContext.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+            paintContext.brushShape = ToSceneBrushShape(m_terrainEditorState.brushShape);
+            paintContext.brushFalloff = ToSceneBrushFalloff(m_terrainEditorState.brushFalloff);
+            paintContext.deltaTime = std::max(deltaTime, 0.0f);
+            paintContext.layerIndex = static_cast<u32>(terrain->selectedPaintLayer);
+
+            Scene::ApplyTerrainLayerPaintBrush(*terrain, paintContext);
+            m_state.sceneDirty = true;
+        }
+
+        if (m_terrainEditorState.showChunkBoundsDebug && hit.chunk != nullptr)
+        {
+            const AABB chunkWorldBounds = TransformBounds(Scene::ComputeChunkBounds(*terrain, *hit.chunk), transform->worldMatrix);
+            if (chunkWorldBounds.IsValid())
+            {
+                renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
+                    .transform = Mat4x4::TRS(chunkWorldBounds.Center(), Quat::Identity(), chunkWorldBounds.Size()),
+                    .color = Vec3(0.22f, 0.66f, 0.96f),
+                });
+            }
+        }
+
+        if (m_terrainEditorState.showHitPointDebug)
+        {
+            renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                .primitive = Render::EditorWirePrimitive::Sphere,
+                .transform = Mat4x4::TRS(hit.worldPosition + hit.normal * 0.04f, Quat::Identity(), Vec3(0.15f)),
+                .color = Vec3(1.0f, 0.98f, 0.98f),
+            });
+        }
+
+        if (m_terrainEditorState.showSurfaceNormalDebug)
+        {
+            const Quat normalRotation = BuildRotationFromUpToNormal(hit.normal);
+            renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
+                .primitive = Render::EditorWirePrimitive::Cylinder,
+                .transform = Mat4x4::TRS(
+                    hit.worldPosition + hit.normal * 1.2f,
+                    normalRotation,
+                    Vec3(0.08f, 1.2f, 0.08f)),
+                .color = Vec3(0.95f, 0.36f, 0.22f),
+            });
+        }
+        return;
+    }
+
+    CancelTerrainBrushStroke();
 
     const TerrainCreationState& state = m_terrainCreationState;
     if (state.width <= 0.0f || state.length <= 0.0f)
@@ -8361,14 +10678,84 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer)
         DegToRad(state.rotation.x),
         DegToRad(state.rotation.y),
         DegToRad(state.rotation.z));
+    const Vec3 previewCenter = state.position
+        + previewRotation.RotateVector(Vec3(previewScale.x * 0.5f, 0.0f, previewScale.z * 0.5f));
 
     renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
         .primitive = Render::EditorWirePrimitive::Cube,
-        .transform = Mat4x4::TRS(state.position, previewRotation, previewScale),
+        .transform = Mat4x4::TRS(previewCenter, previewRotation, previewScale),
         .color = (state.mode == TerrainCreationState::Mode::ImportData)
             ? Vec3(0.36f, 0.70f, 0.98f)
             : Vec3(0.32f, 0.90f, 0.48f),
     });
+}
+
+void EditorApp::SyncTerrainEntityPresentation(ECS::Entity terrainEntity)
+{
+    if (m_ctx == nullptr || m_ctx->registry == nullptr || !m_ctx->registry->IsAlive(terrainEntity))
+    {
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(terrainEntity);
+    Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(terrainEntity);
+    Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(terrainEntity);
+    Physics::ColliderComponent* collider = registry.TryGetComponent<Physics::ColliderComponent>(terrainEntity);
+    if (terrain == nullptr || mesh == nullptr || collider == nullptr)
+    {
+        return;
+    }
+
+    if (transform != nullptr)
+    {
+        static_cast<void>(NormalizeTerrainFootprintScale(*transform, *terrain));
+
+        const bool legacyPlaceholderCollider = collider->type == Physics::ColliderType::Plane
+            && std::fabs(collider->centerOffset.x - 0.5f) <= 0.0001f
+            && std::fabs(collider->centerOffset.z - 0.5f) <= 0.0001f
+            && std::fabs(collider->planeExtents.x - 0.5f) <= 0.0001f
+            && std::fabs(collider->planeExtents.z - 0.5f) <= 0.0001f;
+
+        if (legacyPlaceholderCollider)
+        {
+            const f32 safeWidth = std::max(terrain->width, 0.001f);
+            const f32 safeLength = std::max(terrain->length, 0.001f);
+            transform->localScale.x /= safeWidth;
+            transform->localScale.z /= safeLength;
+            transform->dirty = true;
+        }
+    }
+
+    mesh->geometryType = Scene::MeshGeometryType::TerrainPatch;
+    mesh->meshAssetId = Asset::AssetID::Invalid();
+    const Asset::AssetID terrainBaseMaterial = Scene::ResolveTerrainBaseMaterial(*terrain);
+    mesh->materialAssetId = terrainBaseMaterial;
+    if (mesh->materialSlots.empty())
+    {
+        mesh->materialSlots.resize(1, terrainBaseMaterial);
+    }
+    else
+    {
+        mesh->materialSlots[0] = terrainBaseMaterial;
+    }
+    mesh->castShadows = terrain->castShadows;
+    if (mesh->subMeshCastShadows.empty())
+    {
+        mesh->subMeshCastShadows.resize(1, terrain->castShadows ? 1u : 0u);
+    }
+    else
+    {
+        mesh->subMeshCastShadows[0] = terrain->castShadows ? 1u : 0u;
+    }
+
+    collider->type = Physics::ColliderType::Plane;
+    collider->centerOffset = Vec3(terrain->width * 0.5f, 0.0f, terrain->length * 0.5f);
+    collider->planeExtents = Vec3(
+        std::max(terrain->width * 0.5f, 0.0005f),
+        0.05f,
+        std::max(terrain->length * 0.5f, 0.0005f));
+    collider->dirty = true;
 }
 
 void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
@@ -8385,7 +10772,7 @@ void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
     }
 
     ECS::Registry& registry = *m_ctx->registry;
-    ECS::Entity terrainEntity = ::Genesis::Editor::CreatePrimitiveEntity(registry, Scene::MeshGeometryType::Plane);
+    ECS::Entity terrainEntity = ::Genesis::Editor::CreatePrimitiveEntity(registry, Scene::MeshGeometryType::TerrainPatch);
 
     if (auto* transform = registry.TryGetComponent<Scene::TransformComponent>(terrainEntity))
     {
@@ -8394,16 +10781,13 @@ void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
             DegToRad(state.rotation.x),
             DegToRad(state.rotation.y),
             DegToRad(state.rotation.z));
-        transform->localScale = Vec3(
-            state.width * state.scale.x,
-            state.scale.y,
-            state.length * state.scale.z);
+        transform->localScale = state.scale;
         transform->dirty = true;
     }
 
     if (auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(terrainEntity))
     {
-        mesh->geometryType = Scene::MeshGeometryType::Plane;
+        mesh->geometryType = Scene::MeshGeometryType::TerrainPatch;
         mesh->materialAssetId = state.material;
         if (mesh->materialSlots.empty())
         {
@@ -8420,21 +10804,59 @@ void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
         }
     }
 
+    if (auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(terrainEntity))
+    {
+        collider->type = Physics::ColliderType::Plane;
+        collider->centerOffset = Vec3(state.width * 0.5f, 0.0f, state.length * 0.5f);
+        collider->planeExtents = Vec3(
+            std::max(state.width * 0.5f, 0.0005f),
+            0.05f,
+            std::max(state.length * 0.5f, 0.0005f));
+        collider->dirty = true;
+    }
+
     Scene::TerrainComponent terrain{};
     terrain.type = state.terrainType;
-    terrain.width = state.width;
-    terrain.length = state.length;
-    terrain.maxHeight = state.maxHeight;
-    terrain.lodDistance = state.lodDistance;
-    terrain.heightResolution = state.heightResolution;
-    terrain.detailResolution = state.detailResolution;
-    terrain.chunkSize = state.chunkSize;
-    terrain.viewDistance = state.viewDistance;
-    terrain.lodLevels = state.lodLevels;
-    terrain.voxelSize = state.voxelSize;
-    terrain.chunkResolution = state.chunkResolution;
-    terrain.streamingRadius = state.streamingRadius;
+    terrain.chunkResolution = static_cast<u32>(std::max(state.chunkResolution, 2));
+    terrain.Initialize(static_cast<u32>(std::max(state.heightResolution, 2)));
+    terrain.SetDimensions(state.width, state.length, state.maxHeight);
+    terrain.SetDetailResolution(static_cast<u32>(std::max(state.detailResolution, 1)));
+    terrain.SetLodDistance(state.lodDistance);
+    terrain.material = state.material;
+
+    bool heightmapReady = true;
+    if (state.mode == TerrainCreationState::Mode::ImportData)
+    {
+        Scene::TerrainHeightmapImportSettings importSettings{};
+        importSettings.filePath = state.heightmapPath;
+        importSettings.resizeToTerrainResolution = true;
+        importSettings.flipX = state.flipX;
+        importSettings.flipZ = state.flipZ;
+        importSettings.invert = state.invertHeightmap;
+        importSettings.heightScale = state.importHeightScale;
+        importSettings.heightOffset = state.importHeightOffset;
+        importSettings.normalize = state.normalizeHeightmap;
+        heightmapReady = Scene::ImportTerrainHeightmap(terrain, importSettings);
+    }
+    else if (state.baseHeightMode == Scene::TerrainBaseHeightMode::Noise)
+    {
+        Scene::GenerateNoiseHeightmap(terrain, state.noiseSettings);
+    }
+    else
+    {
+        std::fill(terrain.heightData.begin(), terrain.heightData.end(), 0.0f);
+        Scene::MarkAllChunksDirty(terrain);
+    }
+
+    if (!heightmapReady)
+    {
+        registry.DestroyEntity(terrainEntity);
+        GEN_LOG_WARN(kLogCategory, "[Terrain] Terrain import failed; created entity was discarded.");
+        return;
+    }
+
     registry.AddComponent<Scene::TerrainComponent>(terrainEntity, terrain);
+    SyncTerrainEntityPresentation(terrainEntity);
 
     AssignUniqueEntityName(terrainEntity, registry, "Terrain");
     m_state.selectedEntity = terrainEntity;
@@ -8442,7 +10864,9 @@ void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
     m_state.sceneDirty = true;
 
     GEN_LOG_INFO(kLogCategory,
-                 "[Terrain] Created static terrain placeholder (%.1fm x %.1fm).",
+                 (state.mode == TerrainCreationState::Mode::ImportData)
+                     ? "[Terrain] Imported static terrain (%.1fm x %.1fm)."
+                     : "[Terrain] Created static terrain with generated mesh (%.1fm x %.1fm).",
                  state.width,
                  state.length);
 }
@@ -8723,10 +11147,7 @@ void EditorApp::DrawImportOptionsModal()
             std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
             if (ec)
             {
-                continue;
             }
-
-            ++importedCount;
 
             if (m_assetImporter != nullptr)
             {

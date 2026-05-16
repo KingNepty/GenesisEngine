@@ -41,6 +41,7 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
 
 #include <cstdlib>
 #include <thread>
@@ -460,6 +461,11 @@ bool LoadStartupSceneToRegistry(
     {
         (void)ensureMapped(e);
     });
+    ECS::Query<ECS::Read<Scene::TerrainComponent>> srcTerrains(src);
+    srcTerrains.ForEachWithEntity([&](ECS::Entity e, const Scene::TerrainComponent&)
+    {
+        (void)ensureMapped(e);
+    });
     ECS::Query<ECS::Read<Scene::SkeletalPoseComponent>> srcSkeletalPoses(src);
     srcSkeletalPoses.ForEachWithEntity([&](ECS::Entity e, const Scene::SkeletalPoseComponent&)
     {
@@ -539,6 +545,23 @@ bool LoadStartupSceneToRegistry(
                 src.TryGetComponent<Scene::SkeletalPoseComponent>(srcEntity))
         {
             registry.AddComponent<Scene::SkeletalPoseComponent>(dstEntity, *skeletalPose);
+        }
+        if (const Scene::TerrainComponent* terrain = src.TryGetComponent<Scene::TerrainComponent>(srcEntity))
+        {
+            Scene::TerrainComponent copy = *terrain;
+            for (Scene::TerrainChunk& chunk : copy.chunks)
+            {
+                chunk.mesh = Asset::AssetHandleBase::Invalid();
+                chunk.dirty = true;
+            }
+            for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
+            {
+                weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
+                weightmap.dirty = true;
+            }
+            copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
+            copy.nextChunkRebuildIndex = 0u;
+            registry.AddComponent<Scene::TerrainComponent>(dstEntity, copy);
         }
         if (const Scene::AnimationPlayerComponent* animationPlayer =
                 src.TryGetComponent<Scene::AnimationPlayerComponent>(srcEntity))
@@ -673,11 +696,18 @@ bool LoadStartupSceneToRegistry(
         auto cone = Asset::CreateConePrimitive(Asset::ConePrimitiveDesc{}, &m_systemAllocator);
         auto capsule = Asset::CreateCapsulePrimitive(Asset::CapsulePrimitiveDesc{}, &m_systemAllocator);
         auto plane = Asset::CreatePlanePrimitive(Asset::PlanePrimitiveDesc{.width = 1.0f, .depth = 1.0f}, &m_systemAllocator);
+        auto terrainPatch = Asset::CreatePlanePrimitive(
+            Asset::PlanePrimitiveDesc{
+                .width = 1.0f,
+                .depth = 1.0f,
+                .origin = Asset::PlanePrimitiveOrigin::CornerMinXZ,
+            },
+            &m_systemAllocator);
         auto grid = Asset::CreatePlanePrimitive(
             Asset::PlanePrimitiveDesc{.width = 1.0f, .depth = 1.0f, .subdivisionsX = 20, .subdivisionsZ = 20},
             &m_systemAllocator);
 
-        if (cube.IsError() || sphere.IsError() || cylinder.IsError() || cone.IsError() || capsule.IsError() || plane.IsError() || grid.IsError())
+        if (cube.IsError() || sphere.IsError() || cylinder.IsError() || cone.IsError() || capsule.IsError() || plane.IsError() || terrainPatch.IsError() || grid.IsError())
         {
             primitivesOk = false;
         }
@@ -687,6 +717,12 @@ bool LoadStartupSceneToRegistry(
                 *m_assetRegistry, "builtin://cube.gena", cube.Value(), m_cubeMeshHandle, &m_systemAllocator);
             primitivesOk &= RegisterBuiltInMesh(
                 *m_assetRegistry, "builtin://plane.gena", plane.Value(), m_planeMeshHandle, &m_systemAllocator);
+            primitivesOk &= RegisterBuiltInMesh(
+                *m_assetRegistry,
+                "builtin://terrain_patch.gena",
+                terrainPatch.Value(),
+                m_terrainMeshHandle,
+                &m_systemAllocator);
             primitivesOk &= RegisterBuiltInMesh(
                 *m_assetRegistry, "builtin://sphere.gena", sphere.Value(), m_sphereMeshHandle, &m_systemAllocator);
             primitivesOk &= RegisterBuiltInMesh(
@@ -738,6 +774,7 @@ bool LoadStartupSceneToRegistry(
 
     ctx.cubeMeshHandle = m_cubeMeshHandle;
     ctx.planeMeshHandle = m_planeMeshHandle;
+    ctx.terrainMeshHandle = m_terrainMeshHandle;
     ctx.sphereMeshHandle = m_sphereMeshHandle;
     ctx.cylinderMeshHandle = m_cylinderMeshHandle;
     ctx.coneMeshHandle = m_coneMeshHandle;
@@ -939,6 +976,7 @@ void ModuleManager::Shutdown()
     m_demoMeshHandle = Asset::AssetHandleBase::Invalid();
     m_cubeMeshHandle = Asset::AssetHandleBase::Invalid();
     m_planeMeshHandle = Asset::AssetHandleBase::Invalid();
+    m_terrainMeshHandle = Asset::AssetHandleBase::Invalid();
     m_sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     m_cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     m_coneMeshHandle = Asset::AssetHandleBase::Invalid();

@@ -28,6 +28,8 @@ namespace
     {
         case Genesis::Scene::MeshGeometryType::Plane:
             return Genesis::AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::TerrainPatch:
+            return Genesis::AABB(Vec3(0.0f, -0.02f, 0.0f), Vec3(1.0f, 0.02f, 1.0f));
         case Genesis::Scene::MeshGeometryType::Sphere:
             return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
         case Genesis::Scene::MeshGeometryType::Cylinder:
@@ -64,11 +66,11 @@ namespace
     return true;
 }
 
-[[nodiscard]] static bool IsGizmoPivotVisible(const Genesis::Mat4x4& view,
-                                              const Genesis::Mat4x4& proj,
+[[nodiscard]] static bool IsGizmoPivotVisible(const glm::mat4& view,
+                                              const glm::mat4& proj,
                                               Genesis::Vec3 worldPoint)
 {
-    const glm::mat4 viewProj = static_cast<glm::mat4>(proj) * static_cast<glm::mat4>(view);
+    const glm::mat4 viewProj = proj * view;
     const glm::vec4 clip = viewProj * glm::vec4(worldPoint.Glm(), 1.0f);
     if (clip.w <= Genesis::kEpsilon)
     {
@@ -170,7 +172,7 @@ void Gizmos::Draw(EditorState& state,
         }
     }
 
-    const bool gizmoPivotVisible = IsGizmoPivotVisible(view, proj, gizmoMatrix.GetTranslation());
+    const bool gizmoPivotVisible = IsGizmoPivotVisible(viewMat, projMat, gizmoMatrix.GetTranslation());
 
     const Mat4x4 gizmoStartMatrix = gizmoMatrix;
     glm::mat4 modelMat = static_cast<glm::mat4>(gizmoMatrix);

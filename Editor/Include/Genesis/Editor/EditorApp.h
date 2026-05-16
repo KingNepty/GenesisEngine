@@ -29,11 +29,15 @@
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
 #include <Genesis/Editor/Panels/ProfilerPanel.h>
 #include <Genesis/Scene/TerrainComponent.h>
+#include <Genesis/Scene/TerrainHeightmap.h>
 #include <Genesis/Runtime/MaterialResolver.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
 #include <Genesis/Gameplay/InputActionMap.h>
 #include <filesystem>
+#include <limits>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Genesis::Runtime
@@ -60,6 +64,54 @@ namespace Genesis::Scene { class AnimationSystem; }
 
 namespace Genesis::Editor
 {
+
+enum class TerrainBuildTool : u8
+{
+    Sculpt = 0,
+    Smooth,
+    Flatten,
+    Noise,
+};
+
+enum class TerrainBrushShape : u8
+{
+    Circle = 0,
+    Square,
+    AlphaTexture,
+};
+
+enum class TerrainBrushFalloff : u8
+{
+    Smooth = 0,
+    Linear,
+    Constant,
+};
+
+enum class TerrainSculptDirection : u8
+{
+    Raise = 0,
+    Lower,
+};
+
+enum class TerrainFlattenMode : u8
+{
+    Both = 0,
+    RaiseOnly,
+    LowerOnly,
+};
+
+enum class TerrainFlattenTargetMode : u8
+{
+    BrushSample = 0,
+    TargetHeight,
+};
+
+enum class TerrainNoiseMode : u8
+{
+    Both = 0,
+    RaiseOnly,
+    LowerOnly,
+};
 
 /// @brief Main editor application.
 ///
@@ -198,24 +250,112 @@ private:
         f32 viewDistance = 2000.0f;
         i32 lodLevels = 4;
         f32 voxelSize = 1.0f;
-        i32 chunkResolution = 32;
+        i32 chunkResolution = 64;
         f32 streamingRadius = 1024.0f;
 
         Asset::AssetID material = Asset::AssetID::Invalid();
 
+        Scene::TerrainBaseHeightMode baseHeightMode = Scene::TerrainBaseHeightMode::Flat;
+        Scene::TerrainNoiseSettings noiseSettings{};
+
         std::string heightmapPath{};
         bool flipX = false;
-        bool flipY = false;
+        bool flipZ = false;
+        bool invertHeightmap = false;
+        bool normalizeHeightmap = true;
+        f32 importHeightScale = 1.0f;
+        f32 importHeightOffset = 0.0f;
+    };
+
+    struct TerrainEditorState
+    {
+        enum class Tab : u8
+        {
+            Build = 0,
+            Paint,
+            Manage,
+        };
+
+        Tab activeTab = Tab::Build;
+        TerrainBuildTool buildTool = TerrainBuildTool::Sculpt;
+        f32 brushSize = 25.0f;
+        f32 brushStrength = 0.5f;
+        TerrainBrushShape brushShape = TerrainBrushShape::Circle;
+        TerrainBrushFalloff brushFalloff = TerrainBrushFalloff::Smooth;
+        TerrainSculptDirection sculptDirection = TerrainSculptDirection::Raise;
+        bool useInvertShortcut = true;
+        i32 smoothIterations = 1;
+        f32 flattenTargetHeight = 0.0f;
+        TerrainFlattenTargetMode flattenTargetMode = TerrainFlattenTargetMode::BrushSample;
+        TerrainFlattenMode flattenMode = TerrainFlattenMode::Both;
+        f32 noiseScale = 20.0f;
+        f32 noiseStrength = 10.0f;
+        TerrainNoiseMode noiseMode = TerrainNoiseMode::Both;
+        u32 noiseSeed = 12345u;
+        bool showChunkBoundsDebug = false;
+        bool showHitPointDebug = false;
+        bool showSurfaceNormalDebug = false;
+        bool heightmapFlipX = false;
+        bool heightmapFlipZ = false;
+        bool heightmapInvert = false;
+        bool heightmapImportNormalize = true;
+        bool heightmapExportNormalize = false;
+        f32 heightmapImportScale = 1.0f;
+        f32 heightmapImportOffset = 0.0f;
+        Scene::TerrainNoiseSettings heightmapNoiseSettings{};
+    };
+
+    struct TerrainBrushPreview
+    {
+        bool visible = false;
+
+        Vec3 position = Vec3::Zero();
+        Vec3 normal = Vec3::Up();
+
+        f32 radius = 25.0f;
+        f32 strength = 0.5f;
+    };
+
+    struct TerrainBrushStrokeState
+    {
+        bool active = false;
+        ECS::Entity terrainEntity = ECS::Entity::Invalid();
+
+        std::unordered_map<u32, f32> beforeHeights{};
+        std::unordered_set<u32> modifiedIndices{};
+
+        bool hasFlattenSampleHeight = false;
+        f32 flattenSampleHeight = 0.0f;
+
+        u32 minX = std::numeric_limits<u32>::max();
+        u32 minZ = std::numeric_limits<u32>::max();
+        u32 maxX = 0;
+        u32 maxZ = 0;
     };
 
     /// @brief Returns true when path targets immutable shipped default scene.
     [[nodiscard]] bool IsProtectedDefaultScenePath(const char* scenePath) const;
 
     void DrawTerrainPanel();
+    void DrawSelectedTerrainUI(ECS::Entity terrainEntity);
     void DrawCreateNewTerrainUI();
     void DrawImportTerrainUI();
+    void DrawTerrainBuildTab(Scene::TerrainComponent& terrain);
+    void DrawTerrainPaintTab(Scene::TerrainComponent& terrain);
+    void DrawTerrainManageTab(Scene::TerrainComponent& terrain);
+    void DrawBrushSettings();
     void DrawTerrainPreview();
+    void RenderTerrainBrushPreview(const TerrainBrushPreview& preview);
+    void BeginTerrainBrushStroke(ECS::Entity terrainEntity);
+    void RecordTerrainSampleBeforeEdit(Scene::TerrainComponent& terrain, u32 index, f32 currentHeight);
+    void EndTerrainBrushStroke();
+    void CancelTerrainBrushStroke();
+    static void RecordTerrainSampleBeforeEditCallback(void* userData,
+                                                      Scene::TerrainComponent& terrain,
+                                                      u32 index,
+                                                      f32 currentHeight);
     void CreateTerrainFromState(const TerrainCreationState& state);
+    void SyncTerrainEntityPresentation(ECS::Entity terrainEntity);
     [[nodiscard]] bool IsTerrainEntitySelected() const;
     [[nodiscard]] bool IsTerrainCreationStateValid() const;
     [[nodiscard]] bool IsTerrainImportStateValid() const;
@@ -258,7 +398,7 @@ private:
     void SubmitParticleShapeVisualization(Render::Renderer& renderer);
     void SubmitColliderVisualization(Render::Renderer& renderer);
     void SubmitOrbitCameraDistanceVisualization(Render::Renderer& renderer);
-    void SubmitTerrainPreviewVisualization(Render::Renderer& renderer);
+    void SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f32 deltaTime);
     void SubmitCameraPlaneVisualization(Render::Renderer& renderer);
 
     /// @brief Loads/saves the Open Recent list.
@@ -339,6 +479,16 @@ private:
     EditorToolbarTool m_activeToolbarTool = EditorToolbarTool::Selection;
     Render::EditorViewportDebugView m_viewportDebugView = static_cast<Render::EditorViewportDebugView>(0);
     TerrainCreationState m_terrainCreationState{};
+    TerrainEditorState m_terrainEditorState{};
+    TerrainBrushPreview m_terrainBrushPreview{};
+    TerrainBrushStrokeState m_terrainBrushStrokeState{};
+    bool m_terrainBrushHitValid = false;
+    u32 m_terrainBrushSampleX = 0;
+    u32 m_terrainBrushSampleZ = 0;
+    u32 m_terrainBrushChunkX = 0;
+    u32 m_terrainBrushChunkZ = 0;
+    f32 m_terrainBrushHitDistance = 0.0f;
+    ECS::Entity m_lastTerrainEditorEntity = ECS::Entity::Invalid();
 
     // ── Loop State ───────────────────────────────────────────────────────
     bool m_quitRequested = false;

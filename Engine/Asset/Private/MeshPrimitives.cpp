@@ -155,11 +155,15 @@ CreatePlanePrimitive(const PlanePrimitiveDesc& desc, Core::Memory::Allocator* al
     for (u32 z = 0; z < vertsZ; ++z)
     {
         const f32 vz = static_cast<f32>(z) / static_cast<f32>(desc.subdivisionsZ);
-        const f32 pz = (vz - 0.5f) * desc.depth;
+        const f32 pz = (desc.origin == PlanePrimitiveOrigin::CornerMinXZ)
+            ? (vz * desc.depth)
+            : ((vz - 0.5f) * desc.depth);
         for (u32 x = 0; x < vertsX; ++x)
         {
             const f32 vx = static_cast<f32>(x) / static_cast<f32>(desc.subdivisionsX);
-            const f32 px = (vx - 0.5f) * desc.width;
+            const f32 px = (desc.origin == PlanePrimitiveOrigin::CornerMinXZ)
+                ? (vx * desc.width)
+                : ((vx - 0.5f) * desc.width);
             PushVertex(mesh.vertices, px, 0.0f, pz, 0, 1, 0, vx, vz, 1, 0, 0, 1);
         }
     }

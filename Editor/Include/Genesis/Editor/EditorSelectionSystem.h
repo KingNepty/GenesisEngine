@@ -83,6 +83,7 @@ public:
 
     void BeginPointerDrag(f32 localMouseX, f32 localMouseY);
     void UpdatePointerDrag(f32 localMouseX, f32 localMouseY);
+    void CancelPointerDrag();
     [[nodiscard]] bool IsPointerDragActive() const { return m_dragActive; }
     [[nodiscard]] bool IsBoxSelecting() const;
     [[nodiscard]] bool FinishPointerDrag(const Scene::Camera& camera,

@@ -264,6 +264,29 @@ static void AddLine(WireMeshStorage& storage, const Vec3& a, const Vec3& b)
 
     return storage;
 }
+
+[[nodiscard]] static WireMeshStorage BuildTerrainBrushWireMesh()
+{
+    WireMeshStorage storage{};
+    static constexpr i32 kSegments = 48;
+    static constexpr f32 kTau = 6.28318530718f;
+    static constexpr f32 kOuterRadius = 1.0f;
+    static constexpr f32 kInnerRadius = 0.62f;
+    static constexpr f32 kCrossHalfLength = 0.18f;
+
+    for (i32 i = 0; i < kSegments; ++i)
+    {
+        const f32 a0 = (static_cast<f32>(i) / static_cast<f32>(kSegments)) * kTau;
+        const f32 a1 = (static_cast<f32>(i + 1) / static_cast<f32>(kSegments)) * kTau;
+
+        AddLine(storage, CirclePointXZ(a0, kOuterRadius, 0.0f), CirclePointXZ(a1, kOuterRadius, 0.0f));
+        AddLine(storage, CirclePointXZ(a0, kInnerRadius, 0.0f), CirclePointXZ(a1, kInnerRadius, 0.0f));
+    }
+
+    AddLine(storage, Vec3(-kCrossHalfLength, 0.0f, 0.0f), Vec3(kCrossHalfLength, 0.0f, 0.0f));
+    AddLine(storage, Vec3(0.0f, 0.0f, -kCrossHalfLength), Vec3(0.0f, 0.0f, kCrossHalfLength));
+    return storage;
+}
 } // namespace
 
 WireMeshData WireCubeMesh()
@@ -316,6 +339,15 @@ WireMeshData WireHemisphereMesh()
     return WireMeshData{
         .vertices = Span<const Vec3>(hemisphereStorage.vertices.data(), hemisphereStorage.vertices.size()),
         .indices = Span<const u16>(hemisphereStorage.indices.data(), hemisphereStorage.indices.size()),
+    };
+}
+
+WireMeshData WireTerrainBrushMesh()
+{
+    static const WireMeshStorage terrainBrushStorage = BuildTerrainBrushWireMesh();
+    return WireMeshData{
+        .vertices = Span<const Vec3>(terrainBrushStorage.vertices.data(), terrainBrushStorage.vertices.size()),
+        .indices = Span<const u16>(terrainBrushStorage.indices.data(), terrainBrushStorage.indices.size()),
     };
 }
 

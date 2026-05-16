@@ -19,6 +19,7 @@
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
@@ -39,7 +40,15 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 53u;
+static constexpr unsigned int kCurrentSceneVersion = 58u;
+
+[[nodiscard]] bool IsTerrainPaintLayerMeaningfullyAssigned(const TerrainMaterialLayer& layer)
+{
+    return layer.material.IsValid()
+        || layer.albedoTexture.IsValid()
+        || layer.normalTexture.IsValid()
+        || layer.ormTexture.IsValid();
+}
 
 void BuildGameplayTagToken(const Gameplay::GameplayTagRegistry& registry,
                            Gameplay::GameplayTag tag,
@@ -775,6 +784,9 @@ struct SerializedEntity
     MeshComponent mesh{};
     bool              hasMaterial = false;
     MaterialComponent material{};
+    bool               hasTerrain = false;
+    TerrainComponent   terrain{};
+    u32                terrainSamplesLoaded = 0u;
     bool          hasName = false;
     NameComponent name{};
     bool                    hasRenderSettings = false;
@@ -815,6 +827,143 @@ struct SerializedEntity
     bool                          hasPhysicsBody = false;
     Physics::PhysicsBodyComponent physicsBody{};
 };
+
+void SyncTerrainMeshFromTerrainData(const TerrainComponent& terrain, MeshComponent& mesh)
+{
+    mesh.geometryType = MeshGeometryType::TerrainPatch;
+    mesh.meshAssetId = Asset::AssetID::Invalid();
+
+    const Asset::AssetID terrainBaseMaterial = ResolveTerrainBaseMaterial(terrain);
+    mesh.materialAssetId = terrainBaseMaterial;
+    if (mesh.materialSlots.empty())
+    {
+        mesh.materialSlots.resize(1, terrainBaseMaterial);
+    }
+    else
+    {
+        mesh.materialSlots[0] = terrainBaseMaterial;
+    }
+
+    mesh.castShadows = terrain.castShadows;
+    if (mesh.subMeshCastShadows.empty())
+    {
+        mesh.subMeshCastShadows.resize(1, terrain.castShadows ? 1u : 0u);
+    }
+    else
+    {
+        mesh.subMeshCastShadows[0] = terrain.castShadows ? 1u : 0u;
+    }
+}
+
+void EnsureTerrainSerializedMeshInvariant(SerializedEntity& rec)
+{
+    if (!rec.hasTerrain)
+    {
+        return;
+    }
+
+    if (!rec.hasMesh)
+    {
+        rec.hasMesh = true;
+        rec.mesh = MeshComponent{};
+    }
+
+    SyncTerrainMeshFromTerrainData(rec.terrain, rec.mesh);
+}
+
+[[nodiscard]] f32 SafeAbs(f32 value)
+{
+    return std::fabs(value);
+}
+
+[[nodiscard]] f32 SafeSignOrOne(f32 value)
+{
+    return (value < 0.0f) ? -1.0f : 1.0f;
+}
+
+[[nodiscard]] bool ApproximatelyEqual(f32 a, f32 b, f32 epsilon = 0.001f)
+{
+    return SafeAbs(a - b) <= epsilon;
+}
+
+[[nodiscard]] bool IsLegacyPlaceholderTerrainCollider(const Physics::ColliderComponent& collider)
+{
+    return collider.type == Physics::ColliderType::Plane
+        && ApproximatelyEqual(collider.centerOffset.x, 0.5f, 0.0001f)
+        && ApproximatelyEqual(collider.centerOffset.z, 0.5f, 0.0001f)
+        && ApproximatelyEqual(collider.planeExtents.x, 0.5f, 0.0001f)
+        && ApproximatelyEqual(collider.planeExtents.z, 0.5f, 0.0001f);
+}
+
+void NormalizeLegacyTerrainTransformScale(SerializedEntity& rec, const TerrainComponent& terrain)
+{
+    if (!rec.hasTransform)
+    {
+        return;
+    }
+
+    // Legacy scenes could encode terrain footprint both in Transform scale and
+    // in Terrain dimensions, which double-scales terrain after load.
+    const f32 absScaleX = SafeAbs(rec.transform.localScale.x);
+    const f32 absScaleZ = SafeAbs(rec.transform.localScale.z);
+    const bool scaleMatchesFootprint = ApproximatelyEqual(absScaleX, terrain.width, 0.01f)
+        && ApproximatelyEqual(absScaleZ, terrain.length, 0.01f);
+    if (!scaleMatchesFootprint)
+    {
+        return;
+    }
+
+    rec.transform.localScale.x = SafeSignOrOne(rec.transform.localScale.x);
+    rec.transform.localScale.z = SafeSignOrOne(rec.transform.localScale.z);
+    rec.transform.dirty = true;
+}
+
+void RecoverTerrainFromTerrainPatchRecord(SerializedEntity& rec)
+{
+    if (rec.hasTerrain
+        || !rec.hasMesh
+        || rec.mesh.geometryType != MeshGeometryType::TerrainPatch)
+    {
+        return;
+    }
+
+    rec.hasTerrain = true;
+    rec.terrain = TerrainComponent{};
+    rec.terrain.type = TerrainType::Static;
+    rec.terrain.chunkResolution = 64u;
+    rec.terrain.Initialize(512u);
+
+    f32 recoveredWidth = 1000.0f;
+    f32 recoveredLength = 1000.0f;
+    bool recoveredFromTransformScale = false;
+
+    if (rec.hasCollider
+        && rec.collider.type == Physics::ColliderType::Plane
+        && !IsLegacyPlaceholderTerrainCollider(rec.collider))
+    {
+        recoveredWidth = std::max(SafeAbs(rec.collider.planeExtents.x) * 2.0f, 1.0f);
+        recoveredLength = std::max(SafeAbs(rec.collider.planeExtents.z) * 2.0f, 1.0f);
+    }
+    else if (rec.hasTransform)
+    {
+        recoveredWidth = std::max(SafeAbs(rec.transform.localScale.x), 1.0f);
+        recoveredLength = std::max(SafeAbs(rec.transform.localScale.z), 1.0f);
+        recoveredFromTransformScale = true;
+    }
+
+    rec.terrain.SetDimensions(recoveredWidth, recoveredLength, 100.0f);
+    rec.terrain.material = rec.mesh.materialAssetId;
+    rec.terrain.castShadows = rec.mesh.castShadows;
+    rec.terrain.receiveShadows = true;
+    rec.terrainSamplesLoaded = rec.terrain.GetSampleCount();
+
+    if (recoveredFromTransformScale && rec.hasTransform)
+    {
+        rec.transform.localScale.x = SafeSignOrOne(rec.transform.localScale.x);
+        rec.transform.localScale.z = SafeSignOrOne(rec.transform.localScale.z);
+        rec.transform.dirty = true;
+    }
+}
 
 void AppendLine(String& dst, const char* text)
 {
@@ -937,6 +1086,27 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         SerializedEntity rec{};
         rec.hasMaterial = true;
         rec.material = material;
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
+    ECS::Query<ECS::Read<TerrainComponent>> terrainQuery(registry);
+    terrainQuery.ForEachWithEntity([&](ECS::Entity entity, const TerrainComponent& terrain)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasTerrain = true;
+            records[*existing].terrain = terrain;
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasTerrain = true;
+        rec.terrain = terrain;
 
         const u32 idx = static_cast<u32>(records.Size());
         records.PushBack(rec);
@@ -1398,6 +1568,16 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
 
         const u32* parentIndex = entityToRecord.Find(records[i].transform.parent);
         records[i].parentSerializedIndex = (parentIndex != nullptr) ? static_cast<i32>(*parentIndex) : -1;
+    }
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        RecoverTerrainFromTerrainPatchRecord(records[i]);
+        if (records[i].hasTerrain)
+        {
+            NormalizeLegacyTerrainTransformScale(records[i], records[i].terrain);
+        }
+        EnsureTerrainSerializedMeshInvariant(records[i]);
     }
 
     String output(m_allocator);
@@ -2172,6 +2352,141 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             active.active ? 1u : 0u);
 
         AppendLine(output, line);
+    }
+
+    static constexpr u32 kTerrainHeightsPerLine = 128u;
+    static constexpr u32 kTerrainSplatTexelsPerLine = 32u;
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        const SerializedEntity& rec = records[i];
+        if (!rec.hasTerrain)
+        {
+            continue;
+        }
+
+        const TerrainComponent& terrain = rec.terrain;
+        std::snprintf(
+            line,
+            sizeof(line),
+            "TRN %u %u %.9g %.9g %.9g %u %u %u %.9g %llu %llu %u %u %d %u",
+            static_cast<unsigned int>(i),
+            static_cast<u32>(terrain.type),
+            terrain.width,
+            terrain.length,
+            terrain.maxHeight,
+            terrain.heightResolution,
+            terrain.detailResolution,
+            terrain.chunkResolution,
+            terrain.lodDistance,
+            static_cast<unsigned long long>(terrain.material.high),
+            static_cast<unsigned long long>(terrain.material.low),
+            terrain.castShadows ? 1u : 0u,
+            terrain.receiveShadows ? 1u : 0u,
+            terrain.selectedPaintLayer,
+            terrain.splatMapResolution);
+        AppendLine(output, line);
+
+        for (u32 layerIndex = 0; layerIndex < static_cast<u32>(terrain.paintLayers.size()); ++layerIndex)
+        {
+            const TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+            char nameToken[512] = {};
+            EncodeAnimatorStringToken(layer.name, nameToken, sizeof(nameToken));
+            std::snprintf(
+                line,
+                sizeof(line),
+                "TPL %u %u %u %s %llu %llu %llu %llu %llu %llu %llu %llu %.9g %.9g %.9g %.9g %u %u %u %u",
+                static_cast<unsigned int>(i),
+                layerIndex,
+                terrain.paintLayerUsed[layerIndex] ? 1u : 0u,
+                nameToken,
+                static_cast<unsigned long long>(layer.material.high),
+                static_cast<unsigned long long>(layer.material.low),
+                static_cast<unsigned long long>(layer.albedoTexture.high),
+                static_cast<unsigned long long>(layer.albedoTexture.low),
+                static_cast<unsigned long long>(layer.normalTexture.high),
+                static_cast<unsigned long long>(layer.normalTexture.low),
+                static_cast<unsigned long long>(layer.ormTexture.high),
+                static_cast<unsigned long long>(layer.ormTexture.low),
+                layer.tiling,
+                layer.normalStrength,
+                layer.roughness,
+                layer.metallic,
+                layer.visible ? 1u : 0u,
+                layer.locked ? 1u : 0u,
+                layer.weightmapIndex,
+                layer.channelIndex);
+            AppendLine(output, line);
+        }
+
+        const u32 sampleCount = static_cast<u32>(terrain.heightData.size());
+        for (u32 sampleStart = 0; sampleStart < sampleCount; sampleStart += kTerrainHeightsPerLine)
+        {
+            const u32 chunkCount = std::min(kTerrainHeightsPerLine, sampleCount - sampleStart);
+            std::snprintf(
+                line,
+                sizeof(line),
+                "THD %u %u %u",
+                static_cast<unsigned int>(i),
+                sampleStart,
+                chunkCount);
+
+            for (u32 chunkOffset = 0; chunkOffset < chunkCount; ++chunkOffset)
+            {
+                const usize valueStart = std::strlen(line);
+                std::snprintf(
+                    line + valueStart,
+                    sizeof(line) - valueStart,
+                    " %.9g",
+                    terrain.heightData[static_cast<usize>(sampleStart + chunkOffset)]);
+            }
+
+            AppendLine(output, line);
+        }
+
+        for (u32 splatMapIndex = 0; splatMapIndex < static_cast<u32>(terrain.weightmaps.size()); ++splatMapIndex)
+        {
+            const TerrainWeightmap& weightmap = terrain.weightmaps[splatMapIndex];
+            std::snprintf(
+                line,
+                sizeof(line),
+                "TSM %u %u %u %u %u",
+                static_cast<unsigned int>(i),
+                splatMapIndex,
+                weightmap.resolution,
+                weightmap.resolution,
+                static_cast<u32>(weightmap.weights.size()));
+            AppendLine(output, line);
+
+            const u32 texelCount = static_cast<u32>(weightmap.weights.size());
+            for (u32 texelStart = 0; texelStart < texelCount; texelStart += kTerrainSplatTexelsPerLine)
+            {
+                const u32 chunkCount = std::min(kTerrainSplatTexelsPerLine, texelCount - texelStart);
+                std::snprintf(
+                    line,
+                    sizeof(line),
+                    "TSW %u %u %u %u",
+                    static_cast<unsigned int>(i),
+                    splatMapIndex,
+                    texelStart,
+                    chunkCount);
+
+                for (u32 chunkOffset = 0; chunkOffset < chunkCount; ++chunkOffset)
+                {
+                    const glm::vec4& weight = weightmap.weights[static_cast<usize>(texelStart + chunkOffset)];
+                    const usize valueStart = std::strlen(line);
+                    std::snprintf(
+                        line + valueStart,
+                        sizeof(line) - valueStart,
+                        " %.9g %.9g %.9g %.9g",
+                        weight.x,
+                        weight.y,
+                        weight.z,
+                        weight.w);
+                }
+
+                AppendLine(output, line);
+            }
+        }
     }
 
     String pathString(m_allocator, path);
@@ -4995,6 +5310,399 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         records.PushBack(rec);
     }
 
+    while ((line = strtok_s(nullptr, "\r\n", &context)) != nullptr)
+    {
+        if (line[0] == '\0')
+        {
+            continue;
+        }
+
+        if (std::strncmp(line, "TRN ", 4) == 0)
+        {
+            unsigned int entityIndex = 0u;
+            unsigned int terrainTypeRaw = 0u;
+            float width = 0.0f;
+            float length = 0.0f;
+            float maxHeight = 0.0f;
+            unsigned int heightResolution = 0u;
+            unsigned int detailResolution = 0u;
+            unsigned int chunkResolution = 64u;
+            float lodDistance = 0.0f;
+            unsigned long long materialHigh = 0ull;
+            unsigned long long materialLow = 0ull;
+            unsigned int castShadows = 1u;
+            unsigned int receiveShadows = 1u;
+            int selectedPaintLayer = -1;
+            unsigned int splatMapResolution = 512u;
+
+            const int parsedFieldCount = (sceneVersion >= 56u)
+                ? std::sscanf(
+                    line,
+                    "TRN %u %u %f %f %f %u %u %u %f %llu %llu %u %u %d %u",
+                    &entityIndex,
+                    &terrainTypeRaw,
+                    &width,
+                    &length,
+                    &maxHeight,
+                    &heightResolution,
+                    &detailResolution,
+                    &chunkResolution,
+                    &lodDistance,
+                    &materialHigh,
+                    &materialLow,
+                    &castShadows,
+                    &receiveShadows,
+                    &selectedPaintLayer,
+                    &splatMapResolution)
+                : (sceneVersion >= 55u)
+                ? std::sscanf(
+                    line,
+                    "TRN %u %u %f %f %f %u %u %u %f %llu %llu %u %u",
+                    &entityIndex,
+                    &terrainTypeRaw,
+                    &width,
+                    &length,
+                    &maxHeight,
+                    &heightResolution,
+                    &detailResolution,
+                    &chunkResolution,
+                    &lodDistance,
+                    &materialHigh,
+                    &materialLow,
+                    &castShadows,
+                    &receiveShadows)
+                : std::sscanf(
+                    line,
+                    "TRN %u %u %f %f %f %u %u %f %llu %llu %u %u",
+                    &entityIndex,
+                    &terrainTypeRaw,
+                    &width,
+                    &length,
+                    &maxHeight,
+                    &heightResolution,
+                    &detailResolution,
+                    &lodDistance,
+                    &materialHigh,
+                    &materialLow,
+                    &castShadows,
+                    &receiveShadows);
+
+            const int expectedFieldCount = (sceneVersion >= 56u)
+                ? 15
+                : ((sceneVersion >= 55u) ? 13 : 12);
+            if (parsedFieldCount != expectedFieldCount)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size()
+                || heightResolution <= 1u
+                || detailResolution == 0u
+                || chunkResolution <= 1u
+                || splatMapResolution == 0u)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainType terrainType = TerrainType::Static;
+            switch (terrainTypeRaw)
+            {
+                case static_cast<unsigned int>(TerrainType::Static):
+                    terrainType = TerrainType::Static;
+                    break;
+                case static_cast<unsigned int>(TerrainType::Infinite):
+                    terrainType = TerrainType::Infinite;
+                    break;
+                case static_cast<unsigned int>(TerrainType::Voxel):
+                    terrainType = TerrainType::Voxel;
+                    break;
+                case static_cast<unsigned int>(TerrainType::VoxelInfinite):
+                    terrainType = TerrainType::VoxelInfinite;
+                    break;
+                default:
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            SerializedEntity& rec = records[entityIndex];
+            rec.hasTerrain = true;
+            rec.terrain = TerrainComponent{};
+            rec.terrain.type = terrainType;
+            rec.terrain.chunkResolution = chunkResolution;
+            rec.terrain.Initialize(heightResolution);
+            rec.terrain.SetDimensions(width, length, maxHeight);
+            rec.terrain.SetDetailResolution(detailResolution);
+            rec.terrain.SetLodDistance(lodDistance);
+            rec.terrain.material = Asset::AssetID{
+                static_cast<u64>(materialHigh),
+                static_cast<u64>(materialLow)};
+            rec.terrain.castShadows = (castShadows != 0u);
+            rec.terrain.receiveShadows = (receiveShadows != 0u);
+            rec.terrain.selectedPaintLayer = selectedPaintLayer;
+            rec.terrain.splatMapResolution = static_cast<u32>(splatMapResolution);
+            rec.terrainSamplesLoaded = 0u;
+            continue;
+        }
+
+        if (std::strncmp(line, "TPL ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int layerIndex = 0u;
+            unsigned int layerUsed = 1u;
+            char nameToken[512] = {};
+            unsigned long long materialHigh = 0ull;
+            unsigned long long materialLow = 0ull;
+            unsigned long long albedoHigh = 0ull;
+            unsigned long long albedoLow = 0ull;
+            unsigned long long normalHigh = 0ull;
+            unsigned long long normalLow = 0ull;
+            unsigned long long ormHigh = 0ull;
+            unsigned long long ormLow = 0ull;
+            float tiling = 10.0f;
+            float normalStrength = 1.0f;
+            float roughness = 1.0f;
+            float metallic = 0.0f;
+            unsigned int visible = 1u;
+            unsigned int locked = 0u;
+            unsigned int weightmapIndex = 0u;
+            unsigned int channelIndex = layerIndex;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, layerIndex)
+                || ((sceneVersion >= 57u) && !ParseNextUInt(cursor, layerUsed))
+                || !ParseNextToken(cursor, nameToken, sizeof(nameToken))
+                || !ParseNextUInt64(cursor, materialHigh)
+                || !ParseNextUInt64(cursor, materialLow)
+                || !ParseNextUInt64(cursor, albedoHigh)
+                || !ParseNextUInt64(cursor, albedoLow)
+                || !ParseNextUInt64(cursor, normalHigh)
+                || !ParseNextUInt64(cursor, normalLow)
+                || !ParseNextUInt64(cursor, ormHigh)
+                || !ParseNextUInt64(cursor, ormLow)
+                || !ParseNextFloat(cursor, tiling)
+                || !ParseNextFloat(cursor, normalStrength)
+                || !ParseNextFloat(cursor, roughness)
+                || !ParseNextFloat(cursor, metallic)
+                || !ParseNextUInt(cursor, visible)
+                || !ParseNextUInt(cursor, locked)
+                || ((sceneVersion >= 58u) && !ParseNextUInt(cursor, weightmapIndex))
+                || ((sceneVersion >= 58u) && !ParseNextUInt(cursor, channelIndex)))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size()
+                || !records[entityIndex].hasTerrain
+                || layerIndex >= kMaxTerrainPaintLayers)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainComponent& terrain = records[entityIndex].terrain;
+            TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+            layer.name = DecodeAnimatorStringToken(nameToken);
+            if (layer.name.empty())
+            {
+                layer.name = "Layer";
+            }
+            layer.material = Asset::AssetID{static_cast<u64>(materialHigh), static_cast<u64>(materialLow)};
+            layer.albedoTexture = Asset::AssetID{static_cast<u64>(albedoHigh), static_cast<u64>(albedoLow)};
+            layer.normalTexture = Asset::AssetID{static_cast<u64>(normalHigh), static_cast<u64>(normalLow)};
+            layer.ormTexture = Asset::AssetID{static_cast<u64>(ormHigh), static_cast<u64>(ormLow)};
+            layer.tiling = std::max(tiling, 0.01f);
+            layer.normalStrength = std::max(normalStrength, 0.0f);
+            layer.roughness = std::clamp(roughness, 0.0f, 1.0f);
+            layer.metallic = std::clamp(metallic, 0.0f, 1.0f);
+            layer.visible = visible != 0u;
+            layer.locked = locked != 0u;
+            layer.weightmapIndex = (sceneVersion >= 58u) ? static_cast<u32>(weightmapIndex) : 0u;
+            layer.channelIndex = (sceneVersion >= 58u)
+                ? static_cast<u32>(std::min(channelIndex, static_cast<unsigned int>(kMaxTerrainPaintLayers - 1u)))
+                : layerIndex;
+
+            if (sceneVersion >= 57u)
+            {
+                terrain.paintLayerUsed[layerIndex] = (layerUsed != 0u);
+            }
+            else
+            {
+                terrain.paintLayerUsed[layerIndex] = IsTerrainPaintLayerMeaningfullyAssigned(layer);
+            }
+            continue;
+        }
+
+        if (std::strncmp(line, "THD ", 4) == 0)
+        {
+            unsigned int entityIndex = 0u;
+            unsigned int sampleStart = 0u;
+            unsigned int sampleCount = 0u;
+            int charsReadForPrefix = 0;
+            if (std::sscanf(
+                    line,
+                    "THD %u %u %u%n",
+                    &entityIndex,
+                    &sampleStart,
+                    &sampleCount,
+                    &charsReadForPrefix) != 3
+                || charsReadForPrefix <= 0)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainComponent& terrain = records[entityIndex].terrain;
+            const usize totalSampleCount = terrain.heightData.size();
+            if (static_cast<usize>(sampleStart) + static_cast<usize>(sampleCount) > totalSampleCount)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            const char* cursor = line + charsReadForPrefix;
+            for (u32 sampleOffset = 0; sampleOffset < sampleCount; ++sampleOffset)
+            {
+                float value = 0.0f;
+                if (!ParseNextFloat(cursor, value))
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                terrain.heightData[static_cast<usize>(sampleStart + sampleOffset)] = std::clamp(value, -1.0f, 1.0f);
+            }
+
+            records[entityIndex].terrainSamplesLoaded += sampleCount;
+            continue;
+        }
+
+        if (std::strncmp(line, "TSM ", 4) == 0)
+        {
+            unsigned int entityIndex = 0u;
+            unsigned int splatMapIndex = 0u;
+            unsigned int width = 0u;
+            unsigned int height = 0u;
+            unsigned int weightCount = 0u;
+            if (std::sscanf(
+                    line,
+                    "TSM %u %u %u %u %u",
+                    &entityIndex,
+                    &splatMapIndex,
+                    &width,
+                    &height,
+                    &weightCount) != 5)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size()
+                || !records[entityIndex].hasTerrain
+                || width == 0u
+                || height == 0u
+                || static_cast<usize>(width) * static_cast<usize>(height) != static_cast<usize>(weightCount))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainComponent& terrain = records[entityIndex].terrain;
+            if (terrain.weightmaps.size() <= splatMapIndex)
+            {
+                terrain.weightmaps.resize(static_cast<usize>(splatMapIndex) + 1u);
+            }
+
+            TerrainWeightmap& weightmap = terrain.weightmaps[splatMapIndex];
+            weightmap.resolution = static_cast<u32>(width);
+            weightmap.weights.assign(static_cast<usize>(weightCount), glm::vec4(0.0f));
+            weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
+            weightmap.dirty = true;
+            continue;
+        }
+
+        if (std::strncmp(line, "TSW ", 4) == 0)
+        {
+            unsigned int entityIndex = 0u;
+            unsigned int splatMapIndex = 0u;
+            unsigned int texelStart = 0u;
+            unsigned int texelCount = 0u;
+            int charsReadForPrefix = 0;
+            if (std::sscanf(
+                    line,
+                    "TSW %u %u %u %u%n",
+                    &entityIndex,
+                    &splatMapIndex,
+                    &texelStart,
+                    &texelCount,
+                    &charsReadForPrefix) != 4
+                || charsReadForPrefix <= 0)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size()
+                || !records[entityIndex].hasTerrain
+                || splatMapIndex >= records[entityIndex].terrain.weightmaps.size())
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainWeightmap& weightmap = records[entityIndex].terrain.weightmaps[splatMapIndex];
+            if (static_cast<usize>(texelStart) + static_cast<usize>(texelCount) > weightmap.weights.size())
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            const char* cursor = line + charsReadForPrefix;
+            for (u32 texelOffset = 0; texelOffset < texelCount; ++texelOffset)
+            {
+                glm::vec4 weight{};
+                if (!ParseNextFloat(cursor, weight.x)
+                    || !ParseNextFloat(cursor, weight.y)
+                    || !ParseNextFloat(cursor, weight.z)
+                    || !ParseNextFloat(cursor, weight.w))
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                weightmap.weights[static_cast<usize>(texelStart + texelOffset)] = weight;
+            }
+            weightmap.dirty = true;
+            continue;
+        }
+
+        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+    }
+
+    for (usize i = 0; i < records.Size(); ++i)
+    {
+        SerializedEntity& rec = records[i];
+        RecoverTerrainFromTerrainPatchRecord(rec);
+
+        if (rec.hasTerrain)
+        {
+            if (!rec.terrain.IsValid()
+                || rec.terrainSamplesLoaded != rec.terrain.GetSampleCount())
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (rec.terrain.splatMapResolution == 0u)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            EnsureTerrainSplatMaps(rec.terrain);
+            NormalizeAllSplatWeights(rec.terrain);
+            SelectTerrainPaintLayer(rec.terrain, rec.terrain.selectedPaintLayer);
+        }
+
+        if (rec.hasTerrain)
+        {
+            NormalizeLegacyTerrainTransformScale(rec, rec.terrain);
+            EnsureTerrainSerializedMeshInvariant(rec);
+        }
+    }
+
     ECS::Registry& registry = world.GetRegistry();
     Array<ECS::Entity> entities(world.GetAllocator());
     entities.Reserve(records.Size());
@@ -5030,6 +5738,11 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasMesh)
         {
             registry.AddComponent<MeshComponent>(entity, rec.mesh);
+        }
+
+        if (rec.hasTerrain)
+        {
+            registry.AddComponent<TerrainComponent>(entity, rec.terrain);
         }
 
         if (rec.hasSkeletalMesh)

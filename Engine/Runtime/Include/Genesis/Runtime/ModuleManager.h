@@ -101,6 +101,7 @@ private:
     Asset::AssetHandleBase m_demoMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_cubeMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_planeMeshHandle = Asset::AssetHandleBase::Invalid();
+    Asset::AssetHandleBase m_terrainMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase m_coneMeshHandle = Asset::AssetHandleBase::Invalid();

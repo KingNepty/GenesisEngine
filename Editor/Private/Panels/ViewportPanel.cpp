@@ -57,6 +57,8 @@ namespace
     {
         case Genesis::Scene::MeshGeometryType::Plane:
             return Genesis::AABB(Vec3(-0.5f, -0.02f, -0.5f), Vec3(0.5f, 0.02f, 0.5f));
+        case Genesis::Scene::MeshGeometryType::TerrainPatch:
+            return Genesis::AABB(Vec3(0.0f, -0.02f, 0.0f), Vec3(1.0f, 0.02f, 1.0f));
         case Genesis::Scene::MeshGeometryType::Sphere:
             return Genesis::AABB(Vec3(-0.5f, -0.5f, -0.5f), Vec3(0.5f, 0.5f, 0.5f));
         case Genesis::Scene::MeshGeometryType::Cylinder:
@@ -1384,6 +1386,7 @@ void ViewportPanel::Draw(EditorState& state,
                          [[maybe_unused]] Runtime::AssetManager* assetManager,
                          EditorCamera& camera,
                          Render::EditorViewportDebugView viewportDebugView,
+                         bool allowEntitySelection,
                          EditorSelectionSystem& selectionSystem,
                          EditorPreferences& preferences,
                          GizmoRenderer& gizmoRenderer,
@@ -1695,6 +1698,11 @@ void ViewportPanel::Draw(EditorState& state,
     state.viewportUvMaxX = uvMaxX;
     state.viewportUvMaxY = uvMaxY;
 
+    if (renderPixelWidth > 0 && renderPixelHeight > 0)
+    {
+        camera.GetCamera().SetAspectRatio(renderPixelWidth, renderPixelHeight);
+    }
+
     // Resize the offscreen render target when the chosen render size changes.
     if (renderPixelWidth != m_lastRenderWidth || renderPixelHeight != m_lastRenderHeight)
     {
@@ -1877,9 +1885,9 @@ void ViewportPanel::Draw(EditorState& state,
         drawList->AddRectFilled(imageMin, imageMax, IM_COL32(100, 180, 255, 30));
     }
 
-    const bool iconSelectionAllowed = !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+    const bool iconSelectionAllowed = allowEntitySelection && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
     bool iconClickConsumed = false;
-    if (registry != nullptr)
+    if (registry != nullptr && allowEntitySelection)
     {
         iconClickConsumed = gizmoRenderer.HandleViewportInput(
             *registry,
@@ -1888,13 +1896,18 @@ void ViewportPanel::Draw(EditorState& state,
             iconSelectionAllowed);
     }
 
+    if (!allowEntitySelection && selectionSystem.IsPointerDragActive())
+    {
+        selectionSystem.CancelPointerDrag();
+    }
+
     const bool viewportItemHovered = ImGui::IsItemHovered();
     if (viewportItemHovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
     {
         ImGui::SetWindowFocus();
         state.viewportFocused = true;
 
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !iconClickConsumed && iconSelectionAllowed)
+        if (allowEntitySelection && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !iconClickConsumed && iconSelectionAllowed)
         {
             const ImVec2 mousePos = ImGui::GetMousePos();
             const f32 localX = mousePos.x - imageMin.x;
@@ -1910,13 +1923,13 @@ void ViewportPanel::Draw(EditorState& state,
         }
     }
 
-    if (selectionSystem.IsPointerDragActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    if (allowEntitySelection && selectionSystem.IsPointerDragActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
     {
         const ImVec2 mousePos = ImGui::GetMousePos();
         selectionSystem.UpdatePointerDrag(mousePos.x - imageMin.x, mousePos.y - imageMin.y);
     }
 
-    if (selectionSystem.IsPointerDragActive() && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+    if (allowEntitySelection && selectionSystem.IsPointerDragActive() && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
     {
         if (!selectionSystem.FinishPointerDrag(camera.GetCamera(), state))
         {
@@ -1955,10 +1968,23 @@ void ViewportPanel::Draw(EditorState& state,
         }
     }
 
-    // Gizmo overlay uses the exact scene image rectangle.
-    // This keeps gizmo projection stable when UI is added above the viewport image.
-    const f32 vpX = imageMin.x;
-    const f32 vpY = imageMin.y;
+    // ImGuizmo must project against the camera's full render rectangle, not just
+    // the visible cropped UV window used by Original Centered viewport scaling.
+    const f32 uvSpanX = uvMaxX - uvMinX;
+    const f32 uvSpanY = uvMaxY - uvMinY;
+    f32 gizmoRectWidth = viewportWidth;
+    f32 gizmoRectHeight = viewportHeight;
+    if (uvSpanX > kEpsilon)
+    {
+        gizmoRectWidth = viewportWidth / uvSpanX;
+    }
+    if (uvSpanY > kEpsilon)
+    {
+        gizmoRectHeight = viewportHeight / uvSpanY;
+    }
+
+    const f32 vpX = imageMin.x - (uvMinX * gizmoRectWidth);
+    const f32 vpY = imageMin.y - (uvMinY * gizmoRectHeight);
 
     const Scene::Camera& cam = camera.GetCamera();
     Mat4x4 view = cam.GetViewMatrix();
@@ -1998,8 +2024,8 @@ void ViewportPanel::Draw(EditorState& state,
                     proj,
                     vpX,
                     vpY,
-                    viewportWidth,
-                    viewportHeight);
+                    gizmoRectWidth,
+                    gizmoRectHeight);
     }
 
     ImGui::End();

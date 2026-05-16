@@ -112,6 +112,7 @@ struct EngineContext
     Asset::AssetHandleBase                demoMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                cubeMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                planeMeshHandle = Asset::AssetHandleBase::Invalid();
+    Asset::AssetHandleBase                terrainMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                sphereMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                cylinderMeshHandle = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase                coneMeshHandle = Asset::AssetHandleBase::Invalid();

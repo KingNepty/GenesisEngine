@@ -48,6 +48,7 @@ public:
               Runtime::AssetManager* assetManager,
               EditorCamera& camera,
               Render::EditorViewportDebugView viewportDebugView,
+              bool allowEntitySelection,
               EditorSelectionSystem& selectionSystem,
               EditorPreferences& preferences,
               GizmoRenderer& gizmoRenderer,

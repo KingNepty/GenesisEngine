@@ -1,4 +1,461 @@
+# TODO - Terrain Paint Layer Span + Draw ABI Regression Fix (2026-05-15)
+
+## Plan
+- [x] Fix terrain paint slot-selection and layer-management helpers so used-slot indices are honored instead of contiguous active-count assumptions.
+- [x] Fix editor/runtime terrain draw preparation to advertise the highest used RGBA channel span and choose a stable fallback layer material.
+- [x] Fix `GpuDrawParameters` CPU/GLSL ABI alignment so per-draw terrain/material metadata is no longer mis-strided.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause 1: terrain paint code mixed fixed-slot RGBA channels with contiguous-layer assumptions (`activeCount`), so sparse/legacy slot usage could mark selected layers invalid and clip higher channels from rendering.
+- Root cause 2: `GpuDrawParameters` packed terrain arrays as if `vec4[]` could start at byte `68`; in std430 this requires 16-byte alignment, so the real GPU stride was `160` while CPU uploaded `148`, causing per-draw metadata skew (manifesting as moving black chunks and wrong material assignment).
+- Root cause 3: paint brush center used local-position-to-splat remap instead of the terrain raycast sample index path, so transform/footprint-convention drift could make strokes appear to do nothing at the cursor.
+- Updated Scene terrain paint helpers (`Select`/`Clamp`, add/remove/move channel-weight bookkeeping, and base-material resolution) to operate on explicit used slots.
+- Updated editor/runtime terrain draw metadata to publish the highest used channel span and choose the first valid used layer as fallback material payload.
+- Added explicit CPU/GLSL padding in `GpuDrawParameters` (`terrainLayerPadding[3]`), updated ABI static asserts, and rebuilt shaders via the normal `GenesisEditor` build.
+- Updated terrain paint brush center mapping to convert raycast `sampleX/sampleZ` directly into splat coordinates, ensuring stroke placement matches terrain hit-testing.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Scene Open/Save Copy Regression (2026-05-15)
+
+## Plan
+- [x] Fix `EditorApp::CopyRegistryToRegistry(...)` so terrain components are copied across open/save/snapshot/play seams.
+- [x] Preserve terrain copy ownership contracts by invalidating copied runtime chunk mesh handles and re-queuing dirty rebuild state.
+- [x] Run focused validation with `cmake --build build --config Debug --target GenesisEditor`.
+
+## Review
+- Root cause: the editor registry clone helper omitted `TerrainComponent`, and this helper is used by open/save/snapshot/play paths. Terrain entities were therefore downgraded to mesh-only `TerrainPatch` records outside the serializer seam.
+- Added terrain cloning to `CopyRegistryToRegistry(...)` and preserved runtime ownership rules by invalidating copied `TerrainChunk::mesh` handles while re-priming dirty rebuild counters.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Editor Selection Recovery + Scale Repair (2026-05-15)
+
+## Plan
+- [x] Verify whether terrain reload issues come from serializer data loss or editor selection/presentation seams.
+- [x] Make the Terrain panel treat `TerrainPatch` selections as terrain, recover missing terrain components on demand, and normalize duplicated footprint scale during presentation sync.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Verified the saved scene now contains `TRN/THD` terrain data, so the remaining regression was editor-side: selection could fall back to creation UI when a `TerrainPatch` mesh lacked a live terrain component.
+- Updated the editor to recognize selected `TerrainPatch` entities as terrain selections, recover a default `TerrainComponent` from mesh/collider data when needed, and normalize legacy X/Z transform scale when it duplicates terrain footprint dimensions.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Legacy Save/Load Recovery + Scale Normalization (2026-05-15)
+
+## Plan
+- [x] Trace why some TerrainPatch entities round-trip without `TerrainComponent` payload and why legacy terrain scenes can double-apply footprint scale.
+- [x] Add serializer-side recovery for mesh-only terrain patch records and normalize legacy transform scale ownership to prevent doubled width/length.
+- [x] Validate with a focused `GenesisEditor` build and document the persistence contract.
+
+## Review
+- Added `SceneSerializer` recovery for `MeshGeometryType::TerrainPatch` records that are missing `TerrainComponent`, synthesizing terrain data so subsequent saves emit `TRN/THD` blocks instead of mesh-only terrain entities.
+- Added legacy transform normalization so terrain scenes that encoded footprint in both `TerrainComponent` dimensions and `TransformComponent::localScale` no longer reload with doubled terrain width/length.
+- Kept terrain/mesh pairing invariant enforcement in both save and load paths.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Scene Save Mesh Pairing (2026-05-15)
+
+## Plan
+- [x] Trace terrain save/load serializer paths and verify where terrain records can be persisted without mesh data.
+- [x] Enforce a serializer invariant that terrain records always emit/load a `MeshComponent` payload with terrain mesh settings.
+- [x] Validate with a focused `GenesisEditor` build and record the persistence contract lesson.
+
+## Review
+- Added a shared `SceneSerializer` helper that normalizes terrain mesh serialization data (`TerrainPatch` geometry, base material slot, shadow flags).
+- Save path now enforces `hasTerrain => hasMesh` before writing entity lines, so terrain entities are always persisted with mesh data.
+- Load path now enforces the same invariant after terrain blocks are parsed, covering legacy or malformed scene combinations where terrain existed without mesh.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Paint Non-R Layer Rendering Fix (2026-05-15)
+
+## Plan
+- [x] Trace Terrain Paint v1 layer data from selected slot to GPU draw parameters and active GBuffer shading.
+- [x] Add per-layer base color to terrain draw metadata so G/B/A layers render even when their materials do not resolve a distinct albedo texture.
+- [x] Keep RGBA channel mapping fixed-slot based, rebuild `GenesisEditor`, and record the rendering contract lesson.
+
+## Review
+- Root cause: Terrain Paint v1 submitted only per-layer albedo texture indices to the GBuffer path. Non-base layers whose material color was authored through `baseColor` or whose albedo texture was not resolved contributed nothing, so painting G/B/A looked inert while R still appeared through the ordinary base material path.
+- Added `terrainLayerBaseColors[4]` to the renderer draw descriptor, queued draw item, CPU/GPU draw-parameter ABI, and GLSL draw-parameter include.
+- Updated editor and runtime terrain paint draw preparation to fill per-layer base colors from resolved material assets.
+- Updated active `GBuffer.frag.glsl` terrain sampling so each layer renders `albedoTexture * baseColor` when a texture exists, or `baseColor` directly when no texture is bound. The shader still respects the fixed RGBA channel mapping.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded and recompiled `GBuffer.frag.glsl`.
+
+# TODO - Terrain Paint Brush Fixes (2026-05-15)
+
+## Plan
+- [x] Remove paint-path gating that rejects terrains before splat weights are initialized, and let the Scene paint seam self-ensure the CPU splat payload.
+- [x] Make Paint-tab stroke application visibly responsive during drag while keeping normalization and dirty-upload ownership intact.
+- [x] Fix terrain paint layer serialization so only used slots reload as active layers, then validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Removed premature paint-path rejection of empty `splatWeights`: the editor paint gate now allows valid selected layers even before the CPU splat payload exists, and `Scene::ApplyTerrainPaintBrush(...)` now calls `EnsureTerrainSplatMaps(...)` before validating the weight buffer size.
+- Made paint strokes visibly responsive by treating `Brush Strength` as the per-application paint amount instead of scaling it down by frame `deltaTime` in the editor input path.
+- Corrected terrain paint draw metadata to report the actual active paint-layer count instead of always advertising all four slots in both editor and runtime submission paths.
+- Fixed terrain paint layer persistence by bumping the scene format to `57`, serializing explicit per-slot `used` state in `TPL`, and adding a compatibility fallback that treats pre-`57` empty/default paint slots as unused on load.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Paint Brush Editing (2026-05-15)
+
+## Plan
+- [x] Add Scene paint-brush primitives (`TerrainPaintBrushContext`, world->splat coordinate conversion, and splat-weight painting with normalization/validation guards).
+- [x] Integrate Paint-tab drag input in `EditorApp` so left-drag over selected terrain applies paint continuously via terrain raycast hit position and selected layer/channel mapping.
+- [x] Keep paint updates splat-only (`splatMapDirty`) without triggering terrain chunk rebuild, then run focused `GenesisEditor` build validation.
+
+## Review
+- Added `Scene::TerrainPaintBrushContext`, `Scene::WorldToSplatCoordinate(...)`, and `Scene::ApplyTerrainPaintBrush(...)` to the Terrain editing API surface and implemented Terrain Paint v1 layer-channel painting in `TerrainPaint.cpp` with falloff, per-channel attenuation, and per-texel RGBA normalization.
+- Enforced paint guards for invalid terrain/splat data, missing or unused selected layer, and hidden/locked selected layers. Painting now writes CPU splat weights, marks `splatMapDirty`, and mirrors legacy splat map state without touching terrain geometry rebuild paths.
+- Wired Paint-tab drag behavior in `EditorApp::SubmitTerrainPreviewVisualization(...)`: left press starts an active brush interaction, and held drag continuously applies paint from terrain raycast hit position using existing brush size/strength/falloff/shape controls and selected layer channel mapping.
+- Updated Paint-tab UI brush section to show the currently selected paint layer and removed the outdated "not implemented" message.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Paint Tab UI Refactor (2026-05-15)
+
+## Plan
+- [x] Restructure `DrawTerrainPaintTab(...)` to the requested section order: `Brush Parameters`, `Selected Layer Parameters`, `Paint Layers`, `Add Material Layer`.
+- [x] Replace the paint layer list with exactly 4 fixed RGBA slots showing slot index, channel, layer/material names, visibility/lock toggles, select, and remove controls.
+- [x] Keep this change UI-only and avoid introducing terrain paint stroke implementation work.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Updated terrain paint UI layout and renamed `Paint Layers List` to `Paint Layers`.
+- Implemented fixed-slot rendering for 4 RGBA channels using `paintLayerUsed` state, with per-slot display of slot/channel/name/material and row actions (`Visible`, `Locked`, `Select`, `Remove`).
+- Simplified selected-layer and add-layer surfaces to the requested material-layer authoring flow, and added explicit UI messaging that paint stroke authoring is not implemented yet.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Paint Layer Management Rules (2026-05-15)
+
+## Plan
+- [x] Update terrain paint layer API contract so `AddTerrainPaintLayer(...)` returns `bool`, and adapt call sites without changing UI/render behavior.
+- [x] Enforce slot-management rules in Scene terrain helpers: max 4 layers, base layer at slot 0, block base removal when other layers exist, clear removed channel, and renormalize splat weights.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Changed the Scene terrain paint API contract: `AddTerrainPaintLayer(...)` now returns `bool` success/failure instead of layer index, and the editor caller was updated accordingly.
+- Enforced base-layer protection in `RemoveTerrainPaintLayer(...)`: removing slot `0` now fails when any additional layers still exist.
+- Kept layer removal channel cleanup via the existing weight-channel rebuild path, and added explicit full splat-weight renormalization after removal.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Editor Output Build Launch Packaging (2026-05-15)
+
+# TODO - Terrain Paint v1 Data Model (2026-05-15)
+
+## Plan
+- [x] Add fixed-size Terrain Paint v1 data-model fields to `TerrainComponent` (`MaxPaintLayers=4`, fixed layer slots/used flags, single splat-weight payload fields).
+- [x] Update Scene terrain paint helpers to operate on fixed paint slots while keeping compatibility mirrors so downstream systems still compile in this phase.
+- [x] Run focused compile validation for `GenesisEditor`.
+
+## Review
+- Added `TerrainPaintLayer` and fixed-slot v1 paint fields to `TerrainComponent`, including `paintLayerUsed`, `splatWeights`, `splatMapTexture`, and `splatMapDirty`.
+- Reworked `TerrainPaint.cpp` to use fixed layer count semantics for add/remove/move/select and to keep legacy splat-map data mirrored for current renderer/editor paths.
+- Applied a minimal terrain paint-layer load-path adjustment in `SceneSerializer.cpp` so deserialization writes directly into fixed slots without dynamic `resize`.
+
+## Plan
+- [x] Move GLSL -> SPIR-V compilation to a shared renderer-owned build target instead of Sandbox-only ownership.
+- [x] Stage the compiled shader pack into the GenesisEditor output directory so build/bin launches do not depend on source-root shader files.
+- [x] Validate with a focused `GenesisEditor` build and a launch-from-output smoke check.
+
+## Review
+- Moved shader compilation ownership from `Sandbox` into `Engine/Renderer/CMakeLists.txt` as a shared `CompileShaders` target and made `GenesisRenderer` depend on it, so editor builds no longer rely on Sandbox to prepare runtime shaders.
+- Extended the editor post-build staging step to copy the compiled `Shaders/` directory into `build/bin/Debug`, which matches `VulkanShader::ResolveShaderPath(...)` and makes output-folder launches self-contained.
+- Fixed one blocking editor compile mismatch in `EditorApp.cpp` by explicitly casting preview texture IDs to `ImTextureID` and silencing intentional ignored `[[nodiscard]]` asset-picker results.
+- Validation: `build-genesiseditor` succeeded, `build/bin/Debug` now contains `Shaders/`, and launching `GenesisEditor.exe` from `build/bin/Debug` reached `EditorApp` initialization and entered the editor loop while loading shaders from `Shaders/*.spv`.
+
+# TODO - Terrain Paint Layers / Splat Maps (2026-05-15)
+
+## Plan
+- [x] Add TerrainComponent paint-layer and splat-map model plus Scene layer-management helpers.
+- [x] Replace Paint tab placeholder with brush, selected-layer, list, and add-layer UI.
+- [x] Persist paint layers and CPU splat weights in scene serialization.
+- [x] Prepare editor/runtime terrain submissions to use the first paint layer material/tiling and upload dirty splat maps minimally.
+- [x] Update docs and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added terrain paint-layer data and CPU splat-map storage to `TerrainComponent`, with Scene-owned add/remove/move/select helpers and automatic 4-layers-per-splat allocation.
+- Replaced the Paint tab placeholder with brush parameters, selected-layer editing, a scrollable layer list, and add-layer controls. Layers can be selected, renamed, reordered, removed, hidden, and locked.
+- Scene persistence now writes paint layers and CPU splat weights through scene version 56 (`TPL`, `TSM`, `TSW`) while leaving `gpuTexture` and `dirty` runtime-only.
+- Terrain chunk submissions now carry terrain layer/splat metadata, upload dirty CPU splat maps as runtime RGBA8 textures, and use the first visible paint layer's direct albedo/tiling/scalars as the visible fallback before shader blending exists.
+- Documentation updated in `Docs/FEATURE_LOCATIONS.md` and `Docs/IMPLEMENTED_FEATURES.md`.
+- Validation: `git diff --check` reported no whitespace errors. `cmake --build build --config Debug --target GenesisEditor` could not complete because CMake tried to update ImGuizmo via GitHub during reconfigure and network access was blocked.
+
+# TODO - Terrain Noise Heightmap Tuning (2026-05-15)
+
+## Plan
+- [x] Make default procedural noise produce moderate natural terrain instead of consuming the full normalized height range.
+- [x] Evaluate noise frequency in terrain-local units so the same settings behave consistently across terrain resolutions.
+- [x] Add Manage-tab noise heightmap controls with explicit apply/regenerate behavior to avoid per-frame regeneration cost.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Reduced the default noise height scale from `1.0` to `0.25`, so normalized procedural noise no longer fills the entire terrain max-height range by default.
+- Changed noise sampling from raw heightmap sample indices to terrain-local width/length coordinates, making frequency independent of height resolution and aligned with authored terrain dimensions.
+- Added selected-terrain Manage-tab `Noise Heightmap` controls and a `Generate Noise Heightmap` button. Editing parameters is cheap; terrain height data is regenerated only when the button is pressed, then chunks are marked dirty for the existing budgeted rebuild path.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Heightmap Import Export Noise (2026-05-15)
+
+## Plan
+- [x] Add Scene-owned terrain heightmap workflow helpers for procedural noise generation, image import/resampling, and PNG export.
+- [x] Wire Create New, Import Data, and selected-terrain Manage UI to the new helpers without bypassing dirty chunk rebuild ownership.
+- [x] Update terrain docs/feature mapping and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added `Scene::TerrainHeightmap` with flat/noise base support, Perlin/Simplex/Value fractal noise generation, grayscale image import via stb, bilinear resize into the terrain resolution, flip/invert/scale/offset/normalize handling, and PNG export from current height data.
+- Terrain creation now supports `Base Heightmap` mode (`Flat` or `Noise`) and applies noise after component/chunk initialization while leaving chunks dirty for the budgeted rebuild queue.
+- `Import Data` now creates a real static terrain from PNG/JPG/BMP/TGA heightmaps with resolution/material/import controls, and selected-terrain Manage now imports/exports heightmaps directly through native file dialogs.
+- Documentation updated in `Docs/FEATURE_LOCATIONS.md` and `Docs/IMPLEMENTED_FEATURES.md`.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Live Flatten + Smooth Strength Fix (2026-05-15)
+
+## Plan
+- [x] Keep active terrain brush strokes applying while dragging even if viewport hover state flickers during mouse capture.
+- [x] Increase Smooth brush relaxation so it produces visible landscape smoothing at ordinary brush strengths.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause for Flatten feeling release-only: the per-frame brush application path required `m_state.viewportHovered` on every drag frame. During a held mouse stroke that hover state can flicker/drop, so the stroke could stop mutating until release compacted the undo command and re-dirtied terrain.
+- Fix: once a terrain brush stroke is active, the drag path keeps applying as long as the mouse is held and the terrain raycast still hits. Initial stroke start still requires normal press/hover gating.
+- Smooth now applies a stronger bounded relaxation (`strength * 2`) so common brush strengths visibly smooth landscape height changes instead of barely nudging broad shapes.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Landscape Brush Parity Fixes (2026-05-15)
+
+## Plan
+- [x] Keep terrain chunk seams visually coherent during sculpting by dirtying seam neighbors and prioritizing the edited chunk region through the existing `TerrainSystem` ownership path.
+- [x] Add Flatten target-source control so the brush can either use an authored target height or sample the clicked terrain height for modern landscape-style flattening.
+- [x] Expand Noise brush controls to support signed height editing and raise/lower/both modes instead of positive-only terrain results.
+- [x] Validate with a focused `GenesisEditor` build and record any regression lesson if the fix closes a subtle terrain contract.
+
+## Review
+- Expanded dirty sample bounds by one sample so seam normals that depend on neighboring height samples are rebuilt, then moved the terrain rebuild cursor to the edited dirty chunk range. This preserves the existing per-frame chunk budget and keeps sculpt feedback focused on the brush area.
+- Flatten now has a `Flatten Source` option: `Auto Flat` captures the first clicked sample height for the stroke, while `Target Height` keeps the authored numeric target.
+- Terrain heights now support signed normalized values, so generated terrain can move below local zero. Noise adds `Both`, `Raise Only`, and `Lower Only` modes and uses the signed height range for Unreal-style additive/subtractive noise.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Brush Undo/Redo (2026-05-15)
+
+## Plan
+- [x] Add a compact terrain height edit command plus stroke recorder that stores only touched sample indices and pre/post heights, and marks only overlapping chunks dirty on undo/redo.
+- [x] Hook the terrain brush stroke lifecycle into the existing editor terrain input path so one mouse drag produces one undo command and cancels cleanly on tool exit or Escape.
+- [x] Validate with a focused `GenesisEditor` build, then record the terrain undo lesson.
+
+## Review
+- Added `TerrainHeightEditCommand` to the editor undo stack and kept it delta-only: each command stores just the touched sample indices plus before/after heights, then restores those samples and re-marks only the overlapping chunk bounds dirty on undo/redo.
+- Extended `Scene::TerrainBrushContext` with an optional pre-edit sample callback so the existing `Scene::ApplyTerrainBrush(...)` path remains the only terrain mutation seam while the editor records original heights exactly once per sample during a drag.
+- `EditorApp` now owns a per-stroke hash-map/set recorder keyed by terrain sample index. Left mouse press begins a stroke, drag frames keep applying the existing brush tools, left release compacts one command into the undo stack, and Escape or leaving the Terrain tool cancels command capture without introducing global state.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Brush Mesh Refresh Fix (2026-05-15)
+
+## Plan
+- [x] Verify the terrain brush edit path reaches dirty chunk rebuilds.
+- [x] Invalidate renderer-resident terrain mesh buffers when rebuilt chunk mesh bytes replace an existing runtime asset.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: brush edits updated `TerrainComponent::heightData` and `TerrainSystem` rebuilt dirty chunk mesh bytes, but the renderer kept using its bindless scene mesh cache keyed by the unchanged runtime mesh handle. The CPU mesh-view cache saw fresh bytes; the GPU vertex buffer stayed flat.
+- Fix: added `Renderer::InvalidateBindlessMeshResident(...)`, wired terrain rebuild invalidation in both editor and runtime update paths, and invalidated all chunk residents after the manual Terrain panel rebuild path.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Brush Editing System (2026-05-15)
+
+## Plan
+- [x] Add a Scene-owned terrain editing module with shared brush context, falloff evaluation, tool-specific sample mutation, and overlap-based dirty chunk marking.
+- [x] Invoke the Scene terrain brush pipeline from the editor's existing terrain raycast/preview path so sculpt, smooth, flatten, and noise run continuously while dragging in the viewport.
+- [x] Update terrain documentation and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added `Scene::TerrainEditing` as the shared CPU terrain editing seam. It computes the affected sample bounds from brush radius, evaluates brush falloff/shape per sample, applies sculpt, smooth, flatten, and noise mutations directly against the heightmap, and marks overlapping chunks dirty once per brush pass so `TerrainSystem` keeps rebuild ownership.
+- Wired the selected-terrain Build tab in `EditorApp` to translate the existing terrain raycast hit plus editor brush settings into a `TerrainBrushContext` while the left mouse button is held. Brush preview, hit detection, sample coordinates, and editing all now come from the same terrain interaction path.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded after the Scene module addition and again after the editor integration.
+
+# TODO - Terrain Brush Preview FPS Fix (2026-05-15)
+
+## Plan
+- [x] Replace brush-preview terrain raycast work with a bounded grid traversal so hover preview tests only crossed terrain cells instead of scanning chunks every frame.
+- [x] Keep exact chunk-height bounds limited to explicit debug visualization, and avoid duplicate scan work in the ordinary preview path.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: the selected-terrain brush preview called `Scene::RaycastTerrain(...)` every hover frame, and the query rebuilt exact chunk height bounds plus brute-force-tested every triangle in intersected chunks. That made an editor feedback overlay scale with terrain chunk/sample density.
+- Fix: terrain raycasts now intersect terrain bounds once and walk the heightfield cells crossed by the ray, testing only the two triangles in each visited cell. Chunk ownership for debug readout is resolved from cell coordinates, while the existing exact `ComputeChunkBounds(...)` scan stays available only for explicit chunk-bounds debug drawing.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Viewport Wireframe + Edged Faces Fix (2026-05-14)
+
+## Plan
+- [x] Confirm the Debug Views menu state reaches mesh draw submission and identify why ordinary meshes never enter renderer debug draw modes.
+- [x] Route `Wireframe` and `Edged Faces` through editor mesh submission so non-terrain meshes produce a visible wire overlay without regressing the terrain debug contract.
+- [x] Validate with a focused `GenesisEditor` build, then record the regression lesson.
+
+## Review
+- Root cause: the `Debug Views` menu updated `m_viewportDebugView`, but `EditorApp` only assigned renderer `debugDrawMode` when the submission was using the terrain chunk `localBoundsOverride` path. Ordinary mesh draws stayed at `DebugDrawMode::None`, so the renderer's wire overlay pass had nothing to draw for most scenes.
+- Fix: `Wireframe` now routes every submitted mesh draw through the explicit overlay-only wireframe mode. `Edged Faces` preserves the existing terrain debug contract, and for ordinary meshes it submits a second unlit wire overlay draw on top of the normal fill pass so edges become visible without changing the underlying mesh material path.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Debug View Activation Fix (2026-05-14)
+
+## Plan
+- [x] Verify the debug-view menu state reaches terrain chunk draw submission.
+- [x] Preserve topology debug draw state instead of letting normal material defaults overwrite it.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause: terrain chunks entered `Wireframe` / `Edged Faces` debug draw modes, but the generic submesh setup immediately reset `textureIndex` and `baseColor` afterward. Debug draws also still paid the material resolver path even though those materials are intentionally bypassed.
+- Fix: normal material defaults and material resolution now only run for non-debug terrain draws, so `Wireframe` keeps its cyan unlit topology color and `Edged Faces` keeps its dark edge overlay color.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Wireframe Debug Views (2026-05-14)
+
+## Plan
+- [x] Add `Wireframe` and `Edged Faces` entries to the existing viewport debug-view menu.
+- [x] Route terrain chunk submissions into renderer debug draw modes while keeping normal scene-color viewport display.
+- [x] Add a renderer wireframe pipeline and overlay pass so `Wireframe` shows terrain topology only and `Edged Faces` shows shaded terrain with topology edges.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Added `EditorViewportDebugView::Wireframe` and `EditorViewportDebugView::EdgedFaces`, exposed both in `View > Debug Views`, and mapped them to the normal scene-color texture because these are render modes rather than buffer previews.
+- Terrain chunk editor submissions now set `BindlessMeshDrawDesc::DebugDrawMode` when those modes are active. Wireframe terrain skips the GBuffer fill pass and draws through a line polygon pipeline; Edged Faces keeps the shaded terrain and overlays the same wire topology.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Editor Submit Fast Bounds (2026-05-14)
+
+## Plan
+- [x] Add deterministic terrain chunk local bounds from terrain chunk metadata.
+- [x] Use terrain chunk bounds in editor submission so generated chunks skip per-frame index/vertex bounds reconstruction.
+- [x] Validate with a focused `GenesisEditor` build and record the lesson.
+
+## Review
+- Root cause: `Editor/TerrainSubmitChunks` reused the generic generated-mesh fallback for terrain chunks. Generated terrain chunks currently have no submesh bounds metadata, so editor submission recomputed each chunk's local bounds from its full index/vertex buffers every frame before culling and selection registration.
+- Fix: added `GetTerrainChunkLocalBounds(...)` in `EditorApp.cpp` and passed those deterministic bounds into the generic submit helper for terrain chunks. Terrain chunk submission now skips `ComputeIndexRangeLocalBounds(...)` entirely.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Tracy Instrumentation (2026-05-14)
+
+## Plan
+- [x] Add Tracy zones and plots around terrain chunk generation, primitive conversion, `.gena` byte building, handle resolution, and runtime upload.
+- [x] Add Tracy counters for terrain update scans/rebuilds/pending queue state in editor and runtime frame paths.
+- [x] Validate with a focused `GenesisEditor` build and record how to read the traces.
+
+## Review
+- Added Tracy zones for `TerrainSystem/Update`, `TerrainSystem/RebuildTerrainChunk`, `Terrain/GenerateChunkMesh`, `Terrain/BuildPrimitiveMeshData`, `Terrain/BuildGenaMeshBytes`, `Terrain/EnsureChunkMeshHandle`, and `Terrain/UploadMeshBytes`.
+- Added plots for terrain update queue behavior: terrain count, pending terrains/chunks, scanned chunks, rebuilt chunks, generated vertex/index counts, upload bytes, editor/runtime rebuilt mesh count, submitted chunk count, and pending chunk count.
+- Added editor/runtime zones for terrain cache invalidation, mesh-view parsing, and terrain chunk submission so spikes can be attributed to rebuild work, cache churn, parse work, or draw submission.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Frame-Time Growth Fix (2026-05-14)
+
+## Plan
+- [x] Trace terrain per-frame rebuild, mesh-view cache, viewport, and runtime submission costs after terrain creation.
+- [x] Replace whole-cache invalidation during budgeted terrain rebuilds with targeted invalidation for rebuilt chunk mesh handles.
+- [x] Add terrain rebuild queue state so chunk scanning resumes from the previous chunk and clean terrain does not scan all chunks every frame.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: budgeted terrain rebuilds were still clearing the entire mesh-view cache every frame that any chunk rebuilt. As more chunks became valid, the next frame had to parse every existing chunk mesh again, so CPU cost increased over time.
+- Second root cause: `TerrainSystem::Update(...)` restarted chunk scanning from chunk zero every frame and had no pending-work count, so later rebuild frames skipped more already-clean chunks before finding work, and clean terrain kept scanning all chunks forever.
+- Fix: `TerrainSystem::Update(...)` now reports rebuilt mesh handles through `TerrainRebuildResult`; editor/runtime terrain update call sites invalidate only those cache entries. `TerrainComponent` now tracks `pendingChunkRebuildCount` and `nextChunkRebuildIndex`, with chunk initialization/dirty marking/copy paths keeping the queue state valid.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Creation CPU Spike Fix (2026-05-14)
+
+## Plan
+- [x] Remove the synchronous full terrain rebuild from the editor create path so new terrains enter the existing budgeted dirty-chunk rebuild flow.
+- [x] Stop using dirty chunk state as a reason to resync terrain material/collider presentation every editor frame.
+- [x] Validate with a focused `GenesisEditor` build and record the regression lesson.
+
+## Review
+- Root cause: editor terrain creation called `TerrainSystem::RebuildTerrainMesh(...)`, the manual all-chunks path, immediately after adding the component. A default terrain can contain many chunks, so generation, `.gena` byte construction, runtime asset uploads, and cache invalidation all landed on the creation frame.
+- Follow-on cost: the editor frame loop treated dirty/missing terrain chunks as a presentation-sync reason, so while the chunk queue was draining it kept reapplying mesh/collider presentation and marking the terrain collider dirty.
+- Fix: creation now leaves initialized chunks dirty for the existing budgeted `TerrainSystem::Update(...)` path, and the frame-loop presentation sync only runs for terrain components whose chunk metadata still needs initialization.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Chunk Mesh Refactor (2026-05-14)
+
+## Plan
+- [x] Replace the single runtime terrain mesh handle with chunk metadata on `TerrainComponent`, initialize chunk grids from `heightResolution` / `chunkResolution`, and mark chunks dirty by overlap region.
+- [x] Generate per-chunk terrain mesh data and move `TerrainSystem` rebuild ownership from whole-terrain uploads to chunk-budgeted rebuilds plus one manual full-rebuild entry point.
+- [x] Update editor/runtime terrain submission and terrain create/copy/load seams to render chunk handles, preserve terrain presentation/UI behavior, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Replaced the single runtime terrain mesh contract with `TerrainChunk` ownership on `TerrainComponent`, including chunk-grid initialization from `heightResolution` and `chunkResolution`, overlap-based dirty marking on height edits, and runtime chunk-handle invalidation on terrain copy/clone seams.
+- `TerrainMeshGenerator` now generates per-chunk mesh payloads in global terrain space and derives shared seam normals from neighboring global height samples so adjacent chunks stay lighting-consistent.
+- `TerrainSystem` remains the only rebuild owner, but now rebuilds dirty chunks up to a two-chunk per-frame budget while keeping one manual full-terrain rebuild path for editor actions.
+- Editor and runtime submission now iterate valid terrain chunk mesh handles instead of a single terrain mesh handle, and scene serialization persists `chunkResolution` in scene format `v55` while defaulting older scenes to `64`.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Mesh Generation Bridge (2026-05-14)
+
+## Plan
+- [x] Add a Scene-side terrain mesh generator that converts `TerrainComponent::heightData` into positions, normals, tangents, UVs, and indices using the corner-origin terrain contract.
+- [x] Add a terrain rebuild helper that uploads generated terrain mesh bytes into the runtime asset registry and marks the terrain clean.
+- [x] Route editor/runtime terrain rendering through the generated runtime mesh handle, auto-rebuild dirty terrains, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added `Scene::GenerateTerrainMesh(...)` and runtime upload helpers in `TerrainMeshGenerator` so terrain heightmaps now produce corner-origin mesh vertices, UVs, constant tangents, triangle indices, and accumulated vertex normals before being serialized into in-memory `.gena` mesh bytes.
+- Editor and runtime terrain rendering now prefer `TerrainComponent::mesh` when present, rebuild dirty terrains automatically through the shared Scene helper, and invalidate cached mesh views after rebuild so the renderer sees updated geometry immediately.
+- Terrain creation/duplication/play-world clone flow now treats width/length as mesh-local geometry ownership instead of transform-scale ownership: new terrains create with author scale only, legacy placeholder collider data is normalized on sync, and copied terrains invalidate runtime mesh handles so each instance rebuilds independently.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Dirty Rebuild System (2026-05-14)
+
+## Plan
+- [x] Split terrain mesh generation from terrain dirty rebuild orchestration by introducing a dedicated Scene `TerrainSystem` that owns per-frame dirty terrain rebuilds.
+- [x] Route editor/runtime terrain update call sites and Manage tab manual rebuild through the new system, preserving the existing corner-origin terrain presentation contract.
+- [x] Tighten terrain rebuild failure semantics so failed generation/upload keeps the previous mesh alive, leaves `dirty = true`, emits logging, and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added `Scene::TerrainSystem` as the owning dirty-rebuild seam for terrain runtime meshes, keeping `TerrainMeshGenerator` focused on heightmap-to-mesh generation while the new system handles dirty scans, `autoRebuild` gating, manual rebuild calls, runtime asset upload, and rebuild logging.
+- Editor and runtime frame loops now rebuild terrains through `TerrainSystem::Update(...)`, and the Terrain Manage tab exposes `Auto Rebuild` plus a manual `Rebuild Terrain` button that forces `dirty = true` before invoking the shared rebuild path.
+- Terrain rebuild failures no longer clear the runtime mesh handle or mark the terrain clean; failed rebuilds now preserve retry state, while successful rebuilds still clear `dirty` and invalidate mesh view caches through the existing editor/runtime seams.
+- Validation:
+	- `get_errors` reported no diagnostics in the touched terrain/editor/runtime files.
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - TerrainComponent Foundation (2026-05-14)
+
+## Plan
+- [x] Replace the placeholder terrain metadata component with a heightmap-backed TerrainComponent that owns editable terrain state and runtime-only flags/helpers.
+- [x] Add focused scene serialization for terrain data, including heightmap persistence and backward-compatible loading for scenes without terrain records.
+- [x] Adapt the existing editor terrain creation/manage seams to the new component contract, then validate with a focused `GenesisEditor` build.
+
+## Review
+- Replaced the old terrain metadata-only struct with a heightmap-backed `Scene::TerrainComponent` that owns normalized `heightData`, persisted material identity, runtime-only mesh/dirty flags, and helper methods for initialization, indexing, resizing, validation, and world-height sampling.
+- Added dedicated terrain scene persistence through trailing `TRN` and chunked `THD` records in `SceneSerializer`, bumped the scene format to v54, and added a compatibility recovery path that reconstructs a default terrain component for pre-v54 `TerrainPatch` entities.
+- Updated the existing terrain editor seam so creation initializes a flat heightmap, the Manage tab edits the terrain component as the source of truth, resolution changes resize the in-memory heightmap, and placeholder mesh presentation now mirrors terrain material/shadow state.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Viewport Gizmo Camera Drift Fix (2026-05-14)
+
+## Plan
+- [x] Confirm the gizmo draw rect, projection, and transform source all use the same viewport image/camera state.
+- [x] Patch the viewport/gizmo seam so ImGuizmo receives the current image aspect and a consistent overlay projection.
+- [x] Build `GenesisEditor` and record the regression lesson if the fix closes the issue.
+
+## Review
+- Root cause: the viewport panel could resize/scale the offscreen viewport after `EditorApp` had already set the editor camera aspect for the frame, so the rendered scene and ImGuizmo overlay could use different projection state. In `Original Centered`, the visible image is also a cropped UV window of the full render target, but ImGuizmo was mapping clip space onto only that cropped rectangle.
+- Fix: `ViewportPanel` now refreshes the editor camera aspect from the active offscreen render size before building gizmo matrices, then passes ImGuizmo the full virtual render rectangle shifted behind the cropped visible image. `Gizmos` also uses the same overlay projection copy for visibility gating and `ImGuizmo::Manipulate(...)`.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Terrain Panel Follow-Up Fixes (2026-05-14)
+
+# TODO - Terrain Editing Workflow + Corner Origin (2026-05-14)
+
+## Plan
+- [x] Confirm the existing Terrain window in `EditorApp` and built-in plane primitive path are the direct owning seams for selected-terrain editing UI and corner-origin mesh generation.
+- [x] Add persistent terrain editing state in `EditorApp`, switch the Terrain panel between creation mode and selected-terrain Build/Paint/Manage tabs, and keep the new UI local to the terrain panel seam.
+- [x] Introduce a terrain-specific corner-origin primitive path so Terrain entities render from `(0, 0)` to `(width, length)` while the entity transform origin remains at the terrain corner, then validate with a focused `GenesisEditor` build.
+- [x] Update feature/task documentation to reflect the new terrain editing workflow after the build passes.
+
+## Review
+- Kept the selected-terrain workflow local to `EditorApp`: the Terrain window now swaps from create/import mode into Build, Paint, and Manage tabs when the selection owns a `TerrainComponent`, with persistent brush/tool state and placeholder-ready sections for future sculpting and painting seams.
+- Added a dedicated `TerrainPatch` built-in primitive backed by a corner-origin plane mesh, then routed editor/runtime primitive handle and bounds lookup through it so terrain gizmo origin, selection bounds, and runtime rendering all align to the terrain corner without changing normal plane primitives.
+- Terrain creation and selected-terrain management now keep the placeholder terrain representation aligned with the new corner origin: preview bounds are offset from the corner, created terrain colliders use a local `(0.5, 0.0, 0.5)` plane center offset, and Manage updates/material changes refresh the selected terrain placeholder representation.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
 
 ## Plan
 - [x] Force Terrain/Foliage tool panels closed on startup so Selection Tool remains authoritative even when panel layout prefs saved them open.
@@ -3921,6 +4378,31 @@
 
 ## Follow-up 8 (step 1: importer-side submesh compaction)
 
+# TODO - Terrain Interaction Foundation (2026-05-15)
+
+## Plan
+- [x] Add Scene-side terrain interaction helpers for chunk bounds, world-to-sample conversion, and brute-force terrain raycasts over chunk triangles.
+- [x] Feed terrain interaction from the editor viewport path so selected terrain in the Build tab computes a live brush hit/preview state without changing terrain deformation yet.
+- [x] Render a responsive terrain brush preview in the viewport, validate with focused diagnostics plus a `GenesisEditor` build, and update docs/lessons if the ownership contract changed.
+
+## Review
+- Added `Scene::TerrainInteraction` as the shared terrain-query seam with exact chunk AABBs, transformed world-to-sample conversion, and brute-force per-triangle raycasts that return hit position, normal, sample coordinates, distance, and owning chunk.
+- Updated `EditorApp` terrain Build-tab flow so the selected terrain now builds a mouse ray from the viewport state, resolves a live terrain hit, and drives a normal-aligned brush preview plus optional chunk-bounds, hit-point, and surface-normal debug overlays.
+- Added a dedicated editor wire primitive for the terrain brush ring so the preview stays in the existing viewport overlay path without touching normal scene submission.
+- Validation: `get_errors` reported no diagnostics in the touched Scene/Renderer/Editor files, and `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain/Foliage Tool Selection Gating + Paint Preview (2026-05-15)
+
+## Plan
+- [x] Extend the terrain brush preview gate so the selected-terrain preview remains visible in the Paint tab, not only Build.
+- [x] Gate viewport entity selection and selection-drag behavior on the active toolbar tool so Terrain and Foliage tools cannot select entities.
+- [x] Validate with touched-file diagnostics plus a focused `GenesisEditor` build.
+
+## Review
+- Root cause: `SubmitTerrainPreviewVisualization(...)` still treated the selected-terrain preview as Build-only, while `ViewportPanel::Draw(...)` kept left-click pick and drag-box selection active regardless of the active toolbar tool.
+- Fix: the terrain brush preview now stays active in both Build and Paint tabs, and viewport entity selection is explicitly gated behind `Selection Tool` ownership. Terrain/Foliage tools no longer start click-pick, drag-box selection, or viewport icon-selection paths, and any in-flight selection drag is canceled when those tools are active.
+- Validation: `get_errors` reported no diagnostics in the touched editor files, and `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 ### Plan
 - [x] Add importer-side contiguous submesh compaction by material slot after slot remap.
 - [x] Keep compaction lossless for geometry/material semantics (only merge adjacent ranges with same compact material index).
@@ -6834,3 +7316,65 @@
 - Verification:
 	- `Build_CMakeTools` target `GenesisEditor` succeeded (result code 0).
 	- `get_errors` reports no diagnostics in changed files.
+# TODO - Terrain Paint v1 Rendering Integration (2026-05-15)
+
+## Plan
+- [x] Clamp terrain paint renderer payload to Terrain Paint v1 limits (4 layers, 1 splat map).
+- [x] Extend draw-parameter GPU ABI so terrain layer/splat/tiling data reaches active terrain shading.
+- [x] Update editor/runtime terrain draw preparation to bind layer materials, one splat map, and tiling with requested fallback semantics.
+- [x] Implement terrain splat blending in active GBuffer shader path using RGBA channel weights and missing-resource fallbacks.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Reduced terrain draw payload limits to Terrain Paint v1 (`4` layers, `1` splat map) in renderer draw descriptors and dependent per-draw arrays.
+- Extended the shared GPU draw-parameter ABI (C++ + GLSL) to carry terrain layer/splat texture indices and layer tiling so terrain data reaches fragment shading on the active GBuffer path.
+- Updated both runtime and editor terrain draw preparation to bind layer material-derived textures (albedo/normal + legacy ORM fallback), splat texture index, and per-layer tiling while keeping slot/channel mapping stable.
+- Implemented terrain blending in `GBuffer.frag.glsl` with the v1 formula (`layer0*R + layer1*G + layer2*B + layer3*A`) and requested fallbacks:
+  - missing splat map => layer 0 only
+  - missing layer material/texture => skip that layer contribution
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded, including terrain-relevant shader recompiles.
+
+# TODO - Terrain Paint Unreal-Like Weight Layer Refactor (2026-05-15)
+
+## Plan
+- [x] Refactor Scene terrain paint data model to explicit weightmaps/channels (`TerrainWeightmap`, per-layer channel mapping, base-layer fallback invariants).
+- [x] Replace Terrain paint management and brush mutation paths with explicit layer/channel operations (`InitializeTerrainWeightmaps`, add/remove/select rules, per-pixel normalize rules).
+- [x] Update terrain serialization and load migration so weightmap data + channel mappings persist correctly and older splat payloads migrate safely.
+- [x] Refactor editor/runtime terrain upload + draw prep to read/write the same weightmap texture/channel mapping and add paint debug visibility helpers.
+- [x] Validate with a focused `GenesisEditor` build and document the regression-prevention lesson.
+
+## Review
+- Refactored terrain paint ownership to an explicit weightmap pipeline:
+  - `TerrainComponent` now owns `weightmaps` (`TerrainWeightmap`) instead of global splat-weight fields.
+  - `TerrainPaintLayer` now carries explicit `weightmapIndex/channelIndex` mapping (v1 fixed to `0/RGBA`).
+- Reworked `TerrainPaint.cpp` around weight-layer semantics:
+  - Added `InitializeTerrainWeightmaps(...)` with base-fill (`R=1,GBA=0`) and fixed layer-channel mapping.
+  - `AddTerrainPaintLayer(...)` now enforces base-layer-first slot rules and auto channel assignment.
+  - `RemoveTerrainPaintLayer(...)` now returns `bool`, blocks removing base while others exist, clears removed channel, then normalizes.
+  - Added `NormalizeTerrainWeightPixel(...)` rules: clamp [0,1], zero unused channels, normalize used channels only, base fallback when sum is near zero.
+  - Added `ApplyTerrainLayerPaintBrush(...)` with `deltaTime` support and per-pixel weightmap paint flow (paint selected channel, reduce other unlocked+visible channels, normalize).
+- Updated scene persistence to version `58`:
+  - `TPL` now persists `weightmapIndex/channelIndex`.
+  - `TSM/TSW` now serialize/deserialize `TerrainWeightmap` payloads.
+  - Older versions still load with deterministic v1 channel mapping fallback.
+- Updated editor/runtime GPU upload + draw prep:
+  - Replaced splat upload with dirty-only `weightmaps` upload in both editor and runtime paths.
+  - Draw prep now consumes `weightmaps[0].gpuTexture` and emits mapping warnings if slot-channel contracts drift.
+  - Added explicit shader note in `GBuffer.frag.glsl` documenting fixed v1 layer-to-channel mapping.
+- Updated Paint tab UI/debug:
+  - Layer rows now show `Weightmap` and `Channel`.
+  - Added optional debug tools section with selected channel/mapping, brush-hit sample, dirty flag, selected lock/hidden state, and selected-channel grayscale weightmap preview.
+- Preserved registry-copy ownership contracts by invalidating copied `TerrainWeightmap::gpuTexture` handles and marking copied weightmaps dirty in editor/runtime clone seams.
+- Validation:
+  - `cmake --build build --config Debug --target GenesisEditor` succeeded.
+# TODO - Terrain Paint Editor Lag Hotfix (2026-05-15)
+
+## Plan
+- [x] Identify per-frame terrain paint path regressions introduced by the weight-layer refactor.
+- [x] Remove heavy texel-wide work from per-frame ensure paths while preserving normalization correctness on load/mutation seams.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause: `EnsureTerrainSplatMaps(...)` was doing full `resolution*resolution` normalization on every call, and that ensure function is invoked in editor/runtime per-frame terrain draw preparation and paint UI paths.
+- Fix: made `EnsureTerrainSplatMaps(...)` lightweight again (storage + channel mapping + selection clamp only) and moved one-shot full normalization to scene-load finalization (`SceneSerializer`) where it belongs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.

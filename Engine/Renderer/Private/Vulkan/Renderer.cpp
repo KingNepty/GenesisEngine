@@ -57,7 +57,7 @@ namespace
 static constexpr u32 kMaxCachedSceneMeshes = 256;
 static constexpr u32 kMaxSceneDrawsPerFrame = 4096;
 static constexpr u32 kMaxEditorBoundsDraws = 2048;
-static constexpr u32 kEditorWirePrimitiveCount = static_cast<u32>(EditorWirePrimitive::Grid) + 1u;
+static constexpr u32 kEditorWirePrimitiveCount = static_cast<u32>(EditorWirePrimitive::TerrainBrush) + 1u;
 static constexpr u32 kBindlessVertexStride = 48;
 static constexpr u32 kSkinnedVertexStride = 80;
 static constexpr u32 kMaxStridePipelineVariants = 16;
@@ -92,6 +92,7 @@ struct MonitorRefreshInfo
         case EditorWirePrimitive::Cone: return 4;
         case EditorWirePrimitive::Hemisphere: return 5;
         case EditorWirePrimitive::Grid: return 6;
+        case EditorWirePrimitive::TerrainBrush: return 7;
         default: return 0;
     }
 }
@@ -573,6 +574,15 @@ struct Renderer::Impl
         f32   windFrequency = 1.0f;
         f32   windStiffness = 0.35f;
         f32   windGustStrength = 0.20f;
+        u32   terrainPaintLayerCount = 0;
+        u32   terrainSplatMapCount = 0;
+        u32   terrainSplatTextureIndices[BindlessMeshDrawDesc::kMaxTerrainSplatMaps] = {};
+        u32   terrainLayerAlbedoTextureIndices[BindlessMeshDrawDesc::kMaxTerrainPaintLayers] = {};
+        u32   terrainLayerNormalTextureIndices[BindlessMeshDrawDesc::kMaxTerrainPaintLayers] = {};
+        u32   terrainLayerOrmTextureIndices[BindlessMeshDrawDesc::kMaxTerrainPaintLayers] = {};
+        Vec4  terrainLayerBaseColors[BindlessMeshDrawDesc::kMaxTerrainPaintLayers] = {};
+        f32   terrainLayerTiling[BindlessMeshDrawDesc::kMaxTerrainPaintLayers] = {};
+        u32   debugDrawMode = 0;
         u32   editorSelectionObjectId = 0;
         u32   editorSelectionFlags = 0;
     };
@@ -641,6 +651,7 @@ struct Renderer::Impl
     ShaderModule    bindlessFrag{};
     CachedPipeline  bindlessPipeline{};
     CachedPipeline  bindlessSkinnedPipeline{};
+    CachedPipeline  bindlessWirePipeline{};
     CachedPipeline  bindlessRefractionPipeline{};
     CachedPipeline  bindlessRefractionSkinnedPipeline{};
     CachedPipeline  bindlessTransparentPipeline{};
@@ -827,6 +838,7 @@ struct Renderer::Impl
 
     [[nodiscard]] bool EnsureSceneMeshResident(const BindlessMeshResidentDesc& mesh,
                                                u32& outCacheIndex);
+    void InvalidateSceneMeshResident(u64 meshKey);
 
     void RecordSceneDrawCommand(u32 logicalDrawCount = 1u)
     {
@@ -3172,6 +3184,25 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    GraphicsPipelineDesc wirePipeDesc = pipeDesc;
+    wirePipeDesc.raster.polygonMode = PolygonMode::Line;
+    wirePipeDesc.raster.lineWidth = 1.0f;
+    wirePipeDesc.depthStencil.depthTestEnable = false;
+    wirePipeDesc.depthStencil.depthWriteEnable = false;
+    wirePipeDesc.blend.blendEnable = true;
+    wirePipeDesc.blend.srcColorFactor = BlendFactor::SrcAlpha;
+    wirePipeDesc.blend.dstColorFactor = BlendFactor::OneMinusSrcAlpha;
+    wirePipeDesc.blend.colorBlendOp = BlendOp::Add;
+    wirePipeDesc.blend.srcAlphaFactor = BlendFactor::One;
+    wirePipeDesc.blend.dstAlphaFactor = BlendFactor::OneMinusSrcAlpha;
+    wirePipeDesc.blend.alphaBlendOp = BlendOp::Add;
+    m_impl->bindlessWirePipeline = pipeline.CreateGraphicsPipeline(wirePipeDesc);
+    if (m_impl->bindlessWirePipeline.pipeline == VK_NULL_HANDLE)
+    {
+        GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create bindless wireframe pipeline");
+        return false;
+    }
+
     GraphicsPipelineDesc skinnedPipeDesc = pipeDesc;
     skinnedPipeDesc.vertexShader = &m_impl->bindlessSkinnedVert;
     skinnedPipeDesc.vertexBindingStride = kSkinnedVertexStride;
@@ -3975,6 +4006,7 @@ void Renderer::TeardownBindlessDemo()
     // it destroys the VkPipeline, removes it from the cached list, and skips the layout.
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessSkinnedPipeline);
+    m_impl->pipeline.DestroyPipeline(m_impl->bindlessWirePipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessRefractionPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessRefractionSkinnedPipeline);
     m_impl->pipeline.DestroyPipeline(m_impl->bindlessTransparentPipeline);
@@ -5626,6 +5658,61 @@ bool Renderer::Impl::EnsureSceneMeshResident(const BindlessMeshResidentDesc& mes
     return true;
 }
 
+void Renderer::Impl::InvalidateSceneMeshResident(u64 meshKey)
+{
+    if (meshKey == 0)
+    {
+        return;
+    }
+
+    const auto it = sceneMeshCacheMap.find(meshKey);
+    if (it == sceneMeshCacheMap.end() || it->second >= sceneMeshCacheCount)
+    {
+        if (lastSubmittedMeshKey == meshKey)
+        {
+            lastSubmittedMeshKey = 0;
+            lastSubmittedMeshCacheIndex = kInvalidIndex;
+        }
+        return;
+    }
+
+    const u32 cacheIndex = it->second;
+    SceneMeshCacheEntry& entry = sceneMeshCache[cacheIndex];
+    if (entry.valid)
+    {
+        vkQueueWaitIdle(device.GraphicsQueue());
+        if (entry.indexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.indexBuffer);
+        }
+        if (entry.vertexBuffer.buffer != VK_NULL_HANDLE)
+        {
+            memory.DestroyBuffer(entry.vertexBuffer);
+        }
+    }
+
+    sceneMeshCacheMap.erase(it);
+
+    const u32 lastIndex = sceneMeshCacheCount - 1u;
+    if (cacheIndex != lastIndex)
+    {
+        sceneMeshCache[cacheIndex] = sceneMeshCache[lastIndex];
+        if (sceneMeshCache[cacheIndex].valid)
+        {
+            sceneMeshCacheMap[sceneMeshCache[cacheIndex].meshKey] = cacheIndex;
+        }
+    }
+
+    sceneMeshCache[lastIndex] = {};
+    --sceneMeshCacheCount;
+
+    if (lastSubmittedMeshKey == meshKey || lastSubmittedMeshCacheIndex == cacheIndex || lastSubmittedMeshCacheIndex == lastIndex)
+    {
+        lastSubmittedMeshKey = 0;
+        lastSubmittedMeshCacheIndex = kInvalidIndex;
+    }
+}
+
 u32 Renderer::UploadBoneMatrices(Span<const Mat4x4> boneMatrices)
 {
     GEN_ASSERT(m_isInitialized, "Renderer not initialized");
@@ -5666,6 +5753,18 @@ bool Renderer::EnsureBindlessMeshResident(const BindlessMeshResidentDesc& mesh)
 
     u32 cacheIndex = kInvalidIndex;
     return m_impl->EnsureSceneMeshResident(mesh, cacheIndex);
+}
+
+void Renderer::InvalidateBindlessMeshResident(u64 meshKey)
+{
+    GEN_ASSERT(m_isInitialized, "Renderer not initialized");
+
+    if (!m_impl->bindlessReady)
+    {
+        return;
+    }
+
+    m_impl->InvalidateSceneMeshResident(meshKey);
 }
 
 void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
@@ -5773,6 +5872,33 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.windFrequency = draw.windFrequency;
     queued.windStiffness = draw.windStiffness;
     queued.windGustStrength = draw.windGustStrength;
+    queued.terrainPaintLayerCount = std::min(draw.terrainPaintLayerCount, BindlessMeshDrawDesc::kMaxTerrainPaintLayers);
+    queued.terrainSplatMapCount = std::min(draw.terrainSplatMapCount, BindlessMeshDrawDesc::kMaxTerrainSplatMaps);
+    std::memcpy(
+        queued.terrainSplatTextureIndices,
+        draw.terrainSplatTextureIndices,
+        sizeof(queued.terrainSplatTextureIndices));
+    std::memcpy(
+        queued.terrainLayerAlbedoTextureIndices,
+        draw.terrainLayerAlbedoTextureIndices,
+        sizeof(queued.terrainLayerAlbedoTextureIndices));
+    std::memcpy(
+        queued.terrainLayerNormalTextureIndices,
+        draw.terrainLayerNormalTextureIndices,
+        sizeof(queued.terrainLayerNormalTextureIndices));
+    std::memcpy(
+        queued.terrainLayerOrmTextureIndices,
+        draw.terrainLayerOrmTextureIndices,
+        sizeof(queued.terrainLayerOrmTextureIndices));
+    std::memcpy(
+        queued.terrainLayerBaseColors,
+        draw.terrainLayerBaseColors,
+        sizeof(queued.terrainLayerBaseColors));
+    std::memcpy(
+        queued.terrainLayerTiling,
+        draw.terrainLayerTiling,
+        sizeof(queued.terrainLayerTiling));
+    queued.debugDrawMode = static_cast<u32>(draw.debugDrawMode);
     queued.editorSelectionObjectId = draw.editorSelectionObjectId;
     queued.editorSelectionFlags = draw.editorSelectionFlags;
 
@@ -5981,6 +6107,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     {
                         return !a.enableSkinning;
                     }
+                    if (a.debugDrawMode != b.debugDrawMode)
+                    {
+                        return a.debugDrawMode < b.debugDrawMode;
+                    }
                     if (a.meshCacheIndex != b.meshCacheIndex)
                     {
                         return a.meshCacheIndex < b.meshCacheIndex;
@@ -6000,6 +6130,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 if (a.enableSkinning != b.enableSkinning)
                 {
                     return !a.enableSkinning;
+                }
+                if (a.debugDrawMode != b.debugDrawMode)
+                {
+                    return a.debugDrawMode < b.debugDrawMode;
                 }
                 if (a.meshCacheIndex != b.meshCacheIndex)
                 {
@@ -6024,6 +6158,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             && lhs.indexOffset == rhs.indexOffset
             && lhs.indexCount == rhs.indexCount
             && lhs.enableSkinning == rhs.enableSkinning
+            && lhs.debugDrawMode == rhs.debugDrawMode
             && sameMaterialState(lhs, rhs)
             && (((lhs.alphaType == 2u) || (lhs.materialType == 2u)) == ((rhs.alphaType == 2u) || (rhs.materialType == 2u)));
     };
@@ -6034,6 +6169,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
         const bool rhsTransparent = (rhs.alphaType == 2u) || (rhs.materialType == 2u);
         return lhs.meshCacheIndex == rhs.meshCacheIndex
             && lhs.enableSkinning == rhs.enableSkinning
+            && lhs.debugDrawMode == rhs.debugDrawMode
             && lhsTransparent == rhsTransparent;
     };
 
@@ -6044,6 +6180,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
         if (lhs.meshCacheIndex != rhs.meshCacheIndex
             || lhs.enableSkinning
             || rhs.enableSkinning
+            || lhs.debugDrawMode != rhs.debugDrawMode
             || lhsTransparent != rhsTransparent
             || !sameMaterialState(lhs, rhs))
         {
@@ -6288,8 +6425,35 @@ void Renderer::DrawSubmittedBindlessMeshes()
         auto& drawParameters = m_impl->sceneGpuDrawParameters[i];
         drawParameters.materialIndex = i;
         drawParameters.selectionIndex = i;
-        drawParameters.pad0 = 0;
-        drawParameters.pad1 = 0;
+        drawParameters.terrainPaintLayerCount = draw.terrainPaintLayerCount;
+        drawParameters.terrainSplatMapCount = draw.terrainSplatMapCount;
+        std::memcpy(
+            drawParameters.terrainSplatTextureIndices,
+            draw.terrainSplatTextureIndices,
+            sizeof(drawParameters.terrainSplatTextureIndices));
+        std::memcpy(
+            drawParameters.terrainLayerAlbedoTextureIndices,
+            draw.terrainLayerAlbedoTextureIndices,
+            sizeof(drawParameters.terrainLayerAlbedoTextureIndices));
+        std::memcpy(
+            drawParameters.terrainLayerNormalTextureIndices,
+            draw.terrainLayerNormalTextureIndices,
+            sizeof(drawParameters.terrainLayerNormalTextureIndices));
+        std::memcpy(
+            drawParameters.terrainLayerOrmTextureIndices,
+            draw.terrainLayerOrmTextureIndices,
+            sizeof(drawParameters.terrainLayerOrmTextureIndices));
+        for (u32 layerIndex = 0u; layerIndex < BindlessMeshDrawDesc::kMaxTerrainPaintLayers; ++layerIndex)
+        {
+            drawParameters.terrainLayerBaseColors[layerIndex][0] = draw.terrainLayerBaseColors[layerIndex].x;
+            drawParameters.terrainLayerBaseColors[layerIndex][1] = draw.terrainLayerBaseColors[layerIndex].y;
+            drawParameters.terrainLayerBaseColors[layerIndex][2] = draw.terrainLayerBaseColors[layerIndex].z;
+            drawParameters.terrainLayerBaseColors[layerIndex][3] = draw.terrainLayerBaseColors[layerIndex].w;
+        }
+        std::memcpy(
+            drawParameters.terrainLayerTiling,
+            draw.terrainLayerTiling,
+            sizeof(drawParameters.terrainLayerTiling));
     }
 
     m_impl->bindless.UpdateTransforms(
@@ -6688,6 +6852,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
             {
                 const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                if (draw.debugDrawMode == static_cast<u32>(BindlessMeshDrawDesc::DebugDrawMode::Wireframe))
+                {
+                    ++commandIndex;
+                    continue;
+                }
                 const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
                 if (isTransparentOrTranslucent)
                 {
@@ -7378,6 +7547,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
             {
                 const u32 drawIndex = m_impl->sceneIndirectCommandFirstDraw[commandIndex];
                 const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                if (draw.debugDrawMode == static_cast<u32>(BindlessMeshDrawDesc::DebugDrawMode::Wireframe))
+                {
+                    ++commandIndex;
+                    continue;
+                }
                 const bool isTransparentOrTranslucent = (draw.alphaType == 2u) || (draw.materialType == 2u);
                 if (isTransparentOrTranslucent)
                 {
@@ -7851,6 +8025,85 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
             vkCmdEndRendering(vkCmd);
         }
+
+            bool hasDebugWireDraws = false;
+            for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+            {
+                if (m_impl->sceneDrawQueue[drawIndex].debugDrawMode != static_cast<u32>(BindlessMeshDrawDesc::DebugDrawMode::None))
+                {
+                    hasDebugWireDraws = true;
+                    break;
+                }
+            }
+
+            if (hasDebugWireDraws && m_impl->bindlessWirePipeline.pipeline != VK_NULL_HANDLE)
+            {
+                VkRenderingAttachmentInfo wireColorAtt{};
+                wireColorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                wireColorAtt.imageView = m_impl->viewportColor.view;
+                wireColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                wireColorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                wireColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingAttachmentInfo wireDepthAtt{};
+                wireDepthAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                wireDepthAtt.imageView = m_impl->viewportDepth.view;
+                wireDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                wireDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                wireDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+                VkRenderingInfo wireRenderInfo{};
+                wireRenderInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                wireRenderInfo.renderArea = { {0, 0}, {vpW, vpH} };
+                wireRenderInfo.layerCount = 1;
+                wireRenderInfo.colorAttachmentCount = 1;
+                wireRenderInfo.pColorAttachments = &wireColorAtt;
+                wireRenderInfo.pDepthAttachment = &wireDepthAtt;
+
+                vkCmdBeginRendering(vkCmd, &wireRenderInfo);
+                vkCmdSetViewport(vkCmd, 0, 1, &viewport);
+                vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bindlessWirePipeline.pipeline);
+                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+
+                u32 currentWireMesh = kInvalidIndex;
+                for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
+                {
+                    const auto& draw = m_impl->sceneDrawQueue[drawIndex];
+                    if (draw.debugDrawMode == static_cast<u32>(BindlessMeshDrawDesc::DebugDrawMode::None))
+                    {
+                        continue;
+                    }
+
+                    const auto& mesh = m_impl->sceneMeshCache[draw.meshCacheIndex];
+                    if (!mesh.valid)
+                    {
+                        continue;
+                    }
+
+                    BindlessPushConstants pc{ drawIndex, drawIndex };
+                    vkCmdPushConstants(
+                        vkCmd,
+                        m_impl->bindless.PipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0,
+                        sizeof(BindlessPushConstants),
+                        &pc);
+
+                    if (draw.meshCacheIndex != currentWireMesh)
+                    {
+                        VkBuffer vertBuffer = mesh.vertexBuffer.buffer;
+                        VkDeviceSize vertOffset = 0;
+                        vkCmdBindVertexBuffers(vkCmd, 0, 1, &vertBuffer, &vertOffset);
+                        vkCmdBindIndexBuffer(vkCmd, mesh.indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                        currentWireMesh = draw.meshCacheIndex;
+                    }
+
+                    vkCmdDrawIndexed(vkCmd, draw.indexCount, 1, draw.indexOffset, 0, 0);
+                }
+
+                vkCmdEndRendering(vkCmd);
+            }
 
             if (m_impl->editorBoundsDrawCount > 0
                 && m_impl->editorBoundsPipeline.pipeline != VK_NULL_HANDLE)
@@ -10975,6 +11228,8 @@ void* Renderer::GetViewportTextureId(EditorViewportDebugView debugView) const
         case EditorViewportDebugView::SelectionEdge:
             return static_cast<void*>(m_impl->selectionEdgeImGuiDesc);
         case EditorViewportDebugView::SceneColor:
+        case EditorViewportDebugView::Wireframe:
+        case EditorViewportDebugView::EdgedFaces:
             if (m_impl->tonemapImGuiDesc != VK_NULL_HANDLE)
             {
                 return static_cast<void*>(m_impl->tonemapImGuiDesc);
@@ -11033,6 +11288,8 @@ bool Renderer::IsViewportDebugViewAvailable(EditorViewportDebugView debugView) c
     switch (debugView)
     {
         case EditorViewportDebugView::SceneColor:
+        case EditorViewportDebugView::Wireframe:
+        case EditorViewportDebugView::EdgedFaces:
             return (m_impl->tonemapImGuiDesc != VK_NULL_HANDLE)
                 || (m_impl->viewportImGuiDesc != VK_NULL_HANDLE);
         case EditorViewportDebugView::HdrScene:

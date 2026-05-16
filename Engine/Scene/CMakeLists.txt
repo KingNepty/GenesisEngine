@@ -13,6 +13,12 @@ genesis_add_module(
         Private/AnimatorSource.cpp
         Private/AnimatorSystem.cpp
         Private/AnimationSystem.cpp
+        Private/TerrainMeshGenerator.cpp
+        Private/TerrainPaint.cpp
+        Private/TerrainHeightmap.cpp
+        Private/TerrainEditing.cpp
+        Private/TerrainInteraction.cpp
+        Private/TerrainSystem.cpp
         Private/SkeletalAnimationBinding.cpp
         Private/Camera.cpp
         Private/CameraSystem.cpp
@@ -32,6 +38,11 @@ genesis_add_module(
         Include/Genesis/Scene/Camera.h
         Include/Genesis/Scene/CameraComponent.h
         Include/Genesis/Scene/CameraSystem.h
+        Include/Genesis/Scene/TerrainMeshGenerator.h
+        Include/Genesis/Scene/TerrainHeightmap.h
+        Include/Genesis/Scene/TerrainEditing.h
+        Include/Genesis/Scene/TerrainInteraction.h
+        Include/Genesis/Scene/TerrainSystem.h
         Include/Genesis/Scene/SkeletalAnimationComponent.h
         Include/Genesis/Scene/World.h
         Include/Genesis/Scene/TransformSystem.h
@@ -53,4 +64,5 @@ genesis_add_module(
         Genesis::Asset
         Genesis::Gameplay
         Genesis::Physics
+        stb_headers
 )

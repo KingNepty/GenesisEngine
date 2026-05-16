@@ -18,6 +18,7 @@
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Core/Memory/SystemAllocator.h>
 #include <Genesis/Core/Memory/FrameAllocator.h>
 #include <Genesis/JobSystem/JobSystem.h>
 #include <Genesis/Platform/Platform.h>
@@ -39,8 +40,12 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/LightComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
+#include <Genesis/Scene/TerrainSystem.h>
 #include <Genesis/Core/Math/Frustum.h>
 #include <Genesis/Core/Math/AABB.h>
+
+#include <glm/common.hpp>
 
 #include <tracy/Tracy.hpp>
 
@@ -49,6 +54,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
+#include <vector>
 
 namespace Genesis::Runtime
 {
@@ -65,6 +71,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Core;
     {
         case Scene::MeshGeometryType::Cube:     return ctx.cubeMeshHandle;
         case Scene::MeshGeometryType::Plane:    return ctx.planeMeshHandle;
+        case Scene::MeshGeometryType::TerrainPatch: return ctx.terrainMeshHandle;
         case Scene::MeshGeometryType::Sphere:   return ctx.sphereMeshHandle;
         case Scene::MeshGeometryType::Cylinder: return ctx.cylinderMeshHandle;
         case Scene::MeshGeometryType::Cone:     return ctx.coneMeshHandle;
@@ -77,6 +84,151 @@ static constexpr auto kLogCategory = Core::Log::Category::Core;
 [[nodiscard]] static u64 BuildMeshKey(Asset::AssetHandleBase handle)
 {
     return (static_cast<u64>(handle.generation + 1) << 32ull) | static_cast<u64>(handle.index + 1);
+}
+
+void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
+                                 MaterialResolver& materialResolver,
+                                 Render::Renderer& renderer,
+                                 Render::BindlessMeshDrawDesc& draw)
+{
+    Scene::EnsureTerrainSplatMaps(terrain);
+
+    const u32 maxLayerCount = std::min(
+        static_cast<u32>(Scene::TerrainComponent::MaxPaintLayers),
+        Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers);
+    u32 terrainLayerSpan = 0u;
+    for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
+    {
+        if (terrain.paintLayerUsed[layerIndex])
+        {
+            terrainLayerSpan = layerIndex + 1u;
+        }
+    }
+
+    draw.terrainPaintLayerCount = terrainLayerSpan;
+    draw.terrainSplatMapCount = 0u;
+
+    std::fill(
+        draw.terrainSplatTextureIndices,
+        draw.terrainSplatTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainSplatMaps,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerAlbedoTextureIndices,
+        draw.terrainLayerAlbedoTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerNormalTextureIndices,
+        draw.terrainLayerNormalTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerOrmTextureIndices,
+        draw.terrainLayerOrmTextureIndices + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Genesis::kInvalidIndex);
+    std::fill(
+        draw.terrainLayerBaseColors,
+        draw.terrainLayerBaseColors + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        Vec4(0.0f));
+    std::fill(
+        draw.terrainLayerTiling,
+        draw.terrainLayerTiling + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
+        1.0f);
+
+    if (!terrain.weightmaps.empty() && terrain.weightmaps[0].gpuTexture.IsValid())
+    {
+        draw.terrainSplatMapCount = 1u;
+        draw.terrainSplatTextureIndices[0] = terrain.weightmaps[0].gpuTexture.index;
+    }
+
+    auto resolveTextureAsset = [&](Asset::AssetID textureAssetId, u32& outTextureIndex)
+    {
+        outTextureIndex = Genesis::kInvalidIndex;
+        if (!textureAssetId.IsValid())
+        {
+            return;
+        }
+
+        u32 resolvedTextureIndex = 0u;
+        if (materialResolver.TryResolveTextureIndex(textureAssetId, renderer, resolvedTextureIndex))
+        {
+            outTextureIndex = resolvedTextureIndex;
+        }
+    };
+
+    bool assignedFallbackMaterial = false;
+    for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
+    {
+        if (!terrain.paintLayerUsed[layerIndex])
+        {
+            continue;
+        }
+
+        if (terrain.paintLayers[layerIndex].weightmapIndex != 0u
+            || terrain.paintLayers[layerIndex].channelIndex != layerIndex)
+        {
+            GEN_LOG_WARN(
+                kLogCategory,
+                "[TerrainPaint] Unexpected layer mapping in runtime draw prep. slot=%u weightmap=%u channel=%u (expected 0/%u).",
+                layerIndex,
+                terrain.paintLayers[layerIndex].weightmapIndex,
+                terrain.paintLayers[layerIndex].channelIndex,
+                layerIndex);
+        }
+
+        const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
+
+        if (!layer.visible)
+        {
+            continue;
+        }
+
+        // Keep unresolved but visible layers paint-visible via a flat fallback color.
+        draw.terrainLayerBaseColors[layerIndex] = Vec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+        if (!layer.material.IsValid())
+        {
+            continue;
+        }
+
+        Scene::MaterialComponent layerMaterial{};
+        if (!materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial))
+        {
+            continue;
+        }
+
+        draw.terrainLayerBaseColors[layerIndex] = layerMaterial.baseColor;
+
+        u32 albedoTextureIndex = layerMaterial.textureIndex;
+        if (layerMaterial.albedoTextureAssetId.IsValid())
+        {
+            u32 resolvedAlbedo = 0u;
+            if (materialResolver.TryResolveTextureIndex(layerMaterial.albedoTextureAssetId, renderer, resolvedAlbedo))
+            {
+                albedoTextureIndex = resolvedAlbedo;
+            }
+        }
+        draw.terrainLayerAlbedoTextureIndices[layerIndex] = albedoTextureIndex;
+
+        if (layerMaterial.normalTextureAssetId.IsValid())
+        {
+            resolveTextureAsset(layerMaterial.normalTextureAssetId, draw.terrainLayerNormalTextureIndices[layerIndex]);
+        }
+        else
+        {
+            resolveTextureAsset(layer.normalTexture, draw.terrainLayerNormalTextureIndices[layerIndex]);
+        }
+        resolveTextureAsset(layer.ormTexture, draw.terrainLayerOrmTextureIndices[layerIndex]);
+
+        if (!assignedFallbackMaterial)
+        {
+            draw.textureIndex = albedoTextureIndex;
+            draw.uvTiling = Vec2(draw.terrainLayerTiling[layerIndex], draw.terrainLayerTiling[layerIndex]);
+            draw.roughness = layerMaterial.roughness;
+            draw.specular = layerMaterial.specular;
+            draw.metallic = layerMaterial.metallic;
+            assignedFallbackMaterial = true;
+        }
+    }
 }
 
 [[nodiscard]] static u64 BuildStableAssetKey(Asset::AssetID assetId)
@@ -680,6 +832,8 @@ void MainLoop::Initialize(EngineContext& ctx)
 
 bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCacheEntry& outMesh)
 {
+    ZoneScopedN("Runtime/TryGetCachedMeshView");
+
     if (m_ctx == nullptr || m_ctx->assetRegistry == nullptr || !handle.IsValid())
     {
         return false;
@@ -724,6 +878,7 @@ bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCache
 
     if (!cache.loadedParseResolved)
     {
+        ZoneScopedN("Runtime/ParseMeshViewFromRegistry");
         cache.loadedParseResolved = true;
 
         const auto docResult = Asset::ParseGenaFromRegistry(*m_ctx->assetRegistry, handle);
@@ -763,6 +918,18 @@ bool MainLoop::TryGetCachedMeshView(Asset::AssetHandleBase handle, MeshViewCache
 void MainLoop::ClearMeshViewCache()
 {
     m_meshViewCache.clear();
+}
+
+void MainLoop::InvalidateMeshViewCache(Asset::AssetHandleBase handle)
+{
+    ZoneScopedN("Runtime/InvalidateMeshViewCache");
+
+    if (!handle.IsValid())
+    {
+        return;
+    }
+
+    m_meshViewCache.erase(BuildMeshKey(handle));
 }
 
 bool MainLoop::TryResolveSubmissionMaterial(const Scene::MeshComponent& mesh,
@@ -810,6 +977,59 @@ bool MainLoop::TryGetEntitySkinningMatrices(ECS::Entity entity,
     return true;
 }
 
+void MainLoop::UploadTerrainWeightmapsIfDirty(Scene::TerrainComponent& terrain)
+{
+    if (m_ctx == nullptr || m_ctx->renderer == nullptr)
+    {
+        return;
+    }
+
+    Scene::EnsureTerrainSplatMaps(terrain);
+
+    for (Scene::TerrainWeightmap& weightmap : terrain.weightmaps)
+    {
+        if (!weightmap.dirty)
+        {
+            continue;
+        }
+
+        const u32 width = std::max(weightmap.resolution, 1u);
+        const u32 height = width;
+        const usize texelCount = static_cast<usize>(width) * static_cast<usize>(height);
+        if (weightmap.weights.size() < texelCount)
+        {
+            continue;
+        }
+
+        // Float upload path is not currently exposed by Renderer; use normalized RGBA8.
+        std::vector<u8> pixels{};
+        pixels.resize(texelCount * 4u);
+        for (usize texelIndex = 0; texelIndex < texelCount; ++texelIndex)
+        {
+            const glm::vec4 weight = glm::clamp(weightmap.weights[texelIndex], glm::vec4(0.0f), glm::vec4(1.0f));
+            const usize pixelBase = texelIndex * 4u;
+            pixels[pixelBase + 0u] = static_cast<u8>(std::lround(weight.x * 255.0f));
+            pixels[pixelBase + 1u] = static_cast<u8>(std::lround(weight.y * 255.0f));
+            pixels[pixelBase + 2u] = static_cast<u8>(std::lround(weight.z * 255.0f));
+            pixels[pixelBase + 3u] = static_cast<u8>(std::lround(weight.w * 255.0f));
+        }
+
+        u32 textureIndex = 0u;
+        if (!m_ctx->renderer->RegisterRuntimeTextureRgba8(
+                Span<const u8>(pixels.data(), pixels.size()),
+                width,
+                height,
+                textureIndex,
+                false))
+        {
+            continue;
+        }
+
+        weightmap.gpuTexture = Asset::AssetHandleBase{textureIndex, 1u};
+        weightmap.dirty = false;
+    }
+}
+
 void MainLoop::ApplyPreparedMaterialToDraw(const VisibleMeshSubmission& submission,
                                            Render::BindlessMeshDrawDesc& ioDraw)
 {
@@ -827,7 +1047,8 @@ void MainLoop::QueueMeshViewSubmissions(ECS::Entity entity,
                                         const MeshViewCacheEntry& meshView,
                                         const Frustum& cameraFrustum,
                                         bool hasCameraFrustum,
-                                        bool enableFrustumCulling)
+                                        bool enableFrustumCulling,
+                                        Scene::TerrainComponent* terrainOverride)
 {
     if (m_ctx == nullptr || m_ctx->registry == nullptr || meshView.indexCount == 0)
     {
@@ -932,6 +1153,7 @@ void MainLoop::QueueMeshViewSubmissions(ECS::Entity entity,
         submission.boneMatrices = boneMatrices;
         submission.enableSkinning = entityEnableSkinning && !boneMatrices.IsEmpty();
         submission.castShadows = mesh.castShadows && subMeshCastShadows;
+        submission.terrain = terrainOverride;
         submission.hasResolvedMaterial = TryResolveSubmissionMaterial(
             mesh,
             slotMaterialAssetId,
@@ -972,22 +1194,54 @@ void MainLoop::BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
                 return;
             }
 
-            const Asset::AssetHandleBase handle =
-                GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
-            const bool usingBuiltInPrimitiveMesh = true;
+            Scene::TerrainComponent* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(entity);
+            if (terrain != nullptr)
+            {
+                ZoneScopedN("Runtime/TerrainBuildSubmissions");
+                u32 validChunkCount = 0u;
+                for (const Scene::TerrainChunk& chunk : terrain->chunks)
+                {
+                    if (!chunk.mesh.IsValid())
+                    {
+                        continue;
+                    }
 
+                    MeshViewCacheEntry chunkMeshView{};
+                    if (!TryGetCachedMeshView(chunk.mesh, chunkMeshView) || chunkMeshView.indexCount == 0)
+                    {
+                        continue;
+                    }
+
+                    ++validChunkCount;
+                    QueueMeshViewSubmissions(
+                        entity,
+                        mesh,
+                        transform,
+                        chunk.mesh,
+                        chunkMeshView,
+                        cameraFrustum,
+                        hasCameraFrustum,
+                        enableFrustumCulling,
+                        terrain);
+                }
+                TracyPlot("Runtime/Terrain/SubmittedChunks", static_cast<int64_t>(validChunkCount));
+                TracyPlot(
+                    "Runtime/Terrain/PendingChunks",
+                    static_cast<int64_t>(terrain->pendingChunkRebuildCount));
+
+                return;
+            }
+
+            const Asset::AssetHandleBase handle = GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
             if (!handle.IsValid())
             {
                 return;
             }
 
-            if (usingBuiltInPrimitiveMesh)
+            const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
+            if (primitiveIndex >= 6)
             {
-                const u32 primitiveIndex = static_cast<u32>(mesh.geometryType);
-                if (primitiveIndex >= 6)
-                {
-                    return;
-                }
+                return;
             }
 
             MeshViewCacheEntry meshView{};
@@ -1152,6 +1406,16 @@ void MainLoop::FlushVisibleSceneMeshSubmissions(Render::Renderer& renderer)
         }
 
         ApplyPreparedMaterialToDraw(submission, draw);
+
+        if (submission.terrain != nullptr)
+        {
+            UploadTerrainWeightmapsIfDirty(*submission.terrain);
+            PrepareTerrainPaintDrawData(
+                *submission.terrain,
+                m_materialResolver,
+                renderer,
+                draw);
+        }
 
         renderer.SubmitBindlessMeshDraw(draw);
     }
@@ -1906,6 +2170,35 @@ void MainLoop::Run()
                 postSettings.taaDepthRejection = taaDepthRejection;
                 postSettings.taaSharpness = taaSharpness;
                 renderer.SetPostProcessSettings(postSettings);
+
+                if (m_ctx->registry != nullptr)
+                {
+                    Scene::TerrainRebuildResult terrainRebuildResult{};
+                    Scene::TerrainSystem terrainSystem(m_ctx->assetRegistry, m_ctx->systemAllocator);
+                    {
+                        ZoneScopedN("Runtime/TerrainSystemUpdate");
+                        if (terrainSystem.Update(*m_ctx->registry, &terrainRebuildResult))
+                        {
+                            TracyPlot(
+                                "Runtime/Terrain/RebuiltMeshCount",
+                                static_cast<int64_t>(terrainRebuildResult.rebuiltMeshCount));
+                            if (terrainRebuildResult.overflowed)
+                            {
+                                ZoneScopedN("Runtime/Terrain/ClearMeshViewCacheOverflow");
+                                ClearMeshViewCache();
+                            }
+                            else
+                            {
+                                ZoneScopedN("Runtime/Terrain/InvalidateRebuiltMeshes");
+                                for (u32 i = 0; i < terrainRebuildResult.rebuiltMeshCount; ++i)
+                                {
+                                    InvalidateMeshViewCache(terrainRebuildResult.rebuiltMeshes[i]);
+                                    renderer.InvalidateBindlessMeshResident(BuildMeshKey(terrainRebuildResult.rebuiltMeshes[i]));
+                                }
+                            }
+                        }
+                    }
+                }
 
                 BuildVisibleSceneMeshSubmissions(
                     cameraFrustum,

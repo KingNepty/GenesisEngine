@@ -14,6 +14,7 @@
 #include <Genesis/Scene/CameraComponent.h>
 
 #include <memory>
+#include <vector>
 
 namespace Genesis::ECS { class Registry; }
 namespace Genesis::Asset { class AssetDatabase; }
@@ -327,6 +328,25 @@ struct RemoveMaterialComponentCommand final : EditorCommand
     ECS::Entity               entity   = ECS::Entity::Invalid();
     Scene::MaterialComponent  removedValue{};
     bool                      hasCapturedValue = false;
+
+    void Execute() override;
+    void Undo() override;
+};
+
+/// @brief Command: apply a compact terrain height edit delta.
+struct TerrainHeightEditCommand final : EditorCommand
+{
+    ECS::Registry* registry = nullptr;
+    ECS::Entity    terrainEntity = ECS::Entity::Invalid();
+
+    std::vector<u32> indices{};
+    std::vector<f32> beforeHeights{};
+    std::vector<f32> afterHeights{};
+
+    u32 minX = 0;
+    u32 minZ = 0;
+    u32 maxX = 0;
+    u32 maxZ = 0;
 
     void Execute() override;
     void Undo() override;

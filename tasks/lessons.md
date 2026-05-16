@@ -4,6 +4,318 @@ These rules override all others. Violating them WILL cause regressions.
 
 ---
 
+### Scene/Rendering - Terrain Weightmap Channel Ownership Contract
+
+WRONG:
+Keeping terrain paint layers as loosely inferred slot weights so brush writes, scene persistence, and shader sampling can disagree on which RGBA channel owns each layer.
+
+CORRECT:
+Store explicit per-layer `weightmapIndex/channelIndex` mappings, mutate weight pixels through those mappings, and keep renderer sampling aligned to the same fixed mapping (`layer0->R`, `layer1->G`, `layer2->B`, `layer3->A`).
+
+RULE:
+Terrain paint data flow must be explicit and identical end-to-end: layer metadata, CPU weight writes, GPU upload, and shader channel reads must reference the same weightmap/channel ownership.
+
+---
+
+### Scene/Editor - Terrain Ensure Path Runtime Cost Contract
+
+WRONG:
+Running full terrain-weightmap normalization inside `EnsureTerrainSplatMaps(...)` and calling it from per-frame editor/runtime draw paths, causing terrain paint mode to scan every texel repeatedly each frame.
+
+CORRECT:
+Keep `EnsureTerrainSplatMaps(...)` as a lightweight storage/mapping guard; run full weightmap normalization only on mutation/load seams.
+
+RULE:
+Terrain ensure/validation helpers used in frame loops must stay O(1) with respect to weightmap texel count.
+
+---
+
+### Editor/Scene - Registry Copy Terrain Persistence Contract
+
+WRONG:
+Using `EditorApp::CopyRegistryToRegistry(...)` for scene open/save/snapshot/play seams without copying `TerrainComponent`, which silently downgrades terrain entities to mesh-only `TerrainPatch` records and later saves flattened recovered height data.
+
+CORRECT:
+Always copy `TerrainComponent` through editor registry-clone seams, and when cloning terrain runtime state invalidate copied chunk mesh handles (`chunk.mesh`) while re-queuing dirty rebuild metadata (`pendingChunkRebuildCount`, `nextChunkRebuildIndex`) so each destination registry owns its own terrain rebuild lifecycle.
+
+RULE:
+Every editor registry copy seam must preserve terrain authoring data and must never share runtime terrain chunk mesh handles across registries.
+
+---
+
+### Scene/Terrain - Terrain Mesh Pair Persistence Contract
+
+WRONG:
+Serializing terrain state without guaranteeing a paired `MeshComponent`, which allows terrain entities to reload without terrain patch mesh metadata/material/shadow flags when the mesh payload is missing.
+
+CORRECT:
+At scene serialization seams, enforce `hasTerrain => hasMesh` and normalize terrain mesh payload from terrain data (`TerrainPatch` geometry, base material slot, and terrain shadow flags) in both save and load paths.
+
+RULE:
+Terrain scene persistence must always treat terrain and terrain mesh metadata as a paired contract. Do not serialize or restore `TerrainComponent` without a corresponding mesh payload.
+
+---
+
+### Scene/Terrain - Legacy Footprint Scale Ownership Contract
+
+WRONG:
+Recovering mesh-only `TerrainPatch` scenes by deriving terrain width/length from transform scale but leaving that scale unchanged, which applies terrain footprint in both generated mesh positions and entity transform and doubles terrain size after load.
+
+CORRECT:
+When recovering legacy terrain from mesh-only records, treat terrain dimensions as footprint ownership and normalize transform X/Z scale back to authored extra scale (`+/-1` for legacy data) before final component installation.
+
+RULE:
+Terrain width/length ownership must live in `TerrainComponent` mesh generation data. Legacy recovery paths must not preserve duplicated footprint encoding in transform scale.
+
+---
+
+### Editor/Terrain - TerrainPatch Selection Recovery Contract
+
+WRONG:
+Treating the Terrain panel as `TerrainComponent`-only UI, so selecting a `TerrainPatch` entity with missing or stale terrain authoring state falls back to creation mode even though the user selected a terrain object.
+
+CORRECT:
+Recognize selected `TerrainPatch` entities as terrain-owned editor selections, recover missing terrain authoring state from mesh/collider data when needed, and normalize legacy footprint scale before syncing presentation.
+
+RULE:
+Editor terrain tooling must key off terrain ownership, not only the presence of a preexisting terrain component. Terrain selections should recover authoring state rather than dropping to creation UI.
+
+---
+
+### Editor/Terrain Paint - Splat Init + Used Slot Persistence Contract
+
+WRONG:
+Blocking Paint-tab brush application before `EnsureTerrainSplatMaps(...)` can initialize the CPU splat payload, scaling paint strength down so far that live strokes appear inert, and serializing every fixed paint slot as an active layer on save.
+
+CORRECT:
+Let the Scene paint seam self-initialize splat weights before validating paintable data, keep live paint strength perceptible during drag, and persist explicit paint-slot `used` state so only real layers reload as active.
+
+RULE:
+Terrain paint interactivity must not depend on preexisting splat-weight allocation or phantom serialized slots. Paint paths should initialize missing CPU splat data on demand, and scene persistence must distinguish used vs unused fixed paint slots.
+
+---
+
+### Rendering/Terrain Paint - Layer Material Payload Contract
+
+WRONG:
+Passing only terrain-layer albedo texture indices to the active GBuffer terrain paint path, which makes non-base RGBA layers disappear when their materials rely on base color or when their albedo textures are not resolved yet.
+
+CORRECT:
+Pass enough per-layer material data for every fixed RGBA channel to render independently. Terrain splat blending must multiply resolved albedo textures by layer base color and fall back to base color when no texture is bound.
+
+RULE:
+Terrain Paint v1 rendering is a fixed-slot RGBA blend, not a layer-0 material fallback. Every paint channel must carry visible material color data through the draw-parameter ABI.
+
+---
+
+### Rendering/Terrain Paint - Draw-Parameter ABI Alignment Contract
+
+WRONG:
+Packing `GpuDrawParameters` as a 148-byte CPU struct with `terrainLayerBaseColors` starting immediately after scalar arrays, while GLSL std430 alignment moves `vec4` arrays to 16-byte boundaries and expects a 160-byte stride.
+
+CORRECT:
+Keep CPU and GLSL draw-parameter layout identical by adding explicit padding before `terrainLayerBaseColors`, asserting the exact offsets/size in C++, and mirroring the same padding field in `GpuDrawParameters.glslinc`.
+
+RULE:
+Any SSBO struct that places `vec4` arrays after scalar arrays must include explicit cross-language padding and stride assertions. Never assume contiguous scalar packing equals std430 layout.
+
+---
+
+### Editor/Runtime Terrain Paint - Used Slot Span Contract
+
+WRONG:
+Using contiguous active-layer count as both slot validation and renderer layer count, which drops valid sparse higher RGBA channels and invalidates selected paint slots after load/migration states.
+
+CORRECT:
+Treat paint layers as fixed RGBA slots: validate selection by `paintLayerUsed[slot]`, and advertise render layer span as `highestUsedSlot + 1` so all used channels can contribute.
+
+RULE:
+Terrain Paint v1 slot indices are channel indices. Do not replace slot-index semantics with compact active-count indexing in editor/runtime paint or render metadata paths.
+
+---
+
+### Editor/Terrain Paint - Brush Hit Coordinate Ownership Contract
+
+WRONG:
+Computing paint splat center only from world/local position remapping, which can drift from the terrain hit sample under legacy transform/footprint conventions and make brush strokes appear inert at the cursor.
+
+CORRECT:
+Drive terrain paint splat-center placement from terrain raycast sample coordinates (`sampleX/sampleZ`) converted directly to splat texel space.
+
+RULE:
+Terrain paint stroke placement must be sample-index driven, not position-remap driven, whenever terrain raycast sample indices are available.
+
+---
+
+### Build/Packaging - Shared Runtime Shader Staging Contract
+
+WRONG:
+Owning GLSL -> SPIR-V compilation under `Sandbox` while `GenesisEditor` only stages fonts, which makes fresh editor builds and output-folder launches depend on a pre-existing source-root `Shaders/` directory.
+
+CORRECT:
+Own runtime shader compilation under the shared renderer build path and stage the compiled `Shaders/` pack into every runnable output that needs Vulkan shaders, including `GenesisEditor`.
+
+RULE:
+Runtime shader compilation/staging is renderer-owned build infrastructure, not a single consumer target detail. Do not make editor launches depend on Sandbox or on leftover source-root shader artifacts.
+
+---
+
+### Editor/Terrain - Active Brush Drag Continuity Contract
+
+WRONG:
+Requiring viewport hover to remain true for every terrain brush application frame after the stroke has already started, which lets ImGui hover/capture state flicker stop live terrain mutation until mouse release compacts the undo command.
+
+CORRECT:
+Use viewport hover to start a terrain stroke, then let the active stroke continue applying while the mouse is held as long as the terrain raycast remains valid and the Terrain tool still owns the interaction.
+
+RULE:
+Terrain brush drag continuity is owned by the active stroke state, not by per-frame viewport hover alone.
+
+---
+
+### Editor/Terrain - Brush Dirty Rebuild Prioritization Contract
+
+WRONG:
+Dirtying only the exact edited samples and leaving the terrain rebuild cursor far from the brush region, or trying to fix seam presentation by rebuilding an entire connected dirty island in one frame.
+
+CORRECT:
+Expand terrain brush dirty bounds by the normal dependency radius and move the queued rebuild cursor to the edited dirty region. Let the existing per-frame terrain rebuild budget handle the prioritized chunks and renderer cache invalidation.
+
+RULE:
+Terrain brush edits must prioritize the edited dirty chunk range without bypassing the paced rebuild budget. Do not rebuild an unbounded connected dirty chunk island during sculpting.
+
+---
+
+### Editor/Terrain - Brush Undo Stroke Compaction Contract
+
+WRONG:
+Recording terrain brush undo history per frame or snapshotting the full heightmap, which bloats history, duplicates samples as the cursor revisits them, and breaks the one-drag-one-command editor contract.
+
+CORRECT:
+Keep terrain height undo at the existing `Scene::ApplyTerrainBrush(...)` mutation seam by recording each touched sample's original height once during the drag, compacting the stroke into one delta command on mouse release, and letting undo/redo restore those samples while marking only the stored overlap bounds dirty for `TerrainSystem` to rebuild later.
+
+RULE:
+Terrain height undo/redo must be stroke-scoped and delta-only. Do not copy the full heightmap or rebuild terrain immediately inside undo commands.
+
+---
+
+### Rendering/Terrain - Runtime Mesh Byte Replacement Cache Contract
+
+WRONG:
+Replacing generated terrain mesh bytes under a stable runtime asset handle, then invalidating only parsed CPU mesh-view caches while leaving renderer-resident GPU vertex/index buffers keyed by the same mesh handle alive.
+
+CORRECT:
+When terrain rebuilds update runtime mesh bytes for an existing chunk handle, invalidate both the CPU mesh-view cache and the renderer's resident bindless mesh cache before the next submission so changed height vertices are uploaded again.
+
+RULE:
+Generated runtime mesh handles with mutable byte payloads must invalidate every downstream cache keyed by that handle, including renderer GPU residency caches, not just asset parsing caches.
+
+---
+
+### Editor/Viewport - Wireframe Debug Draw Routing Contract
+
+WRONG:
+Updating the `Debug Views` menu state for `Wireframe` and `Edged Faces`, but only assigning renderer `debugDrawMode` in the terrain chunk submission path, leaving ordinary mesh draws at `DebugDrawMode::None` so the wire overlay pass renders nothing in most scenes.
+
+CORRECT:
+Treat viewport topology debug modes as mesh-submission behavior, not terrain-only behavior. Route `Wireframe` through an explicit overlay-only wire draw for every eligible mesh, and for `Edged Faces` keep the normal fill draw plus a second wire overlay draw when the renderer needs distinct face and edge presentation.
+
+RULE:
+If a viewport debug mode relies on renderer debug draws, every eligible mesh submission path must opt into that mode. Do not gate global viewport debug behavior on terrain-only or other specialized submission overrides.
+
+---
+
+### Editor/Terrain - Topology Debug Draw State Contract
+
+WRONG:
+Setting a terrain topology debug draw mode and debug color early in submesh submission, then allowing the generic material/default draw setup to overwrite the debug color or resolve normal materials afterward.
+
+CORRECT:
+Treat terrain topology debug draws as an explicit render mode. Preserve their unlit color and texture state, skip normal material resolution, and let the renderer consume the debug draw mode to choose fill/edge behavior.
+
+RULE:
+Terrain `Wireframe` and `Edged Faces` debug views must not pass through normal material defaulting after their debug draw state is assigned.
+
+---
+
+### Scene/Terrain - Dirty Rebuild Ownership Contract
+
+WRONG:
+Calling terrain mesh rebuild helpers directly from scattered editor/runtime seams and clearing terrain runtime mesh state on rebuild failure, which bypasses the dedicated dirty-rebuild ownership path and can hide retryable failures behind lost chunk handles.
+
+CORRECT:
+Keep heightmap-to-mesh generation separate from one `TerrainSystem` rebuild seam that scans dirty terrains, respects `autoRebuild`, exposes one manual rebuild entry point, rebuilds only dirty chunks up to the per-frame budget, logs rebuild attempts/failures, and only clears chunk dirty state after a successful upload.
+
+RULE:
+Terrain dirty rebuild ownership must live in `Scene::TerrainSystem`. Failed terrain rebuilds must preserve existing runtime chunk mesh handles and keep chunk `dirty = true` so the terrain can retry next frame or on manual rebuild.
+
+---
+
+### Scene/Terrain - Creation Rebuild Budget Contract
+
+WRONG:
+Calling the manual full-terrain rebuild path during editor terrain creation, or resyncing terrain presentation every frame just because chunks are dirty, which pushes all chunk generation/upload and repeated collider dirties onto the editor UI frame.
+
+CORRECT:
+Create terrain by initializing height/chunk data and leaving chunks dirty for the budgeted `TerrainSystem::Update(...)` path. Resync material/collider presentation only when presentation inputs change or chunk metadata needs initialization, not while terrain geometry is merely waiting for paced rebuild.
+
+RULE:
+Terrain creation must enter the dirty-chunk rebuild queue instead of synchronously rebuilding all chunks. Dirty terrain geometry must not trigger per-frame collider/material presentation resync.
+
+---
+
+### Scene/Terrain - Rebuild Cache Invalidation Contract
+
+WRONG:
+Clearing all parsed mesh-view caches whenever a budgeted terrain chunk rebuilds, and restarting dirty-chunk scans from the first chunk every frame, which makes terrain frame time grow as more chunks become valid.
+
+CORRECT:
+Return the rebuilt terrain chunk mesh handles from the rebuild system, invalidate only those parsed mesh-view cache entries, and track pending chunk rebuild count plus a rebuild cursor on the terrain component so clean terrain has no per-frame chunk scan.
+
+RULE:
+Budgeted terrain rebuilds must use targeted cache invalidation and queued chunk traversal. Do not clear global mesh caches or rescan all clean terrain chunks for ordinary chunk rebuild progress.
+
+---
+
+### Editor/Terrain - Chunk Bounds Submission Contract
+
+WRONG:
+Submitting generated terrain chunks through the generic no-submesh-bounds fallback, which recomputes local bounds by walking every index and vertex in every visible terrain chunk each editor frame.
+
+CORRECT:
+Derive terrain chunk local bounds directly from `TerrainComponent` dimensions and `TerrainChunk` sample ranges, then pass those bounds into editor submission for frustum culling and selection registration.
+
+RULE:
+Editor terrain submission must not reconstruct generated chunk bounds from mesh buffers every frame. Terrain chunk bounds are metadata-derived and should stay O(1) per chunk.
+
+---
+
+### Scene/Terrain - Chunk Seam Normal Contract
+
+WRONG:
+Computing chunk vertex normals only from triangles generated inside each chunk, which makes shared border vertices receive different lighting on adjacent chunks even when positions line up.
+
+CORRECT:
+Generate chunk geometry from the local chunk region, but compute border vertex normals from neighboring global terrain samples so both chunks derive the same normal for the shared seam vertex.
+
+RULE:
+Chunked terrain meshes must derive seam vertex normals from global heightfield neighbors, not only the faces present inside one chunk mesh.
+
+---
+
+### Terrain - Heightmap Mesh Dimension Ownership Contract
+
+WRONG:
+Keeping terrain width/length ownership split between generated terrain vertex positions and `TransformComponent::localScale`, which double-scales rendered terrain and leaves copied terrains aliasing stale runtime mesh handles.
+
+CORRECT:
+Own terrain footprint dimensions in the generated terrain mesh local positions, keep entity transform scale for authored extra scaling only, and invalidate copied runtime terrain mesh handles so each terrain instance rebuilds its own mesh payload.
+
+RULE:
+Heightmap terrain width/length belong to terrain mesh generation, not the default terrain entity scale. Terrain component copies must never retain another instance's runtime mesh handle.
+
+---
+
 ### Editor/Toolbar - Tool Panel Startup Ownership Contract
 
 WRONG:
@@ -14,6 +326,19 @@ Reassert `Selection Tool` ownership after loading panel layout prefs so tool-own
 
 RULE:
 Panels owned by editor tools must not override the default tool on startup; restore the tool state first, and keep interactive scene previews in the viewport rather than duplicating them inside configuration panels.
+
+---
+
+### Editor/Viewport - Tool-Owned Selection Gating Contract
+
+WRONG:
+Leaving viewport click-pick, drag-box selection, or icon/entity hit testing active for `Terrain Tool` and `Foliage Tool`, which lets non-selection tools keep changing entity selection while the user is trying to paint, sculpt, or place content.
+
+CORRECT:
+Treat viewport entity selection as `Selection Tool` ownership. Pass the active-tool gate into `ViewportPanel`, cancel any in-flight selection drag when selection becomes disallowed, and keep terrain brush previews active in both Build and Paint tabs so tool feedback stays visible when selection is intentionally disabled.
+
+RULE:
+Viewport entity selection and selection-drag behavior must be gated by the active toolbar tool. Terrain/Foliage tool interaction may preview or author scene content, but it must not keep the normal entity-selection path alive.
 
 ---
 
@@ -3107,6 +3432,19 @@ Transform gizmo interaction must be visibility-gated; off-frustum selected pivot
 
 ---
 
+### Editor/Gizmos - Viewport Projection Consistency Contract
+
+WRONG:
+Letting the viewport panel resize, scale, or UV-crop the offscreen image without refreshing the editor camera aspect and full render rectangle used by ImGuizmo, or visibility-testing with a projection variant different from the one used for gizmo drawing.
+
+CORRECT:
+Refresh the editor camera aspect from the active offscreen render size before building gizmo matrices, pass ImGuizmo the full virtual render rectangle when the visible image is cropped, and use the same overlay projection copy for both visibility gating and `ImGuizmo::Manipulate(...)`.
+
+RULE:
+Viewport gizmo draw, hit-test, and visibility math must share one current camera/projection/render-rect state; do not let viewport scaling, resize, or cropped UV display paths feed stale or mismatched projection rectangles into ImGuizmo.
+
+---
+
 ### Scene/Animation - Skinning Matrix Order + Quaternion Normalization Contract
 
 ❌ WRONG:
@@ -3143,3 +3481,16 @@ Reference ImGuizmo compilation units and include directories from `${imguizmo_SO
 
 RULE:
 When pinning external dependencies by branch or moving tags, verify current repository layout before hardcoding source/include paths in CMake targets.
+
+---
+
+### Editor/Terrain - Brush Preview Raycast Cost Contract
+
+WRONG:
+Driving terrain or foliage brush preview hover feedback through per-frame terrain queries that rebuild chunk height bounds and brute-force-test every triangle in intersected chunks.
+
+CORRECT:
+Treat brush preview as a lightweight hover query. Intersect terrain bounds once, traverse only the heightfield cells crossed by the ray, and reserve exact chunk height scans for explicit debug visualization.
+
+RULE:
+Terrain and foliage brush previews must not perform chunk-wide height or triangle scans every frame; preview query cost should scale with the ray path, not total terrain density.

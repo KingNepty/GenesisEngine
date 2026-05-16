@@ -2,8 +2,15 @@ struct GpuDrawParameters
 {
     uint materialIndex;
     uint selectionIndex;
-    uint pad0;
-    uint pad1;
+    uint terrainPaintLayerCount;
+    uint terrainSplatMapCount;
+    uint terrainSplatTextureIndices[1];
+    uint terrainLayerAlbedoTextureIndices[4];
+    uint terrainLayerNormalTextureIndices[4];
+    uint terrainLayerOrmTextureIndices[4];
+    uint terrainLayerPadding[3];
+    vec4 terrainLayerBaseColors[4];
+    float terrainLayerTiling[4];
 };
 
 layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer

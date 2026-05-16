@@ -24,5 +24,6 @@ using WireCubeMeshData = WireMeshData;
 [[nodiscard]] WireMeshData WireCylinderMesh();
 [[nodiscard]] WireMeshData WireConeMesh();
 [[nodiscard]] WireMeshData WireHemisphereMesh();
+[[nodiscard]] WireMeshData WireTerrainBrushMesh();
 
 } // namespace Genesis::Editor::EditorAssets

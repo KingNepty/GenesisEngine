@@ -53,6 +53,12 @@ struct MeshPrimitiveData
     Array<u32>                 indices;
 };
 
+enum class PlanePrimitiveOrigin : u8
+{
+    Center = 0,
+    CornerMinXZ,
+};
+
 /// @brief Plane generation parameters.
 struct PlanePrimitiveDesc
 {
@@ -60,6 +66,7 @@ struct PlanePrimitiveDesc
     f32 depth = 1.0f;
     u32 subdivisionsX = 1;
     u32 subdivisionsZ = 1;
+    PlanePrimitiveOrigin origin = PlanePrimitiveOrigin::Center;
 };
 
 /// @brief UV sphere generation parameters.
@@ -103,7 +110,7 @@ struct CapsulePrimitiveDesc
 [[nodiscard]] Result<MeshPrimitiveData, MeshPrimitiveError>
 CreateCubePrimitive(Core::Memory::Allocator* allocator);
 
-/// @brief Creates an XZ plane centered at origin.
+/// @brief Creates an XZ plane centered at origin or aligned from the local min corner.
 [[nodiscard]] Result<MeshPrimitiveData, MeshPrimitiveError>
 CreatePlanePrimitive(const PlanePrimitiveDesc& desc, Core::Memory::Allocator* allocator);
 

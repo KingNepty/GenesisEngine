@@ -46,6 +46,8 @@ enum class EditorViewportDebugView : u8
 {
     SceneColor = 0,
     HdrScene,
+    Wireframe,
+    EdgedFaces,
     Depth,
     GBufferAlbedoAo,
     GBufferNormal,
@@ -96,6 +98,7 @@ enum class EditorWirePrimitive : u8
     Cone,
     Hemisphere,
     Grid,
+    TerrainBrush,
 };
 
 struct EditorWireMeshDesc
@@ -138,6 +141,9 @@ struct BindlessMeshResidentDesc
 /// @brief CPU-side draw packet for bindless scene mesh submission.
 struct BindlessMeshDrawDesc
 {
+    static constexpr u32 kMaxTerrainPaintLayers = 4u;
+    static constexpr u32 kMaxTerrainSplatMaps = 1u;
+
     enum class MaterialType : u32
     {
         Lit = 0,
@@ -164,6 +170,13 @@ struct BindlessMeshDrawDesc
         Uniform = 1,
         Gradient = 2,
         Random = 3,
+    };
+
+    enum class DebugDrawMode : u32
+    {
+        None = 0,
+        Wireframe = 1,
+        EdgedFaces = 2,
     };
 
     u64             meshKey = 0;
@@ -201,7 +214,16 @@ struct BindlessMeshDrawDesc
     f32             windFrequency = 1.0f;
     f32             windStiffness = 0.35f;
     f32             windGustStrength = 0.20f;
+    u32             terrainPaintLayerCount = 0;
+    u32             terrainSplatMapCount = 0;
+    u32             terrainSplatTextureIndices[kMaxTerrainSplatMaps] = {};
+    u32             terrainLayerAlbedoTextureIndices[kMaxTerrainPaintLayers] = {};
+    u32             terrainLayerNormalTextureIndices[kMaxTerrainPaintLayers] = {};
+    u32             terrainLayerOrmTextureIndices[kMaxTerrainPaintLayers] = {};
+    Vec4            terrainLayerBaseColors[kMaxTerrainPaintLayers] = {};
+    f32             terrainLayerTiling[kMaxTerrainPaintLayers] = {};
     bool            castShadows = true;
+    DebugDrawMode   debugDrawMode = DebugDrawMode::None;
     u32             editorSelectionObjectId = 0;
     u32             editorSelectionFlags = 0;
 };
@@ -463,6 +485,9 @@ public:
     /// @details Use this before draw submission to separate first-use upload work from draw flush.
     ///          Call between BeginFrame/EndFrame.
     [[nodiscard]] bool EnsureBindlessMeshResident(const BindlessMeshResidentDesc& mesh);
+
+    /// @brief Invalidates a resident bindless scene mesh so changed CPU mesh bytes are uploaded again.
+    void InvalidateBindlessMeshResident(u64 meshKey);
 
     /// @brief Queues a bindless scene mesh draw for the current frame.
     /// @details Ensures mesh residency and appends one draw item.
