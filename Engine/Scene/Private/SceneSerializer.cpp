@@ -2654,10 +2654,10 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
 
             if (IsProceduralGrassRenderType(type.renderType))
             {
-                std::snprintf(
+std::snprintf(
                     line,
                     sizeof(line),
-                    "TFP %u %u %u %.9g %.9g %.9g %.9g %u %.9g %u %u %u",
+                    "TFP %u %u %u %.9g %.9g %.9g %.9g %u %.9g %u %u %u %.9g %u",
                     static_cast<unsigned int>(i),
                     foliageTypeIndex,
                     type.proceduralSeed,
@@ -2669,7 +2669,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                     type.proceduralJitterStrength,
                     type.proceduralDensityMapResolution,
                     static_cast<u32>(type.proceduralLayerBlendMode),
-                    static_cast<u32>(type.proceduralAllowedTerrainLayers.size()));
+                    static_cast<u32>(type.proceduralAllowedTerrainLayers.size()),
+                    type.proceduralBaseDensity,
+                    static_cast<u32>(type.proceduralSpawnMode));
                 AppendLine(output, line);
 
                 for (u32 layerMaskIndex = 0u;
@@ -6480,7 +6482,9 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             float proceduralJitterStrength = 0.35f;
             unsigned int proceduralDensityMapResolution = 512u;
             unsigned int proceduralLayerBlendModeRaw = 0u;
+            unsigned int proceduralSpawnModeRaw = 0u;
             unsigned int proceduralLayerMaskCount = 0u;
+            float proceduralBaseDensity = -1.0f;
 
             if (!ParseNextUInt(cursor, entityIndex)
                 || !ParseNextUInt(cursor, foliageTypeIndex)
@@ -6511,6 +6515,62 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 || !ParseNextUInt(cursor, proceduralLayerMaskCount))
             {
                 return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            {
+                const unsigned int remainingTokens = CountRemainingTokens(cursor);
+                if (remainingTokens >= 1u)
+                {
+                    float parsedBaseDensity = -1.0f;
+                    if (!ParseNextFloat(cursor, parsedBaseDensity))
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+                    if (parsedBaseDensity >= 0.0f)
+                    {
+                        proceduralBaseDensity = parsedBaseDensity;
+                    }
+                }
+                if (remainingTokens >= 2u)
+                {
+                    unsigned int parsedSpawnMode = 0u;
+                    if (!ParseNextUInt(cursor, parsedSpawnMode))
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+                    if (parsedSpawnMode <= static_cast<unsigned int>(GrassSpawnMode::AutomaticWithInclusionAndExclusion))
+                    {
+                        proceduralSpawnModeRaw = parsedSpawnMode;
+                    }
+                }
+            }
+
+            {
+                const unsigned int remainingTokens = CountRemainingTokens(cursor);
+                if (remainingTokens >= 1u)
+                {
+                    float parsedBaseDensity = -1.0f;
+                    if (!ParseNextFloat(cursor, parsedBaseDensity))
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+                    if (parsedBaseDensity >= 0.0f)
+                    {
+                        proceduralBaseDensity = parsedBaseDensity;
+                    }
+                }
+                if (remainingTokens >= 2u)
+                {
+                    unsigned int parsedSpawnMode = 0u;
+                    if (!ParseNextUInt(cursor, parsedSpawnMode))
+                    {
+                        return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                    }
+                    if (parsedSpawnMode <= static_cast<unsigned int>(GrassSpawnMode::AutomaticWithInclusionAndExclusion))
+                    {
+                        proceduralSpawnModeRaw = parsedSpawnMode;
+                    }
+                }
             }
 
             if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
@@ -6544,6 +6604,16 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             type.proceduralJitterStrength = std::clamp(proceduralJitterStrength, 0.0f, 1.0f);
             type.proceduralDensityMapResolution = std::max(proceduralDensityMapResolution, 1u);
             type.proceduralLayerBlendMode = static_cast<GrassLayerBlendMode>(proceduralLayerBlendModeRaw);
+            if (proceduralBaseDensity >= 0.0f)
+            {
+                type.proceduralBaseDensity = proceduralBaseDensity;
+            }
+            type.proceduralSpawnMode = static_cast<GrassSpawnMode>(proceduralSpawnModeRaw);
+            if (proceduralBaseDensity >= 0.0f)
+            {
+                type.proceduralBaseDensity = proceduralBaseDensity;
+            }
+            type.proceduralSpawnMode = static_cast<GrassSpawnMode>(proceduralSpawnModeRaw);
             type.proceduralAllowedTerrainLayers.clear();
             type.proceduralAllowedTerrainLayers.resize(static_cast<usize>(proceduralLayerMaskCount));
             continue;

@@ -1,10 +1,7 @@
 #version 460
-#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_scalar_block_layout : require
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 
 struct GrassGridCellDispatchGPU
 {
@@ -42,30 +39,41 @@ struct GrassTypeGPU
     float terrainLayerInfluences[4];
 
     uint layerBlendMode;
+    uint spawnMode;
+    uint inclusionMaskTextureIndex;
+    uint exclusionMaskTextureIndex;
 };
 
-layout(set = 1, binding = 0, scalar) readonly buffer TileDispatchBuffer
+layout(set = 0, binding = 0, scalar) readonly buffer TileDispatchBuffer
 {
     GrassGridCellDispatchGPU cells[];
 };
 
-layout(set = 1, binding = 1, scalar) readonly buffer GrassTypeBuffer
+layout(set = 0, binding = 1, scalar) readonly buffer GrassTypeBuffer
 {
     GrassTypeGPU typeData;
 };
 
-layout(set = 1, binding = 2, scalar) writeonly buffer InstanceBuffer
+layout(set = 0, binding = 2, scalar) writeonly buffer InstanceBuffer
 {
     mat4 models[];
 };
 
-layout(set = 1, binding = 3, scalar) buffer CounterBuffer
+layout(set = 0, binding = 3, scalar) buffer CounterBuffer
 {
     uint instanceCount;
     uint droppedCount;
+    uint rejectOutOfBoundsCount;
+    uint rejectInclusionCount;
+    uint rejectExclusionCount;
+    uint rejectLayerCount;
+    uint rejectPatchCount;
+    uint rejectHeightCount;
+    uint rejectSlopeCount;
+    uint rejectDensityCount;
 } counterData;
 
-layout(set = 1, binding = 4, scalar) buffer IndirectBuffer
+layout(set = 0, binding = 4, scalar) buffer IndirectBuffer
 {
     uint indexCount;
     uint instanceCount;
@@ -73,6 +81,12 @@ layout(set = 1, binding = 4, scalar) buffer IndirectBuffer
     int vertexOffset;
     uint firstInstance;
 } indirectData;
+
+layout(set = 0, binding = 5) uniform sampler2D terrainHeightTexture;
+layout(set = 0, binding = 6) uniform sampler2D terrainWeightTexture;
+layout(set = 0, binding = 7) uniform sampler2D densityMapTexture;
+layout(set = 0, binding = 8) uniform sampler2D inclusionMaskTexture;
+layout(set = 0, binding = 9) uniform sampler2D exclusionMaskTexture;
 
 layout(push_constant) uniform PushConstants
 {
@@ -85,6 +99,11 @@ layout(push_constant) uniform PushConstants
     uint terrainHeightTextureIndex;
     uint terrainWeightTextureIndex;
 } pc;
+
+#define SPAWN_MODE_AUTOMATIC 0u
+#define SPAWN_MODE_PAINTED_INCLUSION 1u
+#define SPAWN_MODE_AUTOMATIC_WITH_EXCLUSION 2u
+#define SPAWN_MODE_AUTOMATIC_WITH_INCLUSION_AND_EXCLUSION 3u
 
 uint HashUint(uint x)
 {
@@ -112,7 +131,7 @@ float SampleTerrainHeight(float u, float v)
         return 0.0;
     }
 
-    float encoded = textureLod(textures[nonuniformEXT(pc.terrainHeightTextureIndex)], vec2(u, v), 0.0).r;
+    float encoded = textureLod(terrainHeightTexture, vec2(u, v), 0.0).r;
     float signedHeight = encoded * 2.0 - 1.0;
     return signedHeight * pc.terrainMaxHeight;
 }
@@ -124,7 +143,7 @@ vec3 SampleTerrainNormal(float u, float v)
         return vec3(0.0, 1.0, 0.0);
     }
 
-    ivec2 texSize = textureSize(textures[nonuniformEXT(pc.terrainHeightTextureIndex)], 0);
+    ivec2 texSize = textureSize(terrainHeightTexture, 0);
     vec2 texel = vec2(1.0) / vec2(max(texSize, ivec2(1)));
 
     float hL = SampleTerrainHeight(clamp(u - texel.x, 0.0, 1.0), v);
@@ -231,58 +250,112 @@ void main()
 
     if (worldX < 0.0 || worldX > pc.terrainWidth || worldZ < 0.0 || worldZ > pc.terrainLength)
     {
+        atomicAdd(counterData.rejectOutOfBoundsCount, 1u);
         return;
     }
 
     float u = clamp(worldX / max(pc.terrainWidth, 0.0001), 0.0, 1.0);
     float v = clamp(worldZ / max(pc.terrainLength, 0.0001), 0.0, 1.0);
 
-    float paintedDensity = 1.0;
-    if (typeData.densityMapTextureIndex != 0xFFFFFFFFu)
+    float inclusionFactor = 1.0;
+    if (typeData.spawnMode == SPAWN_MODE_PAINTED_INCLUSION)
     {
-        paintedDensity = textureLod(textures[nonuniformEXT(typeData.densityMapTextureIndex)], vec2(u, v), 0.0).r;
+        if (typeData.inclusionMaskTextureIndex != 0xFFFFFFFFu)
+        {
+            inclusionFactor = textureLod(inclusionMaskTexture, vec2(u, v), 0.0).r;
+        }
+        else if (typeData.densityMapTextureIndex != 0xFFFFFFFFu)
+        {
+            inclusionFactor = textureLod(densityMapTexture, vec2(u, v), 0.0).r;
+        }
     }
-    if (paintedDensity <= 0.0001)
+    else if (typeData.spawnMode == SPAWN_MODE_AUTOMATIC_WITH_INCLUSION_AND_EXCLUSION)
     {
+        if (typeData.inclusionMaskTextureIndex != 0xFFFFFFFFu)
+        {
+            inclusionFactor = textureLod(inclusionMaskTexture, vec2(u, v), 0.0).r;
+        }
+    }
+    if (inclusionFactor <= 0.0001)
+    {
+        atomicAdd(counterData.rejectInclusionCount, 1u);
+        return;
+    }
+
+    float exclusionFactor = 1.0;
+    if (typeData.spawnMode == SPAWN_MODE_AUTOMATIC_WITH_EXCLUSION
+        || typeData.spawnMode == SPAWN_MODE_AUTOMATIC_WITH_INCLUSION_AND_EXCLUSION)
+    {
+        if (typeData.exclusionMaskTextureIndex != 0xFFFFFFFFu)
+        {
+            float exclusionSample = textureLod(exclusionMaskTexture, vec2(u, v), 0.0).r;
+            exclusionFactor = 1.0 - exclusionSample;
+        }
+    }
+    if (exclusionFactor <= 0.0001)
+    {
+        atomicAdd(counterData.rejectExclusionCount, 1u);
         return;
     }
 
     vec4 terrainWeights = vec4(1.0, 0.0, 0.0, 0.0);
     if (pc.terrainWeightTextureIndex != 0xFFFFFFFFu)
     {
-        terrainWeights = textureLod(textures[nonuniformEXT(pc.terrainWeightTextureIndex)], vec2(u, v), 0.0);
+        terrainWeights = textureLod(terrainWeightTexture, vec2(u, v), 0.0);
     }
 
     float layerFactor = EvaluateLayerFactor(terrainWeights);
     if (layerFactor <= 0.0001)
     {
+        atomicAdd(counterData.rejectLayerCount, 1u);
         return;
     }
 
-    float patchNoise = Hash01(uint(cell.cellX) * 92821u, uint(cell.cellZ) * 68917u, seed, candidateIndex * 7u + 5u);
+    float patchNoise = 1.0;
+    if (typeData.patchScale > 0.0)
+    {
+        vec2 patchSample = floor(vec2(worldX, worldZ) * typeData.patchScale);
+        patchNoise = Hash01(
+            uint(int(patchSample.x)),
+            uint(int(patchSample.y)),
+            seed,
+            candidateIndex * 7u + 5u);
+    }
     float patchFactor = patchNoise > typeData.patchThreshold ? 1.0 : 0.0;
     if (patchFactor <= 0.0)
     {
+        atomicAdd(counterData.rejectPatchCount, 1u);
         return;
     }
 
     float terrainHeight = SampleTerrainHeight(u, v);
-    if (terrainHeight < typeData.minHeight || terrainHeight > typeData.maxHeight)
+    float heightFactor = (terrainHeight >= typeData.minHeight && terrainHeight <= typeData.maxHeight) ? 1.0 : 0.0;
+    if (heightFactor <= 0.0)
     {
+        atomicAdd(counterData.rejectHeightCount, 1u);
         return;
     }
 
     vec3 terrainNormal = SampleTerrainNormal(u, v);
     float slope = degrees(acos(clamp(dot(terrainNormal, vec3(0.0, 1.0, 0.0)), -1.0, 1.0)));
-    if (slope < typeData.minSlope || slope > typeData.maxSlope)
+    float slopeFactor = (slope >= typeData.minSlope && slope <= typeData.maxSlope) ? 1.0 : 0.0;
+    if (slopeFactor <= 0.0)
     {
+        atomicAdd(counterData.rejectSlopeCount, 1u);
         return;
     }
 
-    float finalDensity = paintedDensity * layerFactor * patchFactor * typeData.density;
+    float finalDensity = typeData.density
+        * layerFactor
+        * heightFactor
+        * slopeFactor
+        * patchFactor
+        * inclusionFactor
+        * exclusionFactor;
     float densityRoll = Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 11u + 17u);
     if (densityRoll > finalDensity)
     {
+        atomicAdd(counterData.rejectDensityCount, 1u);
         return;
     }
 

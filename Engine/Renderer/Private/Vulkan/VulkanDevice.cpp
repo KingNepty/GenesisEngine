@@ -729,6 +729,7 @@ bool VulkanDevice::CreateLogicalDevice()
     features12.descriptorBindingStorageBufferUpdateAfterBind     = supported12.descriptorBindingStorageBufferUpdateAfterBind;
     features12.shaderSampledImageArrayNonUniformIndexing         = supported12.shaderSampledImageArrayNonUniformIndexing;
     features12.shaderStorageBufferArrayNonUniformIndexing        = supported12.shaderStorageBufferArrayNonUniformIndexing;
+    features12.scalarBlockLayout                                 = supported12.scalarBlockLayout;
     features12.bufferDeviceAddress                               = supported12.bufferDeviceAddress;
     features12.timelineSemaphore                                 = supported12.timelineSemaphore;
 

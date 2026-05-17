@@ -355,6 +355,7 @@ private:
     struct FoliageEditorState
     {
         Scene::FoliagePlacementMode toolMode = Scene::FoliagePlacementMode::Paint;
+        Scene::GrassMaskPaintMode grassMaskPaintMode = Scene::GrassMaskPaintMode::Exclusion;
 
         f32 brushSize = 8.0f;
         f32 brushStrength = 1.0f;

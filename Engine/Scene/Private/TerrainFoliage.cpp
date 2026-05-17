@@ -655,6 +655,20 @@ void ApplyFoliageTypeDefaults(FoliageType& type)
 {
     NormalizeFoliageTypeSettings(type);
 
+    if (IsProceduralGrassRenderType(type.renderType))
+    {
+        type.castShadows = false;
+        type.enableCollisions = false;
+        type.enableCollision = false;
+        type.selectable = false;
+        type.receiveShadows = true;
+        if (type.proceduralBaseDensity <= 0.0f)
+        {
+            type.proceduralBaseDensity = kGrassDefaultDensity;
+        }
+        return;
+    }
+
     if (type.renderType == FoliageRenderType::Grass)
     {
         type.castShadows = false;
@@ -1389,6 +1403,8 @@ void BuildLocalFrustumPlanes(const Mat4x4& terrainWorldMatrix,
                              float worldFrustumPlanes[6][4],
                              float localFrustumPlanes[6][4])
 {
+    // Convert world-space frustum planes into terrain-local space.
+    // For x_world = M * x_local, planes transform as p_local = M^T * p_world.
     const Mat4x4 worldTranspose = terrainWorldMatrix.Transposed();
     for (u32 planeIndex = 0u; planeIndex < 6u; ++planeIndex)
     {
@@ -1435,6 +1451,10 @@ void BuildLocalFrustumPlanes(const Mat4x4& terrainWorldMatrix,
     HashAppendBytesLocal(hash, &foliageType.proceduralJitterStrength, sizeof(foliageType.proceduralJitterStrength));
     HashAppendBytesLocal(hash, &foliageType.proceduralDensityMapResolution, sizeof(foliageType.proceduralDensityMapResolution));
     HashAppendBytesLocal(hash, &foliageType.proceduralLayerBlendMode, sizeof(foliageType.proceduralLayerBlendMode));
+    HashAppendBytesLocal(hash, &foliageType.proceduralSpawnMode, sizeof(foliageType.proceduralSpawnMode));
+    HashAppendBytesLocal(hash, &foliageType.proceduralBaseDensity, sizeof(foliageType.proceduralBaseDensity));
+    HashAppendBytesLocal(hash, &foliageType.proceduralSpawnMode, sizeof(foliageType.proceduralSpawnMode));
+    HashAppendBytesLocal(hash, &foliageType.proceduralBaseDensity, sizeof(foliageType.proceduralBaseDensity));
     for (const GrassLayerMask& layerMask : foliageType.proceduralAllowedTerrainLayers)
     {
         HashAppendBytesLocal(hash, &layerMask.layerIndex, sizeof(layerMask.layerIndex));
@@ -1690,6 +1710,33 @@ void RebuildProceduralGrassRenderGroups(TerrainFoliageComponent& foliage, u32 ty
 
     const f32 u = std::clamp(worldX / terrain.width, 0.0f, 1.0f);
     const f32 v = std::clamp(worldZ / terrain.length, 0.0f, 1.0f);
+
+    u32 usableMaskCount = 0u;
+    for (const auto& layerMask : foliageType.proceduralAllowedTerrainLayers)
+    {
+        if (layerMask.layerIndex < 0 || layerMask.layerIndex >= TerrainComponent::MaxPaintLayers)
+        {
+            continue;
+        }
+        const u32 layerIndex = static_cast<u32>(layerMask.layerIndex);
+        if (!terrain.paintLayerUsed[layerIndex])
+        {
+            continue;
+        }
+        const ProceduralGrassTerrainLayerSnapshot& layer = terrain.layers[layerIndex];
+        if (!layer.valid || layer.resolution == 0u || layer.weights.empty())
+        {
+            continue;
+        }
+        ++usableMaskCount;
+    }
+
+    // If authored mask entries are present but currently unusable (invalid indices, missing layers),
+    // do not blank all procedural grass. Treat as no mask restriction.
+    if (usableMaskCount == 0u)
+    {
+        return 1.0f;
+    }
 
     switch (foliageType.proceduralLayerBlendMode)
     {
@@ -2078,12 +2125,28 @@ void GenerateProceduralGrassTileInstances(GrassTileGenerationWorkItem& work)
             continue;
         }
 
-        const f32 paintedDensity = SampleProceduralDensityMap(densityMap,
-                                                               foliageType.proceduralDensityMapResolution,
-                                                               worldX, worldZ,
-                                                               terrainOriginX, terrainOriginZ,
-                                                               terrain.width, terrain.length);
-        if (paintedDensity < 0.01f)
+        f32 inclusionFactor = 1.0f;
+        if (foliageType.proceduralSpawnMode == GrassSpawnMode::PaintedInclusion
+            || foliageType.proceduralSpawnMode == GrassSpawnMode::AutomaticWithInclusionAndExclusion)
+        {
+            inclusionFactor = SampleProceduralDensityMap(densityMap,
+                                                          foliageType.proceduralDensityMapResolution,
+                                                          worldX, worldZ,
+                                                          terrainOriginX, terrainOriginZ,
+                                                          terrain.width, terrain.length);
+        }
+        if (inclusionFactor < 0.01f)
+        {
+            continue;
+        }
+
+        f32 exclusionFactor = 1.0f;
+        if (foliageType.proceduralSpawnMode == GrassSpawnMode::AutomaticWithExclusion
+            || foliageType.proceduralSpawnMode == GrassSpawnMode::AutomaticWithInclusionAndExclusion)
+        {
+            exclusionFactor = 1.0f;
+        }
+        if (exclusionFactor < 0.01f)
         {
             continue;
         }
@@ -2098,7 +2161,7 @@ void GenerateProceduralGrassTileInstances(GrassTileGenerationWorkItem& work)
                                           worldZ * foliageType.proceduralPatchScale, seed);
         const f32 patchFactor = (patchNoise > foliageType.proceduralPatchThreshold) ? 1.0f : 0.0f;
 
-        const f32 finalDensity = paintedDensity * layerFactor * patchFactor * foliageType.density;
+        const f32 finalDensity = foliageType.proceduralBaseDensity * layerFactor * patchFactor * inclusionFactor * exclusionFactor;
         const f32 roll = HashFloat(tc.x, tc.y, seed, candidateId++);
         if (roll >= finalDensity)
         {
@@ -2241,7 +2304,8 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
                                   const glm::vec2& worldXZ,
                                   float radius,
                                   float strength,
-                                  bool erase)
+                                  bool erase,
+                                  GrassMaskPaintMode paintMode)
 {
     ZoneScoped;
 
@@ -2256,7 +2320,9 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
         return;
     }
 
-    auto& densityMap = terrain.foliage.proceduralDensityMaps[grassTypeIndex];
+    std::vector<float>& densityMap = (paintMode == GrassMaskPaintMode::Inclusion)
+        ? foliageType.proceduralInclusionMask
+        : foliageType.proceduralExclusionMask;
     if (densityMap.empty())
     {
         const u32 res = foliageType.proceduralDensityMapResolution;
@@ -2330,7 +2396,16 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
 
     if (anyModified)
     {
-        terrain.foliage.grassDensityRevision = std::max<u64>(terrain.foliage.grassDensityRevision + 1ull, 1ull);
+        if (paintMode == GrassMaskPaintMode::Inclusion)
+        {
+            foliageType.proceduralInclusionMaskDirty = true;
+            terrain.foliage.grassInclusionMaskRevision = std::max<u64>(terrain.foliage.grassInclusionMaskRevision + 1ull, 1ull);
+        }
+        else
+        {
+            foliageType.proceduralExclusionMaskDirty = true;
+            terrain.foliage.grassExclusionMaskRevision = std::max<u64>(terrain.foliage.grassExclusionMaskRevision + 1ull, 1ull);
+        }
         const f32 tileSize = foliageType.proceduralCellSize;
         const i32 tileMinX = static_cast<i32>(std::floor(brushMinX / tileSize));
         const i32 tileMaxX = static_cast<i32>(std::ceil(brushMaxX / tileSize));
@@ -2423,37 +2498,69 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
 
     for (u32 typeIdx = 0; typeIdx < foliage.foliageTypes.size(); ++typeIdx)
     {
-        const auto& foliageType = foliage.foliageTypes[typeIdx];
+        auto& foliageType = foliage.foliageTypes[typeIdx];
         if (!IsProceduralGrassRenderType(foliageType.renderType))
         {
             continue;
         }
-        if (!foliageType.enabled)
+
+        FoliageType normalizedType = foliageType;
+        NormalizeFoliageTypeSettings(normalizedType);
+        if (normalizedType.proceduralBaseDensity <= 0.0f)
+        {
+            normalizedType.proceduralBaseDensity = kGrassDefaultDensity;
+        }
+        normalizedType.proceduralCandidatesPerAxis = std::max(normalizedType.proceduralCandidatesPerAxis, 1u);
+        normalizedType.proceduralCellSize = std::max(normalizedType.proceduralCellSize, 0.1f);
+        normalizedType.proceduralCullDistance = std::max(normalizedType.proceduralCullDistance, 0.0f);
+        normalizedType.proceduralPatchScale = std::max(normalizedType.proceduralPatchScale, 0.0001f);
+        normalizedType.proceduralPatchThreshold = std::clamp(normalizedType.proceduralPatchThreshold, 0.0f, 1.0f);
+
+        if (!normalizedType.enabled)
         {
             continue;
         }
 
-        auto densityMapIt = foliage.proceduralDensityMaps.find(typeIdx);
-        if (densityMapIt == foliage.proceduralDensityMaps.end() || densityMapIt->second.empty())
+        auto legacyDensityMapIt = foliage.proceduralDensityMaps.find(typeIdx);
+        if (foliageType.proceduralInclusionMask.empty()
+            && legacyDensityMapIt != foliage.proceduralDensityMaps.end()
+            && !legacyDensityMapIt->second.empty())
         {
-            continue;
+            foliageType.proceduralInclusionMask = legacyDensityMapIt->second;
+            foliageType.proceduralInclusionMaskDirty = true;
+            foliage.grassInclusionMaskRevision = std::max<u64>(foliage.grassInclusionMaskRevision + 1ull, 1ull);
         }
-        const auto& densityMap = densityMapIt->second;
 
-        const f32 tileSize = foliageType.proceduralCellSize;
-        const f32 cullDist = foliageType.proceduralCullDistance;
+        std::vector<float>* inclusionMask = &foliageType.proceduralInclusionMask;
+        const bool requiresDensityMap = normalizedType.proceduralSpawnMode == GrassSpawnMode::PaintedInclusion
+            || normalizedType.proceduralSpawnMode == GrassSpawnMode::AutomaticWithInclusionAndExclusion;
+        if (requiresDensityMap && inclusionMask->empty())
+        {
+            const u32 densityRes = std::max(foliageType.proceduralDensityMapResolution, 1u);
+            inclusionMask->assign(static_cast<usize>(densityRes) * densityRes, 1.0f);
+            foliageType.proceduralInclusionMaskDirty = true;
+            foliage.grassInclusionMaskRevision = std::max<u64>(foliage.grassInclusionMaskRevision + 1ull, 1ull);
+        }
+        const bool hasDensityMap = !inclusionMask->empty();
+        static const std::vector<float> kEmptyDensityMap{};
+        const auto& densityMap = hasDensityMap ? *inclusionMask : kEmptyDensityMap;
+
+        const f32 tileSize = normalizedType.proceduralCellSize;
+        const f32 cullDist = normalizedType.proceduralCullDistance;
 
         const i32 camTileX = static_cast<i32>(std::floor(localCameraPosition.x / tileSize));
         const i32 camTileZ = static_cast<i32>(std::floor(localCameraPosition.z / tileSize));
 
         const i32 tileRadius = static_cast<i32>(std::ceil(cullDist / tileSize));
         const f32 cullDistSquared = cullDist * cullDist;
+        bool touchedTileThisFrame = false;
+        bool anyTileVisibleThisFrame = false;
 
         auto& tiles = foliage.proceduralTiles[typeIdx];
         ProceduralGrassGpuTypeState& gpuTypeState = foliage.proceduralGpuTypes[typeIdx];
         ProceduralGrassRenderGroupCache& renderGroupCache = foliage.proceduralRenderGroupCaches[typeIdx];
 
-        const u64 settingsHash = BuildProceduralGrassGenerationSettingsHash(foliageType);
+        const u64 settingsHash = BuildProceduralGrassGenerationSettingsHash(normalizedType);
         const auto settingsHashIt = foliage.proceduralGrassTypeSettingsHash.find(typeIdx);
         if (settingsHashIt == foliage.proceduralGrassTypeSettingsHash.end()
             || settingsHashIt->second != settingsHash)
@@ -2498,12 +2605,13 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
 
                 auto& tile = it->second;
                 tile.lastTouchedFrame = updateFrame;
+                touchedTileThisFrame = true;
 
                 if (hasFrustum)
                 {
                     AABB tileBounds;
-                    tileBounds.min = Vec3(terrainOriginX + static_cast<f32>(tx) * tileSize, foliageType.minHeight, terrainOriginZ + static_cast<f32>(tz) * tileSize);
-                    tileBounds.max = Vec3(terrainOriginX + static_cast<f32>(tx + 1) * tileSize, foliageType.maxHeight, terrainOriginZ + static_cast<f32>(tz + 1) * tileSize);
+                    tileBounds.min = Vec3(terrainOriginX + static_cast<f32>(tx) * tileSize, normalizedType.minHeight, terrainOriginZ + static_cast<f32>(tz) * tileSize);
+                    tileBounds.max = Vec3(terrainOriginX + static_cast<f32>(tx + 1) * tileSize, normalizedType.maxHeight, terrainOriginZ + static_cast<f32>(tz + 1) * tileSize);
 
                     bool inside = true;
                     for (int p = 0; p < 6; ++p)
@@ -2522,8 +2630,27 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                         }
                     }
                     tile.visible = inside;
+                    if (inside)
+                    {
+                        anyTileVisibleThisFrame = true;
+                    }
                 }
                 else
+                {
+                    tile.visible = true;
+                    anyTileVisibleThisFrame = true;
+                }
+            }
+        }
+
+        // Defensive fallback: if frustum classification rejected every touched tile,
+        // keep touched tiles visible instead of blanking the entire procedural type.
+        if (hasFrustum && touchedTileThisFrame && !anyTileVisibleThisFrame)
+        {
+            for (auto& [tileKey, tile] : tiles)
+            {
+                (void)tileKey;
+                if (tile.lastTouchedFrame == updateFrame)
                 {
                     tile.visible = true;
                 }
@@ -2565,7 +2692,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                 dispatchCell.cellX = tile.coord.x;
                 dispatchCell.cellZ = tile.coord.y;
                 dispatchCell.grassTypeIndex = typeIdx;
-                dispatchCell.seed = foliageType.proceduralSeed;
+                dispatchCell.seed = normalizedType.proceduralSeed;
                 gpuTypeState.dispatchCells.push_back(dispatchCell);
 
                 dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(static_cast<u32>(dispatchCell.cellX)));
@@ -2578,7 +2705,8 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                 gpuTypeState.dispatchHash = dispatchHash;
                 gpuTypeState.dispatchRevision = std::max<u64>(gpuTypeState.dispatchRevision + 1ull, 1ull);
             }
-            gpuTypeState.densityTextureRevision = foliage.grassDensityRevision;
+            gpuTypeState.inclusionMaskTextureRevision = foliage.grassInclusionMaskRevision;
+            gpuTypeState.exclusionMaskTextureRevision = foliage.grassExclusionMaskRevision;
 
             foliage.proceduralGrassStats.activeTiles += static_cast<u32>(tiles.size());
             foliage.proceduralGrassStats.visibleTiles += static_cast<u32>(gpuTypeState.dispatchCells.size());
@@ -2613,7 +2741,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                 work->job.tileCoord = tile.coord;
                 work->job.tileRevision = tile.tileRevision;
                 work->terrainSnapshot = &terrainSnapshot;
-                work->foliageType = foliageType;
+                work->foliageType = normalizedType;
                 work->densityMap = densityMap;
 
                 foliage.proceduralInFlightSet.insert(queuedKey);
@@ -2640,7 +2768,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
         }
         visibleTileHash = HashCombineLocal(visibleTileHash, static_cast<u64>(visibleTileCount));
 
-        const u64 renderStateHash = BuildProceduralGrassRenderStateHash(foliageType, typeIdx);
+        const u64 renderStateHash = BuildProceduralGrassRenderStateHash(normalizedType, typeIdx);
         if (renderGroupCache.dirty
             || renderGroupCache.visibleTileHash != visibleTileHash
             || renderGroupCache.renderStateHash != renderStateHash)
@@ -2730,3 +2858,5 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
 }
 
 } // namespace Genesis::Scene
+
+

@@ -288,6 +288,14 @@ struct ProceduralGrassComputeCounterGPU
 {
     u32 instanceCount = 0u;
     u32 droppedCount = 0u;
+    u32 rejectOutOfBoundsCount = 0u;
+    u32 rejectInclusionCount = 0u;
+    u32 rejectExclusionCount = 0u;
+    u32 rejectLayerCount = 0u;
+    u32 rejectPatchCount = 0u;
+    u32 rejectHeightCount = 0u;
+    u32 rejectSlopeCount = 0u;
+    u32 rejectDensityCount = 0u;
 };
 
 struct ProceduralGrassComputePushConstants
@@ -1161,6 +1169,7 @@ struct Renderer::Impl
     u32 lastFrameStaticBatchCount = 0;
     u32 lastFrameDynamicBatchCount = 0;
     BindlessMeshStats lastFrameBindlessMeshStats{};
+    ProceduralGrassGpuDebugStats lastFrameProceduralGrassGpuDebugStats{};
     RendererFrameDiagnostics lastFrameDiagnostics{};
     u32 frameInstancedBatchCount = 0;
     u32 frameSceneDrawCommandCount = 0;
@@ -1899,6 +1908,8 @@ struct Renderer::Impl
         VkImageLayout imageLayout,
         const char* debugName);
 
+    void RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+
     void ReleaseBindlessTextureSlot(u32& textureSlot);
     void ReleaseBindlessTextureSlots(u32* const* textureSlots, u32 count);
     void DestroyOffscreenViewportResources(bool releaseBindlessSlots);
@@ -1958,6 +1969,57 @@ bool Renderer::Impl::RegisterOrUpdateBindlessTextureSlots(
     }
 
     return true;
+}
+
+void Renderer::Impl::RefreshOwnedBindlessTextureSlotsForCurrentLayouts()
+{
+    if (!bindlessReady || testTexture.view == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    const auto updateBinding = [this](
+        const char* debugName,
+        u32& textureSlot,
+        VkImageView imageView,
+        VkSampler sampler,
+        VkImageLayout currentLayout)
+    {
+        const bool shaderReadable = currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const VkImageView boundView = shaderReadable ? imageView : testTexture.view;
+        const VkSampler boundSampler = shaderReadable ? sampler : bindless.DefaultSampler();
+        const bool updated = RegisterOrUpdateBindlessTextureSlot(
+            textureSlot,
+            boundView,
+            boundSampler,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            debugName);
+        (void)updated;
+    };
+
+    updateBinding("viewportColor", viewportColorTexIndex, viewportColor.view, viewportSampler, viewportColorLayout);
+    updateBinding("viewportDepth", viewportDepthTexIndex, viewportDepth.view, viewportSampler, viewportDepthLayout);
+    updateBinding("gbufferAlbedoAo", gbufferAlbedoAoTexIndex, gbufferAlbedoAo.view, viewportSampler, gbufferAlbedoAoLayout);
+    updateBinding("gbufferNormal", gbufferNormalTexIndex, gbufferNormal.view, viewportSampler, gbufferNormalLayout);
+    updateBinding("gbufferMetallic", gbufferMetallicTexIndex, gbufferMetallic.view, viewportSampler, gbufferMetallicLayout);
+    updateBinding("gbufferRoughness", gbufferRoughnessTexIndex, gbufferRoughness.view, viewportSampler, gbufferRoughnessLayout);
+    updateBinding("gbufferEmissive", gbufferEmissiveTexIndex, gbufferEmissive.view, viewportSampler, gbufferEmissiveLayout);
+    updateBinding("gbufferMaterialMeta", gbufferMaterialMetaTexIndex, gbufferMaterialMeta.view, viewportSampler, gbufferMaterialMetaLayout);
+    updateBinding("depthDebug", depthDebugTexIndex, depthDebug.view, viewportSampler, depthDebugLayout);
+    updateBinding("ssaoRaw", ssaoRawTexIndex, ssaoRaw.view, viewportSampler, ssaoRawLayout);
+    updateBinding("ssaoBlur", ssaoBlurTexIndex, ssaoBlur.view, viewportSampler, ssaoBlurLayout);
+    updateBinding("bloomDebug", bloomDebugTexIndex, bloomDebug.view, viewportSampler, bloomDebugLayout);
+    updateBinding("bloomColor", bloomColorTexIndex, bloomColor.view, viewportSampler, bloomColorLayout);
+    updateBinding("refractionSceneColor", refractionSceneColorTexIndex, refractionSceneColor.view, viewportSampler, refractionSceneColorLayout);
+    updateBinding("fxaaColor", fxaaTexIndex, fxaaColor.view, viewportSampler, fxaaColorLayout);
+    updateBinding("taaColor", taaTexIndex, taaColor.view, viewportSampler, taaColorLayout);
+    updateBinding("smaaColor", smaaTexIndex, smaaColor.view, viewportSampler, smaaColorLayout);
+    updateBinding("taaHistoryColor", taaHistoryColorTexIndex, taaHistoryColor.view, viewportSampler, taaHistoryColorLayout);
+    updateBinding("taaHistoryDepth", taaHistoryDepthTexIndex, taaHistoryDepth.view, viewportSampler, taaHistoryDepthLayout);
+    updateBinding("smaaEdges", smaaEdgesTexIndex, smaaEdges.view, viewportSampler, smaaEdgesLayout);
+    updateBinding("smaaBlend", smaaBlendTexIndex, smaaBlend.view, viewportSampler, smaaBlendLayout);
+    updateBinding("selectionMask", selectionMaskTexIndex, selectionMask.view, viewportSampler, selectionMaskLayout);
+    updateBinding("selectionEdge", selectionEdgeTexIndex, selectionEdge.view, viewportSampler, selectionEdgeLayout);
 }
 
 bool Renderer::Impl::ReplaceBindlessTextureSlotLive(
@@ -3189,6 +3251,11 @@ BindlessMeshStats Renderer::GetLastFrameBindlessMeshStats() const
     return (m_impl != nullptr) ? m_impl->lastFrameBindlessMeshStats : BindlessMeshStats{};
 }
 
+ProceduralGrassGpuDebugStats Renderer::GetLastFrameProceduralGrassGpuDebugStats() const
+{
+    return (m_impl != nullptr) ? m_impl->lastFrameProceduralGrassGpuDebugStats : ProceduralGrassGpuDebugStats{};
+}
+
 RendererFrameDiagnostics Renderer::GetLastFrameDiagnostics() const
 {
     return (m_impl != nullptr) ? m_impl->lastFrameDiagnostics : RendererFrameDiagnostics{};
@@ -4392,7 +4459,7 @@ bool Renderer::SetupBindlessDemo()
 
     if (m_impl->proceduralGrassGenerateComp.module != VK_NULL_HANDLE)
     {
-        DescriptorLayoutBinding computeBindings[5]{};
+        DescriptorLayoutBinding computeBindings[10]{};
         for (u32 bindingIndex = 0u; bindingIndex < 5u; ++bindingIndex)
         {
             computeBindings[bindingIndex].binding = bindingIndex;
@@ -4400,11 +4467,18 @@ bool Renderer::SetupBindlessDemo()
             computeBindings[bindingIndex].count = 1u;
             computeBindings[bindingIndex].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
+        for (u32 bindingIndex = 5u; bindingIndex < 10u; ++bindingIndex)
+        {
+            computeBindings[bindingIndex].binding = bindingIndex;
+            computeBindings[bindingIndex].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            computeBindings[bindingIndex].count = 1u;
+            computeBindings[bindingIndex].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
 
         m_impl->proceduralGrassComputeSetLayout = CreateDescriptorSetLayout(
             device.Device(),
             computeBindings,
-            5u);
+            10u);
 
         if (m_impl->proceduralGrassComputeSetLayout != VK_NULL_HANDLE)
         {
@@ -4413,15 +4487,10 @@ bool Renderer::SetupBindlessDemo()
             pushRange.offset = 0u;
             pushRange.size = sizeof(ProceduralGrassComputePushConstants);
 
-            VkDescriptorSetLayout setLayouts[2] = {
-                bindless.Set0Layout(),
-                m_impl->proceduralGrassComputeSetLayout,
-            };
-
             VkPipelineLayoutCreateInfo layoutInfo{};
             layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layoutInfo.setLayoutCount = 2u;
-            layoutInfo.pSetLayouts = setLayouts;
+            layoutInfo.setLayoutCount = 1u;
+            layoutInfo.pSetLayouts = &m_impl->proceduralGrassComputeSetLayout;
             layoutInfo.pushConstantRangeCount = 1u;
             layoutInfo.pPushConstantRanges = &pushRange;
 
@@ -4447,15 +4516,27 @@ bool Renderer::SetupBindlessDemo()
                     nullptr,
                     &m_impl->proceduralGrassComputePipeline) != VK_SUCCESS)
                 {
+                    GEN_LOG_ERROR(
+                        Core::Log::Category::Renderer,
+                        "Failed to create procedural grass compute pipeline (check scalarBlockLayout/descriptor support).");
                     vkDestroyPipelineLayout(device.Device(), m_impl->proceduralGrassComputePipelineLayout, nullptr);
                     m_impl->proceduralGrassComputePipelineLayout = VK_NULL_HANDLE;
                 }
             }
             else
             {
+                GEN_LOG_ERROR(
+                    Core::Log::Category::Renderer,
+                    "Failed to create procedural grass compute pipeline layout.");
                 vkDestroyDescriptorSetLayout(device.Device(), m_impl->proceduralGrassComputeSetLayout, nullptr);
                 m_impl->proceduralGrassComputeSetLayout = VK_NULL_HANDLE;
             }
+        }
+        else
+        {
+            GEN_LOG_ERROR(
+                Core::Log::Category::Renderer,
+                "Failed to create procedural grass compute descriptor set layout.");
         }
     }
 
@@ -5766,6 +5847,7 @@ void Renderer::RecordShadowPass()
         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
         VK_IMAGE_ASPECT_DEPTH_BIT);
 
+    impl.RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
     impl.bindless.Bind(cmd, m_currentFrame);
 
     vkCmdSetDepthBias(cmd, 1.75f, 0.0f, 1.75f);
@@ -5946,14 +6028,13 @@ void Renderer::RecordShadowPass()
             vkCmdPipelineBarrier2(cmd, &preDep);
 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl.proceduralGrassComputePipeline);
-            VkDescriptorSet sets[2] = { impl.bindless.Set0(), batch.gpuComputeSet };
             vkCmdBindDescriptorSets(
                 cmd,
                 VK_PIPELINE_BIND_POINT_COMPUTE,
                 impl.proceduralGrassComputePipelineLayout,
                 0,
-                2,
-                sets,
+                1,
+                &batch.gpuComputeSet,
                 0,
                 nullptr);
 
@@ -6297,7 +6378,8 @@ void Renderer::DrawBindlessQuad()
                     m_impl->bindlessPipeline.pipeline);
 
                 // Bind global bindless descriptor sets (textures + SSBOs)
-                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
                 // Push per-draw constants: transformIndex=0, materialIndex=0
                 BindlessPushConstants pc{0, 0};
@@ -7569,6 +7651,58 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
         indirectBytes,
         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
+    auto makeFallbackImageInfo = [this]() -> VkDescriptorImageInfo
+    {
+        VkDescriptorImageInfo info{};
+        info.sampler = m_impl->bindless.DefaultSampler();
+        info.imageView = m_impl->testTexture.view;
+        info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        return info;
+    };
+
+    auto resolveTextureBinding = [this, &makeFallbackImageInfo](u32 textureIndex, u32& inOutFlag) -> VkDescriptorImageInfo
+    {
+        VkDescriptorImageInfo info = makeFallbackImageInfo();
+        if (textureIndex == kInvalidIndex)
+        {
+            inOutFlag = kInvalidIndex;
+            return info;
+        }
+
+        VkImageView imageView = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!m_impl->bindless.TryGetTextureBinding(textureIndex, imageView, sampler, layout))
+        {
+            inOutFlag = kInvalidIndex;
+            return info;
+        }
+
+        info.sampler = sampler;
+        info.imageView = imageView;
+        info.imageLayout = layout;
+        return info;
+    };
+
+    ProceduralGrassTypeGPU uploadType = storedBatch.gpuPayload.type;
+    u32 terrainHeightTextureFlag = storedBatch.gpuPayload.terrainHeightTextureIndex;
+    u32 terrainWeightTextureFlag = storedBatch.gpuPayload.terrainWeightTextureIndex;
+
+    const VkDescriptorImageInfo terrainHeightImageInfo =
+        resolveTextureBinding(storedBatch.gpuPayload.terrainHeightTextureIndex, terrainHeightTextureFlag);
+    const VkDescriptorImageInfo terrainWeightImageInfo =
+        resolveTextureBinding(storedBatch.gpuPayload.terrainWeightTextureIndex, terrainWeightTextureFlag);
+    const VkDescriptorImageInfo densityMapImageInfo =
+        resolveTextureBinding(storedBatch.gpuPayload.type.densityMapTextureIndex, uploadType.densityMapTextureIndex);
+    const VkDescriptorImageInfo inclusionMaskImageInfo =
+        resolveTextureBinding(storedBatch.gpuPayload.type.inclusionMaskTextureIndex, uploadType.inclusionMaskTextureIndex);
+    const VkDescriptorImageInfo exclusionMaskImageInfo =
+        resolveTextureBinding(storedBatch.gpuPayload.type.exclusionMaskTextureIndex, uploadType.exclusionMaskTextureIndex);
+
+    storedBatch.gpuPayload.type = uploadType;
+    storedBatch.gpuPayload.terrainHeightTextureIndex = terrainHeightTextureFlag;
+    storedBatch.gpuPayload.terrainWeightTextureIndex = terrainWeightTextureFlag;
+
     if (storedBatch.gpuTileDispatchBuffer.mappedData != nullptr)
     {
         if (!storedBatch.gpuPayload.dispatchCells.empty())
@@ -7587,7 +7721,7 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     if (storedBatch.gpuTypeBuffer.mappedData != nullptr)
     {
-        std::memcpy(storedBatch.gpuTypeBuffer.mappedData, &storedBatch.gpuPayload.type, sizeof(storedBatch.gpuPayload.type));
+        std::memcpy(storedBatch.gpuTypeBuffer.mappedData, &uploadType, sizeof(uploadType));
     }
 
     if (storedBatch.gpuCounterBuffer.mappedData != nullptr)
@@ -7622,6 +7756,7 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
         DescriptorPoolConfig poolConfig{};
         poolConfig.maxSets = 1024u;
         poolConfig.maxStorageBuffers = 8192u;
+        poolConfig.maxSampledImages = 8192u;
         if (!m_impl->proceduralGrassComputeDescriptorPool.Initialize(&m_impl->device, poolConfig))
         {
             return;
@@ -7663,7 +7798,7 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
     indirectInfo.offset = 0;
     indirectInfo.range = indirectBytes;
 
-    VkWriteDescriptorSet writes[5]{};
+    VkWriteDescriptorSet writes[10]{};
 
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = storedBatch.gpuComputeSet;
@@ -7700,7 +7835,42 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
     writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[4].pBufferInfo = &indirectInfo;
 
-    vkUpdateDescriptorSets(m_impl->device.Device(), 5u, writes, 0u, nullptr);
+    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[5].dstSet = storedBatch.gpuComputeSet;
+    writes[5].dstBinding = 5;
+    writes[5].descriptorCount = 1;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[5].pImageInfo = &terrainHeightImageInfo;
+
+    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[6].dstSet = storedBatch.gpuComputeSet;
+    writes[6].dstBinding = 6;
+    writes[6].descriptorCount = 1;
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[6].pImageInfo = &terrainWeightImageInfo;
+
+    writes[7].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[7].dstSet = storedBatch.gpuComputeSet;
+    writes[7].dstBinding = 7;
+    writes[7].descriptorCount = 1;
+    writes[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[7].pImageInfo = &densityMapImageInfo;
+
+    writes[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[8].dstSet = storedBatch.gpuComputeSet;
+    writes[8].dstBinding = 8;
+    writes[8].descriptorCount = 1;
+    writes[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[8].pImageInfo = &inclusionMaskImageInfo;
+
+    writes[9].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[9].dstSet = storedBatch.gpuComputeSet;
+    writes[9].dstBinding = 9;
+    writes[9].descriptorCount = 1;
+    writes[9].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[9].pImageInfo = &exclusionMaskImageInfo;
+
+    vkUpdateDescriptorSets(m_impl->device.Device(), 10u, writes, 0u, nullptr);
 }
 
 void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
@@ -7902,6 +8072,7 @@ void Renderer::DrawSubmittedGrassBatches()
 
     if (!m_impl->bindlessReady || m_impl->submittedFoliageHismBatchKeys.empty())
     {
+        m_impl->lastFrameProceduralGrassGpuDebugStats = {};
         return;
     }
 
@@ -7936,8 +8107,44 @@ void Renderer::DrawSubmittedGrassBatches()
 
     if (m_impl->submittedGrassBatchList.empty())
     {
+        m_impl->lastFrameProceduralGrassGpuDebugStats = {};
         return;
     }
+
+    ProceduralGrassGpuDebugStats proceduralGpuStats{};
+    for (Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
+    {
+        if (batch == nullptr || !batch->gpuProcedural)
+        {
+            continue;
+        }
+
+        ++proceduralGpuStats.gpuBatchCount;
+
+        if (batch->gpuCounterBuffer.mappedData != nullptr)
+        {
+            const auto* counter = static_cast<const ProceduralGrassComputeCounterGPU*>(batch->gpuCounterBuffer.mappedData);
+            batch->gpuGeneratedCount = counter->instanceCount;
+            batch->gpuDroppedCount = counter->droppedCount;
+            proceduralGpuStats.generatedInstanceCount += counter->instanceCount;
+            proceduralGpuStats.droppedInstanceCount += counter->droppedCount;
+            proceduralGpuStats.rejectOutOfBoundsCount += counter->rejectOutOfBoundsCount;
+            proceduralGpuStats.rejectInclusionCount += counter->rejectInclusionCount;
+            proceduralGpuStats.rejectExclusionCount += counter->rejectExclusionCount;
+            proceduralGpuStats.rejectLayerCount += counter->rejectLayerCount;
+            proceduralGpuStats.rejectPatchCount += counter->rejectPatchCount;
+            proceduralGpuStats.rejectHeightCount += counter->rejectHeightCount;
+            proceduralGpuStats.rejectSlopeCount += counter->rejectSlopeCount;
+            proceduralGpuStats.rejectDensityCount += counter->rejectDensityCount;
+        }
+
+        if (batch->gpuIndirectBuffer.mappedData != nullptr)
+        {
+            const auto* indirect = static_cast<const VkDrawIndexedIndirectCommand*>(batch->gpuIndirectBuffer.mappedData);
+            proceduralGpuStats.indirectInstanceCount += indirect->instanceCount;
+        }
+    }
+    m_impl->lastFrameProceduralGrassGpuDebugStats = proceduralGpuStats;
 
     const bool submittedOrderChanged =
         submittedOrderHash != m_impl->submittedGrassBatchOrderHash
@@ -8269,22 +8476,25 @@ void Renderer::DrawSubmittedGrassBatches()
             // ── GpuDrawParameters ────────────────────────────────────────────
             auto& drawParameters = s_grassDrawParameters[batchDrawIndex];
             drawParameters = {};
-            drawParameters.materialIndex     = batchDrawIndex;  // materials[batchDrawIndex]
+            drawParameters.materialIndex     = grassRecordBaseIndex + batchDrawIndex;
             drawParameters.selectionIndex    = 0u;
-            drawParameters.grassRenderEnabled = 1u;
-            drawParameters.grassShaderAssetHigh = draw.grassShaderAssetHigh;
-            drawParameters.grassShaderAssetLow  = draw.grassShaderAssetLow;
-            drawParameters.grassFloatCount   = std::min(draw.grassFloatCount, BindlessMeshDrawDesc::kMaxGrassFloatParameters);
-            drawParameters.grassVectorCount  = std::min(draw.grassVectorCount, BindlessMeshDrawDesc::kMaxGrassVectorParameters);
-            drawParameters.grassTextureCount = std::min(draw.grassTextureCount, BindlessMeshDrawDesc::kMaxGrassTextureParameters);
-            std::memcpy(drawParameters.grassFloatValues,    draw.grassFloatValues,    sizeof(drawParameters.grassFloatValues));
-            std::memcpy(drawParameters.grassTextureIndices, draw.grassTextureIndices, sizeof(drawParameters.grassTextureIndices));
-            for (u32 vectorIndex = 0u; vectorIndex < BindlessMeshDrawDesc::kMaxGrassVectorParameters; ++vectorIndex)
+            drawParameters.grassRenderEnabled = draw.grassRenderEnabled ? 1u : 0u;
+            if (draw.grassRenderEnabled)
             {
-                drawParameters.grassVectorValues[vectorIndex][0] = draw.grassVectorValues[vectorIndex].x;
-                drawParameters.grassVectorValues[vectorIndex][1] = draw.grassVectorValues[vectorIndex].y;
-                drawParameters.grassVectorValues[vectorIndex][2] = draw.grassVectorValues[vectorIndex].z;
-                drawParameters.grassVectorValues[vectorIndex][3] = draw.grassVectorValues[vectorIndex].w;
+                drawParameters.grassShaderAssetHigh = draw.grassShaderAssetHigh;
+                drawParameters.grassShaderAssetLow  = draw.grassShaderAssetLow;
+                drawParameters.grassFloatCount   = std::min(draw.grassFloatCount, BindlessMeshDrawDesc::kMaxGrassFloatParameters);
+                drawParameters.grassVectorCount  = std::min(draw.grassVectorCount, BindlessMeshDrawDesc::kMaxGrassVectorParameters);
+                drawParameters.grassTextureCount = std::min(draw.grassTextureCount, BindlessMeshDrawDesc::kMaxGrassTextureParameters);
+                std::memcpy(drawParameters.grassFloatValues,    draw.grassFloatValues,    sizeof(drawParameters.grassFloatValues));
+                std::memcpy(drawParameters.grassTextureIndices, draw.grassTextureIndices, sizeof(drawParameters.grassTextureIndices));
+                for (u32 vectorIndex = 0u; vectorIndex < BindlessMeshDrawDesc::kMaxGrassVectorParameters; ++vectorIndex)
+                {
+                    drawParameters.grassVectorValues[vectorIndex][0] = draw.grassVectorValues[vectorIndex].x;
+                    drawParameters.grassVectorValues[vectorIndex][1] = draw.grassVectorValues[vectorIndex].y;
+                    drawParameters.grassVectorValues[vectorIndex][2] = draw.grassVectorValues[vectorIndex].z;
+                    drawParameters.grassVectorValues[vectorIndex][3] = draw.grassVectorValues[vectorIndex].w;
+                }
             }
 
             // resolvedState instance count / geometry was already set by resolveBatchState;
@@ -9370,6 +9580,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &viewport);
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
 
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             if (m_impl->skybox.enabled && m_impl->skyboxPipeline.pipeline != VK_NULL_HANDLE)
@@ -9588,14 +9799,13 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 vkCmdPipelineBarrier2(vkCmd, &preDep);
 
                 vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->proceduralGrassComputePipeline);
-                VkDescriptorSet sets[2] = { m_impl->bindless.Set0(), batch.gpuComputeSet };
                 vkCmdBindDescriptorSets(
                     vkCmd,
                     VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_impl->proceduralGrassComputePipelineLayout,
                     0,
-                    2,
-                    sets,
+                    1,
+                    &batch.gpuComputeSet,
                     0,
                     nullptr);
 
@@ -10284,6 +10494,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &selectionViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &selectionScissor);
 
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             VkPipeline currentSelectionPipeline = VK_NULL_HANDLE;
@@ -10358,6 +10569,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdBeginRendering(vkCmd, &gbufferPass.renderInfo);
             vkCmdSetViewport(vkCmd, 0, 1, &viewport);
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             VkPipeline currentScenePipeline = VK_NULL_HANDLE;
@@ -10535,14 +10747,13 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 vkCmdPipelineBarrier2(vkCmd, &preDep);
 
                 vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->proceduralGrassComputePipeline);
-                VkDescriptorSet sets[2] = { m_impl->bindless.Set0(), batch.gpuComputeSet };
                 vkCmdBindDescriptorSets(
                     vkCmd,
                     VK_PIPELINE_BIND_POINT_COMPUTE,
                     m_impl->proceduralGrassComputePipelineLayout,
                     0,
-                    2,
-                    sets,
+                    1,
+                    &batch.gpuComputeSet,
                     0,
                     nullptr);
 
@@ -10740,6 +10951,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdBeginRendering(vkCmd, &skyboxRenderInfo);
             vkCmdSetViewport(vkCmd, 0, 1, &viewport);
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             if (m_impl->skybox.enabled && m_impl->skyboxPipeline.pipeline != VK_NULL_HANDLE)
             {
@@ -10791,6 +11003,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &viewport);
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->deferredLightingPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants deferredPc{ 0u, 0u };
             vkCmdPushConstants(
@@ -10962,6 +11175,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdBeginRendering(vkCmd, &transparentRenderInfo);
             vkCmdSetViewport(vkCmd, 0, 1, &viewport);
             vkCmdSetScissor(vkCmd, 0, 1, &scissor);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             auto recordTransparentBucket = [&](bool useRefractionBucket)
@@ -11159,7 +11373,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 vkCmdSetViewport(vkCmd, 0, 1, &viewport);
                 vkCmdSetScissor(vkCmd, 0, 1, &scissor);
                 vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bindlessWirePipeline.pipeline);
-                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
                 u32 currentWireMesh = kInvalidIndex;
                 for (u32 drawIndex = 0; drawIndex < m_impl->sceneDrawCount; ++drawIndex)
@@ -11362,7 +11577,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 VkRect2D maskScissor = selectionWorkRect;
                 vkCmdSetViewport(vkCmd, 0, 1, &maskViewport);
                 vkCmdSetScissor(vkCmd, 0, 1, &maskScissor);
-                m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
                 VkPipeline currentMaskPipeline = VK_NULL_HANDLE;
                 u32 currentMaskMesh = kInvalidIndex;
@@ -11485,7 +11701,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     vkCmdSetViewport(vkCmd, 0, 1, &fullscreenViewport);
                     vkCmdSetScissor(vkCmd, 0, 1, &fullscreenScissor);
                     vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->selectionEdgePipeline.pipeline);
-                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                    m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
                     BindlessPushConstants edgePc{ m_impl->selectionMaskTexIndex, 0 };
                     vkCmdPushConstants(
                         vkCmd,
@@ -11533,7 +11750,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     vkCmdSetViewport(vkCmd, 0, 1, &fullscreenViewport);
                     vkCmdSetScissor(vkCmd, 0, 1, &fullscreenScissor);
                     vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->selectionCompositePipeline.pipeline);
-                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                    m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
                     BindlessPushConstants compositePc{ m_impl->selectionEdgeTexIndex, 0 };
                     vkCmdPushConstants(
                         vkCmd,
@@ -11757,6 +11975,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &ssaoViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &ssaoScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants ssaoPc{ m_impl->viewportDepthTexIndex, 0u };
             vkCmdPushConstants(
@@ -11832,6 +12051,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &ssaoViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &ssaoScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoBlurPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants ssaoBlurPc{ m_impl->ssaoRawTexIndex, m_impl->viewportDepthTexIndex };
             vkCmdPushConstants(
@@ -11883,6 +12103,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &compositeViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &compositeScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->ssaoCompositePipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants ssaoCompositePc{ m_impl->ssaoBlurTexIndex, m_impl->viewportDepthTexIndex };
             vkCmdPushConstants(
@@ -11944,6 +12165,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &depthDebugViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &depthDebugScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->depthDebugPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants depthDebugPc{ m_impl->viewportDepthTexIndex, 0u };
             vkCmdPushConstants(
@@ -12059,6 +12281,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &bloomViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &bloomScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bloomExtractPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants bloomExtractPc{
                 m_impl->viewportColorTexIndex,
@@ -12138,6 +12361,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &bloomViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &bloomScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->bloomCompositePipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants bloomCompositePc{
                 m_impl->bloomDebugTexIndex,
@@ -12244,6 +12468,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &fxaaViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &fxaaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->fxaaPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants fxaaPc{
                 aaSourceTexIndex,
@@ -12411,6 +12636,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &taaViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &taaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->taaPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             const BindlessPushConstants taaPc{
@@ -12707,6 +12933,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &smaaViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &smaaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smaaEdgePipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants smaaEdgePc{
                 aaSourceTexIndex,
@@ -12786,6 +13013,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &smaaViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &smaaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smaaBlendPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants smaaBlendPc{
                 m_impl->smaaEdgesTexIndex,
@@ -12865,6 +13093,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &smaaViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &smaaScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smaaNeighborhoodPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
             const BindlessPushConstants smaaPc{ aaSourceTexIndex, m_impl->smaaBlendTexIndex };
             vkCmdPushConstants(
@@ -13012,6 +13241,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
             vkCmdSetViewport(vkCmd, 0, 1, &tonemapViewport);
             vkCmdSetScissor(vkCmd, 0, 1, &tonemapScissor);
             vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->tonemapDisplayPipeline.pipeline);
+            m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
             m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
             const BindlessPushConstants tonemapPc{
@@ -13087,7 +13317,8 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 {
                     VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(
                         cmd.GetNativeCommandBuffer());
-                    m_impl->bindless.Bind(vkCmd, m_currentFrame);
+                    m_impl->RefreshOwnedBindlessTextureSlotsForCurrentLayouts();
+            m_impl->bindless.Bind(vkCmd, m_currentFrame);
 
                     VkPipeline currentScenePipeline = VK_NULL_HANDLE;
                     u32 currentBoundMeshCacheIndex = kInvalidIndex;
@@ -14683,4 +14914,6 @@ bool Renderer::ConsumeViewportSelectionPickResult(u32& outSelectionObjectId)
 }
 
 } // namespace Genesis::Render
+
+
 

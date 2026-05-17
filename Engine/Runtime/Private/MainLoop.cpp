@@ -1760,6 +1760,7 @@ void MainLoop::QueueMeshViewSubmissions(ECS::Entity entity,
             submission.castShadows = false;
         }
         submission.terrain = terrainOverride;
+        submission.useTerrainDrawPath = (terrainOverride != nullptr);
         submission.terrainResolvedLod = terrainResolvedLod;
         submission.hasResolvedMaterial = TryResolveSubmissionMaterial(
             mesh,
@@ -2987,10 +2988,10 @@ void MainLoop::QueueTerrainFoliageSubmissions(ECS::Entity terrainEntity,
                         const Scene::FoliageClusterNode& leafNode = tree.nodes[leafNodeIndex];
                         if (leafNode.leaf && !leafNode.instanceTransforms.empty())
                         {
-                            groupCache.sharedInstances.insert(
-                                groupCache.sharedInstances.end(),
-                                leafNode.instanceTransforms.begin(),
-                                leafNode.instanceTransforms.end());
+                            for (const Mat4x4& localTransform : leafNode.instanceTransforms)
+                            {
+                                groupCache.sharedInstances.push_back(terrainTransform.worldMatrix * localTransform);
+                            }
                         }
                     }
                 }
@@ -4030,7 +4031,7 @@ void MainLoop::FlushVisibleSceneMeshSubmissions(Render::Renderer& renderer)
             submission.grassTextureIndices.data(),
             sizeof(draw.grassTextureIndices));
 
-        if (submission.terrain != nullptr)
+        if (submission.useTerrainDrawPath && submission.terrain != nullptr)
         {
             auto preparedIt = terrainPreparedDrawCache.find(submission.terrain);
             if (preparedIt == terrainPreparedDrawCache.end())
@@ -4398,24 +4399,38 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
         }
     };
 
-    auto uploadDensityTextureIfNeeded = [&](u32 typeIndex,
-                                            const Scene::FoliageType& foliageType,
-                                            Scene::ProceduralGrassGpuTypeState& gpuTypeState)
+    auto uploadMaskTextureIfNeeded = [&](Scene::FoliageType& foliageType,
+                                         bool uploadInclusionMask,
+                                         Scene::ProceduralGrassGpuTypeState& gpuTypeState)
     {
-        auto densityMapIt = foliage.proceduralDensityMaps.find(typeIndex);
-        if (densityMapIt == foliage.proceduralDensityMaps.end() || densityMapIt->second.empty())
+        std::vector<float>& densityMap = uploadInclusionMask
+            ? foliageType.proceduralInclusionMask
+            : foliageType.proceduralExclusionMask;
+        if (densityMap.empty())
         {
             return;
         }
 
-        if (gpuTypeState.densityTexture.IsValid()
-            && gpuTypeState.densityTextureRevision == foliage.grassDensityRevision)
+        Asset::AssetHandleBase& maskTexture = uploadInclusionMask
+            ? gpuTypeState.inclusionMaskTexture
+            : gpuTypeState.exclusionMaskTexture;
+        u64& maskTextureRevision = uploadInclusionMask
+            ? gpuTypeState.inclusionMaskTextureRevision
+            : gpuTypeState.exclusionMaskTextureRevision;
+        const u64 targetRevision = uploadInclusionMask
+            ? foliage.grassInclusionMaskRevision
+            : foliage.grassExclusionMaskRevision;
+        bool& maskDirty = uploadInclusionMask
+            ? foliageType.proceduralInclusionMaskDirty
+            : foliageType.proceduralExclusionMaskDirty;
+        if (maskTexture.IsValid()
+            && maskTextureRevision == targetRevision
+            && !maskDirty)
         {
             return;
         }
 
         const u32 res = std::max(foliageType.proceduralDensityMapResolution, 1u);
-        const std::vector<float>& densityMap = densityMapIt->second;
         const usize texelCount = static_cast<usize>(res) * static_cast<usize>(res);
         if (densityMap.size() < texelCount)
         {
@@ -4433,7 +4448,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
         }
 
         bool uploaded = false;
-        if (!gpuTypeState.densityTexture.IsValid())
+        if (!maskTexture.IsValid())
         {
             u32 textureIndex = 0u;
             uploaded = renderer.RegisterRuntimeTextureRgba8(
@@ -4444,13 +4459,13 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 false);
             if (uploaded)
             {
-                gpuTypeState.densityTexture = Asset::AssetHandleBase{ textureIndex, 1u };
+                maskTexture = Asset::AssetHandleBase{ textureIndex, 1u };
             }
         }
         else
         {
             uploaded = renderer.UpdateRuntimeTextureRgba8(
-                gpuTypeState.densityTexture.index,
+                maskTexture.index,
                 Span<const u8>(pixels.data(), pixels.size()),
                 res,
                 res);
@@ -4458,7 +4473,8 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
 
         if (uploaded)
         {
-            gpuTypeState.densityTextureRevision = foliage.grassDensityRevision;
+            maskTextureRevision = targetRevision;
+            maskDirty = false;
         }
     };
 
@@ -4468,8 +4484,20 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
 
         for (u32 typeIdx = 0; typeIdx < foliage.foliageTypes.size(); ++typeIdx)
         {
-            const auto& foliageType = foliage.foliageTypes[typeIdx];
-            if (!Scene::IsProceduralGrassRenderType(foliageType.renderType) || !foliageType.enabled)
+            auto& foliageType = foliage.foliageTypes[typeIdx];
+            Scene::FoliageType normalizedType = foliageType;
+            Scene::ApplyFoliageTypeDefaults(normalizedType);
+            if (normalizedType.proceduralBaseDensity <= 0.0f)
+            {
+                normalizedType.proceduralBaseDensity = 0.5f;
+            }
+            normalizedType.proceduralCandidatesPerAxis = std::clamp(normalizedType.proceduralCandidatesPerAxis, 1u, 64u);
+            normalizedType.proceduralJitterStrength = std::clamp(normalizedType.proceduralJitterStrength, 0.0f, 1.0f);
+            normalizedType.proceduralCellSize = std::max(normalizedType.proceduralCellSize, 0.1f);
+            normalizedType.proceduralCullDistance = std::max(normalizedType.proceduralCullDistance, 0.0f);
+            normalizedType.proceduralPatchScale = std::max(normalizedType.proceduralPatchScale, 0.0001f);
+            normalizedType.proceduralPatchThreshold = std::clamp(normalizedType.proceduralPatchThreshold, 0.0f, 1.0f);
+            if (!Scene::IsProceduralGrassRenderType(normalizedType.renderType) || !normalizedType.enabled)
             {
                 continue;
             }
@@ -4486,7 +4514,8 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 continue;
             }
 
-            uploadDensityTextureIfNeeded(typeIdx, foliageType, gpuTypeState);
+            uploadMaskTextureIfNeeded(foliageType, true, gpuTypeState);
+            uploadMaskTextureIfNeeded(foliageType, false, gpuTypeState);
 
             std::array<u32, Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters> grassTextureIndices = {};
             for (u32 textureIndex = 0u;
@@ -4494,7 +4523,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                     && textureIndex < Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters;
                  ++textureIndex)
             {
-                const Asset::AssetID textureAssetId = foliageType.grassTextureParameters[textureIndex].texture;
+                const Asset::AssetID textureAssetId = normalizedType.grassTextureParameters[textureIndex].texture;
                 u32 resolvedTextureIndex = Genesis::kInvalidIndex;
                 if (textureAssetId.IsValid())
                 {
@@ -4521,12 +4550,12 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
             const u64 meshKey = BuildMeshKey(meshHandle);
 
             Scene::MeshComponent foliageMesh{};
-            foliageMesh.meshAssetId = foliageType.mesh;
-            foliageMesh.materialAssetId = foliageType.material;
-            foliageMesh.materialSlots = foliageType.materialSlots;
-            if (foliageMesh.materialSlots.empty() && foliageType.material.IsValid())
+            foliageMesh.meshAssetId = normalizedType.mesh;
+            foliageMesh.materialAssetId = normalizedType.material;
+            foliageMesh.materialSlots = normalizedType.materialSlots;
+            if (foliageMesh.materialSlots.empty() && normalizedType.material.IsValid())
             {
-                foliageMesh.materialSlots.push_back(foliageType.material);
+                foliageMesh.materialSlots.push_back(normalizedType.material);
             }
 
             struct ProceduralSubMeshPrep
@@ -4581,29 +4610,51 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
             }
 
             Render::ProceduralGrassTypeGPU typeGpu{};
-            typeGpu.seed = foliageType.proceduralSeed;
-            typeGpu.candidatesPerAxis = foliageType.proceduralCandidatesPerAxis;
-            typeGpu.densityMapTextureIndex = gpuTypeState.densityTexture.IsValid() ? gpuTypeState.densityTexture.index : Genesis::kInvalidIndex;
-            typeGpu.terrainLayerMaskCount = static_cast<u32>(std::min<usize>(foliageType.proceduralAllowedTerrainLayers.size(), 4u));
-            typeGpu.cellSize = foliageType.proceduralCellSize;
-            typeGpu.density = foliageType.density;
-            typeGpu.cullDistance = foliageType.proceduralCullDistance;
-            typeGpu.jitterStrength = foliageType.proceduralJitterStrength;
-            typeGpu.patchScale = foliageType.proceduralPatchScale;
-            typeGpu.patchThreshold = foliageType.proceduralPatchThreshold;
-            typeGpu.minScale = foliageType.minScale;
-            typeGpu.maxScale = foliageType.maxScale;
-            typeGpu.minHeight = foliageType.minHeight;
-            typeGpu.maxHeight = foliageType.maxHeight;
-            typeGpu.minSlope = foliageType.minSlope;
-            typeGpu.maxSlope = foliageType.maxSlope;
-            typeGpu.layerBlendMode = static_cast<u32>(foliageType.proceduralLayerBlendMode);
-            for (u32 maskIndex = 0u; maskIndex < typeGpu.terrainLayerMaskCount; ++maskIndex)
+            typeGpu.seed = normalizedType.proceduralSeed;
+            typeGpu.candidatesPerAxis = normalizedType.proceduralCandidatesPerAxis;
+            typeGpu.densityMapTextureIndex = gpuTypeState.inclusionMaskTexture.IsValid() ? gpuTypeState.inclusionMaskTexture.index : Genesis::kInvalidIndex;
+            typeGpu.terrainLayerMaskCount = 0u;
+            typeGpu.cellSize = normalizedType.proceduralCellSize;
+            typeGpu.density = normalizedType.proceduralBaseDensity;
+            typeGpu.cullDistance = normalizedType.proceduralCullDistance;
+            typeGpu.jitterStrength = normalizedType.proceduralJitterStrength;
+            typeGpu.patchScale = normalizedType.proceduralPatchScale;
+            typeGpu.patchThreshold = normalizedType.proceduralPatchThreshold;
+            typeGpu.minScale = normalizedType.minScale;
+            typeGpu.maxScale = normalizedType.maxScale;
+            typeGpu.minHeight = normalizedType.minHeight;
+            typeGpu.maxHeight = normalizedType.maxHeight;
+            typeGpu.minSlope = normalizedType.minSlope;
+            typeGpu.maxSlope = normalizedType.maxSlope;
+            typeGpu.layerBlendMode = static_cast<u32>(normalizedType.proceduralLayerBlendMode);
+            typeGpu.spawnMode = static_cast<u32>(normalizedType.proceduralSpawnMode);
+            typeGpu.inclusionMaskTextureIndex = gpuTypeState.inclusionMaskTexture.IsValid()
+                ? gpuTypeState.inclusionMaskTexture.index
+                : Genesis::kInvalidIndex;
+            typeGpu.exclusionMaskTextureIndex = gpuTypeState.exclusionMaskTexture.IsValid()
+                ? gpuTypeState.exclusionMaskTexture.index
+                : Genesis::kInvalidIndex;
+            const bool hasTerrainWeightTexture = (!terrain.weightmaps.empty() && terrain.weightmaps[0].gpuTexture.IsValid());
+            for (const Scene::GrassLayerMask& mask : normalizedType.proceduralAllowedTerrainLayers)
             {
-                const Scene::GrassLayerMask& mask = foliageType.proceduralAllowedTerrainLayers[maskIndex];
-                typeGpu.terrainLayerIndices[maskIndex] = mask.layerIndex;
-                typeGpu.terrainLayerMinWeights[maskIndex] = mask.minWeight;
-                typeGpu.terrainLayerInfluences[maskIndex] = mask.influence;
+                if (typeGpu.terrainLayerMaskCount >= 4u)
+                {
+                    break;
+                }
+                if (!hasTerrainWeightTexture)
+                {
+                    break;
+                }
+                if (mask.layerIndex < 0 || mask.layerIndex >= Scene::TerrainComponent::MaxPaintLayers)
+                {
+                    continue;
+                }
+
+                const u32 writeIndex = typeGpu.terrainLayerMaskCount;
+                typeGpu.terrainLayerIndices[writeIndex] = mask.layerIndex;
+                typeGpu.terrainLayerMinWeights[writeIndex] = mask.minWeight;
+                typeGpu.terrainLayerInfluences[writeIndex] = mask.influence;
+                ++typeGpu.terrainLayerMaskCount;
             }
 
             std::vector<Render::ProceduralGrassGridCellDispatchGPU> dispatchCells{};
@@ -4618,8 +4669,8 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 dispatchCells.push_back(out);
             }
 
-            const u32 grassShaderAssetHigh = static_cast<u32>(foliageType.grassShader.high & 0xFFFFFFFFull);
-            const u32 grassShaderAssetLow = static_cast<u32>(foliageType.grassShader.low & 0xFFFFFFFFull);
+            const u32 grassShaderAssetHigh = static_cast<u32>(normalizedType.grassShader.high & 0xFFFFFFFFull);
+            const u32 grassShaderAssetLow = static_cast<u32>(normalizedType.grassShader.low & 0xFFFFFFFFull);
             for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
             {
                 const ProceduralSubMeshPrep& prep = subMeshPreps[subMeshIndex];
@@ -4634,7 +4685,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 drawBatch.indexCount = prep.indexCount;
                 drawBatch.firstIndex = prep.indexOffset;
                 drawBatch.vertexOffset = 0;
-                drawBatch.castShadows = foliageType.castShadows;
+                drawBatch.castShadows = normalizedType.castShadows;
                 drawBatch.baseColor = Vec4::One();
                 drawBatch.materialType = Render::BindlessMeshDrawDesc::MaterialType::Lit;
                 drawBatch.roughness = 0.5f;
@@ -4681,22 +4732,22 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 drawBatch.grassShaderAssetHigh = grassShaderAssetHigh;
                 drawBatch.grassShaderAssetLow = grassShaderAssetLow;
                 drawBatch.grassFloatCount = std::min(
-                    static_cast<u32>(foliageType.grassFloatParameters.size()),
+                    static_cast<u32>(normalizedType.grassFloatParameters.size()),
                     Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters);
                 for (u32 floatIndex = 0u; floatIndex < drawBatch.grassFloatCount; ++floatIndex)
                 {
-                    drawBatch.grassFloatValues[floatIndex] = foliageType.grassFloatParameters[floatIndex].value;
+                    drawBatch.grassFloatValues[floatIndex] = normalizedType.grassFloatParameters[floatIndex].value;
                 }
                 drawBatch.grassVectorCount = std::min(
-                    static_cast<u32>(foliageType.grassVectorParameters.size()),
+                    static_cast<u32>(normalizedType.grassVectorParameters.size()),
                     Render::BindlessMeshDrawDesc::kMaxGrassVectorParameters);
                 for (u32 vectorIndex = 0u; vectorIndex < drawBatch.grassVectorCount; ++vectorIndex)
                 {
-                    const glm::vec4 value = foliageType.grassVectorParameters[vectorIndex].value;
+                    const glm::vec4 value = normalizedType.grassVectorParameters[vectorIndex].value;
                     drawBatch.grassVectorValues[vectorIndex] = Vec4(value.x, value.y, value.z, value.w);
                 }
                 drawBatch.grassTextureCount = std::min(
-                    static_cast<u32>(foliageType.grassTextureParameters.size()),
+                    static_cast<u32>(normalizedType.grassTextureParameters.size()),
                     Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters);
                 std::memcpy(
                     drawBatch.grassTextureIndices,
@@ -4718,7 +4769,9 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 gpuBatch.maxGeneratedInstances = std::max(foliage.maxGeneratedGrassInstances, 1u);
                 gpuBatch.generationRevision = HashCombine(
                     HashCombine(foliage.terrainHeightRevision, foliage.terrainPaintRevision),
-                    HashCombine(gpuTypeState.dispatchRevision, foliage.grassDensityRevision));
+                    HashCombine(
+                        gpuTypeState.dispatchRevision,
+                        HashCombine(foliage.grassInclusionMaskRevision, foliage.grassExclusionMaskRevision)));
 
                 renderer.SubmitProceduralGrassGpuBatch(gpuBatch);
                 ++drawCalls;
@@ -4727,7 +4780,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
 
             renderGroups += 1u;
             submittedInstances += static_cast<u32>(dispatchCells.size())
-                * (foliageType.proceduralCandidatesPerAxis * foliageType.proceduralCandidatesPerAxis);
+                * (normalizedType.proceduralCandidatesPerAxis * normalizedType.proceduralCandidatesPerAxis);
         }
 
         const auto endTimeGpu = std::chrono::high_resolution_clock::now();
@@ -4751,6 +4804,20 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
         foliage.stats.proceduralAverageInstancesPerDraw = foliage.proceduralGrassStats.averageInstancesPerDraw;
         foliage.stats.proceduralRenderSubmissionCpuMs = foliage.proceduralGrassStats.renderSubmissionCpuMs;
         foliage.stats.proceduralGrassGpuInstanceCapacity = std::max(foliage.maxGeneratedGrassInstances, 1u);
+        {
+            const Render::ProceduralGrassGpuDebugStats gpuDebugStats =
+                renderer.GetLastFrameProceduralGrassGpuDebugStats();
+            foliage.stats.proceduralGrassDroppedInstances = gpuDebugStats.droppedInstanceCount;
+            foliage.stats.proceduralGrassIndirectInstanceCount = gpuDebugStats.indirectInstanceCount;
+            foliage.stats.proceduralGrassRejectOutOfBounds = gpuDebugStats.rejectOutOfBoundsCount;
+            foliage.stats.proceduralGrassRejectInclusion = gpuDebugStats.rejectInclusionCount;
+            foliage.stats.proceduralGrassRejectExclusion = gpuDebugStats.rejectExclusionCount;
+            foliage.stats.proceduralGrassRejectLayer = gpuDebugStats.rejectLayerCount;
+            foliage.stats.proceduralGrassRejectPatch = gpuDebugStats.rejectPatchCount;
+            foliage.stats.proceduralGrassRejectHeight = gpuDebugStats.rejectHeightCount;
+            foliage.stats.proceduralGrassRejectSlope = gpuDebugStats.rejectSlopeCount;
+            foliage.stats.proceduralGrassRejectDensity = gpuDebugStats.rejectDensityCount;
+        }
         return;
     }
 
@@ -5020,6 +5087,14 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
     foliage.stats.proceduralUploadBytes = uploadedBytes;
     foliage.stats.proceduralAverageInstancesPerDraw = averageInstancesPerDraw;
     foliage.stats.proceduralRenderSubmissionCpuMs = foliage.proceduralGrassStats.renderSubmissionCpuMs;
+    foliage.stats.proceduralGrassRejectOutOfBounds = 0u;
+    foliage.stats.proceduralGrassRejectInclusion = 0u;
+    foliage.stats.proceduralGrassRejectExclusion = 0u;
+    foliage.stats.proceduralGrassRejectLayer = 0u;
+    foliage.stats.proceduralGrassRejectPatch = 0u;
+    foliage.stats.proceduralGrassRejectHeight = 0u;
+    foliage.stats.proceduralGrassRejectSlope = 0u;
+    foliage.stats.proceduralGrassRejectDensity = 0u;
 }
 
 void MainLoop::Run()

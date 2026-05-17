@@ -262,6 +262,19 @@ RULE:
 Foliage instances must be managed and submitted as FoliageWorld data, never as regular entity-mesh workflow. Only affected clusters may be dirtied/rebuilt/uploaded.
 
 ---
+
+### Scene/Runtime/Editor - Foliage Submission Cache Invalidation Contract
+
+WRONG:
+Mutating authored terrain foliage data in the editor and only marking the foliage component dirty, while leaving the grass visibility/submission caches reusable for the next viewport frame. That allows the editor to keep drawing stale mesh/material batch payloads after foliage type edits.
+
+CORRECT:
+When foliage authoring changes any render-affecting type data, invalidate the grass visibility cache and the grass submission cache immediately so the next frame rebuilds the visible draw payload from the updated foliage state.
+
+RULE:
+Editor foliage edits must invalidate cached grass visibility and submission state at the mutation boundary; do not rely on a later rebuild pass to make stale draws disappear.
+
+---
 ### Scene/Runtime/Editor - Terrain Shared Index + Descriptor Update Contract
 
 WRONG:
@@ -4449,3 +4462,39 @@ Keep procedural grass generation worker-threaded but frame-scoped: submit a budg
 RULE:
 Systems using `Genesis::Jobs::JobSystem` must honor pool lifetime semantics. If `ResetPool()` is called each frame, submitted jobs must complete before frame end; cross-frame deferral must use owned result queues, not live JobSystem work items.
 ---
+
+### Rendering/ProceduralGrass - Compute Descriptor Set Index Contract
+
+WRONG:
+Declaring procedural grass compute shader storage/sampler bindings at set = 1 while renderer allocates and binds only one compute descriptor set at set  . Compute dispatch runs without valid bound resources, leaving generated instance/counter/indirect outputs at zero.
+
+CORRECT:
+Keep procedural grass compute shader descriptor bindings aligned with renderer pipeline layout: if renderer binds one descriptor set, shader resources must use set = 0.
+
+RULE:
+For every compute path, shader descriptor set indices must exactly match the pipeline layout set order created and bound on CPU side; a set-index mismatch is a silent data-path break.
+
+
+### Runtime/Editor/Foliage - HISM Instance Transform Space Contract
+
+WRONG:
+Submitting HISM foliage instance matrices in terrain-local space directly to renderer instance buffers. Grass/procedural paths consumed world-space matrices, so terrain transforms (especially non-uniform scale/rotation) produced stretched/exploded foliage.
+
+CORRECT:
+Compose HISM instance matrices to world space at submission aggregation time (`terrainWorld * localInstance`) in both runtime and editor paths before uploading/binding instance buffers.
+
+RULE:
+All renderer-consumed foliage instance buffers must use world-space transforms, and runtime/editor HISM/procedural submission paths must agree on transform space.
+
+---
+
+### Rendering/HISM - Instance-Buffer Draw Parameters Must Use Absolute Material Indices And Preserve Grass Flags
+
+WRONG:
+Packing HISM/procedural instance-batch `GpuDrawParameters.materialIndex` as a batch-local index while uploading the batch material records into a high absolute draw-parameter range, and force-setting `grassRenderEnabled = 1` for every instance-buffer batch. This makes tree foliage sample unrelated materials and incorrectly execute grass-only shading overrides.
+
+CORRECT:
+When preparing instance-buffer HISM/procedural batches, write absolute SSBO indices that match the upload base offset, and preserve the authored `grassRenderEnabled` flag per batch so non-grass foliage keeps normal foliage material behavior.
+
+RULE:
+Any renderer path that uploads transforms/materials/draw-parameters into subranges of shared SSBOs must store absolute cross-buffer indices, not batch-local offsets. Grass-only shading flags must never be force-enabled for generic HISM foliage.

@@ -1,4 +1,17 @@
-ï»¿## TODO - GPU Grass Grid System Refactor (2026-05-17)
+## TODO - Procedural Grass Reliability Fixes (2026-05-17)
+
+### Plan
+- [x] Fix procedural grass local frustum plane transform to use inverse-transpose plane conversion.
+- [x] Wire procedural inclusion/exclusion mask texture assets into GPU grass generation payload.
+- [x] Prevent zero-output spawn modes by auto-initializing missing procedural density maps where inclusion data is required.
+- [x] Make compute `patchScale` affect patch noise sampling so authored patch size controls generation.
+- [x] Clamp procedural cell-size/cull-distance in tile update to avoid invalid tile math.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Implemented all five targeted procedural grass reliability fixes across scene update, runtime submission, and compute shader paths.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+## TODO - GPU Grass Grid System Refactor (2026-05-17)
 
 ### Plan
 - [x] Replace procedural grass tile-centric GPU contracts with grid-cell contracts (`GrassGridCellDispatchGPU`, `cellX/cellZ`) while preserving dedicated grass queue ownership and indirect rendering.
@@ -92,7 +105,7 @@
 - [x] Part 2: `renderStateHash` computed once per resolved-state rebuild, not every frame.
 - [x] Part 3: `sharedInstances` in `HISMRenderGroupCache`; all submesh groups reference one instance buffer, eliminating per-submesh transform duplication.
 - [x] Part 4: `instanceContentRevision` increments only when visible leaf set changes; upload revision is stable across pure render-state (material/shader) changes.
-- [x] Part 5: Relax `BuildHismFrustumHash` (both `MainLoop.cpp` and `EditorApp.cpp`) to quantized planes (~0.11Â° normal, 1/16 world-unit distance) to eliminate FP-noise cache misses.
+- [x] Part 5: Relax `BuildHismFrustumHash` (both `MainLoop.cpp` and `EditorApp.cpp`) to quantized planes (~0.11° normal, 1/16 world-unit distance) to eliminate FP-noise cache misses.
 - [x] Part 6: Gate `std::stable_sort` in `PrepareVisibleFoliageSubmissions` behind `m_foliageSubmissionsNeedSort` flag; skip sort on steady frames.
 - [x] Part 7: New `FoliageDebugStats` counters for all cache paths (hits/misses/rebuilds/avoided copies/sort skips).
 - [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
@@ -135,9 +148,9 @@
 
 ### Plan
 - [x] Root-cause: `GrassVisibilityCache` cached post-frustum visible cells keyed by camera cell only; frustum tests skipped on reuse frames; editor had explicit `!canReuseGrassVisibility` frustum-test guard.
-- [x] Rename `GrassVisibilityCache::visibleCells` â†’ `candidateCells` (distance-culled only); add `lastFrustumVisibleHash` field (`TerrainComponent.h`).
+- [x] Rename `GrassVisibilityCache::visibleCells` ? `candidateCells` (distance-culled only); add `lastFrustumVisibleHash` field (`TerrainComponent.h`).
 - [x] Runtime (`MainLoop.cpp`): restructure candidate/frustum stages; frustum tests always run on `candidateCells`; FNV-1a hash of visible cell set drives submission cache invalidation.
-- [x] Editor (`EditorApp.cpp`): compute quantised frustum-orientation hash (6 Ã— plane normals Ã— 512); include in `canReuseGrassSubmissions`; remove `!canReuseGrassVisibility` frustum-test guard; rename `GrassVisibleCellCacheUpdate` â†’ `GrassCandidateCellCacheUpdate`.
+- [x] Editor (`EditorApp.cpp`): compute quantised frustum-orientation hash (6 × plane normals × 512); include in `canReuseGrassSubmissions`; remove `!canReuseGrassVisibility` frustum-test guard; rename `GrassVisibleCellCacheUpdate` ? `GrassCandidateCellCacheUpdate`.
 - [x] Build validated: `GenesisEditor` compiled and linked clean.
 
 ### Review
@@ -153,7 +166,7 @@
 - [x] Add renderer frame diagnostics stats (timings + submission/resource counters) and surface them in render settings debug UI.
 - [x] Add warnings for `vkQueueWaitIdle` / `vkDeviceWaitIdle` when called during active frame rendering.
 - [x] Remove forced `vkQueueWaitIdle` from scene mesh invalidation and move resource destruction onto frame retire queues.
-- [ ] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
 
 ### Review
 - Added explicit zones: `WaitForFrameFence`, `ResourceDeletionQueueFlush`, `AcquireSwapchainImage`, `ResetFrameFence`, `FlushRenderQueues`, `BuildCommandBuffers`, `BufferUploadFlush`, `TextureUploadFlush`, `DescriptorGarbageCollection`, `SubmitCommandBuffers`, `PresentSwapchainImage`, `GPUProfilerResolve`, and `ImGuiRender`.
@@ -444,7 +457,7 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - Added shared LOD selection utility `Scene::SelectLODByDistance(...)` in the Scene module with hysteresis + clamped output.
 - Refactored terrain chunk LOD selection (`ComputeTerrainChunkLOD`) to use the shared selector while preserving existing neighbor clamp/skirt/chunk rebuild behavior.
 - Integrated static mesh LOD selection for runtime/editor submission paths with safe fallback toward lower indices up to `LOD 0` when a selected LOD mesh cannot resolve.
-- Added Mesh inspector â€œMesh LODsâ€ viewer support: LOD list, per-LOD vertex/index count display, distance display, and manual preview LOD override.
+- Added Mesh inspector “Mesh LODs” viewer support: LOD list, per-LOD vertex/index count display, distance display, and manual preview LOD override.
 - Validation: `Build_CMakeTools` for target `GenesisEditor` succeeded; touched-file diagnostics report no errors.
 
 # TODO - Foliage Mesh Selection Crash Guard (2026-05-16)
@@ -659,7 +672,7 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - [x] Rebuild `GenesisEditor` to pick up the VulkanBindless.cpp descriptor layout change.
 
 ## Review
-- Root cause 1: `VulkanBindless::CreateLayouts()` declared binding 7 (DrawParameters SSBO) with `VK_SHADER_STAGE_VERTEX_BIT` only. Four fragment shaders directly read `drawParams[fragDrawIndex]` â€” Vulkan validation fired, causing exit code 1 and silently garbage-ing all per-draw terrain metadata (splat map indices, layer counts) in the fragment stage.
+- Root cause 1: `VulkanBindless::CreateLayouts()` declared binding 7 (DrawParameters SSBO) with `VK_SHADER_STAGE_VERTEX_BIT` only. Four fragment shaders directly read `drawParams[fragDrawIndex]` — Vulkan validation fired, causing exit code 1 and silently garbage-ing all per-draw terrain metadata (splat map indices, layer counts) in the fragment stage.
 - Root cause 2: `TERRAIN_DEBUG_SPLAT_OUTPUT` was `0` in `Terrain.frag.glsl`, so the dedicated terrain pipeline fell through to full layer blending with no visible debug proof that splat sampling was working.
 - Fix: binding 7 now uses `VERTEX_BIT | FRAGMENT_BIT`; `TERRAIN_DEBUG_SPLAT_OUTPUT` is `1`.
 - All affected SPVs recompiled and deployed; `GenesisEditor` rebuilt successfully.
@@ -4595,7 +4608,7 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 	- extended `VisibleMeshSubmission` with stable material/batch keys and prepared texture-slot fields,
 	- added a preparation phase that sorts visible packets by stable batch/material identity, prepares unique mesh residency once per mesh, deduplicates texture-slot resolution once per visible texture asset, and marks packets ready before draw flush,
 	- reduced flush to prepared-packet translation plus skinning upload and current renderer submission.
-- Architectural outcome: runtime scene submission now has a distinct gather â†’ prepare â†’ flush shape, so future async streaming or stronger batching work can start from explicit prepared packets instead of per-draw residency side effects.
+- Architectural outcome: runtime scene submission now has a distinct gather ? prepare ? flush shape, so future async streaming or stronger batching work can start from explicit prepared packets instead of per-draw residency side effects.
 - Verification: `GenesisEditor` built successfully through the CMake `GenesisEditor` target after the change.
 
 # TODO - Runtime Scene Submission Gather/Flush Split (2026-04-04)
@@ -8209,7 +8222,7 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - Refactored `ApplyFoliageBrush(...)` to scene-aware projection/raycast flow while preserving terrain foliage batching ownership:
 - erase now measures world-space brush distance,
 - paint/single placement raycast against generic foliage surfaces,
-- instances are still stored in the owning terrain componentâ€™s local space and remain batch/instance rendered (not entity-based).
+- instances are still stored in the owning terrain component’s local space and remain batch/instance rendered (not entity-based).
 - Updated editor foliage workflow (`SubmitTerrainPreviewVisualization`) to:
 - use terrain raycasts for terrain sculpt/paint tabs,
 - use generic foliage-surface raycasts for foliage preview/placement,
@@ -8318,4 +8331,60 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - Updated procedural density painting to increment density revision and mark affected tiles dirty via revision-aware invalidation.
 - Updated runtime/editor callsites to pass terrain handle and `jobSystem` into procedural grass updates.
 - Updated Scene module CMake deps to include `Genesis::JobSystem` for the new worker integration.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+
+
+## TODO - Procedural Grass Automatic Spawn + Inclusion/Exclusion Masks (2026-05-17)
+
+### Plan
+- [ ] Add explicit procedural grass mask authoring/state contracts (spawn mode defaults, inclusion/exclusion mask CPU data, dirty flags, GPU texture handles, paint mode enum).
+- [ ] Refactor procedural grass painting to target inclusion or exclusion masks (with erase support) and dirty overlapping grid cells plus GPU mask upload revisions.
+- [ ] Update runtime GPU upload path to push inclusion/exclusion masks only when dirty and bind those textures into procedural compute payloads.
+- [ ] Update procedural generation logic (CPU fallback + compute shader) to use automatic spawn + inclusion/exclusion factors with height/slope/layer/noise filters.
+- [ ] Update foliage panel authoring UI for procedural grass spawn/mask workflow and keep compatibility defaults so assigning a mesh shows grass automatically.
+
+## TODO - Procedural GPU Grass Compute->Indirect Path Fix (2026-05-17)
+
+### Plan
+- [ ] Trace and verify GPU data contract alignment across CPU dispatch structs, compute shader inputs, and renderer buffer bindings.
+- [ ] Fix any struct/layout/stride/index mismatches that prevent compute from appending instances or writing indirect instance count.
+- [ ] Add minimal debug-safe guards so zero-generation states are detectable without masking failures.
+- [ ] Validate with focused build: cmake --build build --config Debug --target GenesisEditor.
+
+### Review
+- Root cause: procedural grass compute shader declared all buffers/textures at descriptor set 1 while renderer created/bound only one compute set at set  , so compute resources were effectively unbound.
+- Fix: updated ProceduralGrassGenerate.comp.glsl bindings from set = 1 to set = 0 for dispatch/type/instance/counter/indirect buffers and terrain/density/mask samplers.
+- Validation: cmake --build build --config Debug --target GenesisEditor succeeded and recompiled ProceduralGrassGenerate.comp.glsl.
+
+### Plan Status
+- [x] Trace and verify GPU data contract alignment across CPU dispatch structs, compute shader inputs, and renderer buffer bindings.
+- [x] Fix any struct/layout/stride/index mismatches that prevent compute from appending instances or writing indirect instance count.
+- [x] Add minimal debug-safe guards so zero-generation states are detectable without masking failures.
+- [x] Validate with focused build: cmake --build build --config Debug --target GenesisEditor.
+
+
+## TODO - Foliage HISM Transform Space Fix (2026-05-17)
+
+### Plan
+- [x] Trace foliage HISM transform space from scene data to renderer submission for runtime/editor.
+- [x] Convert HISM merged/shared instance uploads to world-space matrices (`terrainWorld * localInstance`) for parity with procedural grass path.
+- [x] Validate with focused build: `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Root cause: HISM foliage submissions used terrain-local instance transforms while renderer grass/HISM instance decode expected world-space matrices.
+- Fixed runtime HISM shared-instance aggregation and editor HISM group aggregation to compose terrain world transform before upload.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain vs Foliage vs Procedural Grass Draw Path Split (2026-05-17)
+
+### Plan
+- [x] Make terrain draw routing explicit so only terrain chunk submissions receive terrain paint/material preparation and the terrain pipeline.
+- [x] Fix HISM/procedural instance-batch renderer prep so non-grass foliage batches keep foliage material behavior instead of being force-tagged as grass.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added an explicit runtime terrain-draw flag on visible mesh submissions so only real terrain chunks go through terrain paint preparation and `SubmitBindlessTerrainDraw(...)`.
+- Fixed renderer instance-batch draw-parameter packing to use absolute SSBO material indices for HISM/procedural batches, matching the uploaded range instead of sampling unrelated low-index materials.
+- Fixed the instance-batch prep path to preserve `grassRenderEnabled = 0` for mesh foliage HISM, so trees no longer inherit grass shading overrides.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.

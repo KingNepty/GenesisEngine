@@ -305,11 +305,28 @@ CachedPipeline VulkanPipeline::CreateGraphicsPipeline(const GraphicsPipelineDesc
     u32 instanceOffset = 0;
 
     const bool hasInstanceBinding = (desc.instanceVertexBindingStride > 0);
+    // Reflection attribute order is not guaranteed by location. Build pipeline
+    // input offsets in ascending location order so instance-matrix columns map
+    // deterministically to locations 4..7.
+    std::array<u32, ShaderReflectionData::kMaxVertexAttributes> attrOrder{};
+    for (u32 i = 0; i < mergedReflection.vertexAttributeCount; ++i)
+    {
+        attrOrder[i] = i;
+    }
+    std::sort(
+        attrOrder.begin(),
+        attrOrder.begin() + mergedReflection.vertexAttributeCount,
+        [&](u32 lhs, u32 rhs)
+        {
+            return mergedReflection.vertexAttributes[lhs].location
+                < mergedReflection.vertexAttributes[rhs].location;
+        });
 
     for (u32 i = 0; i < mergedReflection.vertexAttributeCount; ++i)
     {
-        const u32 attrLocation = mergedReflection.vertexAttributes[i].location;
-        const VkFormat attrFmt = mergedReflection.vertexAttributes[i].format;
+        const u32 reflectionIndex = attrOrder[i];
+        const u32 attrLocation = mergedReflection.vertexAttributes[reflectionIndex].location;
+        const VkFormat attrFmt = mergedReflection.vertexAttributes[reflectionIndex].format;
 
         u32 fmtSize = 4u;
         switch (attrFmt)
@@ -337,7 +354,7 @@ CachedPipeline VulkanPipeline::CreateGraphicsPipeline(const GraphicsPipelineDesc
         {
             // Assign to per-vertex binding (binding 0).
             vertexAttribs[i].binding = 0;
-            vertexAttribs[i].offset  = mergedReflection.vertexAttributes[i].offset;
+            vertexAttribs[i].offset  = mergedReflection.vertexAttributes[reflectionIndex].offset;
             totalStride += fmtSize;
         }
     }

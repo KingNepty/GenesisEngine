@@ -383,6 +383,12 @@ public:
     [[nodiscard]] VkDescriptorSetLayout Set1Layout()        const { return m_set1Layout; }
     [[nodiscard]] VkDescriptorSet       Set0()              const { return m_set0; }
     [[nodiscard]] VkDescriptorSet       Set1(u32 frameIndex) const;
+    [[nodiscard]] bool                  TryGetTextureBinding(
+        u32 index,
+        VkImageView& outImageView,
+        VkSampler& outSampler,
+        VkImageLayout& outLayout) const;
+    [[nodiscard]] VkSampler             DefaultSampler() const { return m_defaultSampler; }
     [[nodiscard]] bool                  IsInitialized()     const { return m_pipelineLayout != VK_NULL_HANDLE; }
 
 private:
@@ -432,6 +438,9 @@ private:
     // Simple free-list: track which slots are occupied.
     u32  m_textureSlotUsed[kMaxBindlessTextures / 32]{};   ///< Bitmask of used slots.
     u32  m_textureCount = 0;
+    VkImageView   m_textureViews[kMaxBindlessTextures]{};
+    VkSampler     m_textureSamplers[kMaxBindlessTextures]{};
+    VkImageLayout m_textureLayouts[kMaxBindlessTextures]{};
 };
 
 } // namespace Genesis::Render

@@ -149,6 +149,20 @@ enum class GrassGenerationMode : u32
     GPUCompute = 1u,
 };
 
+enum class GrassSpawnMode : u32
+{
+    Automatic = 0u,
+    PaintedInclusion = 1u,
+    AutomaticWithExclusion = 2u,
+    AutomaticWithInclusionAndExclusion = 3u
+};
+
+enum class GrassMaskPaintMode : u32
+{
+    Inclusion = 0u,
+    Exclusion = 1u,
+};
+
 struct GrassLayerMask
 {
     int layerIndex = -1;
@@ -266,6 +280,10 @@ struct FoliageType
     std::vector<GrassTextureParameter> grassTextureParameters{};
 
     // Procedural grass fields (used when renderType == ProceduralGrass)
+    GrassSpawnMode proceduralSpawnMode = GrassSpawnMode::AutomaticWithExclusion;
+    float proceduralBaseDensity = 0.5f;
+    AssetHandle proceduralInclusionMaskTexture = AssetHandle::Invalid();
+    AssetHandle proceduralExclusionMaskTexture = AssetHandle::Invalid();
     uint32_t proceduralSeed = 12345;
     float proceduralCellSize = 8.0f;
     float proceduralCullDistance = 80.0f;
@@ -276,6 +294,10 @@ struct FoliageType
     uint32_t proceduralDensityMapResolution = 512;
     GrassLayerBlendMode proceduralLayerBlendMode = GrassLayerBlendMode::WeightedSum;
     std::vector<GrassLayerMask> proceduralAllowedTerrainLayers{};
+    std::vector<float> proceduralInclusionMask{};
+    std::vector<float> proceduralExclusionMask{};
+    bool proceduralInclusionMaskDirty = true;
+    bool proceduralExclusionMaskDirty = true;
 };
 
 struct FoliageInstance
@@ -348,6 +370,9 @@ struct GrassTypeGPU
     f32 terrainLayerInfluences[4] = {};
 
     u32 layerBlendMode = 0u;
+    u32 spawnMode = 0u;
+    u32 inclusionMaskTextureIndex = kInvalidIndex;
+    u32 exclusionMaskTextureIndex = kInvalidIndex;
 };
 
 struct GrassGenerationCounterGPU
@@ -362,8 +387,10 @@ struct ProceduralGrassGpuTypeState
     u64 dispatchHash = 0ull;
     u64 dispatchRevision = 0ull;
     u64 lastSubmittedDispatchRevision = 0ull;
-    Asset::AssetHandleBase densityTexture = Asset::AssetHandleBase::Invalid();
-    u64 densityTextureRevision = 0ull;
+    Asset::AssetHandleBase inclusionMaskTexture = Asset::AssetHandleBase::Invalid();
+    Asset::AssetHandleBase exclusionMaskTexture = Asset::AssetHandleBase::Invalid();
+    u64 inclusionMaskTextureRevision = 0ull;
+    u64 exclusionMaskTextureRevision = 0ull;
 };
 
 struct GrassTileGenerationJob
@@ -909,6 +936,14 @@ struct TerrainFoliageComponent
         u32 proceduralGrassDroppedInstances = 0u;
         u32 proceduralGrassGpuInstanceCapacity = 0u;
         u32 proceduralGrassIndirectInstanceCount = 0u;
+        u32 proceduralGrassRejectOutOfBounds = 0u;
+        u32 proceduralGrassRejectInclusion = 0u;
+        u32 proceduralGrassRejectExclusion = 0u;
+        u32 proceduralGrassRejectLayer = 0u;
+        u32 proceduralGrassRejectPatch = 0u;
+        u32 proceduralGrassRejectHeight = 0u;
+        u32 proceduralGrassRejectSlope = 0u;
+        u32 proceduralGrassRejectDensity = 0u;
         f32 proceduralGrassComputeGpuMs = 0.0f;
         f32 proceduralGrassRenderGpuMs = 0.0f;
     };
@@ -945,6 +980,7 @@ struct TerrainFoliageComponent
     GrassSubmissionCache grassSubmissionCache{};
 
     std::unordered_map<u32, std::unordered_map<ProceduralGrassTileKey, ProceduralGrassTile, ProceduralGrassTileKeyHasher>> proceduralTiles{};
+    // Legacy serialized inclusion-mask storage kept for backward compatibility.
     std::unordered_map<u32, std::vector<float>> proceduralDensityMaps{};
     std::unordered_map<u32, ProceduralGrassGpuTypeState> proceduralGpuTypes{};
     std::unordered_map<u32, ProceduralGrassRenderGroupCache> proceduralRenderGroupCaches{};
@@ -955,6 +991,8 @@ struct TerrainFoliageComponent
     u32 maxGrassGenerationJobsPerFrame = 8u;
     u32 maxGrassTileUploadsPerFrame = 4u;
     u64 terrainHeightRevision = 1ull;
+    u64 grassInclusionMaskRevision = 1ull;
+    u64 grassExclusionMaskRevision = 1ull;
     u64 grassDensityRevision = 1ull;
     u64 terrainPaintRevision = 1ull;
     u64 lastObservedTerrainHeightHash = 0ull;
@@ -994,7 +1032,8 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
                                   const glm::vec2& worldXZ,
                                   float radius,
                                   float strength,
-                                  bool erase);
+                                  bool erase,
+                                  GrassMaskPaintMode paintMode);
 
 void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                                  TerrainHandle terrainHandle,

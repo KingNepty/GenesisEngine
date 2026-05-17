@@ -342,6 +342,9 @@ struct ProceduralGrassTypeGPU
     f32 terrainLayerInfluences[4] = {};
 
     u32 layerBlendMode = 0u;
+    u32 spawnMode = 0u;
+    u32 inclusionMaskTextureIndex = Genesis::kInvalidIndex;
+    u32 exclusionMaskTextureIndex = Genesis::kInvalidIndex;
 };
 
 struct ProceduralGrassGpuBatchDesc
@@ -468,6 +471,22 @@ struct BindlessMeshStats
     f32 sortTimeMs = 0.0f;
     f32 materialLookupTimeMs = 0.0f;
     f32 descriptorLookupTimeMs = 0.0f;
+};
+
+struct ProceduralGrassGpuDebugStats
+{
+    u32 gpuBatchCount = 0u;
+    u32 generatedInstanceCount = 0u;
+    u32 droppedInstanceCount = 0u;
+    u32 indirectInstanceCount = 0u;
+    u32 rejectOutOfBoundsCount = 0u;
+    u32 rejectInclusionCount = 0u;
+    u32 rejectExclusionCount = 0u;
+    u32 rejectLayerCount = 0u;
+    u32 rejectPatchCount = 0u;
+    u32 rejectHeightCount = 0u;
+    u32 rejectSlopeCount = 0u;
+    u32 rejectDensityCount = 0u;
 };
 
 struct RendererFrameDiagnostics
@@ -700,6 +719,9 @@ public:
 
     /// @brief Returns previous-frame bindless scene draw stats.
     [[nodiscard]] BindlessMeshStats GetLastFrameBindlessMeshStats() const;
+
+    /// @brief Returns previous-frame procedural grass GPU compute counters.
+    [[nodiscard]] ProceduralGrassGpuDebugStats GetLastFrameProceduralGrassGpuDebugStats() const;
 
     /// @brief Returns previous-frame renderer diagnostics used for stall analysis.
     [[nodiscard]] RendererFrameDiagnostics GetLastFrameDiagnostics() const;

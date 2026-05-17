@@ -170,6 +170,7 @@ private:
         bool                    isFoliage = false;
         bool                    meshResident = false;
         Scene::TerrainComponent* terrain = nullptr;
+        bool                    useTerrainDrawPath = false;
         u32                     terrainResolvedLod = 0u;
         bool                    grassRenderEnabled = false;
         u32                     grassShaderAssetHigh = 0u;

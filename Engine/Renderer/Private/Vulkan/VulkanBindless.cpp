@@ -541,6 +541,37 @@ void VulkanBindless::WriteTextureSlot(
     vkUpdateDescriptorSets(m_device->Device(), 1, &write, 0, nullptr);
 }
 
+bool VulkanBindless::TryGetTextureBinding(
+    u32 index,
+    VkImageView& outImageView,
+    VkSampler& outSampler,
+    VkImageLayout& outLayout) const
+{
+    if (!IsInitialized() || index >= kMaxBindlessTextures)
+    {
+        return false;
+    }
+
+    const u32 word = index / 32u;
+    const u32 bit = index % 32u;
+    if ((m_textureSlotUsed[word] & (1u << bit)) == 0)
+    {
+        return false;
+    }
+
+    const VkImageView imageView = m_textureViews[index];
+    const VkSampler sampler = m_textureSamplers[index];
+    if (imageView == VK_NULL_HANDLE || sampler == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    outImageView = imageView;
+    outSampler = sampler;
+    outLayout = m_textureLayouts[index];
+    return true;
+}
+
 u32 VulkanBindless::RegisterTexture(VkImageView imageView, VkSampler sampler, VkImageLayout layout)
 {
     GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
@@ -569,6 +600,9 @@ u32 VulkanBindless::RegisterTexture(VkImageView imageView, VkSampler sampler, Vk
     }
 
     ++m_textureCount;
+    m_textureViews[slotIndex] = imageView;
+    m_textureSamplers[slotIndex] = (sampler != VK_NULL_HANDLE) ? sampler : m_defaultSampler;
+    m_textureLayouts[slotIndex] = layout;
 
     WriteTextureSlot(slotIndex, imageView, sampler, layout);
 
@@ -586,6 +620,9 @@ void VulkanBindless::UpdateTexture(u32 index, VkImageView imageView, VkSampler s
     const u32 bit = index % 32;
     GEN_ASSERT((m_textureSlotUsed[word] & (1u << bit)) != 0, "Texture slot is not allocated");
 
+    m_textureViews[index] = imageView;
+    m_textureSamplers[index] = (sampler != VK_NULL_HANDLE) ? sampler : m_defaultSampler;
+    m_textureLayouts[index] = layout;
     WriteTextureSlot(index, imageView, sampler, layout);
 }
 
@@ -605,6 +642,9 @@ void VulkanBindless::UnregisterTexture(u32 index)
     }
 
     m_textureSlotUsed[word] &= ~(1u << bit);
+    m_textureViews[index] = VK_NULL_HANDLE;
+    m_textureSamplers[index] = VK_NULL_HANDLE;
+    m_textureLayouts[index] = VK_IMAGE_LAYOUT_UNDEFINED;
     if (m_textureCount > 0) { --m_textureCount; }
 }
 
