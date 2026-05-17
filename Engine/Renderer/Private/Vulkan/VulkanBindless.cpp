@@ -174,7 +174,9 @@ bool VulkanBindless::CreateLayouts()
         bindings[7].binding    = 7;
         bindings[7].type       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[7].count      = 1;
-        bindings[7].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        // DrawParameters is read by both vertex (for transform/drawIndex resolution) and
+        // fragment (for terrain splat maps, material type, layer blending in LightingPass/Terrain).
+        bindings[7].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
         m_set1Layout = CreateDescriptorSetLayout(dev, bindings, 8);
         if (m_set1Layout == VK_NULL_HANDLE)
@@ -620,6 +622,25 @@ void VulkanBindless::UpdateTransforms(u32 frameIndex, const GpuTransform* transf
     std::memcpy(buf.mappedData, transforms, sizeof(GpuTransform) * count);
 }
 
+void VulkanBindless::UpdateTransformsRange(
+    u32 frameIndex,
+    u32 firstIndex,
+    const GpuTransform* transforms,
+    u32 count)
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+    GEN_ASSERT((firstIndex + count) <= kMaxTransforms, "Transform range exceeds maximum");
+
+    auto& buf = m_transformBuffers[frameIndex];
+    GEN_ASSERT(buf.mappedData != nullptr, "Transform buffer not persistently mapped");
+
+    std::memcpy(
+        static_cast<u8*>(buf.mappedData) + (sizeof(GpuTransform) * firstIndex),
+        transforms,
+        sizeof(GpuTransform) * count);
+}
+
 void VulkanBindless::UpdateMaterials(u32 frameIndex, const GpuMaterial* materials, u32 count)
 {
     GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
@@ -630,6 +651,25 @@ void VulkanBindless::UpdateMaterials(u32 frameIndex, const GpuMaterial* material
     GEN_ASSERT(buf.mappedData != nullptr, "Material buffer not persistently mapped");
 
     std::memcpy(buf.mappedData, materials, sizeof(GpuMaterial) * count);
+}
+
+void VulkanBindless::UpdateMaterialsRange(
+    u32 frameIndex,
+    u32 firstIndex,
+    const GpuMaterial* materials,
+    u32 count)
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+    GEN_ASSERT((firstIndex + count) <= kMaxMaterials, "Material range exceeds maximum");
+
+    auto& buf = m_materialBuffers[frameIndex];
+    GEN_ASSERT(buf.mappedData != nullptr, "Material buffer not persistently mapped");
+
+    std::memcpy(
+        static_cast<u8*>(buf.mappedData) + (sizeof(GpuMaterial) * firstIndex),
+        materials,
+        sizeof(GpuMaterial) * count);
 }
 
 void VulkanBindless::UpdateSceneData(u32 frameIndex, const GpuSceneData& sceneData)
@@ -671,6 +711,25 @@ void VulkanBindless::UpdateDrawParameters(
     GEN_ASSERT(buf.mappedData != nullptr, "Draw-parameter buffer not persistently mapped");
 
     std::memcpy(buf.mappedData, drawParameters, sizeof(GpuDrawParameters) * count);
+}
+
+void VulkanBindless::UpdateDrawParametersRange(
+    u32 frameIndex,
+    u32 firstIndex,
+    const GpuDrawParameters* drawParameters,
+    u32 count)
+{
+    GEN_ASSERT(IsInitialized(), "VulkanBindless not initialized");
+    GEN_ASSERT(frameIndex < kMaxFramesInFlight, "Frame index out of range");
+    GEN_ASSERT((firstIndex + count) <= kMaxDrawRecords, "Draw-parameter range exceeds maximum");
+
+    auto& buf = m_drawParameterBuffers[frameIndex];
+    GEN_ASSERT(buf.mappedData != nullptr, "Draw-parameter buffer not persistently mapped");
+
+    std::memcpy(
+        static_cast<u8*>(buf.mappedData) + (sizeof(GpuDrawParameters) * firstIndex),
+        drawParameters,
+        sizeof(GpuDrawParameters) * count);
 }
 
 void VulkanBindless::UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData)

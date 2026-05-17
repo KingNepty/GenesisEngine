@@ -32,6 +32,18 @@ struct MeshComponent
     /// @brief Optional explicit mesh asset override.
     Asset::AssetID meshAssetId{};
 
+    /// @brief Enables automatic distance-based LOD selection for imported mesh assets.
+    bool enableLOD = true;
+
+    /// @brief Hysteresis applied to distance-based LOD transitions.
+    f32 lodHysteresis = 15.0f;
+
+    /// @brief Runtime-selected LOD index used as hysteresis anchor.
+    u32 currentLOD = 0u;
+
+    /// @brief Editor preview override (-1 = auto selection).
+    i32 previewLOD = -1;
+
     /// @brief Visibility for rendering and picking.
     bool visible = true;
 

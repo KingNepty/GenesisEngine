@@ -1,3 +1,715 @@
+## TODO - Grass Render State Resolve + Submission Hotpath Optimization (2026-05-17)
+
+### Plan
+- [x] Add renderer-side `GrassResolvedRenderState` cache on HISM grass batches and mark it dirty only on mesh/material/shader/pipeline/instance/LOD-affecting changes.
+- [x] Rework `DrawSubmittedGrassBatches()` to consume a resolved/sorted submitted batch list (no per-batch unordered-map lookup in hot loops), with sorting only when batch cache membership/state changes.
+- [x] Eliminate redundant bind churn in grass shadow/main/gbuffer loops by tracking last pipeline/descriptors/vertex/index/instance bindings and rebinding only on change.
+- [x] Merge compatible grass submissions into shared renderer batch keys so one draw covers one grass type/material/LOD state where possible.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added renderer-side `GrassResolvedRenderState` on each grass HISM batch, including resolved main/shadow/gbuffer pipelines, descriptor sets, and mesh/instance/index buffer handles.
+- `DrawSubmittedGrassBatches()` now builds a submitted-batch pointer list once, resolves state only when dirty, and sorts only when batch membership/order or render-state revisions change.
+- Grass loops in shadow/main/gbuffer passes now consume the resolved batch list and skip redundant binds by tracking last-bound pipeline/descriptors/vertex/index/instance buffers.
+- Compatibility `SubmitGrassBatch(...)` now uses deterministic state-based batch keys and hashed instance revisions, enabling stable batch reuse and reducing redundant draw splitting.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - HISM Foliage CPU Cache Optimization (2026-05-17)
+
+### Plan
+- [x] Add stable HISM visibility/render-group cache data to foliage runtime state, with revision keys for camera cell, frustum, cull settings, and foliage data.
+- [x] Reuse visible leaf lists and render groups when camera/foliage/material state is unchanged, and merge grass leaves by mesh/material/shader/LOD/shadow state before renderer submission.
+- [x] Move merged group instance data behind persistent upload revisions so unchanged groups do not rebuild or upload instance buffers every frame.
+- [x] Split Tracy zones around foliage CPU stages and renderer grass draw stages so the remaining cost is visible.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added per-HISM-tree visibility and render-group caches keyed by camera cell/frustum/cull settings/render state/foliage revision.
+- Runtime foliage submission now consumes cached visible leaves and submits merged HISM groups instead of one submission per visible leaf.
+- Renderer HISM batch uploads now reuse capacity-grown instance buffers and only copy merged instance data when the upload revision changes.
+- Added split Tracy zones for cache update/group build/instance upload plus grass pipeline/material/buffer/draw hot spots.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - HISM Foliage CPU 8-Part Optimization (2026-05-17)
+
+### Plan
+- [x] Part 1: `HISMTypeResolvedState` per-type cache in `MainLoop` keyed by terrain+type; skip per-submesh mesh/material resolve when asset keys are unchanged.
+- [x] Part 2: `renderStateHash` computed once per resolved-state rebuild, not every frame.
+- [x] Part 3: `sharedInstances` in `HISMRenderGroupCache`; all submesh groups reference one instance buffer, eliminating per-submesh transform duplication.
+- [x] Part 4: `instanceContentRevision` increments only when visible leaf set changes; upload revision is stable across pure render-state (material/shader) changes.
+- [x] Part 5: Relax `BuildHismFrustumHash` (both `MainLoop.cpp` and `EditorApp.cpp`) to quantized planes (~0.11° normal, 1/16 world-unit distance) to eliminate FP-noise cache misses.
+- [x] Part 6: Gate `std::stable_sort` in `PrepareVisibleFoliageSubmissions` behind `m_foliageSubmissionsNeedSort` flag; skip sort on steady frames.
+- [x] Part 7: New `FoliageDebugStats` counters for all cache paths (hits/misses/rebuilds/avoided copies/sort skips).
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- `HISMTypeResolvedState` is a `MainLoop`-owned cache (keyed `terrainRuntimeKey ^ typeIndex+1`) that stores per-submesh indexOffset/indexCount/materialKey/resolvedMaterial and a precomputed `renderStateHash`. Re-resolve fires only when mesh/material/shader/castShadows asset IDs change.
+- `HISMRenderGroupCache` now carries `sharedInstances` (one flat instance buffer per visible revision) and `instanceContentRevision` (only advances when the leaf set or foliage revision changes). All submesh groups point into this single buffer; per-submesh `group.instances` is left empty.
+- `BuildHismFrustumHash` quantises each plane normal to 1/512 resolution and distance to 1/16, eliminating view-matrix floating-point noise as a source of per-frame visibility rebuilds.
+- `m_foliageSubmissionsNeedSort` is reset to `false` each frame and set `true` only when `rebuildRenderGroups` fires for any type. `PrepareVisibleFoliageSubmissions` skips the `stable_sort` entirely on steady frames.
+- `ClearMeshViewCache` now also clears `m_hismResolvedStateCache` to prevent stale resolved state after scene reload.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage HISM Renderer Path (2026-05-17)
+
+### Plan
+- [x] Replace grass-focused cell submission with foliage-type runtime + HISM tree data (`FoliageTypeRuntime`, `FoliageHISMTree`, hierarchical cluster nodes, stable instance-map rebuild flow) while keeping authored foliage settings intact.
+- [x] Build one spatial tree per foliage type, rebuild only when that type changes, and switch runtime/editor culling to hierarchical visible-leaf traversal instead of per-instance grass packaging.
+- [x] Add deferred dirty-visible leaf upload bookkeeping so unchanged or invisible leaves do not upload cluster instance data, and expose requested HISM stats/Tracy timings.
+- [x] Add a dedicated renderer HISM submission path for foliage leaves so grass bypasses generic bindless mesh submission and no longer becomes per-instance `BindlessMeshDrawDesc` payloads.
+- [x] Integrate paint/erase stroke flow so foliage tree rebuilds are deferred until stroke end, and update docs/lessons if this introduces or fixes a durable contract.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor`.
+
+## TODO - Real Grass Batch Renderer (2026-05-17)
+
+### Plan
+- [x] Add a dedicated public grass batch submission API and private renderer-owned grass batch storage; remove grass from the per-item grass draw queue path.
+- [x] Convert runtime and editor grass submission seams to emit one batch per mesh/material/shader/submesh group with many instance transforms instead of one `BindlessMeshDrawDesc` per grass instance.
+- [x] Record dedicated grass batch draws in renderer shadow/main/gbuffer passes without appending grass back into `sceneDrawQueue` or `DrawSubmittedBindlessMeshes()` sorting/input queues.
+- [x] Preserve existing grass material/shader parameter ABI, shadow behavior, and cache reuse while ensuring each grass draw uses `instanceCount > 1`.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added `Render::GrassRenderBatchDesc` plus `Renderer::SubmitGrassBatch(...)`, and switched `SubmitBindlessGrassDraw(...)` into a compatibility wrapper over the new batch API instead of routing through `SubmitBindlessMeshDraw(...)`.
+- Renderer now owns dedicated `grassBatches` storage, prepares grass instance state in its own bindless buffer range, and records batched grass draws directly in the shadow, opaque main, and gbuffer passes.
+- Runtime and editor foliage submission now collapse adjacent grass draws with identical mesh/material/grass state into one renderer batch with many instance transforms.
+- Grass is no longer appended back into `sceneDrawQueue`, so `DrawSubmittedBindlessMeshes()` keeps its heavy sort/queue prep scoped to generic scene + non-grass foliage only.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Grass Frustum Culling Fix (2026-05-17)
+
+### Plan
+- [x] Root-cause: `GrassVisibilityCache` cached post-frustum visible cells keyed by camera cell only; frustum tests skipped on reuse frames; editor had explicit `!canReuseGrassVisibility` frustum-test guard.
+- [x] Rename `GrassVisibilityCache::visibleCells` → `candidateCells` (distance-culled only); add `lastFrustumVisibleHash` field (`TerrainComponent.h`).
+- [x] Runtime (`MainLoop.cpp`): restructure candidate/frustum stages; frustum tests always run on `candidateCells`; FNV-1a hash of visible cell set drives submission cache invalidation.
+- [x] Editor (`EditorApp.cpp`): compute quantised frustum-orientation hash (6 × plane normals × 512); include in `canReuseGrassSubmissions`; remove `!canReuseGrassVisibility` frustum-test guard; rename `GrassVisibleCellCacheUpdate` → `GrassCandidateCellCacheUpdate`.
+- [x] Build validated: `GenesisEditor` compiled and linked clean.
+
+### Review
+- Grass CPU cost now drops correctly when the camera rotates grass out of the frustum, not just when the camera moves far enough to change cells.
+- `candidateCells` is a stable distance-culled pre-pass; frustum tests refine it to `visibleCellKeys` every frame at low cost (just iterating already-resident candidates).
+- Submission cache reuse requires both the candidate set AND frustum orientation to be unchanged; any rotation causing frustum hash mismatch triggers one submission rebuild.
+
+## TODO - EndFrame Stall Diagnostics + Idle-Wait Guardrails (2026-05-17)
+
+
+### Plan
+- [x] Add detailed Tracy/CPU zones around frame fence wait, acquire, retire flush, frame-graph compile/execute, queue submit, present, and profiler resolve seams.
+- [x] Add renderer frame diagnostics stats (timings + submission/resource counters) and surface them in render settings debug UI.
+- [x] Add warnings for `vkQueueWaitIdle` / `vkDeviceWaitIdle` when called during active frame rendering.
+- [x] Remove forced `vkQueueWaitIdle` from scene mesh invalidation and move resource destruction onto frame retire queues.
+- [ ] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added explicit zones: `WaitForFrameFence`, `ResourceDeletionQueueFlush`, `AcquireSwapchainImage`, `ResetFrameFence`, `FlushRenderQueues`, `BuildCommandBuffers`, `BufferUploadFlush`, `TextureUploadFlush`, `DescriptorGarbageCollection`, `SubmitCommandBuffers`, `PresentSwapchainImage`, `GPUProfilerResolve`, and `ImGuiRender`.
+- Added `RendererFrameDiagnostics` contract (`Renderer.h`) + renderer-side tracking (`GetLastFrameDiagnostics()`) and surfaced values through runtime/editor into `RenderSettingsPanel` (`Renderer Frame Diagnostics`).
+- Added runtime warning hooks (`WarnQueueWaitIdleDuringFrame`, `WarnDeviceWaitIdleDuringFrame`) at all Renderer-side queue/device idle call sites.
+- Replaced mesh-invalidation hard stall path with deferred retire-queue destruction (`RetireBuffer`) instead of immediate queue idle + destroy.
+- Validation note: compile/link reached `GenesisEditor` link step, but final link failed with `LNK1168` because `build/bin/Debug/GenesisEditor.exe` was in use.
+
+## TODO - Bindless Mesh Queue Split For Foliage/Grass (2026-05-17)
+
+### Plan
+- [x] Split renderer submission queues into generic scene, foliage, and grass paths, and add dedicated prep seams `DrawSubmittedFoliageBatches()` / `DrawSubmittedGrassBatches()`.
+- [x] Route runtime/editor foliage submissions to dedicated renderer APIs so grass bypasses generic submission by default.
+- [x] Add bindless mesh stats (submitted item classes, draw/bind counters, sort/material/descriptor timings) and surface them in Render Settings.
+- [x] Keep grass out of selection/picking/outline paths by default and preserve shadow submission only when explicitly enabled (`castShadows=true`).
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added dedicated renderer queue APIs: `SubmitBindlessFoliageDraw(...)`, `SubmitBindlessGrassDraw(...)`, plus queue prep seams `DrawSubmittedFoliageBatches()` and `DrawSubmittedGrassBatches()`.
+- `SubmitBindlessMeshDraw(...)` now routes foliage and grass payloads into dedicated queues, preventing grass from being queued as generic scene items.
+- Runtime/editor foliage submit paths now call dedicated foliage/grass submission APIs; grass cached submissions no longer use generic submit.
+- Grass prep path now avoids per-frame sort work (`DrawSubmittedGrassBatches()` keeps cache-grouped order), while the heavy material-state sort in `DrawSubmittedBindlessMeshes()` is limited to generic + non-grass foliage ranges.
+- Added `Render::BindlessMeshStats` + `Renderer::GetLastFrameBindlessMeshStats()` and propagated these counters/timings into `Scene::RenderSettingsComponent` and `RenderSettingsPanel` (`Bindless Mesh Stats` section).
+- Frame draw order now calls `DrawSubmittedFoliageBatches()` and `DrawSubmittedGrassBatches()` before `DrawSubmittedBindlessMeshes()` in both runtime and editor loops.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Grass Cell Culling + Submission Cache Stabilization (2026-05-17)
+
+### Plan
+- [x] Replace remaining full/near-full foliage cell scans in grass culling with camera-cell candidate range queries only.
+- [x] Add explicit grass visibility cache state (last camera cell, last cull distance, dirty flag, visible cell keys) and invalidate on foliage/settings changes.
+- [x] Add persistent grass submission cache grouped by render state and rebuild only when visible cells or relevant foliage settings change.
+- [x] Route terrain foliage submission loops to cached visible cells and cached grouped submissions; avoid per-frame full cell/instance rebuild work when camera cell is unchanged.
+- [x] Split Tracy zones for candidate build, visibility cache update, frustum tests, submission cache build, cached submit, and buffer uploads.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Candidate cell generation in runtime/editor now always uses camera-local cell ranges derived from cell size and max cull distance; full map scan fallback paths were removed.
+- Added `GrassVisibilityCache` and `GrassSubmissionCache` to terrain foliage state, and dirtied both caches from foliage mutation/rebuild paths.
+- Runtime foliage culling now performs candidate lookup -> distance-to-cell-bounds test -> frustum-AABB test and caches visible cell keys.
+- Runtime builds persistent grass submission groups (`GrassRenderGroup`) across visible cells when dirty, and reuses cached grass submissions when visibility/submission caches are unchanged.
+- Editor `TerrainSubmitFoliage` now reuses cached visible grass cells and cached grass draw descriptors when camera cell/cull state is unchanged, and skips grass instance traversal in that reuse path.
+- Added/renamed Tracy zones: `GrassBuildCandidateCellRange`, `GrassVisibleCellCacheUpdate`, `GrassCellFrustumTests`, `GrassSubmissionCacheBuild`, `GrassSubmitCachedGroups`, and `GrassInstanceBufferUploads`.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Grass SubmissionCPU Indirect/Cache Optimization Pass (2026-05-17)
+
+### Plan
+- [x] Add explicit grass submission counters (draw/indirect/batches/binds/submitted instances/submission CPU) to foliage stats contracts and UI surfaces.
+- [x] Add visibility-cell cache state (`lastGrassVisibilityCell`, `grassVisibilityDirty`) in foliage runtime state.
+- [x] Reuse visible grass cell list and prebuilt grass submissions when camera remains in the same visibility cell and foliage data is unchanged.
+- [x] Keep grass defaults aligned with low-cost paths (no shadow/picking by default) while preserving existing runtime render behavior.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added new grass submission stat fields to `TerrainFoliageComponent::PerformanceStats`, `Runtime::MainLoop::FoliageDebugStats`, `RenderSettingsComponent`, and the Render Settings panel foliage section.
+- Runtime foliage submission now tracks a per-terrain grass visibility/submission cache keyed by terrain entity and camera grass cell.
+- When camera remains in the same grass visibility cell and foliage data is unchanged, runtime now reuses cached visible cell keys and cached grass submissions, skipping per-batch/per-instance grass submission rebuild for that frame.
+- Foliage rebuilds now mark grass visibility cache dirty, and cache is refreshed on the next non-reuse frame.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Grass Frame-Time Growth Diagnosis + Fix (2026-05-17)
+
+### Plan
+- [x] Add targeted Tracy foliage zones for update/cull/build/rebuild/upload/sort/debug/paint/erase/submission seams.
+- [x] Add per-frame grass counters for cells checked, uploads/bytes, reallocations, descriptor/material/shader bind proxies, and debug row counts.
+- [x] Remove total-grass-scaling per-frame costs by switching foliage cell checks to near-camera keyed lookups and reusing persistent scratch buffers.
+- [x] Ensure unchanged frames perform zero grass upload/descriptors work and no full-instance debug iteration.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added Tracy CPU zones with requested labels across foliage update (`FoliageSystem::Update`), visible-list build, cell culling, batch rebuild, instance upload, distance culling, sorting, stats collection, painting, erase query, and renderer foliage submission seams.
+- Runtime and editor foliage submission now build candidate cell keys around the camera using cell-size/cull-distance ranges instead of scanning the entire foliage cell map every frame.
+- Fixed a culling-key regression in both runtime/editor candidate builders: `FoliageCellKey` now initializes `{x, y, z}` explicitly (`y=0`), and the no-candidate path no longer falls back to all cells. This removes hidden per-frame total-cell iteration that scaled with total grass count.
+- Replaced per-batch temporary vector churn with persistent scratch vectors that grow by doubling (`ReserveWithDoubling`) and tracked foliage vector reallocations.
+- Reduced foliage submission hot-loop overhead by prebuilding per-submesh submission templates (runtime `VisibleMeshSubmission` + editor `BindlessMeshDrawDesc`) and reserving worst-case batch submission capacity once, instead of rebuilding constant grass/material payloads for every instance.
+- Added and surfaced new per-frame counters in foliage stats contracts + Render Settings/Foliage UI: grass cells total/checked, visible grass instances, grass batch rebuilds, upload counts/bytes, descriptor updates, material/shader bind proxies, sorting count, collision/raycast registrations, and debug rows drawn.
+- Runtime foliage sort now skips the sort path for opaque grass-only submission sets, and records `grassSortingCount` only when sorting is actually needed.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage Submission CPU Hotspot Pass (2026-05-17)
+
+### Plan
+- [x] Identify foliage frame-time overhead sources beyond draw-call count in runtime/editor submission paths.
+- [x] Remove avoidable per-cell/per-instance overhead in hot loops (grass-cell detection scan and repeated material-key hashing in runtime).
+- [x] Add explicit foliage submission CPU timing stat so runtime/editor can validate impact live.
+- [x] Validate with focused `GenesisEditor` debug build.
+
+### Review
+- Runtime foliage submission now determines visible grass cells from cell batch metadata (after dirty rebuild) instead of scanning cell instance IDs + hash lookups each frame.
+- Runtime foliage submission now precomputes per-submesh transparency and submission material keys once per batch/submesh, removing repeated per-instance hash-combine/material-key work in inner loops.
+- Added `submissionCpuMs` to `TerrainFoliageComponent::PerformanceStats` and propagated it to runtime/editor render settings as `foliageSubmissionCpuMs`.
+- Surfaced `Submission CPU` in foliage stats UIs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage Grass Visibility + Cull Default Regression Fix (2026-05-17)
+
+### Plan
+- [x] Trace grass visibility regression in foliage rebuild/submission flow.
+- [x] Remove runtime rebuild-time stomping of foliage authored settings.
+- [x] Remove hardcoded foliage cull distances from grass/tree default helper path.
+- [x] Validate with focused `GenesisEditor` debug build.
+- [x] Record regression lesson in `tasks/lessons.md`.
+
+### Review
+- Root cause: `RebuildFoliageBatches(...)` called `ApplyFoliageTypeDefaults(...)` on every dirty rebuild, and that helper force-set grass cull distances to hardcoded values.
+- Fix: rebuild now uses normalization-only (`NormalizeFoliageTypeSettings`) and no longer re-applies defaults every update.
+- Hardcoded grass/tree cull-distance assignments were removed from `ApplyFoliageTypeDefaults(...)`.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage Cell Culling + Dirty Cell Batch Submission (2026-05-16)
+
+### Plan
+- [x] Replace frame-global foliage batch flow with cell-based foliage data (`FoliageCellKey`, `FoliageCell`, per-cell batch lists keyed by type/mesh/material/shader/render type).
+- [x] Keep stable foliage instance IDs and move cell storage to ID-based membership (cells store instance IDs, not per-frame instance iteration arrays).
+- [x] Update foliage paint/erase mutation paths so only overlapping/affected cells are queried and marked dirty.
+- [x] Update runtime/editor foliage frame submission to cull cells first, skip invisible cells, and only rebuild/upload dirty batches when a dirty cell is visible.
+- [x] Set grass defaults and collision behavior to requested low-cost defaults (`castShadows=false`, `enableCollision=false`, short cull range, no per-instance physics/raycast registration).
+- [x] Add requested foliage-cell CPU stats/timings to scene/runtime/editor stats surfaces.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Replaced global foliage batches with cell-owned data (`cells`, `instanceIdToIndex`, `dirtyCellSet`) and introduced per-cell batch rebuild (`RebuildFoliageCellBatches`) so dirty work is now cell-local.
+- Runtime/editor foliage submission now culls cells first, skips culled cells wholesale, and rebuilds/uploads only visible dirty cell batches.
+- Foliage paint/erase now update cell-local membership by instance ID and mark only affected cells/types dirty; erase queries gather only overlapping cells.
+- Grass defaults are now enforced through `ApplyFoliageTypeDefaults(...)` (`castShadows=false`, `enableCollisions=false`, `cullStart=40`, `cullEnd=100`).
+- Added expanded foliage stats and CPU timings to `TerrainFoliageComponent::PerformanceStats`, `RenderSettingsComponent`, and `RenderSettingsPanel`.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Animator Controller Source Candidate Selection Regression (2026-05-16)
+
+### Plan
+- [x] Trace `.ganimator` save/load ownership and cross-check existing lessons/contracts for controller hydration and state-graph persistence.
+- [x] Localize the source-overwrite seam in linked-controller save flow and apply a minimal fix that prevents weaker/empty instances from winning.
+- [ ] Validate with touched-file diagnostics and a focused `GenesisEditor` debug build.
+- [ ] Record the regression lesson after validation.
+
+### Review
+- Root cause: `SaveLinkedAnimatorControllerSources(...)` deduplicated by `controllerAssetId` using the first registry match, so duplicate linked animators could overwrite `.ganimator` with stale or authoring-empty payloads.
+- Fix: gather one candidate per controller using an authored-data score (state graphs, motion graphs, clips, parameters, transitions), prefer richer/non-empty candidates, and add a final empty-authoring guard that rehydrates from source before write or refuses the save.
+- Expected behavior: `.ganimator` source writes no longer regress by selecting a weaker linked entity payload when multiple entities reference the same controller.
+
+### Follow-up (2026-05-16)
+- Root cause: `AnimatorBlendTreePanel` still exposed editable clip/blend controls for graph-authored states when no simple output pose-source was available, which wrote only legacy `state.blendTree` fallback while runtime continued evaluating `motionGraphId`.
+- Additional bug: when a simple graph pose source was editable, fallback synchronization (`stateEntry.blendTree = tree`) ran before UI edits, so clip changes made later in the frame were not mirrored.
+- Fix: block legacy edits for non-simple graph-authored states (show guidance + return), and move fallback synchronization to run after all blend-tree UI edits.
+- Expected behavior: clip assignment in Blend Tree Details now either edits the active motion graph output source or is explicitly blocked instead of silently doing nothing.
+
+### Follow-up 2 (2026-05-16)
+- Root cause: `.ganimator` save path overwrote destination files directly with no transactional safety, no backup, and no regression guard against abrupt authoring loss.
+- Fix: harden `SaveAnimatorToGanimator(...)` with: (1) authoring-regression guard against destructive score drops and graph/state loss, (2) automatic `.bak` backup before write, (3) temp-file write + roundtrip parse verification + atomic replace fallback.
+- Expected behavior: writer bugs or bad upstream payloads can no longer silently flatten complex controllers; previous authored data remains recoverable from `.bak`.
+
+## TODO - Foliage Rendering Optimization v1 (2026-05-16)
+
+### Plan
+- [x] Extend foliage data contracts and defaults (cast/receive/collision flags, grass defaults, cull defaults, batch-key fields).
+- [x] Expand foliage batch rebuild/stats to track visible/culled/grass/tree/shadow counts, batch counts, dirty uploads, and keep dirty-type rebuild behavior.
+- [x] Integrate runtime foliage submission with per-type distance culling + mesh LOD selection and render-settings stat aggregation.
+- [x] Integrate editor foliage submission with matching culling/LOD behavior and render-settings stat aggregation.
+- [x] Add render settings panel foliage stats + foliage GPU timing readout and add foliage panel checkboxes for `Cast Shadows` and `Enable Collisions`.
+- [x] Persist new foliage type fields in scene serialization with backward-compatible loading.
+- [x] Validate with focused `GenesisEditor` debug build.
+
+### Review
+- Added foliage type authoring flags (`castShadows`, `receiveShadows`, `enableCollisions`) and expanded foliage batch keys to include shadow flags for stable grouping contracts.
+- Added grass defaults helper (`castShadows=false`, short cull range, lower default density) and kept runtime rebuild paths normalization-only so user overrides are not stomped every frame.
+- Runtime/editor foliage submission now:
+- applies hard distance culling per type,
+- tags foliage draws explicitly (`isFoliage`) for dedicated renderer timing buckets,
+- records visible/culled/draw/shadow/upload stats into `RenderSettingsComponent`.
+- Added foliage mesh LOD selection integration using the shared mesh LOD selector in both runtime and editor foliage submission seams.
+- Added dirty-instance-upload behavior (`batch.dirty`) so per-frame upload counters only advance when a batch changed.
+- Render Settings panel now shows requested foliage stats and GPU timing buckets (`Foliage`, `Grass`, `Tree`, including shadow timing contributions).
+- Foliage panel now exposes `Cast Shadows` and `Enable Collisions` on selected foliage type settings.
+- Scene serialization upgraded to version `63` and now persists foliage shadow/collision flags via `TFS` records with backward-compatible load behavior.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage CPU Submission Optimization v2 (2026-05-16)
+
+### Problem
+Grass foliage causes high CPU time because the editor and runtime submission paths do per-instance work for every grass blade:
+- Per-instance material resolution (`TryResolveEffectiveMaterial`) with asset lookups
+- Per-instance bounds computation (`ComputeIndexRangeLocalBounds` / `TryComputeLocalSubMeshBounds`) walking vertex/index data
+- Per-instance frustum culling checks
+- Per-instance draw descriptor construction
+
+The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndexedIndirect` with `instanceCount > 1`). Draws with identical mesh/material state are batched into a single indirect call. The bottleneck is the CPU-side submission loop, not the GPU draw count.
+
+### Plan
+- [x] Move material resolution outside the instance loop (once per batch/submesh, not per instance)
+- [x] Compute mesh bounds once per batch/submesh instead of per instance per submesh
+- [x] Simplify per-instance loop to: transform, distance cull, submit
+- [x] Apply the same optimization to both editor (`EditorApp.cpp`) and runtime (`MainLoop.cpp`) submission paths
+- [x] Validate with focused `GenesisEditor` debug build
+
+### Review
+- Editor path (`EditorApp.cpp`): Added `SubMeshPrep` struct to hold pre-computed per-submesh data (index offset/count, slot material, local bounds, resolved material). Material resolution and bounds computation now run once per batch before the instance loop. The instance loop only does: transform, distance cull, build model, frustum cull (using pre-computed bounds), and submit.
+- Runtime path (`MainLoop.cpp`): Added `LodSubMeshData` / `SubMeshPrep` structs to hold pre-computed per-submesh data per LOD level. All LOD entries are resolved upfront, then submesh data (bounds, material) is pre-computed for each LOD level. The instance loop selects the appropriate LOD data and uses pre-computed submesh info instead of recomputing per instance.
+- Both paths now hoist batch-constant work (grass parameter copying, shader asset IDs, render type flags) outside the instance loop.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain Rendering Optimization v1 (2026-05-16)
+
+### Plan
+- [x] Add terrain shared index buffer cache keyed by (chunkResolution, lodLevel, useSkirts) and route chunk mesh rebuilds to shared index handles.
+- [x] Keep chunk vertex payloads per chunk while reusing shared index handles for LOD0-LOD3 without per-frame recreation.
+- [x] Add terrain submission batching by pipeline/material/weightmap set/LOD/index buffer in runtime and editor submission seams.
+- [x] Prevent terrain descriptor/weightmap updates from running every frame and emit a debug warning when repeated every frame.
+- [x] Expand terrain stats to include batch/state-change counters, LOD distribution, geometry totals, and terrain GPU timings.
+- [x] Validate with focused `GenesisEditor` debug build.
+
+### Review
+- Added `TerrainSharedIndexBufferCache` and wired terrain chunk rebuilds to resolve/store shared index handles per LOD while preserving per-chunk vertex mesh handles.
+- Runtime and editor terrain submission now consume shared index payloads (with topology safety fallback) and forward shared index buffer keys to renderer residency so index GPU buffers are reused across chunks.
+- Renderer scene-mesh residency now supports shared index buffer caching keyed by `sharedIndexBufferKey`, preventing duplicate GPU index buffer uploads/destruction for matching terrain topology.
+- Runtime/editor terrain draw prep now caches terrain paint descriptor payload per terrain per frame instead of recomputing per chunk.
+- Added descriptor-update watchdog warnings when terrain weightmap/descriptors update every frame for long streaks.
+- Expanded terrain stats contracts and panel output with `terrainBatchCount`, material/index/vertex bind counters, and aggregate terrain GPU time.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain Chunk Submission + Aggressive LOD Optimization (2026-05-16)
+
+### Plan
+- [x] Raise default terrain chunk resolution to performance-oriented values (129 default, 64 optional high-detail mode).
+- [x] Set aggressive default terrain LOD thresholds (0/80/180/350) in core terrain defaults and editor creation/recovery seams.
+- [x] Add `TerrainComponent::maxRenderDistance` (default 1500) and enforce chunk distance culling in runtime/editor submission.
+- [x] Keep terrain submission no-rebuild contract: LOD and culling changes do not rebuild terrain chunk meshes.
+- [x] Expand terrain render stats surfaced in Render Settings (total/visible/submitted/culled chunks, draw calls, pipeline/descriptor binds, LOD distribution, triangles, GPU terrain times).
+- [x] Persist terrain max render distance in scene serialization and keep backward compatibility with older scene versions.
+- [x] Validate via focused `GenesisEditor` build.
+
+### Review
+- Updated terrain defaults for chunk and LOD behavior in `TerrainComponent` and editor creation/recovery paths.
+- Added chunk render-distance culling in both `MainLoop` and `EditorApp` terrain submission loops, including chunk-cap overflow accounting as culled.
+- Preserved no-rebuild-on-LOD-change behavior by only changing submission-time visibility/selection, not chunk rebuild flows.
+- Added and surfaced expanded terrain submission stats required for regression/perf verification.
+- Scene format bumped to `62` to persist `maxRenderDistance` while preserving legacy load paths.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain GPU Performance Debug Mode (2026-05-16)
+
+### Plan
+- [x] Add terrain GPU debug controls to `RenderSettingsComponent` and expose them in `RenderSettingsPanel`.
+- [x] Apply debug controls in runtime/editor terrain submission (forced LOD, chunk cap, terrain shadow toggle, layer-0-only blend mode, flat terrain shader mode, terrain overlay suppression).
+- [x] Add terrain submission stats (chunks/draws/tris/verts/LOD distribution) and surface them in the Render Settings panel.
+- [x] Add terrain GPU timestamp markers for terrain shadow, terrain main pass, terrain material sampling, and terrain debug overlay pass.
+- [x] Validate with focused `GenesisEditor` build.
+
+### Review
+- Extended scene-level render settings with terrain GPU debug toggles and live terrain stats fields.
+- Render Settings panel now includes a dedicated Terrain GPU Debug section with controls and Terrain GPU Stats readout.
+- Runtime and editor terrain submission now support forced chunk LOD, optional chunk submission cap, terrain-only shadow disable, terrain layer blending disable (layer-0-only), and flat-shaded terrain material override.
+- Editor/runtime submission now records per-frame terrain chunk/draw/triangle/vertex totals and terrain LOD distribution.
+- Added GPU timestamp markers in the Vulkan renderer for `Terrain shadow pass`, `Terrain main pass`, `Terrain material sampling`, and `Terrain debug overlay pass` to isolate terrain GPU costs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Generic Mesh LOD Support + Terrain LOD Unification (2026-05-16)
+
+### Plan
+- [x] Add generic mesh LOD data contracts (`MeshLOD`, mesh-asset `lods`) with backward-compatible LOD0 defaulting for existing mesh assets.
+- [x] Add shared distance-based LOD selector utility with hysteresis and range clamping.
+- [x] Integrate static mesh rendering LOD selection + safe fallback toward LOD0 when selected LOD mesh is invalid/unloaded.
+- [x] Refactor terrain chunk LOD selection to use the shared distance LOD selector while preserving neighbor clamp/skirts/rebuild behavior.
+- [x] Add Mesh Viewer inspector support to list mesh LODs, show counts/distances, and manually select preview LOD.
+- [x] Validate with `GenesisEditor` build and touched-file diagnostics, then record lessons/review.
+
+## TODO - Foliage Paint/Grid/Batch Performance Optimization (2026-05-16)
+
+### Plan
+- [x] Add compact foliage spatial grid/state in terrain foliage data to support nearby cell queries and per-type dirty tracking.
+- [x] Replace foliage brush spacing/erase whole-array scans with nearby-cell candidate queries and incremental index maintenance.
+- [x] Change foliage batch rebuild path to dirty-type/full-rebuild modes instead of always rebuilding from all instances.
+- [x] Add foliage performance stats (instances, grass count, grouped draw calls, uploads, dirty batches, CPU update ms) and expose them in the Foliage panel.
+- [x] Validate with a focused `GenesisEditor` build.
+
+### Review
+- Added runtime/editor foliage acceleration state in `TerrainFoliageComponent`: spatial cells keyed in local-space XZ, per-instance cell/type slot arrays, per-type instance index lists, and dirty type/cell tracking.
+- `ApplyFoliageBrush(...)` now uses nearby spatial cell candidate lists for spacing checks and erase brush selection, then performs swap-back removals with incremental spatial/type index updates.
+- Foliage paint/erase now marks only affected foliage type(s) dirty for batch rebuild; type and cell dirty ownership is tracked explicitly.
+- `RebuildFoliageBatches(...)` now supports dirty-type rebuilds (plus full rebuild fallback), updates foliage stats, and clears dirty type/cell tracking on commit.
+- Added a Foliage panel `Performance Stats` section so live validation can verify instance totals, grass totals, grouped draw-call estimate, dirty batch count, per-frame upload count, and foliage update CPU time.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+### Review
+- Added generic mesh LOD contracts to asset descriptors: `Asset::MeshLOD` plus `AssetDescriptor::lods`, with `.genasset` format bump to v5 and AssetDB bump to v3.
+- Implemented backward-compatible migration: mesh descriptors loaded from legacy formats now synthesize `LOD 0` automatically from the owning mesh asset ID.
+- Added shared LOD selection utility `Scene::SelectLODByDistance(...)` in the Scene module with hysteresis + clamped output.
+- Refactored terrain chunk LOD selection (`ComputeTerrainChunkLOD`) to use the shared selector while preserving existing neighbor clamp/skirt/chunk rebuild behavior.
+- Integrated static mesh LOD selection for runtime/editor submission paths with safe fallback toward lower indices up to `LOD 0` when a selected LOD mesh cannot resolve.
+- Added Mesh inspector “Mesh LODs” viewer support: LOD list, per-LOD vertex/index count display, distance display, and manual preview LOD override.
+- Validation: `Build_CMakeTools` for target `GenesisEditor` succeeded; touched-file diagnostics report no errors.
+
+# TODO - Foliage Mesh Selection Crash Guard (2026-05-16)
+
+## Plan
+- [x] Trace non-terrain foliage selection flow for unsafe terrain-component creation during per-frame preview.
+- [x] Stop implicit foliage-owner creation from preview/hover paths and keep creation behind explicit panel action.
+- [x] Preserve static-mesh foliage raycast eligibility even after a mesh owns foliage data.
+- [x] Validate with focused `GenesisEditor` build.
+
+## Review
+- `SubmitTerrainPreviewVisualization(...)` now resolves foliage owners without creating new `TerrainComponent` data while selecting/hovering meshes.
+- `DrawFoliagePanel()` no longer auto-creates foliage owner data on mesh selection; it presents an explicit `Enable Foliage On Selected Mesh` action instead.
+- Static mesh surface filtering no longer rejects entities solely because they also carry `TerrainComponent`, so foliage raycasts continue hitting mesh owners.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Foliage Mesh Terrain Owner Access (2026-05-16)
+
+## Plan
+- [x] Let the foliage tool resolve a selected mesh terrain as a valid foliage owner, not just an authored terrain patch.
+- [x] Create a foliage owner component on first use so the panel can edit foliage data on custom imported terrain meshes.
+- [x] Keep terrain panel selection gated to real terrain patches so mesh foliage owners do not become terrain-edit targets.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- The foliage panel no longer blocks on "No terrain entity available" when a mesh terrain is selected.
+- Foliage ownership now accepts a selected mesh surface with a transform and creates a default `TerrainComponent` only as foliage storage, not as a terrain authoring surface.
+- Terrain panel selection now stays terrain-patch-only, so the custom mesh foliage owner does not hijack terrain creation/edit UI.
+- Runtime visible-mesh submission now keeps foliage-only owners rendering as normal meshes while still allowing terrain-owned foliage batches to submit.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Foliage Terrain Patch Owner Recovery Fix (2026-05-16)
+
+## Plan
+- [x] Trace why the foliage panel still reports no terrain data even when foliage is opened independently.
+- [x] Extend foliage owner resolution to treat recoverable `TerrainPatch` entities as valid foliage roots.
+- [x] Rebuild `GenesisEditor` to verify the shared resolver compiles cleanly.
+
+## Review
+- Added a shared `ResolveFoliageTerrainEntity(...)` helper in `EditorApp.cpp` so foliage UI and brush preview both accept:
+- selected terrain-owned entities,
+- last-used terrain-owned entities,
+- first recoverable terrain entities,
+- first mesh-only `TerrainPatch` entities that can be promoted through `TryGetOrRecoverTerrainComponent(...)`.
+- Updated the no-owner message to mention terrain patches explicitly.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Foliage Static-Mesh Brush Projection Fix (2026-05-16)
+
+## Plan
+- [x] Trace foliage tool editor interaction flow to confirm where static-mesh paint diverges from terrain paint.
+- [x] Ensure foliage brush context enables surface-ray projection when the hovered foliage surface is a static mesh.
+- [x] Adjust scene foliage paint candidate projection so surface-ray projected strokes distribute candidates in the hit surface plane instead of world XZ.
+- [x] Validate with focused `GenesisEditor` build.
+
+## Review
+- Updated `EditorApp::SubmitTerrainPreviewVisualization(...)` so foliage brush contexts enable `useSurfaceRayProjection` for static-mesh hits (not just single placement mode).
+- Updated `Scene::ApplyFoliageBrush(...)` paint candidate generation to:
+- build tangent/bitangent vectors from the hit surface normal for projected strokes,
+- distribute brush offsets in that surface plane,
+- cast candidates along the original viewport pick direction with a small backoff to avoid immediate self-hit precision artifacts.
+- This preserves terrain downward projection behavior while fixing static-mesh brush placement paths that previously biased candidates toward terrain-only/downward hits.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Foliage Slot Labels + Effective Material Resolution Parity (2026-05-16)
+
+## Plan
+- [x] Add foliage slot labels in the foliage panel based on mesh submesh metadata so users can target the right slot indices.
+- [x] Align editor foliage draw material resolution with runtime effective-material logic (slot override -> imported slot -> fallback) to prevent untextured foliage when explicit slot assets are missing.
+- [x] Validate with focused `GenesisEditor` build.
+
+## Review
+- Foliage panel slot UI now resolves mesh slot layout from `.gena` submesh metadata and displays labels as `Material Slot N (SubmeshName)` when available.
+- Editor foliage submission now builds a mesh material context from batch slot arrays and resolves each submesh draw via `MaterialResolver::TryResolveEffectiveMaterial(...)`, matching runtime fallback behavior.
+- This fixes cases where foliage looked untextured/white because editor path previously skipped imported-slot fallback and required explicit slot asset assignments.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Foliage Multi-Slot Material Authoring + Submission (2026-05-16)
+
+## Plan
+- [x] Replace single-material foliage type payload usage with per-slot material arrays while keeping legacy slot-0 compatibility.
+- [x] Update foliage panel selected-type UI to show one material picker per resolved mesh material slot count instead of a single material picker.
+- [x] Update foliage batch build, editor draw path, and runtime draw path to resolve materials per submesh slot.
+- [x] Extend terrain foliage scene serialization with per-slot foliage materials and keep backward-compatible loading for older single-slot scenes.
+- [x] Validate with focused `GenesisEditor` build.
+
+## Review
+- `FoliageType` now carries `materialSlots` and `FoliageBatchKey` keys on full slot arrays instead of a single material asset.
+- Foliage panel now resolves mesh slot count from loaded mesh submesh metadata and renders `Material Slot N` pickers, while preserving authored slots when slot metadata is temporarily unavailable.
+- Runtime foliage submissions now read per-submesh material slots through `mesh.materialSlots` and no longer overwrite all submeshes with one material.
+- Editor foliage viewport submissions now resolve and apply per-slot materials per submesh draw.
+- Scene format advanced to version `61`: `TFT` still stores legacy slot-0 material for compatibility, and new `TFM` records store full foliage material slot arrays; loader supports both old and new scenes.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Runtime Chunked Terrain LOD v1 (2026-05-16)
+
+### Plan
+- [x] Extend terrain data contracts with per-chunk LOD mesh handles, runtime LOD state, and terrain LOD/skirt settings.
+- [x] Refactor terrain chunk mesh generation and chunk rebuild to generate/upload all LOD meshes (distance-step sampling + border inclusion + optional skirts) and refresh chunk bounds.
+- [x] Add TerrainSystem LOD runtime flow: compute target LOD with hysteresis, clamp neighbor LOD deltas to <= 1, and apply LOD targets without forcing mesh rebuilds.
+- [x] Update runtime/editor terrain chunk submission, cache invalidation, and terrain copy seams to use per-LOD mesh handles with fallback behavior.
+- [x] Expose new LOD settings in the Manage tab with scoped dirtying behavior and add chunk LOD debug visualization controls.
+- [x] Extend terrain scene serialization/load with backward-compatible LOD setting persistence.
+
+# TODO - Terrain/Foliage Brush Viewport Input Ownership Fix (2026-05-16)
+
+## Plan
+- [x] Localize terrain/foliage brush stroke start and apply gates in `EditorApp::SubmitTerrainPreviewVisualization(...)`.
+- [x] Require explicit scene viewport mouse ownership for both terrain and foliage brush start/continue paths so floating UI interactions cannot paint.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Added a shared `viewportOwnsMouseInput` gate (`viewportHovered && viewportFocused`) at the terrain/foliage brush interaction seam.
+- Terrain build/paint strokes now require viewport ownership for both stroke begin and per-frame application; the previous active-stroke bypass no longer paints while UI overlays own mouse interaction.
+- Foliage continuous/single placement paths now use the same ownership gate, preventing paint/erase while interacting with floating editor windows over the viewport.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+- [x] Validate with a focused `GenesisEditor` build and record lessons learned.
+
+### Review
+- Added chunked LOD runtime ownership to `TerrainChunk` (`lodMeshes[4]`, `currentLOD`, `targetLOD`, cached `bounds`) plus terrain LOD/skirt settings on `TerrainComponent` (`enableLOD`, per-level distances, hysteresis, skirt toggles/depth).
+- Reworked terrain chunk mesh generation to support `GenerateTerrainChunkMeshLOD(...)` with sample step `1 << lod`, explicit final-edge sample inclusion, and optional per-edge skirts.
+- Reworked chunk rebuild to regenerate and upload all 4 LOD meshes per dirty chunk and recompute chunk bounds (including skirt depth expansion).
+- Updated `TerrainSystem::Update(...)` order to: budgeted dirty rebuild -> target LOD compute with hysteresis -> neighbor clamp (`<= 1` delta) -> apply target to current, without rebuilding on LOD-only transitions.
+- Updated runtime/editor terrain draw submission to render per-chunk selected LOD mesh with lower-index fallback and updated mesh-handle invalidation/copy seams for all LOD handles.
+- Extended `TRN` scene serialization to version 59 with backward-compatible load parsing for the new LOD/skirt settings.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain Paint + Foliage Stroke Undo/Redo (2026-05-16)
+
+### Plan
+- [x] Add compact undo command types for terrain paint pixels and foliage instance deltas, including stable foliage instance IDs and component validation guards.
+- [x] Extend scene brush APIs with optional pre/post mutation recording callbacks so editor stroke capture can stay at the existing scene mutation seam.
+- [x] Add editor stroke states for terrain paint and foliage, wiring begin/record/end/cancel flow to left mouse press/hold/release (single placement included).
+- [x] Ensure undo/redo marks only terrain weightmap dirty and foliage dirty without forcing immediate mesh/batch rebuilds or full-array snapshots.
+- [x] Validate with a focused `GenesisEditor` build and update lessons with a new WRONG/CORRECT/RULE entry for stroke-compacted terrain paint/foliage undo ownership.
+
+### Review
+- Added `TerrainPaintEditCommand` and `FoliageEditCommand` in the editor undo stack, each storing only deltas (changed paint pixels and added/removed foliage instances).
+- Added stable foliage instance identifiers (`FoliageInstance::id`) plus `TerrainFoliageComponent::nextInstanceId` and assigned IDs at foliage creation.
+- Extended scene brush contexts with optional callback hooks so mutation recording stays at the scene mutation seam:
+- `TerrainPaintBrushContext::recordPixelBeforeEdit`
+- `FoliageBrushContext::recordInstanceAdded` / `recordInstanceRemoved`
+- Added dedicated editor stroke states and lifecycle methods:
+- terrain paint: begin/record/end/cancel
+- foliage: begin/record added/record removed/end/cancel
+- Integrated input flow in `SubmitTerrainPreviewVisualization(...)` so one drag maps to one undo command for terrain paint and foliage brush operations; single foliage placement begins and ends a stroke in one click.
+- Implemented undo/redo behavior contracts:
+- terrain paint undo/redo restores per-pixel before/after weights and marks only weightmap dirty region (no terrain chunk rebuild).
+- foliage undo/redo applies add/remove deltas and marks only foliage dirty (no immediate batch rebuild).
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage Grass Shader Parameter Binding (2026-05-16)
+
+### Plan
+- [x] Extend foliage data model with exposed grass float/vector/texture parameter authoring and carry compacted parameter payloads into foliage batches.
+- [x] Expose grass parameter editing in the foliage panel UI for Grass render types.
+- [x] Extend renderer draw-parameter ABI to carry grass shader id and exposed parameter payloads into bindless shader bindings.
+- [x] Wire runtime and editor foliage submission paths to populate grass draw payloads and resolve grass texture parameter asset slots.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## TODO - Terrain Foliage Painting Integration (2026-05-16)
+
+### Plan
+- [x] Add Scene-level foliage brush API (`FoliageBrushContext` + `ApplyFoliageBrush`) that supports paint, erase, and single placement modes.
+- [x] Implement candidate projection/validation against terrain slope, height range, and terrain paint layer-mask weights before instance placement.
+- [x] Wire foliage brush application into editor terrain hit/raycast workflow for the Foliage toolbar tool while preserving existing terrain build/paint flow.
+- [x] Validate with a focused `GenesisEditor` build.
+
+### Review
+- Added `Scene::FoliageBrushContext` and `Scene::ApplyFoliageBrush(...)` in terrain editing APIs.
+- Implemented foliage brush behavior in scene terrain paint helpers:
+- Paint mode now generates random candidates inside brush radius, projects to terrain, validates foliage constraints (enabled/slope/height/layer mask), and appends instances.
+- Erase mode removes instances within brush radius (selected type only when a valid type is selected, otherwise all types).
+- Single mode places one validated instance at the terrain hit point.
+- Integrated foliage brush execution into `EditorApp::SubmitTerrainPreviewVisualization(...)` when `Foliage Tool` is active, using existing terrain raycast/hit handling.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain Foliage Panel UI v1 (2026-05-16)
+
+### Plan
+- [x] Add an EditorApp foliage panel draw seam and route the existing Foliage window to it.
+- [x] Implement UI-only foliage authoring sections (tool mode, brush settings, selected type settings, type list, add type) backed by `Scene::TerrainComponent::foliage`.
+- [x] Validate with a focused `GenesisEditor` build and confirm no placement/rendering logic was introduced.
+
+### Review
+- Added a dedicated `DrawFoliagePanel()` seam in `EditorApp` and replaced the previous empty foliage window body with this panel draw path.
+- Implemented UI-only foliage authoring sections: Tool Mode, Brush Settings, Selected Foliage Type Settings, Foliage Type List, and Add Foliage Type.
+- Foliage type list now supports select, remove, and enabled toggle; selected type supports editing all requested fields including Mesh/Material pickers, Render Type switch, and Grass Shader picker when render type is Grass.
+- Data mutations only touch `Scene::TerrainComponent::foliage` and mark foliage/scene dirty. No placement, rendering, or batching logic was added.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Entity FPS Drop Profiling (2026-05-16)
+
+## Plan
+- [x] Analyze terrain frame-time hotspots in terrain update/rebuild/generation seams.
+- [x] Add targeted Tracy zones/plots for chunk scan, per-chunk rebuild stages, and mesh generation sub-stages.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Added terrain-system frame metrics for queue pressure and scan cost (`CpuUs`, `MaxScannedChunksPerTerrain`, `MaxPendingChunksPerTerrain`) to highlight when terrain update spends time scanning rather than rebuilding.
+- Added per-chunk rebuild stage timings (`MeshGenUs`, `BuildPrimitiveUs`, `BuildGenaUs`, `UploadUs`, `TotalUs`) plus payload size counters (`VertexCount`, `IndexCount`, `UploadBytes`) to isolate the dominant cost stage.
+- Added mesh-generation sub-stage timings (`BuildVerticesUs`, `BuildIndicesUs`, `TotalUs`) to differentiate normal/vertex work versus index generation overhead.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Splat Debug Pipeline Fix (2026-05-16)
+
+## Plan
+- [x] Identify root cause of editor exit code 1 (terrain pipeline crash) and terrain painting not displaying.
+- [x] Fix descriptor binding 7 stage flags: add `VK_SHADER_STAGE_FRAGMENT_BIT` alongside VERTEX_BIT so fragment shaders can legally read `drawParams[]`.
+- [x] Enable `TERRAIN_DEBUG_SPLAT_OUTPUT 1` in `Terrain.frag.glsl` so painted splat blobs display directly on terrain surface.
+- [x] Recompile all affected fragment shaders (`Terrain.frag`, `LightingPass.frag`, `GBuffer.frag`, `Bindless.frag`) and deploy fresh SPV to `build/bin/Debug/Shaders/`.
+- [x] Rebuild `GenesisEditor` to pick up the VulkanBindless.cpp descriptor layout change.
+
+## Review
+- Root cause 1: `VulkanBindless::CreateLayouts()` declared binding 7 (DrawParameters SSBO) with `VK_SHADER_STAGE_VERTEX_BIT` only. Four fragment shaders directly read `drawParams[fragDrawIndex]` — Vulkan validation fired, causing exit code 1 and silently garbage-ing all per-draw terrain metadata (splat map indices, layer counts) in the fragment stage.
+- Root cause 2: `TERRAIN_DEBUG_SPLAT_OUTPUT` was `0` in `Terrain.frag.glsl`, so the dedicated terrain pipeline fell through to full layer blending with no visible debug proof that splat sampling was working.
+- Fix: binding 7 now uses `VERTEX_BIT | FRAGMENT_BIT`; `TERRAIN_DEBUG_SPLAT_OUTPUT` is `1`.
+- All affected SPVs recompiled and deployed; `GenesisEditor` rebuilt successfully.
+- Expected result: painted blobs should now appear on the terrain surface with the splat map RGB color.
+
+
+
+## Plan
+- [x] Verify terrain layer draw metadata handling for materials that fail to appear when painted.
+- [x] Ensure terrain layer base color alpha is packed as opaque in both editor and runtime terrain draw-prep paths.
+- [x] Validate with a focused `GenesisEditor` build.
+
+## Review
+- Root cause: terrain layer visibility was coupled to imported material `baseColor.a`, and some materials carry non-opaque/zero alpha values despite valid albedo/base color content.
+- Updated terrain draw metadata packing in:
+- `Editor/Private/EditorApp.cpp`
+- `Engine/Runtime/Private/MainLoop.cpp`
+- Both now force `terrainLayerBaseColors[layerIndex].w = 1.0f` for terrain paint layer blending.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Dedicated Terrain Pipeline For Painted Layers (2026-05-16)
+
+## Plan
+- [x] Add dedicated terrain shaders (`Terrain.vert.glsl`, `Terrain.frag.glsl`) and compile them into staged runtime SPIR-V outputs.
+- [x] Add terrain-specific graphics pipeline resources and stride variants in renderer setup/teardown using the existing bindless descriptor layout.
+- [x] Add dedicated terrain draw submission API and route terrain meshes through terrain pipeline selection in opaque bindless passes.
+- [x] Update runtime/editor terrain submission callsites (`submission.terrain != nullptr`) to use the dedicated terrain submit path while preserving `PrepareTerrainPaintDrawData(...)` metadata packing.
+- [x] Add explicit debug logs for terrain pipeline submissions (pipeline path + splat metadata) and validate with a focused `GenesisEditor` build.
+
+## Review
+- Added new shaders:
+- `Engine/Renderer/Shaders/Terrain.vert.glsl` for terrain vertex transform/draw-index routing.
+- `Engine/Renderer/Shaders/Terrain.frag.glsl` with:
+	- debug milestone path (`TERRAIN_DEBUG_SPLAT_OUTPUT`) that outputs splat RGB directly,
+	- final terrain blend path (`layer0*R + layer1*G + layer2*B + layer3*A`) using `terrainLayerAlbedoTextureIndices`, `terrainLayerBaseColors`, and tiling fallback behavior.
+- Added terrain shader compilation to shared renderer shader target in `Engine/Renderer/CMakeLists.txt`.
+- Added dedicated terrain pipeline resources in renderer internals:
+- loaded `Shaders/Terrain.vert.spv` + `Shaders/Terrain.frag.spv`,
+- created `terrainPipeline`,
+- added `EnsureTerrainStridePipeline(...)` for non-default terrain vertex strides,
+- wired teardown cleanup for terrain pipelines/shaders.
+- Added dedicated terrain draw API `SubmitBindlessTerrainDraw(...)` in `Renderer`:
+- marks draws with `useTerrainPipeline`,
+- logs terrain pipeline usage and terrain metadata (`paintLayers`, `splatMaps`, `splatTex0`),
+- forwards through the existing queue path.
+- Extended draw descriptor/queue state with `useTerrainPipeline` and updated sort/batch grouping so terrain and non-terrain draws never share incompatible indirect groups.
+- Updated opaque pipeline selection in both bindless scene loops to pick terrain pipeline when `useTerrainPipeline` is set.
+- Updated callsites:
+- `Engine/Runtime/Private/MainLoop.cpp`: terrain submissions now call `SubmitBindlessTerrainDraw(...)`.
+- `Editor/Private/EditorApp.cpp`: terrain chunk submissions now call `SubmitBindlessTerrainDraw(...)` (non-terrain overlays remain on generic path).
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded and recompiled `Terrain.vert.glsl` and `Terrain.frag.glsl` to SPIR-V.
+
+# TODO - Bindless Terrain Layer Paint Visibility Fix (2026-05-16)
+
+## Plan
+- [x] Port Terrain Paint v1 splat/layer albedo blending helpers into `Bindless.frag.glsl` before base albedo finalization, keeping non-terrain mesh behavior unchanged.
+- [x] Mirror the same terrain branch in the actively loaded bindless fragment shader (`LightingPass.frag.glsl`) so runtime terrain draws consume draw-parameter splat data.
+- [x] Add temporary terrain-branch debug logging in the renderer draw submission seam and run focused `GenesisEditor` build validation to recompile the shader pack.
+
+## Review
+- Added Terrain Paint v1 blending helpers (`GetTerrainWeightChannel`, `SampleTerrainLayerAlbedo`) plus per-draw terrain metadata access (`fragDrawIndex` + `GpuDrawParameters`) to both bindless fragment shaders.
+- `Bindless.frag.glsl` and `LightingPass.frag.glsl` now branch on `drawMeta.terrainPaintLayerCount > 0`, blend RGBA splat weights from `terrainSplatTextureIndices[0]` across up to 4 fixed layers, and fall back to layer 0 when no valid splat map is available.
+- Preserved non-terrain behavior by only overriding sampled base color when terrain paint data resolves successfully.
+- Added temporary debug controls:
+- `kEnableTerrainPaintDebugLogs` (off by default) logs `paintLayers`, `splatMaps`, and `splatTex0` at bindless draw submission,
+- `BINDLESS_TERRAIN_DEBUG_BRANCH` (off by default) tints terrain-shaded fragments green to confirm shader-branch execution.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded and recompiled `Bindless.frag.glsl` + `LightingPass.frag.glsl` to SPIR-V.
+
+# TODO - Terrain Weightmap Dirty-Region Uploads (2026-05-16)
+
+## Plan
+- [x] Extend `TerrainWeightmap` runtime fields with dirty-region bounds and add Scene helper utilities to mark/clear dirty rectangles.
+- [x] Update `ApplyTerrainLayerPaintBrush(...)` to track only texels that actually changed and merge dirty rectangles across strokes.
+- [x] Add renderer API support for partial runtime texture updates (`UpdateRuntimeTextureRegionRgba8`) and wire Vulkan backend implementation.
+- [x] Update editor/runtime terrain weightmap upload seams to upload full texture only on first registration, otherwise upload dirty rectangle buffers when available.
+- [x] Add Tracy/log instrumentation for upload mode, dirty rectangle size, and uploaded byte count, then run focused `GenesisEditor` validation.
+
+## Review
+- Added dirty-region state to `TerrainWeightmap` and introduced `MarkWeightmapRegionDirty(...)`/`ClearWeightmapDirtyRegion(...)` in the Scene terrain paint module.
+- Updated `ApplyTerrainLayerPaintBrush(...)` to track changed texel bounds only when pixel weights actually mutate and to merge those bounds into the existing dirty rectangle.
+- Added `Renderer::UpdateRuntimeTextureRegionRgba8(...)` and Vulkan implementation that uploads a staging buffer into an existing runtime texture sub-rectangle without reallocating the bindless slot.
+- Updated `UploadTerrainWeightmapsIfDirty(...)` in both editor and runtime paths:
+- first upload registers full texture when `gpuTexture` is invalid,
+- subsequent updates upload only dirty rectangles when available,
+- full upload fallback remains active when dirty-region data is missing/invalid,
+- successful uploads clear both `dirty` and `dirtyRegionValid`.
+- Added terrain upload instrumentation (logs + Tracy plots) for mode (`full` vs `region`), region width/height, and uploaded byte count.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Weightmap Runtime Texture Update Path (2026-05-16)
+
+## Plan
+- [x] Add renderer API support for updating an existing runtime RGBA8 texture slot without allocating a new bindless slot.
+- [x] Update runtime/editor terrain dirty-upload seams to register once when `gpuTexture` is invalid and update in place when valid.
+- [x] Add terrain splat creation/update logs with the texture index used, then run focused `GenesisEditor` build validation.
+
+## Review
+- Added `Renderer::UpdateRuntimeTextureRgba8(...)` to update an existing runtime texture slot by index while preserving the bindless texture index.
+- Updated both terrain upload seams (`Engine/Runtime/Private/MainLoop.cpp` and `Editor/Private/EditorApp.cpp`) to:
+- create/register only when `weightmap.gpuTexture` is invalid,
+- update the existing runtime texture when `weightmap.gpuTexture` is valid,
+- preserve `gpuTexture` after first successful upload.
+- Added terrain splat upload logs for both first creation and later updates, including weightmap index, texture index, and texture size.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 # TODO - Terrain Paint Layer Span + Draw ABI Regression Fix (2026-05-15)
 
 ## Plan
@@ -342,6 +1054,27 @@
 - Added plots for terrain update queue behavior: terrain count, pending terrains/chunks, scanned chunks, rebuilt chunks, generated vertex/index counts, upload bytes, editor/runtime rebuilt mesh count, submitted chunk count, and pending chunk count.
 - Added editor/runtime zones for terrain cache invalidation, mesh-view parsing, and terrain chunk submission so spikes can be attributed to rebuild work, cache churn, parse work, or draw submission.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Paint Layer 3/4 White Spot Fix (2026-05-16)
+
+## Plan
+- [x] Audit terrain paint fixed-slot channel ownership and verify shader mapping for all RGBA channels.
+- [x] Fix terrain draw-prep fallback behavior so unresolved visible layers do not default to white and slots 2/3 follow the same material resolution path as slots 0/1.
+- [x] Add per-layer debug logging in `PrepareTerrainPaintDrawData(...)` for all 4 slots (used state, material validity/resolution, albedo index, base color, tiling).
+- [x] Add temporary terrain shader debug modes for splat B/A channel visibility and layer texture index validity.
+- [x] Validate with a focused build.
+
+## Review
+- Verified fixed-slot terrain mapping is explicit and unchanged (`layer0->R`, `layer1->G`, `layer2->B`, `layer3->A`) in terrain shader helpers and Scene layer metadata contracts.
+- Updated both runtime and editor `PrepareTerrainPaintDrawData(...)` paths to remove white default fallback for unresolved visible layers and use per-layer debug colors/base-color fallback semantics.
+- Updated terrain albedo resolution logic so unresolved albedo asset IDs no longer silently fall back to default material texture slots; unresolved layers now keep invalid texture indices and render via base/debug color.
+- Ensured slots 2 and 3 are populated via the same loop and assignment path as slots 0 and 1, including `terrainLayerAlbedoTextureIndices[2]` and `[3]`.
+- Added temporary shader debug modes in `Terrain.frag.glsl`:
+- `TERRAIN_DEBUG_MODE == 1`: outputs `weights.rgb`
+- `TERRAIN_DEBUG_MODE == 2`: outputs `weights.a`
+- `TERRAIN_DEBUG_MODE == 3`: outputs texture-index validity colors (per-layer color for invalid, magenta for out-of-range, cyan for valid)
+- Added shader-side texture index validation guard before sampling bindless textures to avoid invalid/out-of-range sampling.
+- Validation: CMake build succeeded (recompiled `Terrain.frag.glsl`, `MainLoop.cpp`, and `EditorApp.cpp`).
 
 # TODO - Terrain Frame-Time Growth Fix (2026-05-14)
 
@@ -7377,4 +8110,112 @@
 ## Review
 - Root cause: `EnsureTerrainSplatMaps(...)` was doing full `resolution*resolution` normalization on every call, and that ensure function is invoked in editor/runtime per-frame terrain draw preparation and paint UI paths.
 - Fix: made `EnsureTerrainSplatMaps(...)` lightweight again (storage + channel mapping + selection clamp only) and moved one-shot full normalization to scene-load finalization (`SceneSerializer`) where it belongs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+# TODO - Terrain Foliage Instancing/Batch Integration (2026-05-16)
+
+## Plan
+- [x] Add Scene foliage batch cache data structures and declare `RebuildFoliageBatches(...)` in terrain APIs.
+- [x] Implement dirty-driven foliage batch rebuild grouped by mesh/material/shader/renderType and clear `foliage.dirty` after successful rebuild.
+- [x] Integrate runtime terrain submission to consume foliage batches with per-type distance culling (no per-instance entities).
+- [x] Integrate editor terrain submission to consume foliage batches with matching culling and bindless submission behavior.
+- [x] Mark copied terrain foliage state dirty across registry clone/duplicate seams to prevent stale batch caches.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+## Review
+- Added scene foliage runtime batch cache types (`FoliageBatchKey`, `FoliageBatchInstance`, `FoliageBatch`) under `TerrainFoliageComponent`.
+- Implemented `Scene::RebuildFoliageBatches(TerrainComponent&)` in `Engine/Scene/Private/TerrainFoliage.cpp` and added it to `Engine/Scene/CMakeLists.txt`.
+- Runtime now rebuilds foliage batches only when `terrain.foliage.dirty` is true, then submits foliage through the existing visible-mesh pipeline with per-instance distance culling based on per-type settings.
+- Editor terrain submission now consumes the same foliage batches and submits instanced foliage draws through bindless submission, with frustum + distance culling and debug-wireframe parity.
+- Terrain clone/duplicate seams now clear copied foliage batch caches and force `foliage.dirty = true` to avoid stale cached batches.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage Surface-Agnostic Painting (2026-05-16)
+
+### Plan
+- [x] Add generic foliage surface hit contracts (`FoliageSurfaceType`, `FoliageSurfaceHit`) and a scene-level foliage surface raycast that chooses closest terrain or static mesh hit.
+- [x] Extend foliage data/contracts (`FoliageType` paint toggles, `FoliageInstance` source-surface metadata, foliage placement validation seam) and refactor foliage brush placement to consume generic surface hits.
+- [x] Update editor foliage workflow to use generic foliage surface raycast for preview/placement while keeping terrain build/paint behavior unchanged.
+- [x] Add foliage type UI toggles for terrain/static-mesh paint targets and terrain-layer-mask hint text.
+- [x] Run focused validation build (`GenesisEditor`) and document regression-prevention lesson if a new contract is introduced.
+
+### Review
+- Added surface-agnostic foliage contracts: `FoliageSurfaceType`, `FoliageSurfaceHit`, and `RaycastFoliageSurface(ECS::Registry&, const Ray&)` in terrain interaction APIs.
+- `RaycastFoliageSurface` now resolves the closest valid hit across:
+- terrain entities via `RaycastTerrain(...)` (including terrain sample/layer metadata),
+- static-mesh entities via physics raycast filtering (non-terrain mesh entities, trigger-excluded, dynamic-body-excluded).
+- Extended foliage type/instance data:
+- `FoliageType`: `paintOnTerrain`, `paintOnStaticMeshes`, `minSpacing`
+- `FoliageInstance`: `sourceSurface`, `sourceSurfaceType`
+- Refactored foliage validation/placement:
+- introduced `CanPlaceFoliageInstance(...)` with shared slope/height checks for both surface types,
+- terrain layer-mask checks now apply only for terrain hits,
+- spacing checks now use world-space distance against existing instances of the same foliage type.
+- Refactored `ApplyFoliageBrush(...)` to scene-aware projection/raycast flow while preserving terrain foliage batching ownership:
+- erase now measures world-space brush distance,
+- paint/single placement raycast against generic foliage surfaces,
+- instances are still stored in the owning terrain component’s local space and remain batch/instance rendered (not entity-based).
+- Updated editor foliage workflow (`SubmitTerrainPreviewVisualization`) to:
+- use terrain raycasts for terrain sculpt/paint tabs,
+- use generic foliage-surface raycasts for foliage preview/placement,
+- pass world-space foliage projection context (`surfaceRay`, world hit position/normal) into scene placement.
+- Updated foliage panel UI with:
+- `Paint On Terrain`
+- `Paint On Static Meshes`
+- terrain layer-mask hint text: `Layer masks only affect terrain placement.`
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+## TODO - Terrain Foliage Scene Persistence (2026-05-16)
+
+### Plan
+- [x] Extend scene format with terrain-foliage tokens covering foliage types, grass parameter arrays, and foliage instances.
+- [x] Load foliage tokens with version-gated backward compatibility for older scenes.
+- [x] Preserve foliage instance source-surface references by serializing source entity indices and resolving them after entity creation.
+- [x] Validate with focused `GenesisEditor` build.
+
+### Review
+- Bumped scene format version to `60` in `SceneSerializer`.
+- Added terrain-foliage persistence tokens:
+- `TFH`: foliage header (`nextInstanceId`, type count, instance count)
+- `TFT`: foliage type core settings
+- `TFF`: grass float parameter entries
+- `TFV`: grass vector parameter entries
+- `TFX`: grass texture parameter entries
+- `TFI`: foliage instance entries
+- Save now writes all foliage types and instances under each terrain section, including new foliage fields (`minSpacing`, paint target toggles, source surface type) and grass parameter arrays.
+- Save now serializes foliage instance source-surface references as serialized entity indices.
+- Load now parses all `TF*` tokens and rebuilds foliage data with backwards compatibility (older scenes without `TF*` remain valid).
+- Added post-load source-surface remap step after entity creation to convert serialized source indices back into live ECS entities.
+- Added load-time safety normalization for `nextInstanceId` and marked loaded foliage dirty for batch rebuild consistency.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Foliage System v2 Dedicated Runtime Refactor (2026-05-17)
+
+### Plan
+- [x] Introduce explicit Foliage v2 data contracts (`FoliageTypeId`, `FoliageInstanceId`, cluster/batch aliases, and dedicated Foliage world APIs) in Scene terrain foliage types.
+- [x] Add dedicated foliage world mutation APIs (`AddInstance`, `RemoveInstancesInRadius`) and route foliage paint/erase through those APIs so only overlapping clusters are dirtied.
+- [x] Refactor foliage update flow to strict cluster culling -> visible dirty rebuild -> dirty visible upload bookkeeping -> visible batch submission with Tracy zones and counters.
+- [x] Split runtime submission so foliage is flushed through a dedicated `RenderVisibleFoliage` path, not mixed into normal mesh-component submission.
+- [x] Update foliage defaults/contracts (grass shadow/collision/selectability defaults and cull tuning) and expose v2 stats surfaces.
+- [x] Update docs/feature mapping and add regression-prevention lesson entry.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added Foliage v2 contracts in scene terrain foliage data: `FoliageTypeId`, `FoliageInstanceId`, `FoliageClusterKey` (+ aliases), and explicit FoliageWorld logical layout fields (`type registry`, `instance storage`, `spatial grid`).
+- Added scene mutation APIs in foliage core: `AddFoliageInstance(...)` and `RemoveFoliageInstancesInRadius(...)` in `TerrainFoliage.cpp`, with stable-ID allocation, per-cluster membership maintenance, and targeted dirty marking.
+- Routed paint/erase brush flows to the dedicated APIs (`TerrainPaint.cpp`) so only overlapping clusters are touched and dirtied.
+- Added/renamed Tracy foliage zones for v2 seams:
+  - `FoliageWorld::Update`
+  - `FoliageClusterCulling`
+  - `FoliageClusterBatchBuild`
+  - `FoliageInstanceBufferUpload`
+  - `FoliageRenderSubmit`
+  - `FoliagePaintAdd`
+  - `FoliagePaintErase`
+- Split runtime rendering into dedicated foliage path in `MainLoop`:
+  - queue foliage submissions into `m_visibleFoliageSubmissions`,
+  - `PrepareVisibleFoliageSubmissions(...)`,
+  - `RenderVisibleFoliage(...)`,
+  - regular mesh flush now skips foliage entries.
+- Extended foliage stats surfaces (`TerrainComponent`, `RenderSettingsComponent`, `RenderSettingsPanel`) with cluster/buffer/submit/CPU time counters requested by v2.
+- Updated feature mapping doc with FoliageWorld v2 ownership (`Docs/FEATURE_LOCATIONS.md`) and added anti-regression contract to `tasks/lessons.md`.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.

@@ -18,6 +18,8 @@
 #include <Genesis/Renderer/RHI.h>
 #include <Genesis/Renderer/ShadowTypes.h>
 
+#include <vector>
+
 struct GLFWwindow;
 
 namespace Genesis::Render
@@ -132,6 +134,7 @@ struct RendererDesc
 struct BindlessMeshResidentDesc
 {
     u64            meshKey = 0;
+    u64            sharedIndexBufferKey = 0;
     Span<const u8> vertexData{};
     Span<const u8> indexData{};
     u32            vertexStride = 0;
@@ -143,6 +146,9 @@ struct BindlessMeshDrawDesc
 {
     static constexpr u32 kMaxTerrainPaintLayers = 4u;
     static constexpr u32 kMaxTerrainSplatMaps = 1u;
+    static constexpr u32 kMaxGrassFloatParameters = 4u;
+    static constexpr u32 kMaxGrassVectorParameters = 4u;
+    static constexpr u32 kMaxGrassTextureParameters = 4u;
 
     enum class MaterialType : u32
     {
@@ -186,6 +192,7 @@ struct BindlessMeshDrawDesc
     u32             indexElementSize = 0;
     u32             indexOffset = 0;
     u32             indexCount = 0;
+    u64             sharedIndexBufferKey = 0;
     bool            enableSkinning = false;
     u32             bonePaletteOffset = 0;
     u32             boneCount = 0;
@@ -214,6 +221,7 @@ struct BindlessMeshDrawDesc
     f32             windFrequency = 1.0f;
     f32             windStiffness = 0.35f;
     f32             windGustStrength = 0.20f;
+    bool            useTerrainPipeline = false;
     u32             terrainPaintLayerCount = 0;
     u32             terrainSplatMapCount = 0;
     u32             terrainSplatTextureIndices[kMaxTerrainSplatMaps] = {};
@@ -222,10 +230,140 @@ struct BindlessMeshDrawDesc
     u32             terrainLayerOrmTextureIndices[kMaxTerrainPaintLayers] = {};
     Vec4            terrainLayerBaseColors[kMaxTerrainPaintLayers] = {};
     f32             terrainLayerTiling[kMaxTerrainPaintLayers] = {};
+    bool            grassRenderEnabled = false;
+    u32             grassShaderAssetHigh = 0u;
+    u32             grassShaderAssetLow = 0u;
+    u32             grassFloatCount = 0u;
+    f32             grassFloatValues[kMaxGrassFloatParameters] = {};
+    u32             grassVectorCount = 0u;
+    Vec4            grassVectorValues[kMaxGrassVectorParameters] = {};
+    u32             grassTextureCount = 0u;
+    u32             grassTextureIndices[kMaxGrassTextureParameters] = {};
     bool            castShadows = true;
+    bool            isFoliage = false;
     DebugDrawMode   debugDrawMode = DebugDrawMode::None;
     u32             editorSelectionObjectId = 0;
     u32             editorSelectionFlags = 0;
+};
+
+struct GrassRenderBatchDesc
+{
+    using MaterialType = BindlessMeshDrawDesc::MaterialType;
+    using AlphaType = BindlessMeshDrawDesc::AlphaType;
+    using UVType = BindlessMeshDrawDesc::UVType;
+    using WindDistributionType = BindlessMeshDrawDesc::WindDistributionType;
+
+    u64             meshHandle = 0;
+    u64             materialHandle = 0;
+    u64             shaderHandle = 0;
+
+    u64             meshKey = 0;
+    Span<const u8>  vertexData{};
+    Span<const u8>  indexData{};
+    u32             vertexStride = 0;
+    u32             indexElementSize = 0;
+    u64             sharedIndexBufferKey = 0;
+
+    u32             textureIndex = 0;
+    Vec4            baseColor = Vec4::One();
+    MaterialType    materialType = MaterialType::Lit;
+    f32             roughness = 0.5f;
+    f32             specular = 0.5f;
+    f32             metallic = 0.0f;
+    AlphaType       alphaType = AlphaType::Opaque;
+    f32             alphaCutoff = 0.5f;
+    UVType          uvType = UVType::Repeat;
+    Vec2            uvTiling = Vec2::One();
+    Vec2            uvOffset = Vec2::Zero();
+    Vec2            uvScrollSpeed = Vec2::Zero();
+    f32             uvRotationSpeed = 0.0f;
+    Vec3            emissiveColor = Vec3::Zero();
+    f32             emissiveIntensity = 1.0f;
+    u32             emissiveTextureIndex = Genesis::kInvalidIndex;
+    bool            windEnabled = false;
+    WindDistributionType windDistributionType = WindDistributionType::VertexColor;
+    f32             windAmplitude = 0.04f;
+    f32             windFrequency = 1.0f;
+    f32             windStiffness = 0.35f;
+    f32             windGustStrength = 0.20f;
+
+    u32             grassShaderAssetHigh = 0u;
+    u32             grassShaderAssetLow = 0u;
+    u32             grassFloatCount = 0u;
+    f32             grassFloatValues[BindlessMeshDrawDesc::kMaxGrassFloatParameters] = {};
+    u32             grassVectorCount = 0u;
+    Vec4            grassVectorValues[BindlessMeshDrawDesc::kMaxGrassVectorParameters] = {};
+    u32             grassTextureCount = 0u;
+    u32             grassTextureIndices[BindlessMeshDrawDesc::kMaxGrassTextureParameters] = {};
+
+    std::vector<Mat4x4> instances{};
+
+    u32             indexCount = 0;
+    u32             firstIndex = 0;
+    i32             vertexOffset = 0;
+    bool            castShadows = false;
+};
+
+struct FoliageHismDrawDesc
+{
+    using MaterialType = BindlessMeshDrawDesc::MaterialType;
+    using AlphaType = BindlessMeshDrawDesc::AlphaType;
+    using UVType = BindlessMeshDrawDesc::UVType;
+    using WindDistributionType = BindlessMeshDrawDesc::WindDistributionType;
+
+    u64             batchKey = 0ull;
+    u64             uploadRevision = 0ull;
+
+    u64             meshHandle = 0;
+    u64             materialHandle = 0;
+    u64             shaderHandle = 0;
+
+    u64             meshKey = 0;
+    Span<const u8>  vertexData{};
+    Span<const u8>  indexData{};
+    u32             vertexStride = 0;
+    u32             indexElementSize = 0;
+    u64             sharedIndexBufferKey = 0;
+
+    u32             textureIndex = 0;
+    Vec4            baseColor = Vec4::One();
+    MaterialType    materialType = MaterialType::Lit;
+    f32             roughness = 0.5f;
+    f32             specular = 0.5f;
+    f32             metallic = 0.0f;
+    AlphaType       alphaType = AlphaType::Opaque;
+    f32             alphaCutoff = 0.5f;
+    UVType          uvType = UVType::Repeat;
+    Vec2            uvTiling = Vec2::One();
+    Vec2            uvOffset = Vec2::Zero();
+    Vec2            uvScrollSpeed = Vec2::Zero();
+    f32             uvRotationSpeed = 0.0f;
+    Vec3            emissiveColor = Vec3::Zero();
+    f32             emissiveIntensity = 1.0f;
+    u32             emissiveTextureIndex = Genesis::kInvalidIndex;
+    bool            windEnabled = false;
+    WindDistributionType windDistributionType = WindDistributionType::VertexColor;
+    f32             windAmplitude = 0.04f;
+    f32             windFrequency = 1.0f;
+    f32             windStiffness = 0.35f;
+    f32             windGustStrength = 0.20f;
+
+    bool            grassRenderEnabled = false;
+    u32             grassShaderAssetHigh = 0u;
+    u32             grassShaderAssetLow = 0u;
+    u32             grassFloatCount = 0u;
+    f32             grassFloatValues[BindlessMeshDrawDesc::kMaxGrassFloatParameters] = {};
+    u32             grassVectorCount = 0u;
+    Vec4            grassVectorValues[BindlessMeshDrawDesc::kMaxGrassVectorParameters] = {};
+    u32             grassTextureCount = 0u;
+    u32             grassTextureIndices[BindlessMeshDrawDesc::kMaxGrassTextureParameters] = {};
+
+    Span<const Mat4x4> instances{};
+
+    u32             indexCount = 0;
+    u32             firstIndex = 0;
+    i32             vertexOffset = 0;
+    bool            castShadows = false;
 };
 
 enum class RendererPresentMode : u8
@@ -256,6 +394,45 @@ struct RendererFrameStats
     RendererPresentMode presentMode = RendererPresentMode::Unknown; ///< Active swapchain present mode.
     f32 activeOutputRefreshHz = 0.0f;    ///< Active output refresh detected by platform monitor query.
     u64 activeOutputId = 0;              ///< Platform monitor identity (0 when unavailable).
+};
+
+struct BindlessMeshStats
+{
+    u32 totalSubmittedMeshItems = 0u;
+    u32 staticMeshItems = 0u;
+    u32 terrainItems = 0u;
+    u32 foliageItems = 0u;
+    u32 grassItems = 0u;
+
+    u32 drawCalls = 0u;
+    u32 pipelineBindCount = 0u;
+    u32 vertexIndexBufferBindCount = 0u;
+
+    f32 sortTimeMs = 0.0f;
+    f32 materialLookupTimeMs = 0.0f;
+    f32 descriptorLookupTimeMs = 0.0f;
+};
+
+struct RendererFrameDiagnostics
+{
+    u32 commandBuffersSubmitted = 0u;
+    u32 renderQueuesSubmitted = 0u;
+    u32 drawCallsSubmitted = 0u;
+    u32 descriptorSetsAllocated = 0u;
+    u32 descriptorSetsUpdated = 0u;
+    u32 buffersCreated = 0u;
+    u32 buffersDestroyed = 0u;
+    u32 texturesCreated = 0u;
+    u32 texturesDestroyed = 0u;
+    u32 stagingUploads = 0u;
+    u32 deletionQueueSize = 0u;
+    u32 framesInFlight = 0u;
+
+    f32 frameFenceWaitTimeMs = 0.0f;
+    f32 acquireImageTimeMs = 0.0f;
+    f32 presentTimeMs = 0.0f;
+    f32 gpuFrameTimeMs = 0.0f;
+    f32 cpuFrameTimeMs = 0.0f;
 };
 
 struct RTShadowFeatureToggles
@@ -464,6 +641,12 @@ public:
     /// @brief Returns dynamic-batch count recorded in the previous frame.
     [[nodiscard]] u32 GetLastFrameDynamicBatchCount() const;
 
+    /// @brief Returns previous-frame bindless scene draw stats.
+    [[nodiscard]] BindlessMeshStats GetLastFrameBindlessMeshStats() const;
+
+    /// @brief Returns previous-frame renderer diagnostics used for stall analysis.
+    [[nodiscard]] RendererFrameDiagnostics GetLastFrameDiagnostics() const;
+
     /// @brief Returns the current frame index (0 to kMaxFramesInFlight-1).
     [[nodiscard]] u32 CurrentFrame() const { return m_currentFrame; }
 
@@ -494,6 +677,25 @@ public:
     ///          Call between BeginFrame/EndFrame.
     void SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw);
 
+    /// @brief Queues a terrain draw for the current frame using the dedicated terrain pipeline.
+    /// @details Uses the same draw payload ABI as bindless mesh draws, but routes render-time
+    ///          pipeline selection through terrain-specific shaders.
+    void SubmitBindlessTerrainDraw(const BindlessMeshDrawDesc& draw);
+
+    /// @brief Queues a foliage draw for the current frame in the dedicated foliage queue.
+    void SubmitBindlessFoliageDraw(const BindlessMeshDrawDesc& draw);
+
+    /// @brief Queues a grass draw for the current frame in the dedicated grass queue.
+    void SubmitBindlessGrassDraw(const BindlessMeshDrawDesc& draw);
+
+    /// @brief Queues a batched grass draw for the current frame.
+    /// @details One submitted batch represents many grass instances sharing mesh/material/shader state.
+    void SubmitGrassBatch(const GrassRenderBatchDesc& batch);
+
+    /// @brief Queues one HISM foliage leaf draw for the current frame.
+    /// @details Renderer-owned cluster buffers are only re-uploaded when `uploadRevision` changes.
+    void SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw);
+
     /// @brief Uploads one contiguous bone palette into the current frame skinning SSBO.
     /// @return Palette start offset, or kInvalidBonePaletteOffset on overflow/failure.
     [[nodiscard]] u32 UploadBoneMatrices(Span<const Mat4x4> boneMatrices);
@@ -501,6 +703,12 @@ public:
     /// @brief Emits a single bindless scene pass for queued mesh draws.
     /// @details No-op when nothing has been submitted this frame.
     void DrawSubmittedBindlessMeshes();
+
+    /// @brief Prepares/submits queued foliage batches before the main bindless draw flush.
+    void DrawSubmittedFoliageBatches();
+
+    /// @brief Prepares/submits queued grass batches before the main bindless draw flush.
+    void DrawSubmittedGrassBatches();
 
     /// @brief Registers an RGBA8 texture in the bindless texture array.
     /// @param rgbaPixels RGBA8 pixel data (width*height*4 bytes).
@@ -514,6 +722,34 @@ public:
                                                    u32 height,
                                                    u32& outTextureIndex,
                                                    bool useSrgbFormat = true);
+
+    /// @brief Updates pixel contents for an existing runtime RGBA8 texture slot.
+    /// @details Reuses the existing bindless texture index; the slot must come from RegisterRuntimeTextureRgba8* APIs.
+    /// @param textureIndex Existing runtime bindless texture slot.
+    /// @param rgbaPixels   RGBA8 pixel data (width*height*4 bytes).
+    /// @param width        Texture width in pixels.
+    /// @param height       Texture height in pixels.
+    /// @return true if the texture payload was updated, false otherwise.
+    [[nodiscard]] bool UpdateRuntimeTextureRgba8(u32 textureIndex,
+                                                 Span<const u8> rgbaPixels,
+                                                 u32 width,
+                                                 u32 height);
+
+    /// @brief Updates a sub-rectangle for an existing runtime RGBA8 texture slot.
+    /// @details Reuses the existing bindless texture index; the slot must come from RegisterRuntimeTextureRgba8* APIs.
+    /// @param textureIndex Existing runtime bindless texture slot.
+    /// @param rgbaPixels   RGBA8 pixel data (width*height*4 bytes) for the region.
+    /// @param x            Destination X offset in pixels.
+    /// @param y            Destination Y offset in pixels.
+    /// @param width        Region width in pixels.
+    /// @param height       Region height in pixels.
+    /// @return true if the texture region payload was updated, false otherwise.
+    [[nodiscard]] bool UpdateRuntimeTextureRegionRgba8(u32 textureIndex,
+                                                       Span<const u8> rgbaPixels,
+                                                       u32 x,
+                                                       u32 y,
+                                                       u32 width,
+                                                       u32 height);
 
     /// @brief Registers an RGBA8 texture and creates an ImGui texture ID for overlay usage.
     /// @details Requires initialized ImGui backend and editor viewport sampler.
@@ -712,6 +948,7 @@ public:
 
 private:
     [[nodiscard]] bool EnsureBindlessStridePipeline(u32 vertexStride);
+    [[nodiscard]] bool EnsureTerrainStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureBindlessRefractionStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureBindlessTransparentStridePipeline(u32 vertexStride);
     [[nodiscard]] bool EnsureGBufferStridePipeline(u32 vertexStride);

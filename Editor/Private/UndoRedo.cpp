@@ -22,6 +22,7 @@
 
 #include <fstream>
 #include <filesystem>
+#include <cmath>
 #include <vector>
 
 namespace Genesis::Editor
@@ -1407,6 +1408,249 @@ void TerrainHeightEditCommand::Execute()
 void TerrainHeightEditCommand::Undo()
 {
     ApplyTerrainHeightEdit(*this, beforeHeights);
+}
+
+// ── TerrainPaintEditCommand ─────────────────────────────────────────────
+
+namespace
+{
+
+[[nodiscard]] bool TerrainWeightPixelsDiffer(const glm::vec4& lhs, const glm::vec4& rhs)
+{
+    constexpr f32 kWeightEpsilon = 1e-6f;
+    return std::fabs(lhs.x - rhs.x) > kWeightEpsilon
+        || std::fabs(lhs.y - rhs.y) > kWeightEpsilon
+        || std::fabs(lhs.z - rhs.z) > kWeightEpsilon
+        || std::fabs(lhs.w - rhs.w) > kWeightEpsilon;
+}
+
+[[nodiscard]] bool CanMutateTerrainPaintEdit(const TerrainPaintEditCommand& command)
+{
+    if (command.registry == nullptr
+        || !command.terrainEntity.IsValid()
+        || !command.registry->IsAlive(command.terrainEntity)
+        || command.pixelIndices.empty()
+        || command.beforeWeights.size() != command.pixelIndices.size()
+        || command.afterWeights.size() != command.pixelIndices.size())
+    {
+        return false;
+    }
+
+    const Scene::TerrainComponent* terrain = command.registry->TryGetComponent<Scene::TerrainComponent>(command.terrainEntity);
+    if (terrain == nullptr || terrain->weightmaps.empty())
+    {
+        return false;
+    }
+
+    const Scene::TerrainWeightmap& weightmap = terrain->weightmaps[0];
+    return weightmap.resolution > 0u && !weightmap.weights.empty();
+}
+
+void ApplyTerrainPaintEdit(const TerrainPaintEditCommand& command, const std::vector<glm::vec4>& weights)
+{
+    if (!CanMutateTerrainPaintEdit(command))
+    {
+        return;
+    }
+
+    Scene::TerrainComponent& terrain = command.registry->GetComponent<Scene::TerrainComponent>(command.terrainEntity);
+    if (terrain.weightmaps.empty())
+    {
+        return;
+    }
+
+    Scene::TerrainWeightmap& weightmap = terrain.weightmaps[0];
+    const u32 resolution = weightmap.resolution;
+    if (resolution == 0u || weightmap.weights.empty())
+    {
+        return;
+    }
+
+    bool appliedAny = false;
+    u32 minX = resolution - 1u;
+    u32 minZ = resolution - 1u;
+    u32 maxX = 0u;
+    u32 maxZ = 0u;
+
+    for (usize i = 0; i < command.pixelIndices.size(); ++i)
+    {
+        const u32 pixelIndex = command.pixelIndices[i];
+        const usize sampleIndex = static_cast<usize>(pixelIndex);
+        if (sampleIndex >= weightmap.weights.size())
+        {
+            continue;
+        }
+
+        if (!TerrainWeightPixelsDiffer(weightmap.weights[sampleIndex], weights[i]))
+        {
+            continue;
+        }
+
+        weightmap.weights[sampleIndex] = weights[i];
+        const u32 sampleX = pixelIndex % resolution;
+        const u32 sampleZ = pixelIndex / resolution;
+        minX = std::min(minX, sampleX);
+        minZ = std::min(minZ, sampleZ);
+        maxX = std::max(maxX, sampleX);
+        maxZ = std::max(maxZ, sampleZ);
+        appliedAny = true;
+    }
+
+    if (appliedAny)
+    {
+        Scene::MarkWeightmapRegionDirty(weightmap, minX, minZ, maxX, maxZ);
+    }
+}
+
+[[nodiscard]] bool FoliageFloatNear(f32 lhs, f32 rhs)
+{
+    constexpr f32 kFoliageEpsilon = 1e-4f;
+    return std::fabs(lhs - rhs) <= kFoliageEpsilon;
+}
+
+[[nodiscard]] bool FoliageVec3Near(const glm::vec3& lhs, const glm::vec3& rhs)
+{
+    return FoliageFloatNear(lhs.x, rhs.x)
+        && FoliageFloatNear(lhs.y, rhs.y)
+        && FoliageFloatNear(lhs.z, rhs.z);
+}
+
+[[nodiscard]] bool FoliageQuatNear(const glm::quat& lhs, const glm::quat& rhs)
+{
+    return FoliageFloatNear(lhs.x, rhs.x)
+        && FoliageFloatNear(lhs.y, rhs.y)
+        && FoliageFloatNear(lhs.z, rhs.z)
+        && FoliageFloatNear(lhs.w, rhs.w);
+}
+
+[[nodiscard]] bool FoliageIdentityMatches(const Scene::FoliageInstance& lhs, const Scene::FoliageInstance& rhs)
+{
+    if (lhs.id != 0 && rhs.id != 0)
+    {
+        return lhs.id == rhs.id;
+    }
+
+    return lhs.foliageTypeIndex == rhs.foliageTypeIndex
+        && FoliageVec3Near(lhs.position, rhs.position)
+        && FoliageQuatNear(lhs.rotation, rhs.rotation)
+        && FoliageVec3Near(lhs.scale, rhs.scale)
+        && lhs.sourceSurface == rhs.sourceSurface
+        && lhs.sourceSurfaceType == rhs.sourceSurfaceType;
+}
+
+void EnsureFoliageCounterIncludes(Scene::TerrainFoliageComponent& foliage, const Scene::FoliageInstance& instance)
+{
+    if (instance.id == 0)
+    {
+        return;
+    }
+
+    if (foliage.nextInstanceId <= instance.id)
+    {
+        foliage.nextInstanceId = instance.id + 1;
+        if (foliage.nextInstanceId == 0)
+        {
+            foliage.nextInstanceId = 1;
+        }
+    }
+}
+
+void AddFoliageInstances(Scene::TerrainFoliageComponent& foliage, const std::vector<Scene::FoliageInstance>& instances)
+{
+    for (const Scene::FoliageInstance& instance : instances)
+    {
+        foliage.instances.push_back(instance);
+        EnsureFoliageCounterIncludes(foliage, instance);
+    }
+}
+
+[[nodiscard]] bool RemoveOneFoliageInstance(Scene::TerrainFoliageComponent& foliage,
+                                            const Scene::FoliageInstance& target)
+{
+    for (auto it = foliage.instances.begin(); it != foliage.instances.end(); ++it)
+    {
+        if (FoliageIdentityMatches(*it, target))
+        {
+            foliage.instances.erase(it);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void RemoveFoliageInstances(Scene::TerrainFoliageComponent& foliage, const std::vector<Scene::FoliageInstance>& instances)
+{
+    for (const Scene::FoliageInstance& instance : instances)
+    {
+        static_cast<void>(RemoveOneFoliageInstance(foliage, instance));
+    }
+}
+
+[[nodiscard]] bool CanMutateFoliageEdit(const FoliageEditCommand& command)
+{
+    if (command.registry == nullptr
+        || !command.terrainEntity.IsValid()
+        || !command.registry->IsAlive(command.terrainEntity))
+    {
+        return false;
+    }
+
+    return command.registry->TryGetComponent<Scene::TerrainComponent>(command.terrainEntity) != nullptr;
+}
+
+} // namespace
+
+void TerrainPaintEditCommand::Execute()
+{
+    ApplyTerrainPaintEdit(*this, afterWeights);
+}
+
+void TerrainPaintEditCommand::Undo()
+{
+    ApplyTerrainPaintEdit(*this, beforeWeights);
+}
+
+void FoliageEditCommand::Execute()
+{
+    if (!CanMutateFoliageEdit(*this))
+    {
+        return;
+    }
+
+    Scene::TerrainComponent& terrain = registry->GetComponent<Scene::TerrainComponent>(terrainEntity);
+    const usize beforeCount = terrain.foliage.instances.size();
+
+    AddFoliageInstances(terrain.foliage, addedInstances);
+    RemoveFoliageInstances(terrain.foliage, removedInstances);
+
+    if (terrain.foliage.instances.size() != beforeCount)
+    {
+        terrain.foliage.dirty = true;
+        terrain.foliage.dirtyAllBatches = true;
+        terrain.foliage.cellsDirty = true;
+    }
+}
+
+void FoliageEditCommand::Undo()
+{
+    if (!CanMutateFoliageEdit(*this))
+    {
+        return;
+    }
+
+    Scene::TerrainComponent& terrain = registry->GetComponent<Scene::TerrainComponent>(terrainEntity);
+    const usize beforeCount = terrain.foliage.instances.size();
+
+    RemoveFoliageInstances(terrain.foliage, addedInstances);
+    AddFoliageInstances(terrain.foliage, removedInstances);
+
+    if (terrain.foliage.instances.size() != beforeCount)
+    {
+        terrain.foliage.dirty = true;
+        terrain.foliage.dirtyAllBatches = true;
+        terrain.foliage.cellsDirty = true;
+    }
 }
 
 } // namespace Genesis::Editor

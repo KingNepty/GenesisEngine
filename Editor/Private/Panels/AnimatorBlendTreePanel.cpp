@@ -893,6 +893,7 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         else
         {
             ImGui::TextDisabled("This graph-authored state has no simple output pose source to edit here. Use Animation System.");
+            return;
         }
     }
 
@@ -902,19 +903,6 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         tree.type = static_cast<Scene::AnimatorBlendTreeType>(std::clamp(type, 0, 2));
     }
 
-
-    if (editingGraphMotion)
-    {
-        stateEntry.blendTree = tree;
-        if (graphPoseSourceGraphNode != nullptr)
-        {
-            graphPoseSourceGraphNode->type = Scene::PoseSourceNodeTypeName(tree.type);
-            if (graphPoseSourceNode != nullptr && !graphPoseSourceNode->name.empty())
-            {
-                graphPoseSourceGraphNode->name = graphPoseSourceNode->name;
-            }
-        }
-    }
     ImGui::SeparatorText(BlendTreeTypeLabel(tree.type));
     switch (tree.type)
     {
@@ -1289,6 +1277,19 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         }
         default:
             break;
+    }
+
+    if (editingGraphMotion)
+    {
+        stateEntry.blendTree = tree;
+        if (graphPoseSourceGraphNode != nullptr)
+        {
+            graphPoseSourceGraphNode->type = Scene::PoseSourceNodeTypeName(tree.type);
+            if (graphPoseSourceNode != nullptr && !graphPoseSourceNode->name.empty())
+            {
+                graphPoseSourceGraphNode->name = graphPoseSourceNode->name;
+            }
+        }
     }
 
     if (entity.IsValid())

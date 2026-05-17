@@ -27,6 +27,8 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/String/StringView.h>
 
+#include <vector>
+
 namespace Genesis::Asset
 {
 
@@ -37,7 +39,17 @@ constexpr u32 kMaxAssetDependencies = 16u;
 constexpr char kGnasMagic[4] = {'G', 'N', 'A', 'S'};
 
 /// @brief Current .genasset format version.
-constexpr u32 kGnasVersion = 4u;
+constexpr u32 kGnasVersion = 5u;
+
+struct MeshLOD
+{
+    AssetID mesh = AssetID::Invalid();
+    u32 vertexCount = 0;
+    u32 indexCount = 0;
+
+    f32 distance = 0.0f;
+    f32 screenSize = 1.0f;
+};
 
 // ── Error Codes ──────────────────────────────────────────────────────────────
 
@@ -102,6 +114,9 @@ struct AssetDescriptor
 
     /// @brief IDs of other assets this one depends on (e.g. textures used by a mesh).
     AssetID dependencies[kMaxAssetDependencies] = {};
+
+    /// @brief Optional LOD mesh chain for mesh assets. LOD 0 is highest detail.
+    std::vector<MeshLOD> lods{};
 
     // ── Helpers ───────────────────────────────────────────────────────────
 

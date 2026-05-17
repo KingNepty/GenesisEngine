@@ -18,6 +18,7 @@ namespace Genesis::Asset
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Asset;
+static constexpr u32 kMaxSerializedMeshLods = 16u;
 
 // ── I/O Helpers ───────────────────────────────────────────────────────────────
 
@@ -59,6 +60,56 @@ static constexpr auto kLogCategory = Core::Log::Category::Asset;
     outBuf[rootLen] = '/';
     std::memcpy(outBuf + rootLen + 1u, rel, relLen + 1u); // include null
     return true;
+}
+
+[[nodiscard]] static std::vector<MeshLOD> BuildEffectiveMeshLodsForSave(const AssetDescriptor& desc)
+{
+    if (desc.assetType != GenaAssetType::Mesh)
+    {
+        return {};
+    }
+
+    std::vector<MeshLOD> lods = desc.lods;
+    if (lods.empty())
+    {
+        MeshLOD lod0{};
+        lod0.mesh = desc.assetId;
+        lods.push_back(lod0);
+    }
+
+    if (!lods.empty() && !lods[0].mesh.IsValid())
+    {
+        lods[0].mesh = desc.assetId;
+    }
+
+    if (lods.size() > kMaxSerializedMeshLods)
+    {
+        lods.resize(kMaxSerializedMeshLods);
+    }
+
+    return lods;
+}
+
+static void EnsureLoadedMeshLods(AssetDescriptor& desc)
+{
+    if (desc.assetType != GenaAssetType::Mesh)
+    {
+        desc.lods.clear();
+        return;
+    }
+
+    if (desc.lods.empty())
+    {
+        MeshLOD lod0{};
+        lod0.mesh = desc.assetId;
+        desc.lods.push_back(lod0);
+        return;
+    }
+
+    if (!desc.lods[0].mesh.IsValid())
+    {
+        desc.lods[0].mesh = desc.assetId;
+    }
 }
 
 } // anonymous namespace
@@ -275,6 +326,20 @@ Result<void, AssetDescriptorError> SaveDescriptor(const AssetDescriptor& desc,
         ok = ok && WriteField(f, desc.runtimePath, runtimePathLen);
     }
 
+    const std::vector<MeshLOD> lodsToWrite = BuildEffectiveMeshLodsForSave(desc);
+    const u32 lodCount = static_cast<u32>(lodsToWrite.size());
+    ok = ok && WriteField(f, &lodCount, sizeof(lodCount));
+    for (u32 i = 0u; i < lodCount; ++i)
+    {
+        const MeshLOD& lod = lodsToWrite[i];
+        ok = ok && WriteField(f, &lod.mesh.high, sizeof(lod.mesh.high));
+        ok = ok && WriteField(f, &lod.mesh.low, sizeof(lod.mesh.low));
+        ok = ok && WriteField(f, &lod.vertexCount, sizeof(lod.vertexCount));
+        ok = ok && WriteField(f, &lod.indexCount, sizeof(lod.indexCount));
+        ok = ok && WriteField(f, &lod.distance, sizeof(lod.distance));
+        ok = ok && WriteField(f, &lod.screenSize, sizeof(lod.screenSize));
+    }
+
     std::fclose(f);
 
     if (!ok)
@@ -444,6 +509,34 @@ Result<AssetDescriptor, AssetDescriptorError> LoadDescriptor(StringView sidecarP
         ok = ok && ReadField(f, desc.runtimePath, runtimePathLen);
     }
     desc.runtimePath[runtimePathLen] = '\0';
+
+    if (version >= 5u)
+    {
+        u32 lodCount = 0u;
+        ok = ok && ReadField(f, &lodCount, sizeof(lodCount));
+        if (!ok || lodCount > kMaxSerializedMeshLods)
+        {
+            std::fclose(f);
+            return Result<AssetDescriptor, AssetDescriptorError>::Err(
+                AssetDescriptorError::CorruptData);
+        }
+
+        desc.lods.clear();
+        desc.lods.reserve(lodCount);
+        for (u32 i = 0u; i < lodCount; ++i)
+        {
+            MeshLOD lod{};
+            ok = ok && ReadField(f, &lod.mesh.high, sizeof(lod.mesh.high));
+            ok = ok && ReadField(f, &lod.mesh.low, sizeof(lod.mesh.low));
+            ok = ok && ReadField(f, &lod.vertexCount, sizeof(lod.vertexCount));
+            ok = ok && ReadField(f, &lod.indexCount, sizeof(lod.indexCount));
+            ok = ok && ReadField(f, &lod.distance, sizeof(lod.distance));
+            ok = ok && ReadField(f, &lod.screenSize, sizeof(lod.screenSize));
+            desc.lods.push_back(lod);
+        }
+    }
+
+    EnsureLoadedMeshLods(desc);
 
     std::fclose(f);
 

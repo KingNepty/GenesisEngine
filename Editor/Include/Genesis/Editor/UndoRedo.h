@@ -12,6 +12,7 @@
 #include <Genesis/Scene/MaterialComponent.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
+#include <Genesis/Scene/TerrainComponent.h>
 
 #include <memory>
 #include <vector>
@@ -347,6 +348,33 @@ struct TerrainHeightEditCommand final : EditorCommand
     u32 minZ = 0;
     u32 maxX = 0;
     u32 maxZ = 0;
+
+    void Execute() override;
+    void Undo() override;
+};
+
+/// @brief Command: apply a compact terrain paint weight edit delta.
+struct TerrainPaintEditCommand final : EditorCommand
+{
+    ECS::Registry* registry = nullptr;
+    ECS::Entity terrainEntity = ECS::Entity::Invalid();
+
+    std::vector<u32> pixelIndices{};
+    std::vector<glm::vec4> beforeWeights{};
+    std::vector<glm::vec4> afterWeights{};
+
+    void Execute() override;
+    void Undo() override;
+};
+
+/// @brief Command: apply compact foliage instance add/remove deltas.
+struct FoliageEditCommand final : EditorCommand
+{
+    ECS::Registry* registry = nullptr;
+    ECS::Entity terrainEntity = ECS::Entity::Invalid();
+
+    std::vector<Scene::FoliageInstance> addedInstances{};
+    std::vector<Scene::FoliageInstance> removedInstances{};
 
     void Execute() override;
     void Undo() override;

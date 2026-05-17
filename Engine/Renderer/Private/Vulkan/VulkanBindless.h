@@ -146,6 +146,9 @@ struct GpuDrawParameters
 {
     static constexpr u32 kMaxTerrainPaintLayers = 4u;
     static constexpr u32 kMaxTerrainSplatMaps = 1u;
+    static constexpr u32 kMaxGrassFloatParameters = 4u;
+    static constexpr u32 kMaxGrassVectorParameters = 4u;
+    static constexpr u32 kMaxGrassTextureParameters = 4u;
 
     u32 materialIndex = 0;
     u32 selectionIndex = 0;
@@ -158,8 +161,18 @@ struct GpuDrawParameters
     u32 terrainLayerPadding[3] = {};
     f32 terrainLayerBaseColors[kMaxTerrainPaintLayers][4] = {};
     f32 terrainLayerTiling[kMaxTerrainPaintLayers] = {};
+    u32 grassRenderEnabled = 0u;
+    u32 grassShaderAssetHigh = 0u;
+    u32 grassShaderAssetLow = 0u;
+    u32 grassFloatCount = 0u;
+    u32 grassVectorCount = 0u;
+    u32 grassTextureCount = 0u;
+    u32 grassPadding[2] = {};
+    f32 grassFloatValues[kMaxGrassFloatParameters] = {};
+    f32 grassVectorValues[kMaxGrassVectorParameters][4] = {};
+    u32 grassTextureIndices[kMaxGrassTextureParameters] = {};
 };
-static_assert(sizeof(GpuDrawParameters) == 160, "GpuDrawParameters ABI must match GLSL std430 (160 bytes)");
+static_assert(sizeof(GpuDrawParameters) == 288, "GpuDrawParameters ABI must match GLSL std430 (288 bytes)");
 static_assert(offsetof(GpuDrawParameters, materialIndex) == 0, "GpuDrawParameters.materialIndex ABI drift");
 static_assert(offsetof(GpuDrawParameters, selectionIndex) == 4, "GpuDrawParameters.selectionIndex ABI drift");
 static_assert(offsetof(GpuDrawParameters, terrainPaintLayerCount) == 8, "GpuDrawParameters.terrainPaintLayerCount ABI drift");
@@ -171,6 +184,16 @@ static_assert(offsetof(GpuDrawParameters, terrainLayerOrmTextureIndices) == 52, 
 static_assert(offsetof(GpuDrawParameters, terrainLayerPadding) == 68, "GpuDrawParameters.terrainLayerPadding ABI drift");
 static_assert(offsetof(GpuDrawParameters, terrainLayerBaseColors) == 80, "GpuDrawParameters.terrainLayerBaseColors ABI drift");
 static_assert(offsetof(GpuDrawParameters, terrainLayerTiling) == 144, "GpuDrawParameters.terrainLayerTiling ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassRenderEnabled) == 160, "GpuDrawParameters.grassRenderEnabled ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassShaderAssetHigh) == 164, "GpuDrawParameters.grassShaderAssetHigh ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassShaderAssetLow) == 168, "GpuDrawParameters.grassShaderAssetLow ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassFloatCount) == 172, "GpuDrawParameters.grassFloatCount ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassVectorCount) == 176, "GpuDrawParameters.grassVectorCount ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassTextureCount) == 180, "GpuDrawParameters.grassTextureCount ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassPadding) == 184, "GpuDrawParameters.grassPadding ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassFloatValues) == 192, "GpuDrawParameters.grassFloatValues ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassVectorValues) == 208, "GpuDrawParameters.grassVectorValues ABI drift");
+static_assert(offsetof(GpuDrawParameters, grassTextureIndices) == 272, "GpuDrawParameters.grassTextureIndices ABI drift");
 
 /// @brief Per-frame TAA camera reprojection payload.
 /// @details Used by TAA to generate stable motion/reprojection using
@@ -323,9 +346,11 @@ public:
 
     /// @brief Uploads transform data to the per-frame transform SSBO.
     void UpdateTransforms(u32 frameIndex, const GpuTransform* transforms, u32 count);
+    void UpdateTransformsRange(u32 frameIndex, u32 firstIndex, const GpuTransform* transforms, u32 count);
 
     /// @brief Uploads material data to the per-frame material SSBO.
     void UpdateMaterials(u32 frameIndex, const GpuMaterial* materials, u32 count);
+    void UpdateMaterialsRange(u32 frameIndex, u32 firstIndex, const GpuMaterial* materials, u32 count);
 
     /// @brief Uploads scene-wide data (camera, lighting, shadows) to the per-frame SSBO.
     void UpdateSceneData(u32 frameIndex, const GpuSceneData& sceneData);
@@ -335,6 +360,7 @@ public:
 
     /// @brief Uploads per-draw material/selection indirection records to the per-frame SSBO.
     void UpdateDrawParameters(u32 frameIndex, const GpuDrawParameters* drawParameters, u32 count);
+    void UpdateDrawParametersRange(u32 frameIndex, u32 firstIndex, const GpuDrawParameters* drawParameters, u32 count);
 
     /// @brief Uploads per-frame TAA reprojection data.
     void UpdateTaaData(u32 frameIndex, const GpuTaaData& taaData);

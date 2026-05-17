@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 namespace Genesis::Scene
@@ -64,6 +65,196 @@ void PrepareAnimatorForSerialization(AnimatorComponent& animator)
     animator.transitioning = false;
     animator.initialized = false;
     animator.graphInstance.graphInstance.rootGraphId = animator.graphAsset.graphAsset.rootGraphId;
+}
+
+[[nodiscard]] usize ComputeAnimatorAuthoringScore(const AnimatorComponent& animator)
+{
+    usize score = 0u;
+
+    score += animator.parameters.size() * 13u;
+    score += animator.layers.size() * 11u;
+
+    score += animator.stateMachine.states.size() * 17u;
+    score += animator.stateMachine.transitions.size() * 7u;
+    for (const AnimatorState& state : animator.stateMachine.states)
+    {
+        if (state.motionGraphId.IsValid())
+        {
+            score += 19u;
+        }
+
+        if (state.blendTree.clipAssetId.IsValid() || state.blendTree.clipIndex >= 0)
+        {
+            score += 5u;
+        }
+
+        score += state.blendTree.points1D.size() * 3u;
+        score += state.blendTree.points2D.size() * 5u;
+    }
+
+    score += animator.graphAsset.graphAsset.graphs.size() * 23u;
+    score += animator.graphAsset.stateGraphNodes.size() * 29u;
+    score += animator.graphAsset.poseSourceNodes.size() * 17u;
+    score += animator.graphAsset.outputPoseNodes.size() * 5u;
+
+    for (const StateGraphNode& stateGraphNode : animator.graphAsset.stateGraphNodes)
+    {
+        score += stateGraphNode.stateMachine.states.size() * 19u;
+        score += stateGraphNode.stateMachine.transitions.size() * 7u;
+        for (const AnimatorState& state : stateGraphNode.stateMachine.states)
+        {
+            if (state.motionGraphId.IsValid())
+            {
+                score += 23u;
+            }
+
+            if (state.blendTree.clipAssetId.IsValid() || state.blendTree.clipIndex >= 0)
+            {
+                score += 5u;
+            }
+
+            score += state.blendTree.points1D.size() * 3u;
+            score += state.blendTree.points2D.size() * 5u;
+        }
+    }
+
+    for (const PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)
+    {
+        if (poseSourceNode.blendTree.clipAssetId.IsValid() || poseSourceNode.blendTree.clipIndex >= 0)
+        {
+            score += 11u;
+        }
+
+        score += poseSourceNode.blendTree.points1D.size() * 3u;
+        score += poseSourceNode.blendTree.points2D.size() * 5u;
+    }
+
+    return score;
+}
+
+[[nodiscard]] bool IsRiskyAuthoringRegression(const AnimatorComponent& existingAnimator,
+                                              const AnimatorComponent& candidateAnimator)
+{
+    const usize existingScore = ComputeAnimatorAuthoringScore(existingAnimator);
+    const usize candidateScore = ComputeAnimatorAuthoringScore(candidateAnimator);
+
+    if (existingScore == 0u)
+    {
+        return false;
+    }
+
+    if (candidateScore == 0u)
+    {
+        return true;
+    }
+
+    if (!existingAnimator.graphAsset.stateGraphNodes.empty()
+        && candidateAnimator.graphAsset.stateGraphNodes.empty())
+    {
+        return true;
+    }
+
+    if (!existingAnimator.graphAsset.poseSourceNodes.empty()
+        && candidateAnimator.graphAsset.poseSourceNodes.empty())
+    {
+        return true;
+    }
+
+    if (!existingAnimator.stateMachine.states.empty()
+        && candidateAnimator.stateMachine.states.empty())
+    {
+        return true;
+    }
+
+    // Keep an explicit regression floor so accidental writer bugs cannot silently flatten complex controllers.
+    return (candidateScore * 3u) < existingScore;
+}
+
+[[nodiscard]] bool CopyFileBytes(const char* sourcePath, const char* destinationPath)
+{
+    if (sourcePath == nullptr || destinationPath == nullptr)
+    {
+        return false;
+    }
+
+    std::FILE* sourceFile = nullptr;
+    fopen_s(&sourceFile, sourcePath, "rb");
+    if (sourceFile == nullptr)
+    {
+        return false;
+    }
+
+    std::FILE* destinationFile = nullptr;
+    fopen_s(&destinationFile, destinationPath, "wb");
+    if (destinationFile == nullptr)
+    {
+        std::fclose(sourceFile);
+        return false;
+    }
+
+    char buffer[8192] = {};
+    bool copied = true;
+    while (copied)
+    {
+        const usize readCount = std::fread(buffer, 1u, sizeof(buffer), sourceFile);
+        if (readCount > 0u)
+        {
+            if (std::fwrite(buffer, 1u, readCount, destinationFile) != readCount)
+            {
+                copied = false;
+                break;
+            }
+        }
+
+        if (readCount < sizeof(buffer))
+        {
+            if (std::ferror(sourceFile) != 0)
+            {
+                copied = false;
+            }
+            break;
+        }
+    }
+
+    std::fclose(sourceFile);
+    if (std::fclose(destinationFile) != 0)
+    {
+        copied = false;
+    }
+
+    if (!copied)
+    {
+        std::remove(destinationPath);
+    }
+
+    return copied;
+}
+
+[[nodiscard]] bool WriteGanimatorFile(const char* path,
+                                      const char* graphLine,
+                                      const char* nodeGraphLine)
+{
+    if (path == nullptr || path[0] == '\0' || graphLine == nullptr || nodeGraphLine == nullptr)
+    {
+        return false;
+    }
+
+    std::FILE* file = nullptr;
+    fopen_s(&file, path, "wb");
+    if (file == nullptr)
+    {
+        return false;
+    }
+
+    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionBlend1DFadeDuration);
+    const int graphResult = std::fprintf(file, "%s\n", graphLine);
+    const int nodeGraphResult = std::fprintf(file, "%s\n", nodeGraphLine);
+    const int closeResult = std::fclose(file);
+
+    return headerResult >= 0
+        && graphResult >= 0
+        && nodeGraphResult >= 0
+        && closeResult == 0;
 }
 
 [[nodiscard]] bool HasStateOutputPoseLink(const AnimatorStateMachine& stateMachine, i32 stateIndex)
@@ -1613,19 +1804,69 @@ bool SaveAnimatorToGanimator(const char* absolutePath,
         std::memmove(nodeGraphLine, nodeGraphLine + 1, lineLength);
     }
 
-    std::FILE* file = nullptr;
-    fopen_s(&file, absolutePath, "wb");
-    if (file == nullptr)
+    AnimatorComponent existingAnimator{};
+    const bool existingLoaded = LoadAnimatorFromGanimator(absolutePath, existingAnimator);
+    if (existingLoaded)
+    {
+        PrepareAnimatorForSerialization(existingAnimator);
+        EnsureAnimatorGraphAssetDefaults(existingAnimator);
+        SyncStateGraphNodeLegacyMachine(existingAnimator);
+
+        if (IsRiskyAuthoringRegression(existingAnimator, serializedAnimator))
+        {
+            return false;
+        }
+    }
+
+    char backupPath[1152] = {};
+    std::snprintf(backupPath, sizeof(backupPath), "%s.bak", absolutePath);
+    if (existingLoaded && !CopyFileBytes(absolutePath, backupPath))
     {
         return false;
     }
 
-    const int headerResult = std::fprintf(file, "%s %u\n", kGanimatorHeaderPrefix, kGanimatorVersionBlend1DFadeDuration);
-    const int graphResult = std::fprintf(file, "%s\n", graphLine);
-    const int nodeGraphResult = std::fprintf(file, "%s\n", nodeGraphLine);
-    std::fclose(file);
+    char tempPath[1152] = {};
+    std::snprintf(tempPath, sizeof(tempPath), "%s.tmp", absolutePath);
+    if (!WriteGanimatorFile(tempPath, graphLine, nodeGraphLine))
+    {
+        std::remove(tempPath);
+        return false;
+    }
 
-    return headerResult >= 0 && graphResult >= 0 && nodeGraphResult >= 0;
+    AnimatorComponent roundTripAnimator{};
+    if (!LoadAnimatorFromGanimator(tempPath, roundTripAnimator))
+    {
+        std::remove(tempPath);
+        return false;
+    }
+
+    const std::filesystem::path destinationPath(absolutePath);
+    const std::filesystem::path temporaryPath(tempPath);
+    std::error_code renameError{};
+    std::filesystem::rename(temporaryPath, destinationPath, renameError);
+    if (!renameError)
+    {
+        return true;
+    }
+
+    // Windows rename can fail when destination exists; fall back to replace sequence.
+    std::error_code removeError{};
+    std::filesystem::remove(destinationPath, removeError);
+    if (removeError)
+    {
+        std::remove(tempPath);
+        return false;
+    }
+
+    renameError.clear();
+    std::filesystem::rename(temporaryPath, destinationPath, renameError);
+    if (renameError)
+    {
+        std::remove(tempPath);
+        return false;
+    }
+
+    return true;
 }
 
 bool LoadAnimatorFromGanimator(const char* absolutePath,

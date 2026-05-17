@@ -6,6 +6,7 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include <tracy/Tracy.hpp>
@@ -98,6 +99,72 @@ namespace
     return Vec3(normal / std::sqrt(lengthSq));
 }
 
+static void BuildChunkSampleCoordinates(u32 start, u32 end, u32 step, std::vector<u32>& outSamples)
+{
+    outSamples.clear();
+    if (start > end)
+    {
+        return;
+    }
+
+    step = std::max(step, 1u);
+    for (u32 sample = start; sample < end;)
+    {
+        outSamples.push_back(sample);
+        const u32 nextSample = sample + step;
+        if (nextSample <= sample)
+        {
+            break;
+        }
+        sample = nextSample;
+    }
+
+    if (outSamples.empty() || outSamples.back() != end)
+    {
+        outSamples.push_back(end);
+    }
+}
+
+static void AppendSkirtStrip(MeshData& mesh, const std::vector<u32>& borderTopVertices, f32 skirtDepth)
+{
+    if (borderTopVertices.size() < 2u || skirtDepth <= 0.0f)
+    {
+        return;
+    }
+
+    std::vector<u32> borderBottomVertices{};
+    borderBottomVertices.reserve(borderTopVertices.size());
+    for (u32 topVertexIndex : borderTopVertices)
+    {
+        if (topVertexIndex >= mesh.vertices.size())
+        {
+            return;
+        }
+
+        TerrainVertex skirtVertex = mesh.vertices[topVertexIndex];
+        skirtVertex.position.y -= skirtDepth;
+        const u32 bottomVertexIndex = static_cast<u32>(mesh.vertices.size());
+        mesh.vertices.push_back(skirtVertex);
+        borderBottomVertices.push_back(bottomVertexIndex);
+    }
+
+    for (usize segmentIndex = 0u; (segmentIndex + 1u) < borderTopVertices.size(); ++segmentIndex)
+    {
+        const u32 top0 = borderTopVertices[segmentIndex];
+        const u32 top1 = borderTopVertices[segmentIndex + 1u];
+        const u32 bottom0 = borderBottomVertices[segmentIndex];
+        const u32 bottom1 = borderBottomVertices[segmentIndex + 1u];
+
+        mesh.indices.push_back(top0);
+        mesh.indices.push_back(bottom0);
+        mesh.indices.push_back(top1);
+
+        mesh.indices.push_back(top1);
+        mesh.indices.push_back(bottom0);
+        mesh.indices.push_back(bottom1);
+    }
+}
+
 } // namespace
 
 void InitializeTerrainChunks(TerrainComponent& terrain)
@@ -130,7 +197,11 @@ void InitializeTerrainChunks(TerrainComponent& terrain)
             chunk.startX = chunkX * step;
             chunk.startZ = chunkZ * step;
             chunk.resolution = terrain.chunkResolution;
-            chunk.mesh = Asset::AssetHandleBase::Invalid();
+            chunk.lodMeshes.fill(Asset::AssetHandleBase::Invalid());
+            chunk.lodSharedIndexBuffers.fill(Asset::AssetHandleBase::Invalid());
+            chunk.currentLOD = 0u;
+            chunk.targetLOD = 0u;
+            chunk.bounds = AABB{};
             chunk.dirty = true;
             terrain.chunks.push_back(chunk);
         }
@@ -230,7 +301,15 @@ void MarkAllChunksDirty(TerrainComponent& terrain)
 
 MeshData GenerateTerrainChunkMesh(const TerrainComponent& terrain, const TerrainChunk& chunk)
 {
+    return GenerateTerrainChunkMeshLOD(terrain, chunk, 0u);
+}
+
+MeshData GenerateTerrainChunkMeshLOD(const TerrainComponent& terrain,
+                                     const TerrainChunk& chunk,
+                                     u32 lodLevel)
+{
     ZoneScopedN("Terrain/GenerateChunkMesh");
+    const auto meshGenStart = std::chrono::steady_clock::now();
 
     MeshData mesh{};
 
@@ -246,8 +325,24 @@ MeshData GenerateTerrainChunkMesh(const TerrainComponent& terrain, const Terrain
         return mesh;
     }
 
-    const usize vertexCount = static_cast<usize>(resolutionX) * static_cast<usize>(resolutionZ);
-    const usize quadCount = static_cast<usize>(resolutionX - 1u) * static_cast<usize>(resolutionZ - 1u);
+    const u32 endSampleX = chunk.startX + resolutionX - 1u;
+    const u32 endSampleZ = chunk.startZ + resolutionZ - 1u;
+    const u32 clampedLodLevel = std::min(lodLevel, TerrainComponent::MaxLODLevels - 1u);
+    const u32 sampleStep = (1u << clampedLodLevel);
+
+    std::vector<u32> sampleXs{};
+    std::vector<u32> sampleZs{};
+    BuildChunkSampleCoordinates(chunk.startX, endSampleX, sampleStep, sampleXs);
+    BuildChunkSampleCoordinates(chunk.startZ, endSampleZ, sampleStep, sampleZs);
+    if (sampleXs.size() < 2u || sampleZs.size() < 2u)
+    {
+        return mesh;
+    }
+
+    const u32 lodResolutionX = static_cast<u32>(sampleXs.size());
+    const u32 lodResolutionZ = static_cast<u32>(sampleZs.size());
+    const usize vertexCount = static_cast<usize>(lodResolutionX) * static_cast<usize>(lodResolutionZ);
+    const usize quadCount = static_cast<usize>(lodResolutionX - 1u) * static_cast<usize>(lodResolutionZ - 1u);
     const usize indexCount = quadCount * 6u;
     const f32 denom = static_cast<f32>(terrain.heightResolution - 1u);
     ZoneValue(static_cast<uint64_t>(vertexCount));
@@ -257,45 +352,105 @@ MeshData GenerateTerrainChunkMesh(const TerrainComponent& terrain, const Terrain
     mesh.vertices.resize(vertexCount);
     mesh.indices.reserve(indexCount);
 
-    for (u32 localZ = 0; localZ < resolutionZ; ++localZ)
+    const auto vertexBuildStart = std::chrono::steady_clock::now();
     {
-        for (u32 localX = 0; localX < resolutionX; ++localX)
+        ZoneScopedN("Terrain/GenerateChunkMesh/BuildVertices");
+        for (u32 localZ = 0; localZ < lodResolutionZ; ++localZ)
         {
-            const u32 sampleX = chunk.startX + localX;
-            const u32 sampleZ = chunk.startZ + localZ;
-            const f32 u = static_cast<f32>(sampleX) / denom;
-            const f32 v = static_cast<f32>(sampleZ) / denom;
-            const usize vertexIndex = static_cast<usize>(localZ) * static_cast<usize>(resolutionX) + static_cast<usize>(localX);
+            for (u32 localX = 0; localX < lodResolutionX; ++localX)
+            {
+                const u32 sampleX = sampleXs[localX];
+                const u32 sampleZ = sampleZs[localZ];
+                const f32 u = static_cast<f32>(sampleX) / denom;
+                const f32 v = static_cast<f32>(sampleZ) / denom;
+                const usize vertexIndex = static_cast<usize>(localZ) * static_cast<usize>(lodResolutionX) + static_cast<usize>(localX);
 
-            TerrainVertex& vertex = mesh.vertices[vertexIndex];
-            vertex.position = Vec3(
-                u * terrain.width,
-                terrain.GetWorldHeight(sampleX, sampleZ),
-                v * terrain.length);
-            vertex.normal = ComputeTerrainSampleNormal(terrain, sampleX, sampleZ);
-            vertex.tangent = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
-            vertex.uv = Vec2(u, v);
+                TerrainVertex& vertex = mesh.vertices[vertexIndex];
+                vertex.position = Vec3(
+                    u * terrain.width,
+                    terrain.GetWorldHeight(sampleX, sampleZ),
+                    v * terrain.length);
+                vertex.normal = ComputeTerrainSampleNormal(terrain, sampleX, sampleZ);
+                vertex.tangent = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+                vertex.uv = Vec2(u, v);
+            }
         }
     }
+    const auto vertexBuildEnd = std::chrono::steady_clock::now();
 
-    for (u32 z = 0; z < resolutionZ - 1u; ++z)
+    const auto indexBuildStart = std::chrono::steady_clock::now();
     {
-        for (u32 x = 0; x < resolutionX - 1u; ++x)
+        ZoneScopedN("Terrain/GenerateChunkMesh/BuildIndices");
+        for (u32 z = 0; z < lodResolutionZ - 1u; ++z)
         {
-            const u32 v0 = z * resolutionX + x;
-            const u32 v1 = v0 + 1u;
-            const u32 v2 = (z + 1u) * resolutionX + x;
-            const u32 v3 = v2 + 1u;
+            for (u32 x = 0; x < lodResolutionX - 1u; ++x)
+            {
+                const u32 v0 = z * lodResolutionX + x;
+                const u32 v1 = v0 + 1u;
+                const u32 v2 = (z + 1u) * lodResolutionX + x;
+                const u32 v3 = v2 + 1u;
 
-            mesh.indices.push_back(v0);
-            mesh.indices.push_back(v2);
-            mesh.indices.push_back(v1);
+                mesh.indices.push_back(v0);
+                mesh.indices.push_back(v2);
+                mesh.indices.push_back(v1);
 
-            mesh.indices.push_back(v1);
-            mesh.indices.push_back(v2);
-            mesh.indices.push_back(v3);
+                mesh.indices.push_back(v1);
+                mesh.indices.push_back(v2);
+                mesh.indices.push_back(v3);
+            }
+        }
+
+        if (terrain.useLODSkirts && terrain.skirtDepth > 0.0f)
+        {
+            std::vector<u32> borderVertices{};
+
+            borderVertices.clear();
+            borderVertices.reserve(lodResolutionX);
+            for (u32 x = 0; x < lodResolutionX; ++x)
+            {
+                borderVertices.push_back(x);
+            }
+            AppendSkirtStrip(mesh, borderVertices, terrain.skirtDepth);
+
+            borderVertices.clear();
+            borderVertices.reserve(lodResolutionX);
+            const u32 southRowOffset = (lodResolutionZ - 1u) * lodResolutionX;
+            for (u32 x = 0; x < lodResolutionX; ++x)
+            {
+                borderVertices.push_back(southRowOffset + x);
+            }
+            AppendSkirtStrip(mesh, borderVertices, terrain.skirtDepth);
+
+            borderVertices.clear();
+            borderVertices.reserve(lodResolutionZ);
+            for (u32 z = 0; z < lodResolutionZ; ++z)
+            {
+                borderVertices.push_back(z * lodResolutionX);
+            }
+            AppendSkirtStrip(mesh, borderVertices, terrain.skirtDepth);
+
+            borderVertices.clear();
+            borderVertices.reserve(lodResolutionZ);
+            for (u32 z = 0; z < lodResolutionZ; ++z)
+            {
+                borderVertices.push_back(z * lodResolutionX + (lodResolutionX - 1u));
+            }
+            AppendSkirtStrip(mesh, borderVertices, terrain.skirtDepth);
         }
     }
+    const auto indexBuildEnd = std::chrono::steady_clock::now();
+
+    const auto meshGenEnd = std::chrono::steady_clock::now();
+    const auto vertexBuildUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(vertexBuildEnd - vertexBuildStart).count();
+    const auto indexBuildUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(indexBuildEnd - indexBuildStart).count();
+    const auto meshGenUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(meshGenEnd - meshGenStart).count();
+
+    TracyPlot("Terrain/GenerateChunkMesh/BuildVerticesUs", static_cast<int64_t>(vertexBuildUs));
+    TracyPlot("Terrain/GenerateChunkMesh/BuildIndicesUs", static_cast<int64_t>(indexBuildUs));
+    TracyPlot("Terrain/GenerateChunkMesh/TotalUs", static_cast<int64_t>(meshGenUs));
 
     return mesh;
 }
@@ -306,7 +461,7 @@ MeshData GenerateTerrainMesh(const TerrainComponent& terrain)
     wholeTerrain.startX = 0u;
     wholeTerrain.startZ = 0u;
     wholeTerrain.resolution = terrain.heightResolution;
-    return GenerateTerrainChunkMesh(terrain, wholeTerrain);
+    return GenerateTerrainChunkMeshLOD(terrain, wholeTerrain, 0u);
 }
 
 } // namespace Genesis::Scene

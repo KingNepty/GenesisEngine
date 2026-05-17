@@ -1,8 +1,360 @@
 ## 🔴 CRITICAL RULES (ALWAYS APPLY)
 
+---
+
+### Runtime/Foliage - HISM Per-Type Render State Must Be Cached, Not Recomputed Per Frame
+
+WRONG:
+Calling `TryResolveSubmissionMaterial`, `BuildSubmissionMaterialKey`, and `BuildHismRenderStateHash` inside the per-type loop on every frame. For scenes with many foliage types this costs several ms of CPU time per frame even when nothing has changed.
+
+CORRECT:
+Store a `HISMTypeResolvedState` per terrain×typeIndex key in `MainLoop`. Gate the full resolve behind an asset-key staleness check (mesh/material/shader/castShadows IDs + subMeshCount). On steady frames the resolved state is consumed directly without any mesh or material API call.
+
+RULE:
+Anything that resolves asset IDs to live objects (material components, pipeline keys, submesh data) must be cached behind staleness detection. Per-frame unconditional resolution is always a bug in a steady-state scene.
+
+---
+
+### Runtime/Foliage - Instance Transforms Must Not Be Duplicated Per Submesh
+
+WRONG:
+Building a `std::vector<Mat4x4> group.instances` copy inside each `HISMRenderGroup` when a mesh has multiple submeshes. For N submeshes this multiplies instance memory and copy time by N.
+
+CORRECT:
+Keep one `sharedInstances` buffer in `HISMRenderGroupCache`. All groups for a given type reference `Span<const Mat4x4>(groupCache.sharedInstances.data(), groupCache.sharedInstances.size())`. The `instanceContentRevision` advances only when the leaf set or foliage revision changes, not on render-state (material/shader) changes.
+
+RULE:
+Upload revision and instance buffers are tied to instance content, never to render state. Render-state-only changes must be zero-copy for instance data.
+
+---
+
+### Runtime/Foliage - Frustum Hash Must Be Quantized to Avoid FP-Noise Cache Misses
+
+WRONG:
+Using `PackFloatBits` (exact IEEE-754 representation) in `BuildHismFrustumHash`. Sub-ULP noise in the VP matrix causes the frustum hash to change every frame even when the camera is stationary, triggering full visibility-cache rebuilds every frame.
+
+CORRECT:
+Quantise each plane normal to 1/512 resolution (≈0.11°) and distance to 1/16 world units using `static_cast<i64>(value * kQ)` before hashing. This tolerates FP noise while still being precise enough to detect real camera movement. Apply the same quantization in both `MainLoop.cpp` and `EditorApp.cpp`.
+
+RULE:
+Any hash used to gate a CPU cache must be insensitive to floating-point noise. Use quantized integer representations, not raw float-bit patterns, for frustum and transform hashes.
+
+---
+
+### Runtime/Foliage - Sort Submission List Only When Order Could Have Changed
+
+WRONG:
+Calling `std::stable_sort` on `m_visibleFoliageSubmissions` unconditionally every frame. On steady scenes with many HISM types this can cost 0.5–1 ms per frame for no benefit.
+
+CORRECT:
+Set `m_foliageSubmissionsNeedSort = false` at the start of each frame (when submissions are cleared). Set it `true` inside `rebuildRenderGroups` when any type rebuilds its groups. Gate the `stable_sort` in `PrepareVisibleFoliageSubmissions` behind this flag.
+
+RULE:
+Sorting a stable list is wasted work. Gate any sort behind a dirty flag that is only set when the elements or their relative order could have changed.
+
+---
+
+### Scene/Foliage - Recursive Tree Build Must Not Hold Vector References
+
+WRONG:
+Holding a `std::vector` element reference across recursive calls that can `push_back` into the same vector. In the HISM tree builder, this let child recursion reallocate `tree.nodes` while the parent still held `tree.nodes.back()`, which crashed inside iterator orphaning during foliage tool rebuilds.
+
+CORRECT:
+Store the node index, recurse first, and then re-fetch the node by index before writing parent fields. If a recursive builder grows the same vector it is indexing, never keep a live element reference across the recursive call boundary.
+
+RULE:
+Recursive builders that append to their own storage must use stable indices, not long-lived references into the same vector.
+
+---
+
+### Rendering/Vulkan - In-Frame Idle Wait Contract
+
+WRONG:
+Calling `vkQueueWaitIdle` or `vkDeviceWaitIdle` from frame-hot runtime/editor paths (for example, mesh invalidation during active rendering), which serializes CPU/GPU and creates multi-millisecond `EndFrame`/frame pacing stalls.
+
+CORRECT:
+Route destruction through per-frame retire queues/fence-safe deferred release and only allow explicit idle waits in setup/shutdown/recreate paths. Instrument all idle waits with active-frame warnings so accidental hot-path waits are visible immediately.
+
+RULE:
+No queue/device idle waits are allowed during normal frame rendering flow. Frame-hot asset invalidation and resource turnover must use deferred retire semantics.
+
+---
+
+### Rendering/Runtime/Editor - Grass Queue Ownership Contract
+
+WRONG:
+Submitting grass through the generic scene mesh queue and then relying on generic bindless flush (`DrawSubmittedBindlessMeshes`) for grass-heavy foliage scenes. This amplifies generic queue pressure, inflates generic sort cost, and drags editor selection/picking/outline/shadow routing through grass payloads.
+
+CORRECT:
+Route grass through a dedicated renderer grass queue (`SubmitBindlessGrassDraw`) and dedicated prep seam (`DrawSubmittedGrassBatches`), keep generic mesh stats focused on non-grass submissions, and keep grass out of selection/picking/outline paths by default.
+
+RULE:
+Grass submissions must never re-enter the generic mesh queue unless explicitly needed for a non-default debug path. Foliage and grass queue ownership must remain explicit and separately profiled.
+
+---
+
+### Rendering/Runtime/Editor - Grass Resolved-State And One-Time Sort Contract
+
+WRONG:
+Resolving grass pipeline/mesh/descriptor state from caches during every grass draw in shadow/main/gbuffer loops and re-sorting grass batches every frame, which keeps `GrassMaterialLookup`/submission CPU time elevated even after cell-level batching.
+
+CORRECT:
+Pre-resolve and cache Vulkan handles on each grass render batch, rebuild/sort the submitted grass batch list only when batch membership or render-state revision changes, and use last-bound state tracking to skip redundant pipeline/descriptor/buffer binds in draw loops.
+
+RULE:
+Grass hot-path draw code must consume a resolved batch cache (not unordered-map lookups) and may only re-sort when the grass batch cache changes.
+
+---
+
+### Rendering/Runtime/Editor - Grass Must Batch Before Renderer Submit
+
+WRONG:
+Submitting grass to the renderer as one `BindlessMeshDrawDesc` per visible instance or per small cell, even when grass has a nominally separate queue name. This still explodes submission count, trips queue caps like `Grass draw queue full (4096 draws/frame)`, and makes `DrawSubmittedBindlessMeshes()` or equivalent renderer prep work scale with dense grass placement.
+
+CORRECT:
+Collapse adjacent grass submissions that share mesh/material/shader/submesh state into one renderer-owned grass batch with many instance transforms, and draw that batch directly in dedicated grass shadow/main/gbuffer paths with `instanceCount > 1`.
+
+RULE:
+Dense grass must be submitted as batched instanced draws. Grass may not be represented internally as one generic mesh draw item per instance, and dedicated grass rendering must bypass `sceneDrawQueue` / generic bindless sort-and-append flow.
+
+---
+
+### Scene/Runtime/Editor - Grass Frustum Culling Must Run Every Frame
+
+WRONG:
+Caching the post-frustum visible cell set keyed only by camera cell position and cull distance. When the camera rotates within the same cell, the stale visible set (including cells now behind the camera) is reused. The frustum test only ran inside the "visibility dirty" else branch, so rotating without moving never re-tests the frustum. Both runtime and editor had this bug — editor had an explicit `!canReuseGrassVisibility` guard that prevented frustum tests on reuse frames.
+
+CORRECT:
+Separate the visibility cache into two layers:
+1. `candidateCells` — distance-culled only; keyed by `(cameraCell, cullDistance)`.
+2. Frustum tests run **every frame** on the candidate set.
+For the runtime: hash the post-frustum visible cell set with FNV-1a; dirty the submission cache only when the hash changes.
+For the editor: compute a quantised frustum-orientation hash (6 × plane normals × 512); include it in `canReuseGrassSubmissions` so submission rebuilds when the frustum rotates.
+
+RULE:
+`GrassVisibilityCache.candidateCells` is distance-culled only. Frustum tests must never be guarded by a "same camera cell" shortcut. The submission cache may reuse draws only when both the candidate set AND the frustum orientation are unchanged.
+
+---
+
+
+
+WRONG:
+Rebuilding grass-visible cell lists and grass submission payloads every frame (or coupling reuse to total-cell scans), so grass CPU time grows with total painted foliage and camera-stationary frames still do full submission work.
+
+CORRECT:
+Use camera-cell range candidate generation, cache visible cell keys by `(cameraCell, cullDistance, dirty-state)`, and rebuild grass submission groups/draw payloads only when visible cells or visible-batch data actually change.
+
+RULE:
+Grass culling/submission frame loops must be cache-first: no frame-global cell scans, no per-cell submission rebuilding, and no grass instance traversal on unchanged camera-cell frames.
+
+---
+
+### Scene/Runtime/Editor - Grass Submission Near-Camera Cell Query Contract
+
+WRONG:
+Scanning every foliage cell each frame in submission/culling seams, so grass CPU cost scales with total painted cells even when most cells are far outside the camera neighborhood.
+
+CORRECT:
+Build foliage candidate cell keys from camera-local ranges (cell size + authored cull distance), then cull/submit only candidate cells; grow scratch vectors by capacity doubling and reuse them across frames.
+
+RULE:
+Grass submission cost must scale with visible/near-camera cells, not total world grass count. Per-frame foliage loops must not globally iterate all cells unless cull range is explicitly unlimited.
+
+---
+
+### Scene/Runtime - FoliageWorld v2 Dedicated Path Contract
+
+WRONG:
+Routing foliage through the generic scene mesh submission queue and mutating foliage instances/cells from ad hoc paint code paths.
+
+CORRECT:
+Use the dedicated FoliageWorld seams (AddFoliageInstance, RemoveFoliageInstancesInRadius, cluster dirty tracking, visible-cluster rebuild/upload), and flush foliage through a dedicated runtime submission path (RenderVisibleFoliage) with foliage-specific Tracy zones.
+
+RULE:
+Foliage instances must be managed and submitted as FoliageWorld data, never as regular entity-mesh workflow. Only affected clusters may be dirtied/rebuilt/uploaded.
+
+---
+### Scene/Runtime/Editor - Terrain Shared Index + Descriptor Update Contract
+
+WRONG:
+Submitting terrain chunks with per-chunk duplicate index payloads and recomputing terrain descriptor/splat draw metadata per chunk each frame.
+
+CORRECT:
+Keep terrain chunk vertices per chunk, but resolve shared terrain index handles per (chunkResolution, LOD, skirts) and route chunk draws through shared index buffer keys. Prepare terrain splat/descriptor payload once per terrain per frame and reuse it across chunk draws.
+
+RULE:
+Terrain LOD topology resources are shared assets and must not be recreated per chunk or per frame. Terrain descriptor/weightmap updates should only occur when terrain material/splat resources actually change; emit warnings when updates happen every frame.
+
+---
+### Scene/Runtime/Editor - Terrain Chunk Submission Pressure Contract
+
+WRONG:
+Keeping small default terrain chunk sizes and permissive far-distance terrain submission so frame cost scales mostly with chunk count rather than per-chunk shader/material cost.
+
+CORRECT:
+Use performance-oriented terrain defaults (larger chunks, aggressive LOD thresholds, max render distance) and enforce chunk culling in both runtime and editor submission loops before draw submission.
+
+RULE:
+Terrain performance tuning must prioritize reducing submitted chunk count first. Terrain submission seams must track and surface total/visible/submitted/culled chunks and LOD distribution, and must never rebuild chunk meshes for LOD-only changes.
+
+---
+
+
+### Rendering/Scene - Terrain GPU Debug Ownership Contract
+
+WRONG:
+Adding terrain GPU profiling toggles only in renderer internals without driving them from scene-level settings, while leaving terrain submission paths (runtime/editor) unaware of forced LOD, chunk caps, or terrain-only shadow/material overrides.
+
+CORRECT:
+Keep terrain GPU debug controls in `RenderSettingsComponent` and apply them at the ECS-to-render submission seams in both runtime and editor (LOD override, submission cap, shadow suppression, blend suppression, flat material override). Pair the controls with explicit GPU timestamp zones for terrain shadow/main/material/overlay passes.
+
+RULE:
+Terrain performance debug behavior must be scene-config driven and submission-owned, with mirrored runtime/editor behavior and renderer GPU timing markers named consistently for panel/profiler consumption.
+
+---
+
+
+### Scene/Serialization - Terrain Foliage Persistence Contract
+
+WRONG:
+Serializing terrain entities without persisting `TerrainFoliageComponent` content (foliage types, grass parameters, instances, and stable instance IDs), which makes foliage disappear after scene reload.
+
+CORRECT:
+Scene save/load must serialize and restore the full terrain foliage payload, including foliage type settings, grass parameter arrays, instances, and instance ID continuity. Instance source-surface references must be stored via serialized entity indices and remapped after entity creation on load.
+
+RULE:
+Any terrain-authoring scene format change must treat foliage as first-class persisted terrain data; never ship terrain serialization that omits foliage payloads or leaves source-surface references unresolved.
+
+---
+
+
+### Scene/Editor/Runtime - Foliage Material Slot Parity Contract
+
+WRONG:
+Treating foliage type material assignment as a single asset while rendering multi-submesh foliage meshes, causing every submesh to resolve the same material and exposing only one material control in the foliage panel.
+
+CORRECT:
+Store foliage materials as per-slot arrays, render one foliage material picker per resolved mesh slot, serialize slot arrays, and resolve per-submesh slot material in both editor and runtime foliage draw paths.
+
+RULE:
+Foliage material authoring and rendering must stay slot-aware end-to-end. Any foliage mesh with multiple material slots must never collapse back to single-material assignment in UI, serialization, or draw submission.
+
+---
+
+
+### Editor/Runtime - Foliage Effective Material Resolution Parity Contract
+
+WRONG:
+Applying foliage materials in editor-only draw paths from explicit slot assets only, while runtime uses full effective-material fallback resolution (`slot override -> imported slot material -> mesh/entity fallback`). This creates editor-only white/untextured foliage regressions.
+
+CORRECT:
+Resolve foliage draw materials in editor and runtime through the same effective-material path for each submesh slot.
+
+RULE:
+Any foliage material resolution change must keep editor and runtime fallback order identical per submesh slot.
+
+---
+
+
+### Scene/Runtime - Foliage Default Application Contract
+
+WRONG:
+Re-applying foliage "defaults" during runtime rebuild (`RebuildFoliageBatches`) and force-writing grass cull distances every dirty update. This silently stomps authored foliage settings and can make all grass disappear when camera distance exceeds the forced cull range.
+
+CORRECT:
+Apply foliage defaults only at explicit authoring seams (new foliage type creation or render-type switch), and keep rebuild paths normalization-only.
+
+RULE:
+Runtime/editor rebuild/update loops must never mutate authored foliage tuning values (especially cull distances). Defaults are one-time authoring helpers, not per-frame/per-rebuild behavior.
+
+---
+
+
+### Scene/Terrain - Chunked LOD Mesh Ownership Contract
+
+WRONG:
+Treating terrain chunk runtime mesh ownership as a single `chunk.mesh` handle, or rebuilding only one LOD mesh while switching chunk LODs at runtime.
+
+CORRECT:
+Each terrain chunk owns a fixed set of prebuilt LOD meshes. Dirty rebuild must regenerate every LOD mesh, include the final chunk border sample at each LOD step, and optionally emit skirts from duplicated border vertices. Runtime LOD switches only choose which prebuilt mesh handle to submit.
+
+RULE:
+Terrain LOD selection and terrain mesh rebuild are separate concerns: LOD transitions must not trigger mesh generation, and a chunk is only considered rebuild-complete when all required LOD mesh handles are valid.
+
+---
+
+
+### Rendering/Bindless - DrawParameters SSBO Fragment Stage Access Contract
+
+WRONG:
+Declaring the DrawParameters SSBO (set 1, binding 7) with only `VK_SHADER_STAGE_VERTEX_BIT` while multiple fragment shaders (`LightingPass.frag`, `Terrain.frag`, `GBuffer.frag`, `Bindless.frag`) directly index `drawParams[fragDrawIndex]` in the fragment stage. This causes Vulkan validation errors and undefined fragment behavior that silently breaks terrain splat sampling, material lookups, and selection metadata.
+
+CORRECT:
+Binding 7 in `VulkanBindless::CreateLayouts()` must use `VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT` because draw parameters are read both in vertex (for draw index resolution) and fragment (for terrain blending, material type, selection ID).
+
+RULE:
+Whenever any fragment shader includes `GpuDrawParameters.glslinc` and accesses `drawParams[]`, binding 7 in the descriptor set layout MUST include `VK_SHADER_STAGE_FRAGMENT_BIT`. Audit stage flags any time a new fragment shader is added that reads per-draw SSBOs.
+
 These rules override all others. Violating them WILL cause regressions.
 
 ---
+
+
+### Editor/Scene - Foliage Mesh Owner Activation Contract
+
+WRONG:
+Auto-creating a `TerrainComponent` for selected mesh foliage owners inside per-frame preview/hover seams, then filtering static-mesh foliage hits by `has TerrainComponent`, which can trigger editor instability and make mesh owners unpaintable.
+
+CORRECT:
+Keep per-frame preview/hover seams read-only for foliage owner resolution, gate mesh-owner `TerrainComponent` creation behind explicit user action, and classify static-mesh foliage surfaces by mesh geometry (`!= TerrainPatch`) rather than component presence.
+
+RULE:
+Foliage owner provisioning must never mutate ECS from passive selection/hover flow. Static-mesh foliage eligibility must not be invalidated by attaching foliage storage components.
+
+---
+
+
+### Rendering/Terrain Paint - Active Bindless Shader Parity Contract
+
+WRONG:
+Implementing Terrain Paint v1 splat blending only in one fragment path (`GBuffer.frag.glsl`) while the active bindless scene fragment shader still resolves a single material sample.
+
+CORRECT:
+Keep terrain splat/layer blending logic and draw-parameter usage in parity across every active bindless terrain fragment path, including the shader actually loaded by the bindless pipeline.
+
+RULE:
+When terrain draw metadata ABI or blend logic changes, verify all active bindless terrain fragment shaders consume `GpuDrawParameters` terrain fields consistently before shipping.
+
+---
+
+
+### Rendering/Terrain Paint - Dedicated Terrain Pipeline Routing Contract
+
+WRONG:
+Submitting terrain chunk meshes through generic bindless mesh draw routing, which can silently bind non-terrain fragment paths and hide valid splat/paint metadata even when CPU weightmaps and previews are correct.
+
+CORRECT:
+Use an explicit terrain draw submission path and route terrain-tagged draws to dedicated terrain shaders/pipeline, while preserving shared `GpuDrawParameters` terrain metadata packing.
+
+RULE:
+Terrain paint visibility debugging must verify both metadata values and pipeline routing. Terrain submissions must not rely on generic bindless pipeline selection.
+
+---
+
+
+### Rendering/Terrain Paint - Layer Base Alpha Visibility Contract
+
+WRONG:
+Forwarding imported material `baseColor.a` into terrain layer metadata and letting terrain layer visibility depend on that alpha, which can silently drop painted layers for materials authored with zero/legacy alpha.
+
+CORRECT:
+Treat terrain paint layers as opaque blend contributors and force terrain layer base alpha to `1.0` when packing draw metadata.
+
+RULE:
+Terrain paint visibility must not be gated by source material alpha channels. Terrain layer alpha in draw metadata is opaque by contract.
+
+---
+
 
 ### Scene/Rendering - Terrain Weightmap Channel Ownership Contract
 
@@ -17,6 +369,21 @@ Terrain paint data flow must be explicit and identical end-to-end: layer metadat
 
 ---
 
+
+### Rendering/Terrain Paint - Runtime Texture Slot Stability Contract
+
+WRONG:
+Calling `RegisterRuntimeTextureRgba8(...)` every time a terrain weightmap is dirty, which allocates a new runtime bindless texture slot each paint update and churns `gpuTexture` indices.
+
+CORRECT:
+Register the terrain splat runtime texture once when `gpuTexture` is invalid, then update that existing runtime texture by index on subsequent dirty uploads.
+
+RULE:
+Terrain weightmap GPU uploads must preserve `TerrainWeightmap::gpuTexture` after first successful registration; dirty updates should refresh pixel contents in place for the same runtime texture index.
+
+---
+
+
 ### Scene/Editor - Terrain Ensure Path Runtime Cost Contract
 
 WRONG:
@@ -29,6 +396,7 @@ RULE:
 Terrain ensure/validation helpers used in frame loops must stay O(1) with respect to weightmap texel count.
 
 ---
+
 
 ### Editor/Scene - Registry Copy Terrain Persistence Contract
 
@@ -43,6 +411,7 @@ Every editor registry copy seam must preserve terrain authoring data and must ne
 
 ---
 
+
 ### Scene/Terrain - Terrain Mesh Pair Persistence Contract
 
 WRONG:
@@ -55,6 +424,7 @@ RULE:
 Terrain scene persistence must always treat terrain and terrain mesh metadata as a paired contract. Do not serialize or restore `TerrainComponent` without a corresponding mesh payload.
 
 ---
+
 
 ### Scene/Terrain - Legacy Footprint Scale Ownership Contract
 
@@ -69,6 +439,7 @@ Terrain width/length ownership must live in `TerrainComponent` mesh generation d
 
 ---
 
+
 ### Editor/Terrain - TerrainPatch Selection Recovery Contract
 
 WRONG:
@@ -81,6 +452,7 @@ RULE:
 Editor terrain tooling must key off terrain ownership, not only the presence of a preexisting terrain component. Terrain selections should recover authoring state rather than dropping to creation UI.
 
 ---
+
 
 ### Editor/Terrain Paint - Splat Init + Used Slot Persistence Contract
 
@@ -95,6 +467,7 @@ Terrain paint interactivity must not depend on preexisting splat-weight allocati
 
 ---
 
+
 ### Rendering/Terrain Paint - Layer Material Payload Contract
 
 WRONG:
@@ -107,6 +480,7 @@ RULE:
 Terrain Paint v1 rendering is a fixed-slot RGBA blend, not a layer-0 material fallback. Every paint channel must carry visible material color data through the draw-parameter ABI.
 
 ---
+
 
 ### Rendering/Terrain Paint - Draw-Parameter ABI Alignment Contract
 
@@ -121,6 +495,7 @@ Any SSBO struct that places `vec4` arrays after scalar arrays must include expli
 
 ---
 
+
 ### Editor/Runtime Terrain Paint - Used Slot Span Contract
 
 WRONG:
@@ -133,6 +508,7 @@ RULE:
 Terrain Paint v1 slot indices are channel indices. Do not replace slot-index semantics with compact active-count indexing in editor/runtime paint or render metadata paths.
 
 ---
+
 
 ### Editor/Terrain Paint - Brush Hit Coordinate Ownership Contract
 
@@ -147,6 +523,7 @@ Terrain paint stroke placement must be sample-index driven, not position-remap d
 
 ---
 
+
 ### Build/Packaging - Shared Runtime Shader Staging Contract
 
 WRONG:
@@ -159,6 +536,7 @@ RULE:
 Runtime shader compilation/staging is renderer-owned build infrastructure, not a single consumer target detail. Do not make editor launches depend on Sandbox or on leftover source-root shader artifacts.
 
 ---
+
 
 ### Editor/Terrain - Active Brush Drag Continuity Contract
 
@@ -173,6 +551,7 @@ Terrain brush drag continuity is owned by the active stroke state, not by per-fr
 
 ---
 
+
 ### Editor/Terrain - Brush Dirty Rebuild Prioritization Contract
 
 WRONG:
@@ -185,6 +564,7 @@ RULE:
 Terrain brush edits must prioritize the edited dirty chunk range without bypassing the paced rebuild budget. Do not rebuild an unbounded connected dirty chunk island during sculpting.
 
 ---
+
 
 ### Editor/Terrain - Brush Undo Stroke Compaction Contract
 
@@ -199,6 +579,21 @@ Terrain height undo/redo must be stroke-scoped and delta-only. Do not copy the f
 
 ---
 
+
+### Editor/Terrain Paint + Foliage - Stroke Delta Undo Ownership Contract
+
+WRONG:
+Capturing terrain paint and foliage edits as per-frame undo commands (or full-array snapshots) and applying undo/redo by forcing immediate terrain mesh or foliage batch rebuilds.
+
+CORRECT:
+Capture terrain paint and foliage edits per drag stroke at the scene mutation seam using callbacks, store only changed paint pixels plus added/removed foliage instances, and let undo/redo restore those deltas while only marking weightmap/foliage dirty.
+
+RULE:
+Terrain paint and foliage undo/redo must be one-command-per-stroke and delta-only. Undo/redo commands must not rebuild terrain geometry, upload textures, or rebuild foliage batches directly.
+
+---
+
+
 ### Rendering/Terrain - Runtime Mesh Byte Replacement Cache Contract
 
 WRONG:
@@ -211,6 +606,7 @@ RULE:
 Generated runtime mesh handles with mutable byte payloads must invalidate every downstream cache keyed by that handle, including renderer GPU residency caches, not just asset parsing caches.
 
 ---
+
 
 ### Editor/Viewport - Wireframe Debug Draw Routing Contract
 
@@ -225,6 +621,7 @@ If a viewport debug mode relies on renderer debug draws, every eligible mesh sub
 
 ---
 
+
 ### Editor/Terrain - Topology Debug Draw State Contract
 
 WRONG:
@@ -237,6 +634,7 @@ RULE:
 Terrain `Wireframe` and `Edged Faces` debug views must not pass through normal material defaulting after their debug draw state is assigned.
 
 ---
+
 
 ### Scene/Terrain - Dirty Rebuild Ownership Contract
 
@@ -251,6 +649,7 @@ Terrain dirty rebuild ownership must live in `Scene::TerrainSystem`. Failed terr
 
 ---
 
+
 ### Scene/Terrain - Creation Rebuild Budget Contract
 
 WRONG:
@@ -263,6 +662,7 @@ RULE:
 Terrain creation must enter the dirty-chunk rebuild queue instead of synchronously rebuilding all chunks. Dirty terrain geometry must not trigger per-frame collider/material presentation resync.
 
 ---
+
 
 ### Scene/Terrain - Rebuild Cache Invalidation Contract
 
@@ -277,6 +677,21 @@ Budgeted terrain rebuilds must use targeted cache invalidation and queued chunk 
 
 ---
 
+
+### Scene/Rendering - Generic Mesh LOD Fallback Contract
+
+WRONG:
+Selecting static-mesh or terrain LOD levels with duplicated per-system heuristics and assuming selected LOD meshes are always valid, which causes LOD flicker and silent mesh drops when higher LOD entries are missing/unloaded.
+
+CORRECT:
+Use one shared distance+hysteresis selector (`SelectLODByDistance`) across mesh and terrain paths, and always fallback from selected LOD toward `LOD 0` when resolving render meshes.
+
+RULE:
+All mesh-family LOD paths must share one selection helper and must never hard-fail on an invalid selected LOD; fallback toward lower indices until a valid mesh is found.
+
+---
+
+
 ### Editor/Terrain - Chunk Bounds Submission Contract
 
 WRONG:
@@ -289,6 +704,7 @@ RULE:
 Editor terrain submission must not reconstruct generated chunk bounds from mesh buffers every frame. Terrain chunk bounds are metadata-derived and should stay O(1) per chunk.
 
 ---
+
 
 ### Scene/Terrain - Chunk Seam Normal Contract
 
@@ -303,6 +719,7 @@ Chunked terrain meshes must derive seam vertex normals from global heightfield n
 
 ---
 
+
 ### Terrain - Heightmap Mesh Dimension Ownership Contract
 
 WRONG:
@@ -315,6 +732,7 @@ RULE:
 Heightmap terrain width/length belong to terrain mesh generation, not the default terrain entity scale. Terrain component copies must never retain another instance's runtime mesh handle.
 
 ---
+
 
 ### Editor/Toolbar - Tool Panel Startup Ownership Contract
 
@@ -329,6 +747,7 @@ Panels owned by editor tools must not override the default tool on startup; rest
 
 ---
 
+
 ### Editor/Viewport - Tool-Owned Selection Gating Contract
 
 WRONG:
@@ -341,6 +760,7 @@ RULE:
 Viewport entity selection and selection-drag behavior must be gated by the active toolbar tool. Terrain/Foliage tool interaction may preview or author scene content, but it must not keep the normal entity-selection path alive.
 
 ---
+
 
 ### Physics/Gameplay - Fixed-Step Body Presentation Contract
 
@@ -355,6 +775,21 @@ Physics-body smoothing must live at the simulation-to-presentation seam. Do not 
 
 ---
 
+
+### Rendering/Terrain Paint - Unresolved Layer Fallback And Slot Parity Contract
+
+WRONG:
+Defaulting visible unresolved terrain layers to pure white in draw-prep metadata and falling back to generic material texture indices when albedo asset resolution fails, which can make higher paint slots (B/A) appear as white spots even though weight channels are correct.
+
+CORRECT:
+Keep fixed-slot RGBA processing identical for layers 0-3, preserve invalid albedo indices when layer texture resolution fails, and render unresolved visible layers with explicit non-white fallback (layer debug color or base color) while guarding shader sampling against invalid/out-of-range bindless indices.
+
+RULE:
+Terrain paint layer visibility bugs must be debugged as a full CPU+GPU contract: slot/channel mapping, per-slot metadata packing, and shader index validity checks must agree for all 4 fixed RGBA slots. Never treat unresolved layer textures as implicit white.
+
+---
+
+
 ### Editor/Assets - Quit Must Preempt Blocking Reimport Work
 
 WRONG:
@@ -367,6 +802,7 @@ RULE:
 Editor close handling must preempt synchronous asset reimport work. Do not put blocking importer execution ahead of the quit path in the main frame loop.
 
 ---
+
 
 ### Editor/Scene - Loaded Registry Finalization Contract
 
@@ -381,6 +817,7 @@ Deserialized editor worlds must be finalized immediately at the load seam; do no
 
 ---
 
+
 ### Physics - Mesh Triangle World Cache Transform Contract
 
 WRONG:
@@ -393,6 +830,7 @@ RULE:
 Mesh triangle collision caches must rebuild whenever the effective world transform matrix changes; version counters alone are not sufficient for scaled mesh collision correctness.
 
 ---
+
 
 ### Physics/Gameplay - Character Controller Child Capsule Contract
 
@@ -407,6 +845,7 @@ Character controller movement must support root-owned controller prefabs with ch
 
 ---
 
+
 ### Physics/Gameplay - Character Controller Capsule Center Offset Contract
 
 ❌ WRONG:
@@ -419,6 +858,7 @@ RULE:
 Character controller movement, grounding, and snap logic must honor `ColliderComponent::centerOffset`; do not assume the entity transform translation is the capsule center.
 
 ---
+
 
 ### Physics/Gameplay - Orbit Camera Movement Basis Pose Contract
 
@@ -433,6 +873,7 @@ Third-person locomotion must use the active camera pose the player actually sees
 
 ---
 
+
 ### Physics/Gameplay - Character Visual Facing Offset Contract
 
 ❌ WRONG:
@@ -445,6 +886,7 @@ RULE:
 Controller rotate-to-move should drive logical movement-facing yaw, not erase imported-character visual yaw corrections. If a character asset needs a mesh-facing offset, represent it explicitly at the controller seam.
 
 ---
+
 
 ### Editor/Animation - Graph-Centric Authoring Fusion Contract
 
@@ -459,6 +901,7 @@ Animation authoring UX must stay graph-centric and fused; avoid reintroducing de
 
 ---
 
+
 ### Editor/Animation - State Graph Creation Uniqueness Contract
 
 ❌ WRONG:
@@ -471,6 +914,7 @@ RULE:
 State Graph creation must preserve identity clarity (ID + label + placement + independent data) so each created subgraph is visibly and behaviorally distinct.
 
 ---
+
 
 ### Editor/Animation - State Graph Output Pose Wiring Contract
 
@@ -485,6 +929,7 @@ State graph pose emission must be explicit: only states linked to `Output Pose` 
 
 ---
 
+
 ### Editor/Animation - State Graph Initial Output Pose Seed Contract
 
 ❌ WRONG:
@@ -497,6 +942,7 @@ RULE:
 State graph authoring must not default new states to a hidden non-emitting configuration; preserve the explicit `Output Pose` contract by authoring the link up front, and keep any compatibility repair version-gated so future intentional unlinks remain valid.
 
 ---
+
 
 ### Editor/Animation - Root State Graph Node Lifecycle Contract
 
@@ -511,6 +957,7 @@ Root graph node lifecycle actions must preserve data ownership and draw-time ref
 
 ---
 
+
 ### Editor/Animation - Graph Canvas Wheel + Rename Ownership Contract
 
 ❌ WRONG:
@@ -523,6 +970,7 @@ RULE:
 Graph input ownership must fully consume hovered canvas wheel intent, and node rename must always update the node label even if metadata callbacks reject extra side effects.
 
 ---
+
 
 ### Editor/Animation - Graph Canvas Child Wheel Forwarding Contract
 
@@ -537,6 +985,7 @@ Animation graph host child windows must not forward mouse-wheel input to ancesto
 
 ---
 
+
 ### Editor/Animation - Graph Rename Popup Lifecycle Contract
 
 ❌ WRONG:
@@ -549,6 +998,7 @@ RULE:
 When one ImGui popup action should open another popup, defer the second popup open until after the first popup closes.
 
 ---
+
 
 ### Editor/Animation - State Graph Rename Persistence Contract
 
@@ -563,6 +1013,7 @@ State Graph rename must live in the authoritative animation graph data model, no
 
 ---
 
+
 ### Editor/Animation - Graph Authored State Motion Contract
 
 ❌ WRONG:
@@ -575,6 +1026,7 @@ RULE:
 Root animation output and authored state motion should resolve through graph-owned pose nodes when present; flat per-state blend-tree payloads are compatibility fallback, not the primary authoring path.
 
 ---
+
 
 ### Editor/Animation - State Graph Machine Persistence Contract
 
@@ -589,6 +1041,7 @@ Graph-backed state-machine authoring data must be serialized and rebuilt as firs
 
 ---
 
+
 ### Editor/Animation - Motion Graph Subtitle Source Contract
 
 ❌ WRONG:
@@ -601,6 +1054,7 @@ RULE:
 Animation authoring UI summaries must resolve state motion from the same graph-authored source that runtime evaluation uses.
 
 ---
+
 
 ### Editor/Animation - State Graph Output Marker Transition Contract
 
@@ -615,6 +1069,7 @@ State-graph `Output Pose` links are not playable transitions. Runtime transition
 
 ---
 
+
 ### Editor/Animation - Standalone Controller Live Sync Contract
 
 ❌ WRONG:
@@ -627,6 +1082,7 @@ RULE:
 Asset Browser standalone controller editing must not drift from controller-linked entity animators; source-authoring and live scene simulation need an explicit refresh path.
 
 ---
+
 
 ### Editor/Animation - Scene Open Controller Source Authority Contract
 
@@ -641,6 +1097,7 @@ Scene open must treat valid `controllerAssetId` animator sources as authoritativ
 
 ---
 
+
 ### Editor/Animation - Play Mode Controller Hydration Contract
 
 ❌ WRONG:
@@ -653,6 +1110,7 @@ RULE:
 Every world-clone/bootstrap path that can simulate animators must hydrate controller-linked `AnimatorComponent`s before runtime evaluation starts.
 
 ---
+
 
 ### Editor/Transform - Inspector Rotation Euler Feedback Contract
 
@@ -671,6 +1129,7 @@ Inspector Euler display must preserve axis intent across equivalent Euler soluti
 
 ---
 
+
 ### Editor/Asset Browser - Icon Mapping Contract
 
 ❌ WRONG:
@@ -683,6 +1142,7 @@ RULE:
 When adding or replacing Asset Browser artwork, update both the icon loader candidates and the entry-to-icon-kind mapping so the new icon can actually appear for the intended asset classes.
 
 ---
+
 
 ### Runtime/Editor Scripting - Public Animator Variable Exposure Contract
 
@@ -697,6 +1157,7 @@ Lua script authoring variables must be visible and editable in Inspector outside
 
 ---
 
+
 ### Editor/Animation - Controller Source Persistence Contract
 
 ❌ WRONG:
@@ -709,6 +1170,7 @@ RULE:
 Animator controller-authoring data linked by `controllerAssetId` must be persisted to `.ganimator` during scene save to keep source assets and scene references in sync.
 
 ---
+
 
 ### Editor/Animation - Prefab Export Controller Source Persistence Contract
 
@@ -723,6 +1185,7 @@ Any save flow that can serialize authored animators with valid `controllerAssetI
 
 ---
 
+
 ### Editor/Animation - Controller-Linked Animator Hydration Contract
 
 ❌ WRONG:
@@ -735,6 +1198,49 @@ RULE:
 Controller-linked animators must never be saved from an authoring-empty component; load the linked `.ganimator` first and preserve `AnimatorComponent` coverage in every manual prefab instantiate/copy path.
 
 ---
+
+
+### Editor/Animation - Controller Source Save Candidate Selection Contract
+
+❌ WRONG:
+Deduplicating linked controller source writes by `controllerAssetId` using the first animator encountered in the registry, which lets stale or authoring-weaker duplicates overwrite `.ganimator` files and strip newer state motion graphs or clip assignments.
+
+✅ CORRECT:
+When multiple entities reference the same controller, choose the richest authored animator payload (state-graph/state-machine/motion/clip coverage), and never write a controller source from an authoring-empty payload without first rehydrating from the linked source.
+
+RULE:
+Linked `.ganimator` save flows must select a deterministic, authoring-rich controller candidate per `controllerAssetId`; first-match dedupe is unsafe.
+
+---
+
+
+### Editor/Animation - Graph-Authored BlendTree Edit Routing Contract
+
+❌ WRONG:
+Keeping Blend Tree panel controls active for graph-authored states when no editable output pose-source node is resolvable, or syncing legacy fallback `state.blendTree` before graph-tree UI edits are applied.
+
+✅ CORRECT:
+For graph-authored states, Blend Tree panel must either edit the resolved output pose-source node or block edits with explicit guidance to Animation System. When graph edits are active, mirror fallback `state.blendTree` only after UI writes are complete.
+
+RULE:
+Blend tree authoring must never silently write to legacy fallback while runtime evaluates `motionGraphId`; no-op clip assignment paths are forbidden.
+
+---
+
+
+### Scene/Animation - Ganimator Transactional Persistence Contract
+
+❌ WRONG:
+Writing `.ganimator` files directly in-place without backup, write verification, or destructive-change guardrails, allowing a bad save path to permanently erase authored state graphs, pose nodes, and clip assignments.
+
+✅ CORRECT:
+Persist `.ganimator` through a transactional writer: create a backup of the previous file, write to a temp file, verify load/parse roundtrip, then replace destination; reject high-risk authoring regressions (severe score drop, graph/state payload collapse) instead of committing them.
+
+RULE:
+Controller source persistence must be failure-safe by default. `.ganimator` writes may fail closed, but they must never silently destroy previously authored data.
+
+---
+
 
 ### Editor/Animation - Standalone Controller Editing Visibility Contract
 
@@ -749,6 +1255,7 @@ Animator source assets opened from Asset Browser must be fully editable without 
 
 ---
 
+
 ### Editor/Animation - Canvas Context Popup Trigger Contract
 
 ❌ WRONG:
@@ -761,6 +1268,7 @@ RULE:
 For full-surface graph canvases, do not rely on `NoOpenOverItems` popup helpers; use explicit open conditions tied to canvas/node hover ownership.
 
 ---
+
 
 ### Editor/Animation - Canvas Input Ownership Contract
 
@@ -775,6 +1283,7 @@ Graph background hit areas must never steal primary click ownership from state n
 
 ---
 
+
 ### Editor/Animation - Canvas Wheel Ownership Contract
 
 ❌ WRONG:
@@ -787,6 +1296,7 @@ RULE:
 When canvas zoom is bound to the mouse wheel, the hovered graph item must explicitly own wheel input; child-window flags alone are not sufficient to stop parent panel scrolling.
 
 ---
+
 
 ### Editor/Animation - Canvas Hover Source Contract
 
@@ -801,6 +1311,7 @@ Canvas wheel ownership and hover detection must be sourced from the same hovered
 
 ---
 
+
 ### Editor/Animation - Canvas Key Owner Item Identity Contract
 
 ❌ WRONG:
@@ -813,6 +1324,7 @@ RULE:
 Canvas wheel key ownership must target a real input item ID; passive layout items are not a valid ownership anchor.
 
 ---
+
 
 ### Editor/Animation - Transition Link Intent + Cancel Contract
 
@@ -827,6 +1339,7 @@ Graph link creation must be intentional and always cancellable without creating 
 
 ---
 
+
 ### Scene/Animation - Graph Root Output + Legacy Machine Parity Contract
 
 ❌ WRONG:
@@ -839,6 +1352,7 @@ RULE:
 Graph-backed animator evaluation and persistence must keep root output-link validity and legacy state-machine parity, so older payload paths remain stable while NodeGraph ownership becomes authoritative.
 
 ---
+
 
 ### Scene/Animation - Nested State Graph Runtime Ownership Contract
 
@@ -855,6 +1369,7 @@ Animation transition smoothing must be scoped to transition crossfades only; do 
 
 ---
 
+
 ### Scene/Animation - Blend1D Fade Duration Ownership Contract
 
 ❌ WRONG:
@@ -867,6 +1382,7 @@ RULE:
 Blend1D feel controls must be authored-data driven and routed through the existing manual-blend target smoothing path; do not reintroduce direct per-frame alpha snaps in `AnimatorSystem`.
 
 ---
+
 
 ### Scene/Animation - Transition Target Time Handoff Contract
 
@@ -881,16 +1397,34 @@ Transition crossfades must preserve target clip playback progress across handoff
 
 ---
 
-❌ WRONG:
-Allowing motion graphs to author nested `StateGraphNode` outputs without giving each nested node its own persistent runtime state and cache invalidation path, which makes nested state machines share the root animator runtime fields or keep stale compiled transition data after graph edits.
 
-✅ CORRECT:
-Store per-node nested runtime instances keyed by `StateGraphNode::nodeId`, advance each nested machine at most once per animator update, and invalidate nested compiled caches when the authored graph layout hash changes, including nested state-machine contents.
+### Editor/Terrain/Foliage - Viewport Mouse Ownership Contract
+
+WRONG:
+Allowing terrain/foliage brush stroke begin or drag-apply paths to run when the viewport does not own mouse input (for example while interacting with floating editor windows over the viewport), including bypassing ownership checks for already-active strokes.
+
+CORRECT:
+Gate both stroke start and stroke application behind explicit viewport ownership (`viewportHovered && viewportFocused`) so brush mutations execute only when the scene viewport owns pointer interaction.
 
 RULE:
-Nested state graphs must own isolated runtime state and layout-hash invalidation before authoring exposes them inside motion graphs.
+Terrain and foliage brush tools must never mutate scene data unless the scene viewport owns mouse input for that frame.
 
 ---
+
+
+### Scene/Editor - Foliage Brush Spatial Query + Dirty-Type Batch Contract
+
+WRONG:
+Running spacing checks, erase brush filtering, and paint-triggered batch regeneration by scanning all foliage instances and rebuilding all batches whenever any foliage stroke mutates one type.
+
+CORRECT:
+Maintain compact foliage instance arrays plus a spatial cell index and per-type index map so brush queries operate on nearby candidates only, and mark only affected foliage type/cell data dirty. Rebuild foliage batches by dirty type unless full rebuild is explicitly required.
+
+RULE:
+Foliage paint/erase updates must be cell-local and type-local by default: avoid global O(n) scans and avoid full-batch rebuilds for single-type edits.
+
+---
+
 
 ### Scene/Animation - Root Pose Source And Graph-Authored State Editing Contract
 
@@ -905,6 +1439,7 @@ Root graph output selection and editor writeback must respect graph-owned pose s
 
 ---
 
+
 ### Scene/Animation - Graph Pose Source Binding And Authoring Surface Contract
 
 ❌ WRONG:
@@ -917,6 +1452,7 @@ RULE:
 If graph-authored pose nodes can own motion data, both the authoring UI and clip-binding collectors must treat them as first-class motion sources.
 
 ---
+
 
 ### Scene/Animation - Root Graph Binding Parity Contract
 
@@ -931,6 +1467,7 @@ Root graph evaluation and clip-library binding must resolve the same authoritati
 
 ---
 
+
 ### Scene/Animation - Standalone Motion Reference Stability Contract
 
 ❌ WRONG:
@@ -943,6 +1480,7 @@ RULE:
 Standalone animation blending must be authored with stable asset-backed motion references; transient clip-library indices are legacy fallback only.
 
 ---
+
 
 ### Scene/Animation - Pre-Simulation Source Binding Contract
 
@@ -957,6 +1495,7 @@ Animation source/skeleton binding must execute before animator/animation system 
 
 ---
 
+
 ### Scene/Animation - Standalone Skeleton Asset Ownership Contract
 
 ❌ WRONG:
@@ -969,6 +1508,7 @@ RULE:
 Imported skeletal ownership must resolve from the standalone skeleton asset dependency, and skeletal binding logic must live in the shared pre-simulation path instead of editor/runtime-specific render-time rebinding.
 
 ---
+
 
 ### Scene/Animation - Shared Binder Runtime Path Resolution Contract
 
@@ -983,6 +1523,7 @@ Shared Scene asset-backed binding must preserve project-root runtime-path resolu
 
 ---
 
+
 ### Asset Registry - Imported Runtime Tag Consistency Contract
 
 ❌ WRONG:
@@ -995,6 +1536,7 @@ RULE:
 Imported runtime `.gena` assets must have one shared `AssetRegistry` tag identity across binding, rendering, and any other binary-data consumers.
 
 ---
+
 
 ### Scene/Animation - Standalone Helper-Bone Remap Contract
 
@@ -1009,6 +1551,7 @@ Standalone animation binding must tolerate Assimp FBX helper-bone expansion and 
 
 ---
 
+
 ### Asset Pipeline - Animation Action Export Granularity Contract
 
 ❌ WRONG:
@@ -1021,6 +1564,7 @@ RULE:
 Mesh animation import must emit per-action Animation assets and preserve compatibility outputs.
 
 ---
+
 
 ### Scene/Animation - Skinned Bind-Pose Fallback Contract
 
@@ -1035,6 +1579,7 @@ Absence of an active clip is a bind-pose fallback case, not an invalid-pose case
 
 ---
 
+
 ### Scene/Animation - AnimationPlayer Removal Bind-Pose Contract
 
 ❌ WRONG:
@@ -1047,6 +1592,7 @@ RULE:
 Animation player removal must restore bind pose immediately for the same frame.
 
 ---
+
 
 ### Scene/Animation - Mesh Skeleton Ownership Contract
 
@@ -1061,6 +1607,7 @@ Standalone animation clip assignment must never transfer skeleton/bind-pose owne
 
 ---
 
+
 ### Runtime/Scene - Startup Scene Animation Component Coverage Contract
 
 ❌ WRONG:
@@ -1073,6 +1620,7 @@ RULE:
 Startup scene registry-copy paths must keep animation component coverage in sync with scene serializer output.
 
 ---
+
 
 ### Asset Pipeline - Generated `.gena` Type Classification Contract
 
@@ -1087,6 +1635,7 @@ Generated `.gena` artifacts must be typed from file headers, not guessed from ex
 
 ---
 
+
 ### Asset Pipeline - Animation-Only Scene Import Contract
 
 ❌ WRONG:
@@ -1099,6 +1648,7 @@ RULE:
 Animation-only source scenes are valid import inputs when skeletal hierarchy + clips can be extracted; geometry is not required for standalone animation assets.
 
 ---
+
 
 ### Asset Pipeline - Standalone Animation Import Scale Parity Contract
 
@@ -1113,6 +1663,7 @@ If `AssetImporter` sends an asset through the mesh importer path, that path must
 
 ---
 
+
 ### Scene/Animation - Helper-Chain Rotation Collapse Contract
 
 ❌ WRONG:
@@ -1125,6 +1676,7 @@ RULE:
 Helper-node remap for standalone animation assets must compose same-canonical local transforms in hierarchy order; do not treat FBX pre-rotation/scaling helpers as interchangeable single-component track sources.
 
 ---
+
 
 ### Scene/Animation - Root Bind Basis Rebase Contract
 
@@ -1141,6 +1693,7 @@ Standalone animation remap must preserve bind-basis ownership from the target me
 
 ---
 
+
 ### Scene/Animation - Animation Source Asset Persistence Contract
 
 ❌ WRONG:
@@ -1153,6 +1706,7 @@ RULE:
 Any new animation clip-source reference exposed in editor authoring must be scene-serialized with version-safe load fallbacks.
 
 ---
+
 
 ### Asset Pipeline - Import Settings Ownership Contract
 
@@ -1167,6 +1721,7 @@ Asset importer command construction must never silently override user-authored m
 
 ---
 
+
 ### Editor/Asset Browser - Import Entry Point Consistency Contract
 
 ❌ WRONG:
@@ -1179,6 +1734,7 @@ RULE:
 All editor "Import Assets..." entry points must use one shared import workflow that opens importer options before execution.
 
 ---
+
 
 ### Editor/UI - Native Dialog Buffer Stack Budget Contract
 
@@ -1193,6 +1749,7 @@ Editor native file-dialog code must keep large mutable buffers off the stack.
 
 ---
 
+
 ### Editor/UI - Native Dialog Helper Parity Contract
 
 ❌ WRONG:
@@ -1205,6 +1762,7 @@ RULE:
 Native dialog helper behavior and stack-safety constraints must be consistent across all editor entry points.
 
 ---
+
 
 ### Editor/Scene - Clone World Component Coverage Contract
 
@@ -1219,6 +1777,7 @@ Scene save/play/prefab clone paths must preserve component coverage parity with 
 
 ---
 
+
 ### Scene/Animation - Animator Controller Asset Reference Persistence Contract
 
 ❌ WRONG:
@@ -1231,6 +1790,7 @@ RULE:
 Any new animator suffix payload must be version-gated, cursor-advancing, and backward compatible with prior scene versions.
 
 ---
+
 
 ### Scene/Animation - 2D Blend Tree Sampling Fidelity Contract
 
@@ -1245,6 +1805,7 @@ RULE:
 
 ---
 
+
 ### Scene/Animation - Layer Sample Lifetime + Mask Composition Contract
 
 ❌ WRONG:
@@ -1257,6 +1818,7 @@ RULE:
 Animator layer samples must be rebuilt-or-cleared every update and must never outlive the compiled layer cache they reference.
 
 ---
+
 
 ### Gameplay/Animation - Animator Enter/Exit Notify Determinism Contract
 
@@ -1271,6 +1833,7 @@ Animator state enter/exit events must be produced by deterministic per-entity st
 
 ---
 
+
 ### Scene/Animation - Compiled Graph Cache Invalidation Contract
 
 ❌ WRONG:
@@ -1283,6 +1846,7 @@ RULE:
 Animator compiled-graph caches must be layout-invalidated before use; stale compiled transitions/states are not allowed.
 
 ---
+
 
 ### Scene/Animation - Parameter Lookup Cache Invalidation Contract
 
@@ -1297,6 +1861,7 @@ Any runtime parameter-name cache must be layout-invalidated before use; stale ca
 
 ---
 
+
 ### Scene/Animation - Transition Interruption Ownership Contract
 
 ❌ WRONG:
@@ -1309,6 +1874,7 @@ RULE:
 Animator transition runtime must enforce authored interruption semantics and deterministic priority ordering to match state-machine authoring intent.
 
 ---
+
 
 ### Scene/Serialization - Optional Suffix Token Cursor Ownership Contract
 
@@ -1323,6 +1889,7 @@ Scene serializer suffix parsers must consume tokens in-order on one advancing cu
 
 ---
 
+
 ### Editor/UI - ImGui Dynamic Label ID Stability Contract
 
 ❌ WRONG:
@@ -1335,6 +1902,7 @@ RULE:
 Any editor rename workflow must use stable ImGui IDs independent of the value being typed.
 
 ---
+
 
 ### Editor/UI - NODISCARD Helper Return Consumption Contract
 
@@ -1349,6 +1917,7 @@ Editor panel helper calls must not introduce avoidable `[[nodiscard]]` build war
 
 ---
 
+
 ### Editor/UI - Animator Graph Canvas Coordinate Ownership Contract
 
 ❌ WRONG:
@@ -1361,6 +1930,7 @@ RULE:
 Interactive node editors must maintain a single authoritative coordinate space with explicit forward/inverse transforms before adding authoring interactions.
 
 ---
+
 
 ### Scene/Animation - Blend Tree Manual-Alpha Ownership Contract
 
@@ -1375,6 +1945,7 @@ Blend-tree-controlled clip pairs must use explicit manual alpha ownership; autom
 
 ---
 
+
 ### Editor/Inspector - SubMesh Material Mapping + Bounds Parse Budget Contract
 
 ❌ WRONG:
@@ -1387,6 +1958,7 @@ RULE:
 Submesh-aware editor workflows must use explicit submesh->material mapping and avoid per-frame mesh file/byte parsing in steady-state UI/gizmo paths.
 
 ---
+
 
 ### Renderer/UI - ImGui Descriptor Pool vs Preview Burst Capacity Contract
 
@@ -1401,6 +1973,7 @@ Any editor feature that registers runtime preview/icon textures must validate Im
 
 ---
 
+
 ### Editor/UI - Asset Browser Preview Caching and View Parity
 
 ❌ WRONG:
@@ -1413,6 +1986,7 @@ RULE:
 Asset Browser visual previews must keep grid/list parity and avoid per-frame preview texture generation.
 
 ---
+
 
 ### Editor/UI - Material Source (.gmat) Default Preview Fallback Contract
 
@@ -1427,6 +2001,7 @@ RULE:
 
 ---
 
+
 ### Editor/UI - Thumbnail/Icon Color Space Contract
 
 ❌ WRONG:
@@ -1439,6 +2014,7 @@ RULE:
 Editor UI texture uploads must preserve expected display brightness by matching upload format and preview pixel encoding to the UI presentation path.
 
 ---
+
 
 ### Editor/UI - Asset Browser Icon Filename + Texture Thumbnail Fallback Contract
 
@@ -1453,6 +2029,7 @@ Asset Browser icon/thumbnail rendering must tolerate icon-pack filename variants
 
 ---
 
+
 ### Editor/UI - Material Preview Input Parity Contract
 
 ❌ WRONG:
@@ -1465,6 +2042,7 @@ RULE:
 Material preview rendering must reflect authored albedo/roughness/normal inputs, not scalar-only approximations.
 
 ---
+
 
 ### Editor/UI - Asset Browser vs Viewport Icon Source Ownership Contract
 
@@ -1479,6 +2057,7 @@ Asset Browser fallback should prefer project `assets/icons` textures for folder/
 
 ---
 
+
 ### Editor/UI - Viewport Gizmo Icon Overlay Mapping Contract
 
 ❌ WRONG:
@@ -1491,6 +2070,7 @@ RULE:
 Viewport gizmo icon overlays must use viewport image-space coordinates and clip rects, never raw panel bounds.
 
 ---
+
 
 ### Editor/UI - Viewport Overlay Vulkan Y-Flip Projection Contract
 
@@ -1505,6 +2085,7 @@ Any ImGui/ImGuizmo world overlay projection using renderer camera matrices must 
 
 ---
 
+
 ### Editor/UI - Viewport Icon Click Consumption Order Contract
 
 ❌ WRONG:
@@ -1517,6 +2098,7 @@ RULE:
 Clickable viewport overlays must consume input before fallback scene-pick/drag logic in the same frame.
 
 ---
+
 
 ### Editor/UI - Icon Font Merge and Reuse Contract
 
@@ -1531,6 +2113,7 @@ Font-based editor icons must be atlas-merged at startup and referenced through s
 
 ---
 
+
 ### Editor/UI - Icon-Only Control Discoverability Contract
 
 ❌ WRONG:
@@ -1543,6 +2126,7 @@ RULE:
 Icon-only editor controls must remain self-explanatory via tooltip affordances and shared icon semantics.
 
 ---
+
 
 ### Physics/Gameplay - Controller Debug Trace Lifecycle Contract
 
@@ -1557,6 +2141,7 @@ High-frequency gameplay debug instrumentation is temporary; once validation is c
 
 ---
 
+
 ### Physics/Gameplay - Orbit Input Direction and Debug Trace Lifecycle Contract
 
 ❌ WRONG:
@@ -1569,6 +2154,7 @@ RULE:
 Orbit camera input direction must be deliberate and centralized; debug trace instrumentation is temporary and must be removed when no longer needed.
 
 ---
+
 
 ### Physics/Gameplay - Same-Tick Hierarchy Pose Source Contract
 
@@ -1583,6 +2169,7 @@ Gameplay subsystems that depend on same-tick world pose after local transform wr
 
 ---
 
+
 ### Editor/Viewport - MMB Pan and Framed Focus Contract
 
 ❌ WRONG:
@@ -1595,6 +2182,7 @@ RULE:
 Editor viewport navigation must expose direct middle-mouse pan, keep pan/zoom scaling aligned with the active camera sensitivity model, and make selection focus frame actual bounds from a stable above-target pose without mixing orbit-position state with fly-look state or recomputing a different pose at transition completion.
 
 ---
+
 
 ### Physics/Gameplay - Fixed-Substep Mouse Sample Integration Contract
 
@@ -1609,6 +2197,7 @@ Play-camera yaw/pitch must consume each mouse sample at most once regardless of 
 
 ---
 
+
 ### Physics/Gameplay - Third-Person Camera Yaw Authority During Capture-Off Frames
 
 ❌ WRONG:
@@ -1621,6 +2210,7 @@ RULE:
 Third-person camera yaw ownership must remain one-way and state-driven at all times: character reads camera yaw basis; camera yaw is never re-derived from character/target transforms.
 
 ---
+
 
 ### Scene/Runtime - Entity Active Hierarchy Contract
 
@@ -1635,6 +2225,7 @@ Entity active state must be component-authored and hierarchy-aware; systems must
 
 ---
 
+
 ### Physics/Queries - Layer Ownership vs Interaction Mask Contract
 
 ❌ WRONG:
@@ -1647,6 +2238,7 @@ RULE:
 Collision/query filtering must remain layer-owner + interaction-mask based; do not collapse back to symmetric mask-only filtering
 
 ---
+
 
 ### Gameplay/Authoring - Tag Name vs Runtime ID Contract
 
@@ -1661,6 +2253,7 @@ Gameplay tag authoring/debug interfaces must show names while ECS/runtime logic 
 
 ---
 
+
 ### Scene/Gameplay - Stable Tag Serialization Contract
 
 ❌ WRONG:
@@ -1673,6 +2266,7 @@ RULE:
 Gameplay tag scene persistence must use stable name identity; runtime IDs are transient execution details and must not be the sole persisted form
 
 ---
+
 
 ### Scene/Serialization - Suffix Token Adjacency Contract
 
@@ -1687,6 +2281,7 @@ Scene line suffix parsing must be marker-based, not adjacency-based; adding a ne
 
 ---
 
+
 ### Editor/UI - Hierarchy Rename Naming Contract
 
 ❌ WRONG:
@@ -1699,6 +2294,7 @@ RULE:
 All entity rename entry points (Hierarchy, Inspector, or shortcuts) must use shared entity naming helpers instead of ad-hoc name writes
 
 ---
+
 
 ### Editor/UI - Inspector Information Architecture Contract
 
@@ -1713,6 +2309,7 @@ Inspector layout must prioritize identity/state first, use fast tab switching be
 
 ---
 
+
 ### Editor/UI - Viewport Scaling Image-Rect Mapping Contract
 
 ❌ WRONG:
@@ -1725,6 +2322,7 @@ RULE:
 Viewport scaling and viewport interaction must share the same image-space rectangle/size contract to keep picking, gizmos, and overlays spatially aligned
 
 ---
+
 
 ### Editor/Input - Play Mode Mouse Capture Contract
 
@@ -1739,6 +2337,7 @@ Play mode camera look must be capture-gated end-to-end: only captured viewport f
 
 ---
 
+
 ### Gameplay/Input - Mouse-Look Smoothing Contract
 
 ❌ WRONG:
@@ -1751,6 +2350,7 @@ RULE:
 Play-camera mouse-look must be smooth and deterministic across frame rates, capture transitions must not introduce first-frame look jumps, and orbit look-smoothing tuning must be component-authored persistent data rather than hardcoded constants
 
 ---
+
 
 ### Gameplay/Camera - Orbit Camera Stability Contract
 
@@ -1765,6 +2365,7 @@ Orbit-camera follow/collision/lag math must be world-space authoritative with ex
 
 ---
 
+
 ### Gameplay/Camera - Orbit Fallback Pivot + Render Pose Contract
 
 ❌ WRONG:
@@ -1777,6 +2378,7 @@ RULE:
 Orbit pivot authority always belongs to the `OrbitCameraComponent` owner, and play-mode render extraction must not override an orbit camera's resolved component pose with lagging transform hierarchy state
 
 ---
+
 
 ### Build/CMake - Editor Incremental Dependency Contract
 
@@ -1791,6 +2393,7 @@ Incremental editor builds must not depend on unrelated shader targets. Shared bu
 
 ---
 
+
 ### Build/CMake - Windows Pre-Link Process Stop Contract
 
 ❌ WRONG:
@@ -1803,6 +2406,7 @@ RULE:
 Windows-only pre-link process cleanup must use a fast no-op path. Do not attach broad shell commands that can dominate incremental build time when nothing needs to be terminated.
 
 ---
+
 
 ### Gameplay/Camera - Orbit Self-Collision Exclusion Contract
 
@@ -1817,6 +2421,7 @@ Orbit camera collision must never self-occlude against its own rig or followed-c
 
 ---
 
+
 ### Gameplay/Camera - Orbit Parent-Child Ownership Contract
 
 ❌ WRONG:
@@ -1829,6 +2434,7 @@ RULE:
 Orbit camera hierarchy must be parent pivot + child camera; distance semantics are parent-to-child, not target-to-component-owner
 
 ---
+
 
 ### Gameplay/Camera - Orbit Distance Single-Source Contract
 
@@ -1843,6 +2449,7 @@ Orbit camera child spacing must be controlled by one authoritative `distance` sc
 
 ---
 
+
 ### Gameplay/Camera - Orbit Root-Pivot Authority Contract
 
 ❌ WRONG:
@@ -1855,6 +2462,7 @@ RULE:
 Orbit runtime must never reassign pivot authority away from the entity that owns `OrbitCameraComponent`
 
 ---
+
 
 ### Gameplay/Camera - Orbit Distance Direction Sign Contract
 
@@ -1869,6 +2477,7 @@ Increasing orbit `distance` must always push the child camera backward relative 
 
 ---
 
+
 ### Gameplay/Camera - Orbit Debug Distance Visualization Contract
 
 ❌ WRONG:
@@ -1881,6 +2490,7 @@ RULE:
 Orbit debug distance overlays must always represent actual root-to-child camera separation in world space
 
 ---
+
 
 ### Scene/Serialization - Long Entity Line Suffix Truncation Contract
 
@@ -1895,6 +2505,7 @@ Scene save serialization must preserve full suffix token chains (`CC`, `OC`, `CO
 
 ---
 
+
 ### Physics/Gameplay - Play Camera Mouse-Look and Character Facing Ownership Contract
 
 ❌ WRONG:
@@ -1907,6 +2518,7 @@ RULE:
 Camera look owns camera orientation; character facing must be movement-intent-driven (smoothed shortest-angle yaw), with camera-relative movement computed on the XZ plane only
 
 ---
+
 
 ### Physics/Gameplay - Third-Person Camera Yaw Basis Authority Contract
 
@@ -1921,6 +2533,7 @@ Third-person camera-relative movement must keep camera yaw state authoritative c
 
 ---
 
+
 ### Physics/Gameplay - Third-Person Yaw Convention and Tick-Order Contract
 
 ❌ WRONG:
@@ -1933,6 +2546,7 @@ RULE:
 Third-person camera-relative facing math and camera decoupling must be convention-consistent and ordered so character movement rotation cannot modify camera world yaw within the same tick
 
 ---
+
 
 ### Physics/Gameplay - Third-Person Euler Feedback and Gimbal-Lock Contract
 
@@ -1947,6 +2561,7 @@ Third-person controller/camera runtime updates must avoid Euler decomposition fe
 
 ---
 
+
 ### Physics/Gameplay - Camera-Attached Input Direction Contract
 
 ❌ WRONG:
@@ -1959,6 +2574,7 @@ RULE:
 Character controller camera-relative movement must be attachment-gated per controlled entity to avoid cross-character/input-frame regressions
 
 ---
+
 
 ### Physics/Gameplay - Scripted Movement Basis and Orbit Camera Ownership Contract
 
@@ -1973,6 +2589,7 @@ Third-person movement basis ownership and camera transform ownership are separat
 
 ---
 
+
 ### Physics/Gameplay - Captured Mouse-Look Input Source Contract
 
 ❌ WRONG:
@@ -1985,6 +2602,7 @@ RULE:
 Captured play-camera rotation must be mouse-motion-authoritative; keyboard input and cursor jitter must never generate look yaw/pitch deltas
 
 ---
+
 
 ### Physics/Gameplay - Look Smoothing Tail Ownership Contract
 
@@ -1999,6 +2617,7 @@ Look smoothing may filter active mouse motion only; it must not create autonomou
 
 ---
 
+
 ### Gameplay/Scene - Play-Mode Transform Order vs Camera Stability Contract
 
 ❌ WRONG:
@@ -2011,6 +2630,7 @@ RULE:
 Camera stability under key-only movement depends on same-frame transform coherence; avoid one-frame world-matrix lag between gameplay writes and render camera sampling
 
 ---
+
 
 ### Editor/Debug - Selected Camera Frustum Simplification Contract
 
@@ -2025,6 +2645,7 @@ Selected-camera frustum debug should prioritize authoring readability over maxim
 
 ---
 
+
 ### Editor/Debug - Selected Camera Frustum Visibility Contract
 
 ❌ WRONG:
@@ -2037,6 +2658,7 @@ RULE:
 Selected camera entities must force frustum debug visibility in edit mode regardless of the global camera-debug toggle
 
 ---
+
 
 ### Editor/Runtime Render - Frustum Culling Camera Source Contract
 
@@ -2051,6 +2673,7 @@ Visibility culling camera source must be identical to active renderer camera sou
 
 ---
 
+
 ### Editor/Debug - Play Mode Frustum Overlay Gating
 
 ❌ WRONG:
@@ -2063,6 +2686,7 @@ RULE:
 Editor-only debug frustum overlays must be disabled when editor enters play mode
 
 ---
+
 
 ### Runtime/Scene Bootstrap - Camera Transform Ownership Contract
 
@@ -2077,6 +2701,7 @@ Every camera entity intended for editor authoring/runtime view selection must ow
 
 ---
 
+
 ### Editor/Debug - Camera Frustum Edge Completeness
 
 ❌ WRONG:
@@ -2089,6 +2714,7 @@ RULE:
 Camera frustum debug overlays must include edge connectivity, not plane faces alone
 
 ---
+
 
 ### Editor/Debug - Camera Plane Visualization Contract
 
@@ -2103,6 +2729,7 @@ Camera debug overlays must represent authored scene camera projection + transfor
 
 ---
 
+
 ### Editor/Play Mode - Scene Camera Activation Contract
 
 ❌ WRONG:
@@ -2115,6 +2742,7 @@ RULE:
 If a scene contains camera entities, runtime play entry must guarantee at least one active scene camera so authored game view drives rendering
 
 ---
+
 
 ### Editor/Gizmos - ImGuizmo Manipulate Parameter Contract
 
@@ -2129,6 +2757,7 @@ RULE:
 
 ---
 
+
 ### Editor/UI - Viewport Toolbar Visual Contract
 
 ❌ WRONG:
@@ -2141,6 +2770,7 @@ RULE:
 Viewport manipulation controls must preserve modern-engine toolbar ergonomics and density; feature-complete but bulky form-style layouts are a UI regression
 
 ---
+
 
 ### Editor/UI - Viewport Rect Ownership Contract
 
@@ -2155,6 +2785,7 @@ Any viewport UI chrome changes (toolbars/overlays) must not change gizmo/world p
 
 ---
 
+
 ### Editor/UI - Popup Draw List Ownership Contract
 
 ❌ WRONG:
@@ -2167,6 +2798,7 @@ RULE:
 Custom-drawn ImGui popup content must use the popup window's draw list, not the parent control's draw list.
 
 ---
+
 
 ### Editor/Rendering - Grid Depth Contract
 
@@ -2181,6 +2813,7 @@ World-space helper visuals that should be occluded by scene geometry must be sce
 
 ---
 
+
 ### Editor/Rendering - Grid Visual Contract
 
 ❌ WRONG:
@@ -2193,6 +2826,7 @@ RULE:
 Editor grid must remain a wireframe helper visual; textured/surface-looking grid presentation is a regression
 
 ---
+
 
 ### Physics/Gameplay - Mesh Sweep Contact Response Contract
 
@@ -2207,6 +2841,21 @@ Character-controller sweeps against mesh colliders must preserve primitive conta
 
 ---
 
+
+### Editor/UI - ImGui Label Collision Contract
+
+❌ WRONG:
+Using identical visible labels for multiple widgets in the same ImGui scope (for example, a `CollapsingHeader("Add Foliage Type")` and a `Button("Add Foliage Type")`), which causes ID collisions and unstable interaction behavior.
+
+✅ CORRECT:
+Keep the visible text as needed, but assign distinct hidden IDs (`##Suffix`) to every potentially colliding widget so each control has a unique ImGui ID.
+
+RULE:
+Every ImGui interactive widget must have a unique ID within its scope; when labels repeat, use hidden ID suffixes (`##...`) to prevent collisions.
+
+---
+
+
 ### Physics/Gameplay - Controller Sweep Reuse Contract
 
 ❌ WRONG:
@@ -2219,6 +2868,7 @@ RULE:
 Character controller grounding should consume existing sweep evidence before issuing extra probes, while preserving jump-takeoff and slope invariants
 
 ---
+
 
 ### Physics/Gameplay - Adaptive Sweep Stepping Contract
 
@@ -2233,6 +2883,7 @@ High-frequency controller sweeps must scale step count with travel distance and 
 
 ---
 
+
 ### Physics/Gameplay - Mesh Query Candidate Filtering
 
 ❌ WRONG:
@@ -2245,6 +2896,7 @@ RULE:
 Dense-mesh gameplay queries must perform triangle-level candidate filtering; full-triangle traversal in high-frequency controller paths is a regression
 
 ---
+
 
 ### Physics/Gameplay - Runtime Mesh Contact Shape Contract
 
@@ -2259,6 +2911,7 @@ Runtime physics must not silently downgrade mesh colliders to bounds-only contac
 
 ---
 
+
 ### Physics/Gameplay - Character Controller Capsule Scale Contract
 
 ❌ WRONG:
@@ -2271,6 +2924,7 @@ RULE:
 Character-controller query dimensions must stay in the same scaled space as the resolved controller center; do not mix scaled center offsets with unscaled capsule radius or height
 
 ---
+
 
 ### Editor/Physics - Mesh Collider Load Hydration Contract
 
@@ -2285,6 +2939,7 @@ Scene-open and play-mode bootstrap must repair mesh-collider asset metadata befo
 
 ---
 
+
 ### Physics/Gameplay - Query Path Must Reuse Broadphase
 
 ❌ WRONG:
@@ -2297,6 +2952,7 @@ RULE:
 High-frequency physics queries (character movement, grounding, short probes) must consume broadphase candidate filtering instead of full-world collider iteration
 
 ---
+
 
 ### Scene Persistence - Serializer Version Gate Sync
 
@@ -2311,6 +2967,7 @@ Scene serializer version acceptance must be defined once and shared between save
 
 ---
 
+
 ### Editor/Input - Entity Deletion Must Be Undoable
 
 ❌ WRONG:
@@ -2323,6 +2980,7 @@ RULE:
 Entity deletion in editor UI must always go through undo/redo command execution; direct registry destroy from panel input handlers is a regression
 
 ---
+
 
 ### Editor/Input - Viewport Keyboard Movement Requires Focus
 
@@ -2337,6 +2995,7 @@ Camera movement keys must respond only when the viewport panel is focused, never
 
 ---
 
+
 ### Editor/Rendering – Particle Shape Visualizer Space Contract
 
 ❌ WRONG:
@@ -2349,6 +3008,7 @@ RULE:
 Particle debug visualizers must represent the true spawn volume orientation/offset, not just a roughly similar primitive
 
 ---
+
 
 ### Rendering – Transparent Draw Order For Depth Buildup
 
@@ -2363,6 +3023,7 @@ Transparent alpha-blended draws must preserve depth-aware back-to-front ordering
 
 ---
 
+
 ### Architecture/Editor – New Component Integration Completeness
 
 ❌ WRONG:
@@ -2375,6 +3036,7 @@ RULE:
 Every new component must be integration-checked across all entity copy/persistence seams; partial wiring is considered a regression even if UI authoring appears to work
 
 ---
+
 
 ### Rendering/Architecture – Visual Component Submission Parity
 
@@ -2389,6 +3051,7 @@ Visual component work is incomplete until world-visible submission parity is val
 
 ---
 
+
 ### Core Math – Vec Wrapper/GLM Temporary Type Safety
 
 ❌ WRONG:
@@ -2401,6 +3064,7 @@ RULE:
 Before calling Genesis wrapper-only vector helpers, ensure the value is explicitly a Genesis `Vec*` type, not an implicit GLM temporary
 
 ---
+
 
 ### Rendering – Translucent Opacity Source Contract
 
@@ -2415,6 +3079,7 @@ Texture alpha must be opt-in via alpha mode; opaque alpha mode cannot be made in
 
 ---
 
+
 ### Rendering – Screen-Space Refraction Scene Source
 
 ❌ WRONG:
@@ -2427,6 +3092,7 @@ RULE:
 Screen-space refraction must sample a stable scene-color snapshot, never the color attachment currently being written
 
 ---
+
 
 ### Rendering – Refraction Opacity Contract
 
@@ -2441,6 +3107,7 @@ Refraction distortion strength and surface opacity must be decoupled; alpha maps
 
 ---
 
+
 ### Editor/Scene Persistence – Scene Settings Ownership
 
 ❌ WRONG:
@@ -2453,6 +3120,7 @@ RULE:
 Render/post settings belong to the scene contract, never to global editor preferences
 
 ---
+
 
 ### Rendering – Deferred Pass Boundaries
 
@@ -2467,6 +3135,7 @@ Stabilize fragile renderer paths by creating explicit pass boundaries first; beh
 
 ---
 
+
 ### Rendering – Deferred MSAA Contract
 
 ❌ WRONG:
@@ -2479,6 +3148,7 @@ RULE:
 Packed deferred attachments must never use arithmetic resolve; use representative-sample/custom resolve, or disable deferred MSAA explicitly
 
 ---
+
 
 ### Rendering – Deferred Metadata Ownership
 
@@ -2493,6 +3163,7 @@ Deferred material metadata must have explicit ownership instead of piggybacking 
 
 ---
 
+
 ### Rendering – RT Wind Candidate Confirmation
 
 ❌ WRONG:
@@ -2505,6 +3176,7 @@ RULE:
 When wind deforms raster geometry, RT shadow candidate acceptance must evaluate the same deformation model so occlusion follows animated geometry without requiring CSM fallback
 
 ---
+
 
 ### Rendering – RT Metadata ABI Packing
 
@@ -2519,6 +3191,7 @@ RT metadata buffer layout must be explicitly ABI-locked across C++ and GLSL; pac
 
 ---
 
+
 ### Scripting – Runtime Component Ref Hygiene
 
 ❌ WRONG:
@@ -2532,9 +3205,11 @@ Lua registry references are VM-local and must never be copied across worlds/sess
 
 ---
 
+
 ### Scripting – Transform Math Compatibility
 
 ---
+
 
 ### Editor/UI - Asset Browser Internal Artifact Visibility Contract
 
@@ -2558,6 +3233,7 @@ Prefer explicit Vec math forms in scripting bindings to avoid GLM/MSVC template 
 
 ---
 
+
 ### Scripting – Inspector Script Assignment Contract
 
 ❌ WRONG:
@@ -2570,6 +3246,7 @@ RULE:
 Script inspector must not silently replace existing scripts from drag-drop or browse actions
 
 ---
+
 
 ### Scripting – Multi-Slot Execution Contract
 
@@ -2584,6 +3261,7 @@ When script authoring is multi-slot, all runtime and editor data paths must proc
 
 ---
 
+
 ### Scripting – Prefab Instantiate Script Coverage Contract
 
 ❌ WRONG:
@@ -2596,6 +3274,7 @@ RULE:
 Prefab placement paths must preserve script-slot coverage parity with scene serialization; copying a prefab into the live registry cannot drop `ScriptComponent`.
 
 ---
+
 
 ### Scripting – Public/Private Numeric Variable Channel Contract
 
@@ -2610,6 +3289,7 @@ Lua numeric variable channels must preserve per-script-slot isolation and privac
 
 ---
 
+
 ### Editor/Viewport - Render Size Versus Display Size Contract
 
 ❌ WRONG:
@@ -2622,6 +3302,7 @@ RULE:
 Viewport scaling modes must separate render-target sizing from presentation sizing; the active render camera aspect must follow the offscreen render size, not the UI image rect, and centered/native presentation must crop through shared UV mapping so overlays, picks, and gizmos stay aligned.
 
 ---
+
 
 ### Editor – Asset Browser View Parity
 
@@ -2636,6 +3317,7 @@ Asset Browser features must be implemented in both view branches to avoid mode-s
 
 ---
 
+
 ### Editor/UI - Asset Browser Drag-Move Source Path Contract
 
 ❌ WRONG:
@@ -2648,6 +3330,7 @@ RULE:
 Asset Browser filesystem drag-move operations must resolve source entries from a dedicated source-path payload field, not from runtime artifact paths.
 
 ---
+
 
 ### Editor/UI - Asset Browser Multi-Selection Action Contract
 
@@ -2662,6 +3345,7 @@ Asset Browser multi-selection actions must use one shared selected-set path in b
 
 ---
 
+
 ### Editor/UI - Asset Browser Selection State Footprint Contract
 
 ❌ WRONG:
@@ -2674,6 +3358,7 @@ RULE:
 Editor panel selection state must remain compact; avoid large per-entry path-buffer arrays in panel members.
 
 ---
+
 
 ### Editor/UI - Asset Browser Scene Open + Settings Persistence Contract
 
@@ -2688,6 +3373,7 @@ Asset Browser interactions that affect application state must bridge panel-to-ap
 
 ---
 
+
 ### Editor/UI - Asset Browser Source-Asset Activation Contract
 
 ❌ WRONG:
@@ -2700,6 +3386,7 @@ RULE:
 Source-asset activation must be explicit, double-click gated, and behaviorally identical across Asset Browser list/grid views.
 
 ---
+
 
 ### Editor/UI - Asset Browser Grid Card Layout Contract
 
@@ -2714,6 +3401,7 @@ Asset Browser grid styling changes must preserve one unified card hit area, fixe
 
 ---
 
+
 ### Editor/UI - Asset Browser Show in Explorer Path Canonicalization Contract
 
 ❌ WRONG:
@@ -2726,6 +3414,7 @@ RULE:
 All file-manager launch actions from editor UI must canonicalize paths before shell invocation.
 
 ---
+
 
 ### Architecture – Material Source Ownership
 
@@ -2740,6 +3429,7 @@ Material source IO and asset-resolution policy must live below Editor so runtime
 
 ---
 
+
 ### Architecture – Shared Material Resolution
 
 ❌ WRONG:
@@ -2752,6 +3442,7 @@ RULE:
 Material asset resolution, imported-slot fallback, and draw-packet material application must share one lower-layer resolver so editor and runtime cannot drift into different behavior
 
 ---
+
 
 ### Architecture – Runtime Scene Submission Boundary
 
@@ -2766,6 +3457,7 @@ Stabilize the ECS-to-renderer submission boundary by giving visible scene mesh s
 
 ---
 
+
 ### Architecture – Runtime Scene Submission Gather/Flush
 
 ❌ WRONG:
@@ -2778,6 +3470,7 @@ RULE:
 Before changing batching or renderer packet formats, establish a runtime-owned gather/flush seam so ECS extraction and renderer submission can evolve independently
 
 ---
+
 
 ### Architecture – Runtime Scene Submission Preparation
 
@@ -2792,6 +3485,7 @@ Once runtime owns visible mesh packets, per-draw residency work must move into a
 
 ---
 
+
 ### Rendering – Shared GPU Material ABI
 
 ❌ WRONG:
@@ -2804,6 +3498,7 @@ RULE:
 The GPU material buffer ABI must have a single GLSL source of truth plus explicit C++ offset validation so shader and renderer material layouts cannot drift independently
 
 ---
+
 
 ### Rendering – Shared GPU Transform/Draw ABI
 
@@ -2818,6 +3513,7 @@ The GPU transform and draw-parameter SSBO ABIs must have single GLSL sources of 
 
 ---
 
+
 ### Scripting – Runtime Path Resolution
 
 ❌ WRONG:
@@ -2830,6 +3526,7 @@ RULE:
 Lua script loading must be independent of process launch directory
 
 ---
+
 
 ### Vulkan – Image Layout & Lifetime
 
@@ -2844,6 +3541,7 @@ Images must be treated as `UNDEFINED` after recreation
 
 ---
 
+
 ### Vulkan – Swapchain Lifecycle
 
 ❌ WRONG:
@@ -2856,6 +3554,7 @@ RULE:
 Swapchain creation must never be inside the render loop
 
 ---
+
 
 ### Vulkan – Descriptor Validity
 
@@ -2870,6 +3569,7 @@ Descriptor expectations must always match real GPU state
 
 ---
 
+
 ### Vulkan – FrameGraph Transient Lifetime
 
 ❌ WRONG:
@@ -2882,6 +3582,7 @@ RULE:
 Transient render targets must never be aliased across in-flight frames without explicit GPU-completion retirement
 
 ---
+
 
 ### Vulkan – Bindless Slot Retirement
 
@@ -2896,6 +3597,7 @@ Bindless descriptor-slot reuse must be deferred until GPU completion of the last
 
 ---
 
+
 ### Rendering – Draw Index Ownership
 
 ❌ WRONG:
@@ -2908,6 +3610,7 @@ RULE:
 Draw order must never be the hidden ownership key for material or selection data; establish explicit per-draw indirection before changing table residency
 
 ---
+
 
 ### Vulkan – Renderer-Owned Bindless Slot Lifecycle
 
@@ -2922,6 +3625,7 @@ Renderer-owned bindless slots need explicit ownership helpers: idle rebuilds kee
 
 ---
 
+
 ### Rendering – Active Pipeline
 
 ❌ WRONG:
@@ -2934,6 +3638,7 @@ RULE:
 Never modify inactive shader paths
 
 ---
+
 
 ### Rendering – Pipeline Compatibility
 
@@ -2948,6 +3653,7 @@ Pipeline and render pass formats must always align
 
 ---
 
+
 ### Rendering – Post-process Wiring
 
 ❌ WRONG:
@@ -2960,6 +3666,7 @@ RULE:
 Post-process features must be fully wired end-to-end
 
 ---
+
 
 ### Rendering – SSAO / Depth
 
@@ -2974,6 +3681,7 @@ Depth must be converted before any physical comparison
 
 ---
 
+
 ### Rendering – Shader ABI
 
 ❌ WRONG:
@@ -2986,6 +3694,7 @@ RULE:
 Shader ABI must stay perfectly synchronized
 
 ---
+
 
 ### ECS – Component Persistence
 
@@ -3000,6 +3709,7 @@ Components must exist in ALL ECS flows, not just serialization
 
 ---
 
+
 ### ECS – Serialization Completeness
 
 ❌ WRONG:
@@ -3012,6 +3722,7 @@ RULE:
 A feature is incomplete if it is not persisted
 
 ---
+
 
 ### ECS – Deferred Entity Identity
 
@@ -3026,6 +3737,7 @@ Deferred ECS entities must use an unambiguous placeholder identity and must alwa
 
 ---
 
+
 ### ECS – Deferred Payload Lifetime
 
 ❌ WRONG:
@@ -3038,6 +3750,7 @@ RULE:
 Deferred ECS payload storage must preserve real C++ object lifetime semantics; raw byte copies are only valid for trivially copyable payloads
 
 ---
+
 
 ### ECS – Raw Component Reconstruction
 
@@ -3052,6 +3765,7 @@ Type-erased ECS add/copy paths must use component metadata for reconstruction an
 
 ---
 
+
 ### Architecture – Layering
 
 ❌ WRONG:
@@ -3064,6 +3778,7 @@ RULE:
 Game layer must never patch engine internals
 
 ---
+
 
 ### Rendering – Multi-path Consistency
 
@@ -3078,6 +3793,7 @@ Renderer behavior must be consistent across all execution paths
 
 ---
 
+
 ### Physics – Grounded Logic
 
 ❌ WRONG:
@@ -3090,6 +3806,7 @@ RULE:
 Grounded state must be stable across the full movement step
 
 ---
+
 
 ### Physics – Sweep Robustness
 
@@ -3104,6 +3821,7 @@ Sweeps must be robust to edge cases and overlaps
 
 ---
 
+
 ### Physics – Solver Order
 
 ❌ WRONG:
@@ -3116,6 +3834,7 @@ RULE:
 Collision pipeline order must be strictly enforced
 
 ---
+
 
 ### Physics – Character vs Rigidbody
 
@@ -3130,6 +3849,7 @@ Do not mix kinematic controller and rigidbody resolution
 
 ---
 
+
 ### Physics – Character Walkable Contract
 
 ❌ WRONG:
@@ -3142,6 +3862,7 @@ RULE:
 Grounding, slope checks, and sweep-slide must share the same walkable-surface contract
 
 ---
+
 
 ### Physics – Slope Sign Robustness
 
@@ -3156,6 +3877,7 @@ Walkability checks must be invariant to normal sign conventions
 
 ---
 
+
 ### Physics – Overlap Recovery Stability
 
 ❌ WRONG:
@@ -3168,6 +3890,7 @@ RULE:
 Embedded walkable overlaps must be resolved every frame before final grounded evaluation
 
 ---
+
 
 ### Physics – Support Touch Bypass Scope
 
@@ -3182,6 +3905,7 @@ Start-touch movement bypass is only for support surfaces, never for side-wall co
 
 ---
 
+
 ### Physics – Non-Support Overlap Recovery
 
 ❌ WRONG:
@@ -3195,6 +3919,7 @@ Near-idle overlap recovery must clear both support and non-support static/kinema
 
 ---
 
+
 ### Gameplay Input – Default Movement Bindings
 
 ❌ WRONG:
@@ -3207,6 +3932,7 @@ RULE:
 Gameplay movement bindings must stay centralized in the shared action map
 
 ---
+
 
 ### Scripting – Signed Movement Axes
 
@@ -3223,6 +3949,7 @@ RULE:
 Character-controller keyboard movement bindings must be defined once in the runtime action map and should not include extra default keys beyond the approved scheme
 
 ---
+
 
 ### Scripting – Character Controller Ownership
 
@@ -3243,6 +3970,7 @@ Controller-intent Lua bindings must not silently no-op when the controller compo
 
 ---
 
+
 ### Gameplay Input – Fixed-Step Edge Latching
 
 ❌ WRONG:
@@ -3255,6 +3983,7 @@ RULE:
 Edge-triggered gameplay actions must survive render/fixed timestep skew without retriggering across multiple fixed ticks in the same frame
 
 ---
+
 
 ### Physics – Skin Width Depenetration
 
@@ -3269,6 +3998,7 @@ Depenetration must include contact offset to avoid immediate re-overlap jitter/s
 
 ---
 
+
 ### Physics – Idle Slope Stability
 
 ❌ WRONG:
@@ -3281,6 +4011,7 @@ RULE:
 Walkable overlap recovery for character support should be axis-vertical unless movement intent requires tangential slide
 
 ---
+
 
 ### Physics – Jump Vertical Integration
 
@@ -3295,6 +4026,7 @@ Jump integration must never clamp away upward takeoff velocity, and jump impulse
 
 ---
 
+
 ### Rendering – Debug Views
 
 ❌ WRONG:
@@ -3307,6 +4039,7 @@ RULE:
 All debug resources must have valid layouts before use
 
 ---
+
 
 ### Rendering – Debug View Availability
 
@@ -3321,6 +4054,7 @@ Debug UI availability must be derived from renderer capability/state, never from
 
 ---
 
+
 ### Editor – Parented Transform Composition In Edit Mode
 
 ❌ WRONG:
@@ -3333,6 +4067,7 @@ RULE:
 Editor-only transform refresh paths must preserve the same local-to-world parenting semantics as runtime `TransformSystem`
 
 ---
+
 
 ### Anti-Regression
 
@@ -3347,25 +4082,6 @@ Known bugs must NEVER come back
 
 ---
 
-## 🚫 KNOWN REGRESSION PATTERNS (DO NOT REINTRODUCE)
-
-* Swapchain recreated every frame
-* Descriptor using stale image layout
-* Editing inactive shader
-* Missing ECS component in clone path
-* Feature works in editor but not runtime
-* Serialization missing load or version update
-* Grounded jitter due to inconsistent probes
-* Post-process control not wired to shader
-* Depth used without linearization
-* Fix applied to only one render path
-* Walkable surface logic split across multiple inconsistent branches
-* Signed slope checks causing floor misclassification on normal flip
-* Overlap recovery only on movement frames (idle overlap persists)
-* Penetration-only depenetration causing re-overlap jitter and floor sink
-* Airborne vertical clamp that collapses positive jump velocity into negative bias
-
----
 
 ### Editor/UI - Mesh Collision Toggle and Synthetic SubMesh Contract
 
@@ -3380,6 +4096,7 @@ Hierarchy submesh rows must represent real mesh submeshes, not UI-authored slot 
 
 ---
 
+
 ### Editor/Physics - Material Slot Collision and Shadow Authoring Contract
 
 WRONG:
@@ -3392,6 +4109,7 @@ RULE:
 Material-slot collision toggles must be data-backed and query-enforced; inspector-only slot toggles without runtime query integration are a regression
 
 ---
+
 
 ### Editor/UI - Asset Browser Delete Action Parity
 
@@ -3406,6 +4124,7 @@ Any Asset Browser per-entry action must be added with list/grid parity and must 
 
 ---
 
+
 ### Editor/UI - Selected Entity Icon vs Transform Gizmo Contract
 
 WRONG:
@@ -3418,6 +4137,7 @@ RULE:
 When transform gizmos are active for a selected entity, viewport world-icon overlays must not compete visually or interactively with that selected entity
 
 ---
+
 
 ### Editor/Gizmos - Off-Frustum Manipulation Visibility Contract
 
@@ -3432,6 +4152,7 @@ Transform gizmo interaction must be visibility-gated; off-frustum selected pivot
 
 ---
 
+
 ### Editor/Gizmos - Viewport Projection Consistency Contract
 
 WRONG:
@@ -3444,6 +4165,7 @@ RULE:
 Viewport gizmo draw, hit-test, and visibility math must share one current camera/projection/render-rect state; do not let viewport scaling, resize, or cropped UV display paths feed stale or mismatched projection rectangles into ImGuizmo.
 
 ---
+
 
 ### Scene/Animation - Skinning Matrix Order + Quaternion Normalization Contract
 
@@ -3458,6 +4180,7 @@ Skeletal deformation evaluation must preserve strict local->global->final sequen
 
 ---
 
+
 ### Scene/Animation - Import Scale Must Propagate Through Skeletal Translation Space
 
 ❌ WRONG:
@@ -3470,6 +4193,7 @@ RULE:
 Skeletal import scale is a translation-space contract, not a mesh-only contract; all bind and animation translation data must stay in the same scaled space as the rendered mesh.
 
 ---
+
 
 ### Build/CMake - ImGuizmo FetchContent Source Layout Contract
 
@@ -3484,6 +4208,7 @@ When pinning external dependencies by branch or moving tags, verify current repo
 
 ---
 
+
 ### Editor/Terrain - Brush Preview Raycast Cost Contract
 
 WRONG:
@@ -3494,3 +4219,63 @@ Treat brush preview as a lightweight hover query. Intersect terrain bounds once,
 
 RULE:
 Terrain and foliage brush previews must not perform chunk-wide height or triangle scans every frame; preview query cost should scale with the ray path, not total terrain density.
+
+---
+
+
+### Editor/Scene - Foliage Static-Mesh Brush Projection Contract
+
+WRONG:
+Using surface-ray projection only for single foliage placement and generating paint-stroke candidates in world XZ with downward rays, which causes static-mesh brush strokes to miss intended mesh surfaces and collapse onto terrain hits.
+
+CORRECT:
+When the foliage hover hit is a static mesh, keep brush projection in surface-ray mode for the stroke and distribute paint candidates in the hit surface tangent plane before raycasting along the pick direction.
+
+RULE:
+Static-mesh foliage paint must not rely on terrain-style world-XZ/downward projection. Surface-agnostic foliage strokes need surface-aligned candidate offsets for static-mesh hits.
+
+---
+
+
+### Editor/Foliage - Recoverable Terrain Owner Contract
+
+WRONG:
+Treating foliage ownership as `TerrainComponent`-only and ignoring mesh-only `TerrainPatch` entities that can be recovered into valid terrain authoring state, which leaves the foliage panel blocked even though the scene already has a usable terrain root.
+
+CORRECT:
+Resolve foliage owners from any recoverable terrain-owned entity, including mesh-only `TerrainPatch` records that `TryGetOrRecoverTerrainComponent(...)` can promote before drawing or painting foliage.
+
+RULE:
+Foliage tooling must key off recoverable terrain ownership, not just preexisting `TerrainComponent` presence.
+
+---
+
+
+### Editor/Foliage - Mesh Terrain Foliage Owner Contract
+
+WRONG:
+Keeping the foliage tool terrain-patch-only, which blocks custom imported mesh terrains from hosting foliage even though the mesh is the actual authored surface in the scene.
+
+CORRECT:
+Allow the foliage tool to attach its foliage storage to a selected mesh surface with a transform, while keeping terrain editing reserved for real terrain patches.
+
+RULE:
+Mesh terrain and terrain editing are separate concerns. Foliage authoring must accept mesh-backed owners without reclassifying them as terrain-authoring surfaces.
+
+
+
+
+
+
+### Foliage Culling - Cell Key Construction Contract
+
+WRONG:
+Building `FoliageCellKey` candidates with partial aggregate initialization (`{x, z}`) for a `{x, y, z}` key type, which silently writes `z` into `y` and leaves `z=0`.
+
+CORRECT:
+Always initialize foliage cell keys with explicit `{x, y, z}` values and keep `y=0` for terrain foliage cells.
+
+RULE:
+When spatial lookup keys are aggregate structs, never rely on positional shorthand that can misalign axes; explicit axis assignment is required for hot-path culling keys.
+
+---

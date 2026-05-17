@@ -9,6 +9,7 @@
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Asset/AssetDatabase.h>
+#include <Genesis/Asset/AssetDescriptor.h>
 #include <Genesis/Asset/GenaReader.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/TransformSystem.h>
@@ -1146,6 +1147,87 @@ void NormalizePathSlashes(char* path)
 
     outCenter = bounds.Center();
     outHalfExtents = bounds.Extents();
+    return true;
+}
+
+[[nodiscard]] std::vector<Asset::MeshLOD> BuildEffectiveMeshLods(const Asset::AssetDescriptor* descriptor,
+                                                                  Asset::AssetID fallbackMeshAssetId)
+{
+    std::vector<Asset::MeshLOD> lods{};
+    if (descriptor != nullptr && descriptor->assetType == Asset::GenaAssetType::Mesh)
+    {
+        lods = descriptor->lods;
+        if (lods.empty())
+        {
+            Asset::MeshLOD lod0{};
+            lod0.mesh = fallbackMeshAssetId;
+            lods.push_back(lod0);
+        }
+    }
+    else if (fallbackMeshAssetId.IsValid())
+    {
+        Asset::MeshLOD lod0{};
+        lod0.mesh = fallbackMeshAssetId;
+        lods.push_back(lod0);
+    }
+
+    if (!lods.empty() && !lods[0].mesh.IsValid())
+    {
+        lods[0].mesh = fallbackMeshAssetId;
+    }
+
+    return lods;
+}
+
+[[nodiscard]] bool TryResolveMeshVertexIndexCounts(const Asset::AssetDatabase* assetDatabase,
+                                                   const char* projectRoot,
+                                                   Asset::AssetID meshAssetId,
+                                                   u32& outVertexCount,
+                                                   u32& outIndexCount)
+{
+    outVertexCount = 0u;
+    outIndexCount = 0u;
+
+    std::filesystem::path runtimePath;
+    if (!TryResolveAbsoluteRuntimePath(assetDatabase, projectRoot, meshAssetId, runtimePath))
+    {
+        return false;
+    }
+
+    std::ifstream file(runtimePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open())
+    {
+        return false;
+    }
+
+    const std::streamsize size = file.tellg();
+    if (size <= 0)
+    {
+        return false;
+    }
+
+    std::vector<u8> bytes(static_cast<usize>(size));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+    {
+        return false;
+    }
+
+    const auto docResult = Asset::ParseGenaDocument(Span<const u8>(bytes.data(), bytes.size()));
+    if (docResult.IsError())
+    {
+        return false;
+    }
+
+    const auto meshResult = Asset::ParseGenaMesh(docResult.Value());
+    if (meshResult.IsError())
+    {
+        return false;
+    }
+
+    const Asset::GenaMeshView meshView = meshResult.Value();
+    outVertexCount = meshView.vertexCount;
+    outIndexCount = meshView.indexCount;
     return true;
 }
 
@@ -2442,6 +2524,94 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
         {
             ImGui::TextDisabled("Wind Distribution: Unknown");
         }
+    }
+
+    const Asset::AssetDescriptor* meshDescriptor = nullptr;
+    if (assetDatabase != nullptr && mesh->meshAssetId.IsValid())
+    {
+        meshDescriptor = assetDatabase->FindByID(mesh->meshAssetId);
+    }
+
+    std::vector<Asset::MeshLOD> meshLods = BuildEffectiveMeshLods(meshDescriptor, mesh->meshAssetId);
+    if (!meshLods.empty() && ImGui::TreeNodeEx("Mesh LODs", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::Checkbox("Enable LOD", &mesh->enableLOD);
+        ImGui::DragFloat("LOD Hysteresis", &mesh->lodHysteresis, 0.5f, 0.0f, 10000.0f, "%.2f");
+
+        const u32 maxLod = static_cast<u32>(meshLods.size() - 1u);
+        if (mesh->previewLOD >= 0 && static_cast<u32>(mesh->previewLOD) > maxLod)
+        {
+            mesh->previewLOD = -1;
+        }
+
+        char previewLabel[64] = {};
+        if (mesh->previewLOD < 0)
+        {
+            std::snprintf(previewLabel, sizeof(previewLabel), "Auto");
+        }
+        else
+        {
+            std::snprintf(previewLabel, sizeof(previewLabel), "LOD %d", mesh->previewLOD);
+        }
+
+        if (ImGui::BeginCombo("Preview LOD", previewLabel))
+        {
+            const bool autoSelected = (mesh->previewLOD < 0);
+            if (ImGui::Selectable("Auto", autoSelected))
+            {
+                mesh->previewLOD = -1;
+            }
+
+            for (u32 lodIndex = 0u; lodIndex <= maxLod; ++lodIndex)
+            {
+                char lodLabel[64] = {};
+                std::snprintf(lodLabel, sizeof(lodLabel), "LOD %u", lodIndex);
+                const bool selected = (mesh->previewLOD == static_cast<i32>(lodIndex));
+                if (ImGui::Selectable(lodLabel, selected))
+                {
+                    mesh->previewLOD = static_cast<i32>(lodIndex);
+                }
+            }
+
+            ImGui::EndCombo();
+        }
+
+        for (u32 lodIndex = 0u; lodIndex <= maxLod; ++lodIndex)
+        {
+            Asset::MeshLOD& lod = meshLods[lodIndex];
+
+            u32 vertexCount = lod.vertexCount;
+            u32 indexCount = lod.indexCount;
+            if ((vertexCount == 0u || indexCount == 0u) && lod.mesh.IsValid())
+            {
+                u32 resolvedVertexCount = 0u;
+                u32 resolvedIndexCount = 0u;
+                if (TryResolveMeshVertexIndexCounts(
+                        assetDatabase,
+                        projectRoot,
+                        lod.mesh,
+                        resolvedVertexCount,
+                        resolvedIndexCount))
+                {
+                    vertexCount = resolvedVertexCount;
+                    indexCount = resolvedIndexCount;
+                }
+            }
+
+            char meshName[256] = {};
+            const bool hasMeshName = ResolveAssetDisplayName(assetDatabase, lod.mesh, meshName, sizeof(meshName));
+            if (!hasMeshName)
+            {
+                std::snprintf(meshName, sizeof(meshName), "%s", lod.mesh.IsValid() ? "(Unresolved Mesh)" : "(Invalid Mesh)");
+            }
+
+            ImGui::SeparatorText((std::string("LOD ") + std::to_string(lodIndex)).c_str());
+            ImGui::Text("Mesh: %s", meshName);
+            ImGui::Text("Vertex/Index: %u / %u", vertexCount, indexCount);
+            ImGui::Text("Distance: %.2f", lod.distance);
+        }
+
+        ImGui::TreePop();
     }
 
     auto syncLegacyMaterial = [&]()

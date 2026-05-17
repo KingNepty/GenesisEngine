@@ -4,6 +4,12 @@
 #include <Genesis/Scene/TerrainInteraction.h>
 
 #include <Genesis/Core/Math/MathCommon.h>
+#include <Genesis/ECS/Query.h>
+#include <Genesis/ECS/Registry.h>
+#include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Physics/PhysicsQueries.h>
+#include <Genesis/Scene/MeshComponent.h>
+#include <Genesis/Scene/TransformSystem.h>
 
 #include <algorithm>
 #include <cmath>
@@ -227,6 +233,147 @@ namespace
     outDistance = t;
     outNormal = edge1.Cross(edge2).NormalizedSafe();
     return true;
+}
+
+[[nodiscard]] static f32 GetWeightChannel(const glm::vec4& weight, u32 channel)
+{
+    switch (channel)
+    {
+        case 0u: return weight.x;
+        case 1u: return weight.y;
+        case 2u: return weight.z;
+        case 3u: return weight.w;
+        default: return 0.0f;
+    }
+}
+
+[[nodiscard]] static u32 ResolveDominantTerrainLayerIndex(const TerrainComponent& terrain,
+                                                          u32 sampleX,
+                                                          u32 sampleZ)
+{
+    if (terrain.weightmaps.empty()
+        || terrain.heightResolution < 2u)
+    {
+        return 0u;
+    }
+
+    const TerrainWeightmap& weightmap = terrain.weightmaps[0];
+    if (weightmap.resolution == 0u || weightmap.weights.empty())
+    {
+        return 0u;
+    }
+
+    const f32 u = static_cast<f32>(sampleX) / static_cast<f32>(terrain.heightResolution - 1u);
+    const f32 v = static_cast<f32>(sampleZ) / static_cast<f32>(terrain.heightResolution - 1u);
+    const u32 splatX = static_cast<u32>(std::lround(
+        std::clamp(u, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const u32 splatZ = static_cast<u32>(std::lround(
+        std::clamp(v, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const usize pixelIndex = static_cast<usize>(splatZ) * static_cast<usize>(weightmap.resolution)
+        + static_cast<usize>(splatX);
+    if (pixelIndex >= weightmap.weights.size())
+    {
+        return 0u;
+    }
+
+    const glm::vec4 pixel = weightmap.weights[pixelIndex];
+    u32 bestLayer = 0u;
+    f32 bestWeight = -1.0f;
+    for (u32 layerIndex = 0u; layerIndex < static_cast<u32>(TerrainComponent::MaxPaintLayers); ++layerIndex)
+    {
+        if (!terrain.paintLayerUsed[layerIndex])
+        {
+            continue;
+        }
+
+        const TerrainPaintLayer& layer = terrain.paintLayers[layerIndex];
+        if (layer.weightmapIndex != 0u)
+        {
+            continue;
+        }
+
+        const f32 weight = GetWeightChannel(pixel, layer.channelIndex);
+        if (weight > bestWeight)
+        {
+            bestWeight = weight;
+            bestLayer = layerIndex;
+        }
+    }
+
+    return bestLayer;
+}
+
+[[nodiscard]] static bool IsStaticMeshSurfaceEntity(ECS::Registry& registry, ECS::Entity entity)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return false;
+    }
+
+    const MeshComponent* mesh = registry.TryGetComponent<MeshComponent>(entity);
+    if (mesh == nullptr || mesh->geometryType == MeshGeometryType::TerrainPatch)
+    {
+        return false;
+    }
+
+    if (const Physics::PhysicsBodyComponent* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(entity))
+    {
+        if (Physics::IsDynamicBody(*body))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+[[nodiscard]] static bool RaycastClosestStaticMeshSurface(ECS::Registry& registry,
+                                                          const Ray& ray,
+                                                          FoliageSurfaceHit& outHit)
+{
+    Vec3 direction = ray.direction.NormalizedSafe();
+    if (direction.LengthSquared() <= kEpsilon * kEpsilon)
+    {
+        return false;
+    }
+
+    Physics::PhysicsQueryFilter filter{};
+    filter.includeTriggers = false;
+
+    constexpr u32 kMaxIterations = 64u;
+    constexpr f32 kMaxDistance = 1000000.0f;
+    constexpr f32 kAdvanceEpsilon = 0.01f;
+
+    f32 traversedDistance = 0.0f;
+    f32 remainingDistance = kMaxDistance;
+    Ray segmentRay(ray.origin, direction);
+    for (u32 iteration = 0u; iteration < kMaxIterations && remainingDistance > 0.0f; ++iteration)
+    {
+        Physics::RaycastHit segmentHit{};
+        if (!Physics::Raycast(registry, segmentRay, remainingDistance, filter, segmentHit))
+        {
+            break;
+        }
+
+        const f32 absoluteDistance = traversedDistance + segmentHit.distance;
+        if (IsStaticMeshSurfaceEntity(registry, segmentHit.entity))
+        {
+            outHit.hit = true;
+            outHit.surfaceType = FoliageSurfaceType::StaticMesh;
+            outHit.entity = segmentHit.entity;
+            outHit.position = segmentHit.point.Glm();
+            outHit.normal = segmentHit.normal.Glm();
+            outHit.distance = absoluteDistance;
+            return true;
+        }
+
+        const f32 advance = std::max(segmentHit.distance + kAdvanceEpsilon, kAdvanceEpsilon);
+        traversedDistance += advance;
+        remainingDistance = std::max(kMaxDistance - traversedDistance, 0.0f);
+        segmentRay.origin = ray.origin + direction * traversedDistance;
+    }
+
+    return false;
 }
 
 [[nodiscard]] static bool TestTerrainCell(const TerrainComponent& terrain,
@@ -485,6 +632,48 @@ TerrainRaycastHit RaycastTerrain(const TerrainComponent& terrain,
             nextTX += deltaTX;
             nextTZ += deltaTZ;
         }
+    }
+
+    return bestHit;
+}
+
+FoliageSurfaceHit RaycastFoliageSurface(ECS::Registry& scene, const Ray& ray)
+{
+    FoliageSurfaceHit bestHit{};
+    f32 closestDistance = std::numeric_limits<f32>::max();
+
+    ECS::Query<ECS::Read<TerrainComponent>, ECS::Read<TransformComponent>> terrainQuery(scene);
+    terrainQuery.ForEachWithEntity(
+        [&](ECS::Entity entity,
+            const TerrainComponent& terrain,
+            const TransformComponent& transform)
+        {
+            const TerrainRaycastHit terrainHit = RaycastTerrain(terrain, transform.worldMatrix, ray);
+            if (!terrainHit.hit || terrainHit.distance >= closestDistance)
+            {
+                return;
+            }
+
+            closestDistance = terrainHit.distance;
+            bestHit.hit = true;
+            bestHit.surfaceType = FoliageSurfaceType::Terrain;
+            bestHit.entity = entity;
+            bestHit.position = terrainHit.worldPosition.Glm();
+            bestHit.normal = terrainHit.normal.Glm();
+            bestHit.distance = terrainHit.distance;
+            bestHit.terrainSampleX = terrainHit.sampleX;
+            bestHit.terrainSampleZ = terrainHit.sampleZ;
+            bestHit.terrainLayerIndex = ResolveDominantTerrainLayerIndex(
+                terrain,
+                terrainHit.sampleX,
+                terrainHit.sampleZ);
+        });
+
+    FoliageSurfaceHit staticMeshHit{};
+    if (RaycastClosestStaticMeshSurface(scene, ray, staticMeshHit)
+        && staticMeshHit.distance < closestDistance)
+    {
+        bestHit = staticMeshHit;
     }
 
     return bestHit;

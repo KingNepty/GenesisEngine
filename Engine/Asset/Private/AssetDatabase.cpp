@@ -18,6 +18,7 @@
 
 #include <cstring>
 #include <cstdio>
+#include <vector>
 
 namespace Genesis::Asset
 {
@@ -30,7 +31,8 @@ static constexpr auto kLogCategory = Core::Log::Category::Asset;
 static constexpr char kGndbMagic[4] = {'G', 'N', 'D', 'B'};
 
 /// @brief Current binary database format version.
-static constexpr u32 kGndbVersion = 2u;
+static constexpr u32 kGndbVersion = 3u;
+static constexpr u32 kMaxSerializedMeshLods = 16u;
 
 // ── Shared I/O Helpers ────────────────────────────────────────────────────────
 
@@ -42,6 +44,56 @@ static constexpr u32 kGndbVersion = 2u;
 [[nodiscard]] bool ReadBytes(FILE* f, void* data, usize size)
 {
     return std::fread(data, 1u, size, f) == size;
+}
+
+[[nodiscard]] static std::vector<MeshLOD> BuildEffectiveMeshLodsForWrite(const AssetDescriptor& desc)
+{
+    if (desc.assetType != GenaAssetType::Mesh)
+    {
+        return {};
+    }
+
+    std::vector<MeshLOD> lods = desc.lods;
+    if (lods.empty())
+    {
+        MeshLOD lod0{};
+        lod0.mesh = desc.assetId;
+        lods.push_back(lod0);
+    }
+
+    if (!lods.empty() && !lods[0].mesh.IsValid())
+    {
+        lods[0].mesh = desc.assetId;
+    }
+
+    if (lods.size() > kMaxSerializedMeshLods)
+    {
+        lods.resize(kMaxSerializedMeshLods);
+    }
+
+    return lods;
+}
+
+static void EnsureLoadedMeshLods(AssetDescriptor& desc)
+{
+    if (desc.assetType != GenaAssetType::Mesh)
+    {
+        desc.lods.clear();
+        return;
+    }
+
+    if (desc.lods.empty())
+    {
+        MeshLOD lod0{};
+        lod0.mesh = desc.assetId;
+        desc.lods.push_back(lod0);
+        return;
+    }
+
+    if (!desc.lods[0].mesh.IsValid())
+    {
+        desc.lods[0].mesh = desc.assetId;
+    }
 }
 
 // ── Descriptor Body Serialization ────────────────────────────────────────────
@@ -110,6 +162,20 @@ static constexpr u32 kGndbVersion = 2u;
 
     if (srcLen > 0u) { ok = ok && WriteBytes(f, desc.sourcePath,  srcLen); }
     if (rtLen  > 0u) { ok = ok && WriteBytes(f, desc.runtimePath, rtLen);  }
+
+    const std::vector<MeshLOD> lods = BuildEffectiveMeshLodsForWrite(desc);
+    const u32 lodCount = static_cast<u32>(lods.size());
+    ok = ok && WriteBytes(f, &lodCount, sizeof(lodCount));
+    for (u32 i = 0u; i < lodCount; ++i)
+    {
+        const MeshLOD& lod = lods[i];
+        ok = ok && WriteBytes(f, &lod.mesh.high, sizeof(lod.mesh.high));
+        ok = ok && WriteBytes(f, &lod.mesh.low, sizeof(lod.mesh.low));
+        ok = ok && WriteBytes(f, &lod.vertexCount, sizeof(lod.vertexCount));
+        ok = ok && WriteBytes(f, &lod.indexCount, sizeof(lod.indexCount));
+        ok = ok && WriteBytes(f, &lod.distance, sizeof(lod.distance));
+        ok = ok && WriteBytes(f, &lod.screenSize, sizeof(lod.screenSize));
+    }
 
     return ok;
 }
@@ -196,6 +262,32 @@ static constexpr u32 kGndbVersion = 2u;
 
     if (rtLen > 0u) { ok = ok && ReadBytes(f, desc.runtimePath, rtLen); }
     desc.runtimePath[rtLen] = '\0';
+
+    desc.lods.clear();
+    if (version >= 3u)
+    {
+        u32 lodCount = 0u;
+        ok = ok && ReadBytes(f, &lodCount, sizeof(lodCount));
+        if (!ok || lodCount > kMaxSerializedMeshLods)
+        {
+            return false;
+        }
+
+        desc.lods.reserve(lodCount);
+        for (u32 i = 0u; i < lodCount; ++i)
+        {
+            MeshLOD lod{};
+            ok = ok && ReadBytes(f, &lod.mesh.high, sizeof(lod.mesh.high));
+            ok = ok && ReadBytes(f, &lod.mesh.low, sizeof(lod.mesh.low));
+            ok = ok && ReadBytes(f, &lod.vertexCount, sizeof(lod.vertexCount));
+            ok = ok && ReadBytes(f, &lod.indexCount, sizeof(lod.indexCount));
+            ok = ok && ReadBytes(f, &lod.distance, sizeof(lod.distance));
+            ok = ok && ReadBytes(f, &lod.screenSize, sizeof(lod.screenSize));
+            desc.lods.push_back(lod);
+        }
+    }
+
+    EnsureLoadedMeshLods(desc);
 
     return ok;
 }

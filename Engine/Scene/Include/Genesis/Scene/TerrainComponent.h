@@ -5,15 +5,26 @@
 
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Types.h>
+#include <Genesis/Core/Math/AABB.h>
+#include <Genesis/Core/Math/Frustum.h>
+#include <Genesis/Core/Math/Mat4x4.h>
 #include <Genesis/Asset/AssetHandle.h>
 #include <Genesis/Asset/AssetID.h>
+#include <Genesis/ECS/Entity.h>
 
 #include <array>
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
+#include <limits>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
 namespace Genesis::Scene
@@ -64,6 +75,11 @@ struct TerrainWeightmap
     Asset::AssetHandleBase gpuTexture = Asset::AssetHandleBase::Invalid();
 
     bool dirty = true;
+    bool dirtyRegionValid = false;
+    u32 dirtyMinX = 0u;
+    u32 dirtyMinZ = 0u;
+    u32 dirtyMaxX = 0u;
+    u32 dirtyMaxZ = 0u;
 };
 
 bool AddTerrainPaintLayer(TerrainComponent& terrain, const TerrainPaintLayer& layer);
@@ -71,6 +87,12 @@ bool RemoveTerrainPaintLayer(TerrainComponent& terrain, u32 layerIndex);
 void MoveTerrainPaintLayer(TerrainComponent& terrain, u32 fromIndex, u32 toIndex);
 void SelectTerrainPaintLayer(TerrainComponent& terrain, int layerIndex);
 void InitializeTerrainWeightmaps(TerrainComponent& terrain);
+void MarkWeightmapRegionDirty(TerrainWeightmap& weightmap,
+                              u32 minX,
+                              u32 minZ,
+                              u32 maxX,
+                              u32 maxZ);
+void ClearWeightmapDirtyRegion(TerrainWeightmap& weightmap);
 void EnsureTerrainSplatMaps(TerrainComponent& terrain);
 void InitializeTerrainSplatMap(TerrainComponent& terrain);
 void NormalizeTerrainWeightPixel(TerrainComponent& terrain, glm::vec4& pixel);
@@ -86,6 +108,542 @@ enum class TerrainType : u32
     VoxelInfinite = 3,
 };
 
+enum class FoliagePlacementMode
+{
+    Paint,
+    Erase,
+    Single
+};
+
+enum class FoliageRenderType : u32
+{
+    Mesh,
+    Grass
+};
+
+enum class FoliageSurfaceType : u8
+{
+    Terrain = 0,
+    StaticMesh = 1,
+};
+
+struct FoliageTypeId
+{
+    u32 value = 0u;
+
+    constexpr FoliageTypeId() = default;
+    constexpr FoliageTypeId(u32 inValue)
+        : value(inValue)
+    {
+    }
+
+    [[nodiscard]] constexpr operator u32() const noexcept
+    {
+        return value;
+    }
+};
+
+struct FoliageInstanceId
+{
+    u64 value = 0ull;
+
+    constexpr FoliageInstanceId() = default;
+    constexpr FoliageInstanceId(u64 inValue)
+        : value(inValue)
+    {
+    }
+
+    [[nodiscard]] constexpr operator u64() const noexcept
+    {
+        return value;
+    }
+};
+
+struct FoliageType
+{
+    FoliageTypeId typeId{};
+
+    std::string name = "Foliage";
+
+    FoliageRenderType renderType = FoliageRenderType::Mesh;
+
+    AssetHandle mesh;
+    AssetHandle material; // Legacy slot-0 fallback for backward compatibility.
+    std::vector<AssetHandle> materialSlots{};
+
+    AssetHandle grassShader;
+
+    bool enabled = true;
+    bool castShadows = true;
+    bool receiveShadows = true;
+    bool selectable = false;
+    bool enableCollisions = true;
+    bool enableCollision = true;
+
+    float density = 1.0f;
+
+    float minScale = 0.8f;
+    float maxScale = 1.2f;
+    float minSpacing = 0.0f;
+
+    bool randomYaw = true;
+
+    bool alignToSurface = true;
+    bool paintOnTerrain = true;
+    bool paintOnStaticMeshes = true;
+
+    float minSlope = 0.0f;
+    float maxSlope = 45.0f;
+
+    float minHeight = -100000.0f;
+    float maxHeight = 100000.0f;
+
+    float cullStartDistance = 500.0f;
+    float cullEndDistance = 1500.0f;
+
+    bool useLayerMask = false;
+    int terrainLayerIndex = -1;
+    float minLayerWeight = 0.5f;
+
+    struct GrassFloatParameter
+    {
+        std::string name = "Float";
+        float value = 0.0f;
+    };
+
+    struct GrassVectorParameter
+    {
+        std::string name = "Vector";
+        glm::vec4 value = glm::vec4(0.0f);
+    };
+
+    struct GrassTextureParameter
+    {
+        std::string name = "Texture";
+        AssetHandle texture = AssetHandle::Invalid();
+    };
+
+    std::vector<GrassFloatParameter> grassFloatParameters{};
+    std::vector<GrassVectorParameter> grassVectorParameters{};
+    std::vector<GrassTextureParameter> grassTextureParameters{};
+};
+
+struct FoliageInstance
+{
+    FoliageInstanceId id{};
+
+    FoliageTypeId typeId{};
+
+    glm::vec3 position{};
+    glm::quat rotation{};
+    glm::vec3 scale{};
+
+    glm::vec3 normal{};
+
+    uint32_t foliageTypeIndex = 0;
+
+    ECS::Entity sourceSurface = ECS::Entity::Invalid();
+    FoliageSurfaceType sourceSurfaceType = FoliageSurfaceType::Terrain;
+};
+
+struct FoliageTypeRuntime
+{
+    u32 typeId = 0u;
+
+    AssetHandle mesh = AssetHandle::Invalid();
+    AssetHandle material = AssetHandle::Invalid();
+    AssetHandle shader = AssetHandle::Invalid();
+
+    FoliageRenderType renderType = FoliageRenderType::Mesh;
+
+    bool enabled = true;
+    bool castShadows = false;
+    bool enableCollision = false;
+    bool selectable = false;
+
+    float cullStartDistance = 40.0f;
+    float cullEndDistance = 120.0f;
+};
+
+struct FoliageClusterKey
+{
+    i32 x = 0;
+    i32 y = 0;
+    i32 z = 0;
+
+    [[nodiscard]] bool operator==(const FoliageClusterKey& other) const = default;
+};
+
+struct FoliageClusterKeyHasher
+{
+    [[nodiscard]] size_t operator()(const FoliageClusterKey& key) const noexcept
+    {
+        const u64 packedX = static_cast<u64>(static_cast<u32>(key.x));
+        const u64 packedY = static_cast<u64>(static_cast<u32>(key.y));
+        const u64 packedZ = static_cast<u64>(static_cast<u32>(key.z));
+        return static_cast<size_t>(
+            (packedX * 73856093ull)
+            ^ (packedY * 19349663ull)
+            ^ (packedZ * 83492791ull));
+    }
+};
+
+using FoliageCellKey = FoliageClusterKey;
+using FoliageCellKeyHasher = FoliageClusterKeyHasher;
+
+struct FoliageCellBatchKey
+{
+    u32 foliageTypeIndex = 0u;
+    AssetHandle mesh = AssetHandle::Invalid();
+    std::vector<AssetHandle> materialSlots{};
+    AssetHandle material = AssetHandle::Invalid();
+    AssetHandle shader = AssetHandle::Invalid();
+    FoliageRenderType renderType = FoliageRenderType::Mesh;
+    bool castShadows = true;
+    bool receiveShadows = true;
+
+    [[nodiscard]] bool operator==(const FoliageCellBatchKey& other) const
+    {
+        return foliageTypeIndex == other.foliageTypeIndex
+            && mesh == other.mesh
+            && materialSlots == other.materialSlots
+            && material == other.material
+            && shader == other.shader
+            && renderType == other.renderType
+            && castShadows == other.castShadows
+            && receiveShadows == other.receiveShadows;
+    }
+};
+
+struct FoliageCellBatchKeyHasher
+{
+    [[nodiscard]] size_t operator()(const FoliageCellBatchKey& key) const noexcept
+    {
+        size_t hash = static_cast<size_t>(key.foliageTypeIndex);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.renderType);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.castShadows ? 1u : 0u);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.receiveShadows ? 1u : 0u);
+        for (const AssetHandle materialSlot : key.materialSlots)
+        {
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.high);
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.low);
+        }
+
+        return hash;
+    }
+};
+
+struct FoliageCellBatch
+{
+    static constexpr u32 MaxGrassFloatParameters = 8u;
+    static constexpr u32 MaxGrassVectorParameters = 8u;
+    static constexpr u32 MaxGrassTextureParameters = 8u;
+
+    FoliageCellBatchKey key{};
+    std::vector<u64> instanceIds{};
+    std::vector<u32> instanceIndices{};
+    bool dirty = true;
+    u64 uploadRevision = 0u;
+
+    u32 grassFloatCount = 0u;
+    std::array<float, MaxGrassFloatParameters> grassFloatValues = {};
+
+    u32 grassVectorCount = 0u;
+    std::array<glm::vec4, MaxGrassVectorParameters> grassVectorValues = {};
+
+    u32 grassTextureCount = 0u;
+    std::array<AssetHandle, MaxGrassTextureParameters> grassTextureValues = {};
+};
+
+using FoliageRenderBatch = FoliageCellBatch;
+
+struct FoliageClusterNode
+{
+    AABB bounds{};
+    std::vector<u64> instanceIds{};
+    std::vector<u32> children{};
+    bool leaf = true;
+    bool dirty = true;
+    bool visible = false;
+    u32 lod = 0u;
+    u64 uploadRevision = 0ull;
+    u32 instanceCount = 0u;
+    std::vector<Mat4x4> instanceTransforms{};
+};
+
+struct HISMVisibilityCache
+{
+    glm::ivec3 lastCameraCell = glm::ivec3(std::numeric_limits<i32>::min());
+    u64 foliageRevision = 0ull;
+    u64 cullSettingsHash = 0ull;
+    u64 frustumHash = 0ull;
+    u64 visibilityRevision = 1ull;
+    std::vector<u32> visibleLeafNodes{};
+    bool dirty = true;
+};
+
+struct HISMRenderGroup
+{
+    u64 batchKey = 0ull;
+    u64 uploadRevision = 0ull;
+    u64 groupKey = 0ull;
+    u32 subMeshIndex = 0u;
+    u32 indexOffset = 0u;
+    u32 indexCount = 0u;
+    u32 lod = 0u;
+    bool castShadows = false;
+    bool grassRenderEnabled = false;
+    std::vector<u32> visibleLeafNodes{};
+    std::vector<Mat4x4> instances{};
+    bool dirty = true;
+};
+
+struct HISMRenderGroupCache
+{
+    u64 visibilityRevision = 0ull;
+    u64 foliageRevision = 0ull;
+    u64 renderStateHash = 0ull;
+    std::vector<HISMRenderGroup> groups{};
+    bool dirty = true;
+    // Shared instance buffer: all submesh groups for a given visibility revision share one
+    // copy of instance transforms.  Groups reference this span rather than duplicating it.
+    std::vector<Mat4x4> sharedInstances{};
+    // Increments only when the visible instance set changes (new visibilityRevision or
+    // foliageRevision).  Stable across pure render-state (material/shader) changes.
+    u64 instanceContentRevision = 0ull;
+};
+
+struct FoliageHISMTree
+{
+    u32 foliageTypeId = 0u;
+    std::vector<FoliageClusterNode> nodes{};
+    u32 rootNode = 0u;
+    bool dirty = true;
+    HISMVisibilityCache visibilityCache{};
+    HISMRenderGroupCache renderGroupCache{};
+};
+
+struct FoliageCell
+{
+    AABB bounds{};
+    std::vector<u64> instanceIds{};
+    std::unordered_map<FoliageCellBatchKey, FoliageCellBatch, FoliageCellBatchKeyHasher> batches{};
+    bool dirty = true;
+    bool visible = false;
+};
+
+using FoliageCluster = FoliageCell;
+using FoliageTypeRegistry = std::vector<FoliageType>;
+using FoliageInstanceStorage = std::unordered_map<u64, FoliageInstance>;
+using FoliageSpatialGrid = std::unordered_map<FoliageClusterKey, FoliageCluster, FoliageClusterKeyHasher>;
+using FoliageTreeStorage = std::unordered_map<u32, FoliageHISMTree>;
+
+struct GrassVisibilityCache
+{
+    glm::ivec2 lastCameraCell = glm::ivec2(std::numeric_limits<i32>::min());
+    float lastCullDistance = 0.0f;
+    std::vector<FoliageCellKey> candidateCells{};  // distance-culled only; frustum NOT applied
+    u64 lastFrustumVisibleHash = 0ull;              // hash of last frustum-visible cell set
+    bool dirty = true;
+};
+
+struct GrassRenderGroupKey
+{
+    AssetHandle mesh = AssetHandle::Invalid();
+    std::vector<AssetHandle> materialSlots{};
+    AssetHandle material = AssetHandle::Invalid();
+    AssetHandle shader = AssetHandle::Invalid();
+    u32 lod = 0u;
+    bool castShadows = true;
+
+    [[nodiscard]] bool operator==(const GrassRenderGroupKey& other) const
+    {
+        return mesh == other.mesh
+            && materialSlots == other.materialSlots
+            && material == other.material
+            && shader == other.shader
+            && lod == other.lod
+            && castShadows == other.castShadows;
+    }
+};
+
+struct GrassRenderGroupKeyHasher
+{
+    [[nodiscard]] size_t operator()(const GrassRenderGroupKey& key) const noexcept
+    {
+        size_t hash = 0xcbf29ce484222325ull;
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.lod);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.castShadows ? 1u : 0u);
+        for (const AssetHandle materialSlot : key.materialSlots)
+        {
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.high);
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.low);
+        }
+        return hash;
+    }
+};
+
+struct GrassRenderGroupSource
+{
+    FoliageCellKey cellKey{};
+    FoliageCellBatchKey batchKey{};
+};
+
+struct GrassRenderGroup
+{
+    GrassRenderGroupKey key{};
+    std::vector<GrassRenderGroupSource> sources{};
+};
+
+struct GrassSubmissionCache
+{
+    bool dirty = true;
+    std::vector<GrassRenderGroup> groups{};
+};
+
+struct TerrainFoliageComponent
+{
+    struct PerformanceStats
+    {
+        u32 totalInstances = 0u;
+        u32 visibleGrassInstances = 0u;
+        u32 totalCells = 0u;
+        u32 grassCellsTotal = 0u;
+        u32 visibleCells = 0u;
+        u32 visibleGrassCells = 0u;
+        u32 grassCellsChecked = 0u;
+        u32 dirtyCells = 0u;
+        u32 totalBatches = 0u;
+        u32 rebuiltCellBatches = 0u;
+        u32 rebuiltGrassBatches = 0u;
+        u32 submittedInstances = 0u;
+        u32 skippedByCellCulling = 0u;
+        u32 visibleInstances = 0u;
+        u32 culledInstances = 0u;
+        u32 grassInstanceCount = 0u;
+        u32 treeInstanceCount = 0u;
+        u32 foliageDrawCalls = 0u;
+        u32 foliageBatches = 0u;
+        u32 grassDrawCalls = 0u;
+        u32 grassIndirectDrawCalls = 0u;
+        u32 grassBatchesSubmitted = 0u;
+        u32 grassPipelineBinds = 0u;
+        u32 grassDescriptorBinds = 0u;
+        u32 grassVertexBufferBinds = 0u;
+        u32 grassIndexBufferBinds = 0u;
+        u32 grassInstanceBufferBinds = 0u;
+        u32 grassSubmissionInstances = 0u;
+        f32 grassSubmissionCpuMs = 0.0f;
+        u32 instanceBufferUploads = 0u;
+        u32 grassInstanceBufferUploads = 0u;
+        u64 uploadBytes = 0u;
+        u64 grassUploadBytes = 0u;
+        u32 vectorReallocations = 0u;
+        u32 descriptorUpdates = 0u;
+        u32 materialBinds = 0u;
+        u32 shaderBinds = 0u;
+        u32 grassSortingCount = 0u;
+        u32 grassCollisionRegistrations = 0u;
+        u32 grassRaycastRegistrations = 0u;
+        u32 grassDebugRowsDrawn = 0u;
+        u32 dirtyBatchCount = 0u;
+        u32 shadowCastingInstances = 0u;
+        u32 foliageShadowDrawCalls = 0u;
+        u32 grassShadowDrawCalls = 0u;
+        u32 foliageTypeCount = 0u;
+        u32 hismTreeCount = 0u;
+        u32 totalClusterNodes = 0u;
+        u32 visibleLeafNodes = 0u;
+        u32 uploadedClusterBuffers = 0u;
+        u32 hismDrawCalls = 0u;
+        u32 hismSubmittedInstances = 0u;
+        u32 foliageVisibleClusters = 0u;
+        u32 foliageDirtyClusters = 0u;
+        u32 rebuiltClustersThisFrame = 0u;
+        u32 uploadedInstanceBuffersThisFrame = 0u;
+        u32 submittedBatches = 0u;
+        u32 grassSubmittedInstances = 0u;
+        u32 treeSubmittedInstances = 0u;
+        f32 foliageCpuTimeMs = 0.0f;
+        f32 foliageGpuTimeMs = 0.0f;
+        f32 grassGpuTimeMs = 0.0f;
+        f32 treeGpuTimeMs = 0.0f;
+        f32 foliageUpdateCpuMs = 0.0f;
+        f32 cellCullCpuMs = 0.0f;
+        f32 batchRebuildCpuMs = 0.0f;
+        f32 instanceUploadCpuMs = 0.0f;
+        f32 submissionCpuMs = 0.0f;
+        f32 hismCullCpuMs = 0.0f;
+        f32 hismSubmitCpuMs = 0.0f;
+        f32 paintingCpuMs = 0.0f;
+        f32 eraseQueryCpuMs = 0.0f;
+    };
+
+    // FoliageWorld v2 logical layout:
+    // - type registry
+    // - stable instance storage
+    // - spatial clusters
+    // - per-cluster render batches
+    FoliageTypeRegistry foliageTypes;
+    std::vector<FoliageTypeRuntime> runtimeTypes{};
+    std::vector<FoliageInstance> instances;
+    FoliageInstanceStorage instanceStorage{};
+    std::unordered_map<u64, u32> instanceIdToIndex{};
+    FoliageSpatialGrid cells{};
+    FoliageTreeStorage hismTrees{};
+    f32 grassCellSize = 256.0f;
+    f32 treeCellSize = 512.0f;
+    u32 maxHismLeafInstances = 256u;
+
+    uint64_t nextInstanceId = 1;
+    uint64_t nextHismUploadRevision = 1;
+    uint64_t foliageRevision = 1;
+
+    bool dirtyAllBatches = true;
+    std::vector<u32> dirtyTypeIndices{};
+    std::unordered_set<u32> dirtyTypeSet{};
+    std::vector<FoliageCellKey> dirtyCellKeys{};
+    std::unordered_set<FoliageCellKey, FoliageCellKeyHasher> dirtyCellSet{};
+    bool cellsDirty = true;
+    bool dirty = true;
+    bool deferHismRebuilds = false;
+    GrassVisibilityCache grassVisibilityCache{};
+    GrassSubmissionCache grassSubmissionCache{};
+
+    PerformanceStats stats{};
+};
+
+void RebuildFoliageBatches(TerrainComponent& terrain);
+u32 RebuildFoliageCellBatches(TerrainComponent& terrain, const FoliageCellKey& cellKey);
+void ApplyFoliageTypeDefaults(FoliageType& type);
+void CullFoliageTree(const FoliageHISMTree& tree,
+                     const FoliageTypeRuntime& typeRuntime,
+                     const Frustum& frustum,
+                     const Mat4x4& worldMatrix,
+                     bool hasFrustum,
+                     bool enableFrustumCulling,
+                     const glm::vec3& cameraPosition,
+                     bool hasCameraPosition,
+                     std::vector<u32>& visibleLeafNodes);
+FoliageInstanceId AddFoliageInstance(TerrainComponent& terrain, const FoliageInstance& instance);
+u32 RemoveFoliageInstancesInRadius(TerrainComponent& terrain,
+                                   const glm::vec3& localCenter,
+                                   f32 localRadius,
+                                   u32 selectedFoliageType = std::numeric_limits<u32>::max(),
+                                   std::vector<FoliageInstance>* outRemovedInstances = nullptr);
+
 struct TerrainChunk
 {
     u32                    chunkX = 0;
@@ -93,13 +651,26 @@ struct TerrainChunk
     u32                    startX = 0;
     u32                    startZ = 0;
     u32                    resolution = 64;
-    Asset::AssetHandleBase mesh = Asset::AssetHandleBase::Invalid();
+    std::array<Asset::AssetHandleBase, 4u> lodMeshes = {
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid()};
+    std::array<Asset::AssetHandleBase, 4u> lodSharedIndexBuffers = {
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid(),
+        Asset::AssetHandleBase::Invalid()};
+    u32                    currentLOD = 0;
+    u32                    targetLOD = 0;
+    AABB                   bounds{};
     bool                   dirty = true;
 };
 
 struct TerrainComponent
 {
     static constexpr uint32_t MaxPaintLayers = 4;
+    static constexpr uint32_t MaxLODLevels = 4;
 
     TerrainType type = TerrainType::Static;
     f32         width = 1000.0f;
@@ -107,8 +678,14 @@ struct TerrainComponent
     f32         maxHeight = 100.0f;
     u32         heightResolution = 512;
     u32         detailResolution = 256;
-    u32         chunkResolution = 64;
-    f32         lodDistance = 500.0f;
+    u32         chunkResolution = 129;
+    bool        enableLOD = true;
+    std::array<f32, MaxLODLevels> lodDistances = { 0.0f, 80.0f, 180.0f, 350.0f };
+    f32         lodHysteresis = 25.0f;
+    bool        useLODSkirts = true;
+    f32         skirtDepth = 10.0f;
+    f32         lodDistance = 80.0f;
+    f32         maxRenderDistance = 1500.0f;
     Asset::AssetID         material = Asset::AssetID::Invalid();
     std::vector<f32>       heightData{};
     std::vector<TerrainChunk> chunks{};
@@ -122,6 +699,7 @@ struct TerrainComponent
     int                    selectedPaintLayer = -1;
     u32                    splatMapResolution = 512;
     std::vector<TerrainWeightmap> weightmaps{};
+    TerrainFoliageComponent foliage{};
 
     [[nodiscard]] u32 GetSampleCount() const
     {
@@ -247,6 +825,7 @@ struct TerrainComponent
         }
 
         lodDistance = clampedDistance;
+        lodDistances[1] = clampedDistance;
     }
 
     void SetMaterial(Asset::AssetID newMaterial)
@@ -270,6 +849,21 @@ struct TerrainComponent
         return GetHeight(x, z) * maxHeight;
     }
 };
+
+[[nodiscard]] inline Asset::AssetHandleBase ResolveTerrainChunkRenderMesh(const TerrainChunk& chunk)
+{
+    const u32 clampedCurrentLod = std::min(chunk.currentLOD, TerrainComponent::MaxLODLevels - 1u);
+    for (i32 lodIndex = static_cast<i32>(clampedCurrentLod); lodIndex >= 0; --lodIndex)
+    {
+        const Asset::AssetHandleBase candidate = chunk.lodMeshes[static_cast<usize>(lodIndex)];
+        if (candidate.IsValid())
+        {
+            return candidate;
+        }
+    }
+
+    return Asset::AssetHandleBase::Invalid();
+}
 
 static constexpr u32 kMaxTerrainPaintLayers = static_cast<u32>(TerrainComponent::MaxPaintLayers);
 

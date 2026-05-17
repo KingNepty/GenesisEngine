@@ -68,6 +68,7 @@
 #include <Genesis/Scene/TerrainHeightmap.h>
 #include <Genesis/Scene/TerrainInteraction.h>
 #include <Genesis/Scene/TerrainSystem.h>
+#include <Genesis/Scene/LodSelection.h>
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/CameraComponent.h>
@@ -90,9 +91,11 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -114,6 +117,7 @@ namespace Genesis::Editor
 namespace
 {
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
+static constexpr bool kEnableTerrainPaintLayerDebugLogs = true;
 static constexpr const char* kSnapshotPath = ".editor_snapshot.gscene";
 static constexpr const char* kProjectAssetsFolderName = "ProjectAssets";
 static constexpr const char* kImporterRelativePath = "build/bin/Debug/GenesisImporter.exe";
@@ -123,6 +127,175 @@ static constexpr const char* kEditorSettingsFileName = ".editor_settings.cfg";
 static constexpr const char* kSceneCameraStateFileSuffix = ".editorcam.cfg";
 static constexpr usize kMaxRecentScenes = 10;
 static constexpr f32 kTerrainHeightEqualityEpsilon = 1e-6f;
+
+[[nodiscard]] static std::vector<Asset::MeshLOD> BuildEffectiveMeshLods(const Asset::AssetDescriptor& descriptor)
+{
+    if (descriptor.assetType != Asset::GenaAssetType::Mesh)
+    {
+        return {};
+    }
+
+    std::vector<Asset::MeshLOD> lods = descriptor.lods;
+    if (lods.empty())
+    {
+        Asset::MeshLOD lod0{};
+        lod0.mesh = descriptor.assetId;
+        lods.push_back(lod0);
+    }
+
+    if (!lods.empty() && !lods[0].mesh.IsValid())
+    {
+        lods[0].mesh = descriptor.assetId;
+    }
+
+    return lods;
+}
+
+template<typename TValue>
+void ReserveWithDoubling(std::vector<TValue>& vector, usize requiredCapacity, u32* outReallocCounter)
+{
+    if (requiredCapacity <= vector.capacity())
+    {
+        return;
+    }
+
+    usize newCapacity = (vector.capacity() > 0u) ? vector.capacity() : 64u;
+    while (newCapacity < requiredCapacity)
+    {
+        newCapacity *= 2u;
+    }
+
+    vector.reserve(newCapacity);
+    if (outReallocCounter != nullptr)
+    {
+        *outReallocCounter += 1u;
+    }
+}
+
+[[nodiscard]] static i32 EncodeFoliageCellCoordByType(i32 coord, bool isGrass)
+{
+    static constexpr i32 kTreeCellCoordOffset = 1 << 27;
+    return isGrass ? coord : (coord + kTreeCellCoordOffset);
+}
+
+[[nodiscard]] static f32 MaxFoliageTypeCullDistance(const Scene::TerrainFoliageComponent& foliage,
+                                                    Scene::FoliageRenderType renderType,
+                                                    bool& outHasUnlimitedRange)
+{
+    outHasUnlimitedRange = false;
+    f32 maxDistance = 0.0f;
+    for (const Scene::FoliageType& type : foliage.foliageTypes)
+    {
+        if (!type.enabled || type.renderType != renderType)
+        {
+            continue;
+        }
+
+        const f32 cullEndDistance = std::max(type.cullEndDistance, 0.0f);
+        if (cullEndDistance <= 0.0f)
+        {
+            outHasUnlimitedRange = true;
+            return 0.0f;
+        }
+
+        maxDistance = std::max(maxDistance, cullEndDistance);
+    }
+
+    return maxDistance;
+}
+
+void BuildVisibleFoliageCellKeyListForEditor(const Scene::TerrainComponent& terrain,
+                                             const Scene::TransformComponent& terrainTransform,
+                                             const Vec3& cameraPosition,
+                                             bool hasCameraPosition,
+                                             std::vector<Scene::FoliageCellKey>& outCellKeys,
+                                             u32& outCellsChecked,
+                                             u32* outReallocCounter)
+{
+    outCellKeys.clear();
+    outCellsChecked = 0u;
+
+    const Scene::TerrainFoliageComponent& foliage = terrain.foliage;
+    if (foliage.cells.empty())
+    {
+        return;
+    }
+
+    if (!hasCameraPosition)
+    {
+        return;
+    }
+
+    bool grassUnlimited = false;
+    bool treeUnlimited = false;
+    const f32 grassMaxCullDistance = MaxFoliageTypeCullDistance(foliage, Scene::FoliageRenderType::Grass, grassUnlimited);
+    const f32 treeMaxCullDistance = MaxFoliageTypeCullDistance(foliage, Scene::FoliageRenderType::Mesh, treeUnlimited);
+
+    const Mat4x4 inverseWorld = terrainTransform.worldMatrix.Inverse();
+    const Vec3 localCamera = inverseWorld.TransformPoint(cameraPosition);
+    auto appendCellsForType = [&](f32 maxCullDistance, bool unlimitedRange, f32 cellSize, bool isGrass)
+    {
+        if (cellSize <= 0.0f)
+        {
+            return;
+        }
+
+        const f32 safeCellSize = std::max(cellSize, 1.0f);
+        f32 effectiveCullDistance = std::max(maxCullDistance, 0.0f);
+        if (unlimitedRange)
+        {
+            effectiveCullDistance = std::max(terrain.maxRenderDistance, safeCellSize);
+        }
+        if (effectiveCullDistance <= 0.0f)
+        {
+            return;
+        }
+
+        const i32 centerX = static_cast<i32>(std::floor(localCamera.x / safeCellSize));
+        const i32 centerZ = static_cast<i32>(std::floor(localCamera.z / safeCellSize));
+        const i32 radius = std::max(0, static_cast<i32>(std::ceil(effectiveCullDistance / safeCellSize)));
+        const usize candidateCount = static_cast<usize>((radius * 2 + 1) * (radius * 2 + 1));
+        ReserveWithDoubling(outCellKeys, outCellKeys.size() + candidateCount, outReallocCounter);
+
+        for (i32 z = centerZ - radius; z <= centerZ + radius; ++z)
+        {
+            for (i32 x = centerX - radius; x <= centerX + radius; ++x)
+            {
+                ++outCellsChecked;
+                outCellKeys.push_back(Scene::FoliageCellKey{
+                    EncodeFoliageCellCoordByType(x, isGrass),
+                    0,
+                    EncodeFoliageCellCoordByType(z, isGrass) });
+            }
+        }
+    };
+
+    appendCellsForType(grassMaxCullDistance, grassUnlimited, foliage.grassCellSize, true);
+    appendCellsForType(treeMaxCullDistance, treeUnlimited, foliage.treeCellSize, false);
+}
+
+[[nodiscard]] static Vec4 GetTerrainLayerDebugColor(u32 layerIndex)
+{
+    switch (layerIndex)
+    {
+        case 0u: return Vec4(1.0f, 0.1f, 0.1f, 1.0f);
+        case 1u: return Vec4(0.1f, 1.0f, 0.1f, 1.0f);
+        case 2u: return Vec4(0.1f, 0.3f, 1.0f, 1.0f);
+        case 3u: return Vec4(1.0f, 0.9f, 0.1f, 1.0f);
+        default: return Vec4(1.0f, 0.0f, 1.0f, 1.0f);
+    }
+}
+
+[[nodiscard]] static Vec3 GetTerrainLodDebugColor(u32 lodLevel)
+{
+    switch (lodLevel)
+    {
+        case 0u: return Vec3(0.10f, 0.92f, 0.34f);
+        case 1u: return Vec3(0.16f, 0.74f, 0.96f);
+        case 2u: return Vec3(0.98f, 0.72f, 0.20f);
+        default: return Vec3(0.95f, 0.30f, 0.28f);
+    }
+}
 
 static constexpr const char* kHierarchyWindowName    = "Hierarchy";
 static constexpr const char* kInspectorWindowName    = "Inspector";
@@ -141,6 +314,50 @@ static constexpr const char* kProfilerWindowName = "Profiler";
 [[nodiscard]] static bool TerrainHeightsDiffer(f32 lhs, f32 rhs)
 {
     return std::fabs(lhs - rhs) > kTerrainHeightEqualityEpsilon;
+}
+
+[[nodiscard]] static bool TerrainPaintWeightsDiffer(const glm::vec4& lhs, const glm::vec4& rhs)
+{
+    return std::fabs(lhs.x - rhs.x) > kTerrainHeightEqualityEpsilon
+        || std::fabs(lhs.y - rhs.y) > kTerrainHeightEqualityEpsilon
+        || std::fabs(lhs.z - rhs.z) > kTerrainHeightEqualityEpsilon
+        || std::fabs(lhs.w - rhs.w) > kTerrainHeightEqualityEpsilon;
+}
+
+[[nodiscard]] static bool FoliageFloatNear(f32 lhs, f32 rhs, f32 epsilon = 1e-4f)
+{
+    return std::fabs(lhs - rhs) <= epsilon;
+}
+
+[[nodiscard]] static bool FoliageVec3Near(const glm::vec3& lhs, const glm::vec3& rhs)
+{
+    return FoliageFloatNear(lhs.x, rhs.x)
+        && FoliageFloatNear(lhs.y, rhs.y)
+        && FoliageFloatNear(lhs.z, rhs.z);
+}
+
+[[nodiscard]] static bool FoliageQuatNear(const glm::quat& lhs, const glm::quat& rhs)
+{
+    return FoliageFloatNear(lhs.x, rhs.x)
+        && FoliageFloatNear(lhs.y, rhs.y)
+        && FoliageFloatNear(lhs.z, rhs.z)
+        && FoliageFloatNear(lhs.w, rhs.w);
+}
+
+[[nodiscard]] static bool FoliageIdentityMatches(const Scene::FoliageInstance& lhs,
+                                                 const Scene::FoliageInstance& rhs)
+{
+    if (lhs.id != 0 && rhs.id != 0)
+    {
+        return lhs.id == rhs.id;
+    }
+
+    return lhs.foliageTypeIndex == rhs.foliageTypeIndex
+        && FoliageVec3Near(lhs.position, rhs.position)
+        && FoliageQuatNear(lhs.rotation, rhs.rotation)
+        && FoliageVec3Near(lhs.scale, rhs.scale)
+        && lhs.sourceSurface == rhs.sourceSurface
+        && lhs.sourceSurfaceType == rhs.sourceSurfaceType;
 }
 
 static constexpr const char* kTerrainTypeLabels[] =
@@ -464,6 +681,47 @@ static bool s_showPreferences = false;
     return layer.visible && !layer.locked;
 }
 
+[[nodiscard]] static bool FoliageBrushCanModifyInstances(const Scene::TerrainComponent& terrain,
+                                                         Scene::FoliagePlacementMode mode,
+                                                         f32 brushSize,
+                                                         f32 brushStrength,
+                                                         f32 brushDensity,
+                                                         int selectedFoliageType,
+                                                         f32 deltaTime)
+{
+    if (terrain.foliage.foliageTypes.empty())
+    {
+        return false;
+    }
+
+    if (mode == Scene::FoliagePlacementMode::Erase)
+    {
+        return brushSize > 0.0f;
+    }
+
+    if (selectedFoliageType < 0
+        || static_cast<usize>(selectedFoliageType) >= terrain.foliage.foliageTypes.size())
+    {
+        return false;
+    }
+
+    const Scene::FoliageType& type = terrain.foliage.foliageTypes[static_cast<usize>(selectedFoliageType)];
+    if (!type.paintOnTerrain && !type.paintOnStaticMeshes)
+    {
+        return false;
+    }
+
+    if (mode == Scene::FoliagePlacementMode::Single)
+    {
+        return true;
+    }
+
+    return brushSize > 0.0f
+        && brushDensity > 0.0f
+        && brushStrength > 0.0f
+        && deltaTime > 0.0f;
+}
+
 [[nodiscard]] static bool ApproximatelyEqualFloat(f32 a, f32 b, f32 epsilon = 0.01f)
 {
     return std::fabs(a - b) <= epsilon;
@@ -483,6 +741,87 @@ static bool s_showPreferences = false;
 
     const Scene::MeshComponent* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
     return mesh != nullptr && mesh->geometryType == Scene::MeshGeometryType::TerrainPatch;
+}
+
+static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& registry, ECS::Entity entity);
+
+[[nodiscard]] static bool IsFoliageOwnerEntity(const ECS::Registry& registry, ECS::Entity entity)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return false;
+    }
+
+    if (registry.HasComponent<Scene::TerrainComponent>(entity))
+    {
+        return true;
+    }
+
+    return registry.HasComponent<Scene::MeshComponent>(entity)
+        && registry.HasComponent<Scene::TransformComponent>(entity);
+}
+
+[[nodiscard]] static Scene::TerrainComponent* TryGetOrCreateFoliageOwnerComponent(ECS::Registry& registry,
+                                                                                   ECS::Entity entity,
+                                                                                   bool& outCreated)
+{
+    outCreated = false;
+
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return nullptr;
+    }
+
+    if (Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(entity))
+    {
+        return terrain;
+    }
+
+    if (IsTerrainPatchEntity(registry, entity))
+    {
+        return TryGetOrRecoverTerrainComponent(registry, entity);
+    }
+
+    if (!registry.HasComponent<Scene::MeshComponent>(entity)
+        || !registry.HasComponent<Scene::TransformComponent>(entity))
+    {
+        return nullptr;
+    }
+
+    Scene::TerrainComponent foliageOwner{};
+    foliageOwner.type = Scene::TerrainType::Static;
+    foliageOwner.autoRebuild = false;
+    foliageOwner.enableLOD = false;
+    foliageOwner.useLODSkirts = false;
+    foliageOwner.Initialize(2u);
+    foliageOwner.SetDimensions(1.0f, 1.0f, 1.0f);
+    foliageOwner.foliage.dirty = true;
+    foliageOwner.foliage.dirtyAllBatches = true;
+    foliageOwner.foliage.cellsDirty = true;
+    registry.AddComponent<Scene::TerrainComponent>(entity, foliageOwner);
+    outCreated = true;
+    return registry.TryGetComponent<Scene::TerrainComponent>(entity);
+}
+
+[[nodiscard]] static Scene::TerrainComponent* TryGetFoliageOwnerComponent(ECS::Registry& registry,
+                                                                          ECS::Entity entity)
+{
+    if (!entity.IsValid() || !registry.IsAlive(entity))
+    {
+        return nullptr;
+    }
+
+    if (Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(entity))
+    {
+        return terrain;
+    }
+
+    if (IsTerrainPatchEntity(registry, entity))
+    {
+        return TryGetOrRecoverTerrainComponent(registry, entity);
+    }
+
+    return nullptr;
 }
 
 [[nodiscard]] static bool NormalizeTerrainFootprintScale(Scene::TransformComponent& transform,
@@ -524,8 +863,11 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
 
     Scene::TerrainComponent terrain{};
     terrain.type = Scene::TerrainType::Static;
-    terrain.chunkResolution = 64u;
+    terrain.chunkResolution = 129u;
     terrain.Initialize(512u);
+    terrain.lodDistances = { 0.0f, 80.0f, 180.0f, 350.0f };
+    terrain.lodDistance = terrain.lodDistances[1];
+    terrain.maxRenderDistance = 1500.0f;
 
     f32 recoveredWidth = 1000.0f;
     f32 recoveredLength = 1000.0f;
@@ -575,6 +917,56 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
     }
 
     return recovered;
+}
+
+[[nodiscard]] static ECS::Entity ResolveFoliageTerrainEntity(ECS::Registry& registry,
+                                                            ECS::Entity selectedEntity,
+                                                            ECS::Entity lastTerrainEntity)
+{
+    const auto isFoliageCandidate = [&](ECS::Entity entity) -> bool
+    {
+        return IsFoliageOwnerEntity(registry, entity);
+    };
+
+    if (isFoliageCandidate(selectedEntity))
+    {
+        return selectedEntity;
+    }
+
+    if (isFoliageCandidate(lastTerrainEntity))
+    {
+        return lastTerrainEntity;
+    }
+
+    ECS::Entity firstTerrainEntity = ECS::Entity::Invalid();
+    ECS::Query<ECS::Read<Scene::TerrainComponent>, ECS::Read<Scene::TransformComponent>> terrainQuery(registry);
+    terrainQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Scene::TerrainComponent&, const Scene::TransformComponent&)
+        {
+            if (!firstTerrainEntity.IsValid())
+            {
+                firstTerrainEntity = entity;
+            }
+        });
+    if (firstTerrainEntity.IsValid())
+    {
+        return firstTerrainEntity;
+    }
+
+    ECS::Entity firstTerrainPatchEntity = ECS::Entity::Invalid();
+    ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> terrainPatchQuery(registry);
+    terrainPatchQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const Scene::MeshComponent& mesh, const Scene::TransformComponent&)
+        {
+            if (firstTerrainPatchEntity.IsValid() || mesh.geometryType != Scene::MeshGeometryType::TerrainPatch)
+            {
+                return;
+            }
+
+            firstTerrainPatchEntity = entity;
+        });
+
+    return firstTerrainPatchEntity;
 }
 
 [[nodiscard]] static bool BuildViewportPickRay(const EditorState& state,
@@ -722,7 +1114,9 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
 {
     switch (assetType)
     {
+        case Asset::GenaAssetType::Mesh: return "Mesh";
         case Asset::GenaAssetType::Material: return "Material";
+        case Asset::GenaAssetType::Shader: return "Shader";
         case Asset::GenaAssetType::Texture: return "Texture";
         default: return "Asset";
     }
@@ -834,9 +1228,21 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
         ioSelectedAssetId);
 }
 
+[[nodiscard]] bool TryRegisterTextureFromSourceAsset(
+    const Asset::AssetDatabase* assetDatabase,
+    const char* projectRoot,
+    Asset::AssetID textureAssetId,
+    Render::Renderer& renderer,
+    u32& outTextureIndex);
+
 [[nodiscard]] bool UploadTerrainWeightmapsIfDirty(Render::Renderer& renderer,
                                                   Scene::TerrainComponent& terrain)
 {
+    static std::unordered_map<Scene::TerrainComponent*, u64> s_lastDescriptorUpdateTick{};
+    static std::unordered_map<Scene::TerrainComponent*, u32> s_descriptorUpdateStreak{};
+    static u64 s_uploadTick = 0u;
+    ++s_uploadTick;
+
     Scene::EnsureTerrainSplatMaps(terrain);
 
     if (terrain.weightmaps.empty())
@@ -844,8 +1250,12 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
         return false;
     }
 
-    for (Scene::TerrainWeightmap& weightmap : terrain.weightmaps)
+    bool uploadedAnyWeightmap = false;
+
+    for (u32 weightmapIndex = 0; weightmapIndex < static_cast<u32>(terrain.weightmaps.size()); ++weightmapIndex)
     {
+        ZoneScopedN("Editor/Terrain/UploadWeightmapIfDirty");
+        Scene::TerrainWeightmap& weightmap = terrain.weightmaps[weightmapIndex];
         if (!weightmap.dirty)
         {
             continue;
@@ -858,40 +1268,244 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
             continue;
         }
 
-        // Float upload path is not currently exposed by Renderer; use normalized RGBA8.
-        std::vector<u8> pixels{};
-        pixels.resize(texelCount * 4u);
-        for (usize i = 0; i < texelCount; ++i)
-        {
-            const glm::vec4 weight = glm::clamp(weightmap.weights[i], glm::vec4(0.0f), glm::vec4(1.0f));
-            pixels[i * 4u + 0u] = static_cast<u8>(std::lround(weight.x * 255.0f));
-            pixels[i * 4u + 1u] = static_cast<u8>(std::lround(weight.y * 255.0f));
-            pixels[i * 4u + 2u] = static_cast<u8>(std::lround(weight.z * 255.0f));
-            pixels[i * 4u + 3u] = static_cast<u8>(std::lround(weight.w * 255.0f));
-        }
+        const auto uploadStart = std::chrono::steady_clock::now();
 
-        u32 textureIndex = 0u;
-        if (!renderer.RegisterRuntimeTextureRgba8(
+        auto packWeight = [&](usize texelIndex, std::vector<u8>& outPixels)
+        {
+            const glm::vec4 weight = glm::clamp(weightmap.weights[texelIndex], glm::vec4(0.0f), glm::vec4(1.0f));
+            const usize pixelBase = texelIndex * 4u;
+            outPixels[pixelBase + 0u] = static_cast<u8>(std::lround(weight.x * 255.0f));
+            outPixels[pixelBase + 1u] = static_cast<u8>(std::lround(weight.y * 255.0f));
+            outPixels[pixelBase + 2u] = static_cast<u8>(std::lround(weight.z * 255.0f));
+            outPixels[pixelBase + 3u] = static_cast<u8>(std::lround(weight.w * 255.0f));
+        };
+
+        auto buildFullPixels = [&]() -> std::vector<u8>
+        {
+            std::vector<u8> pixels{};
+            pixels.resize(texelCount * 4u);
+            for (usize i = 0; i < texelCount; ++i)
+            {
+                packWeight(i, pixels);
+            }
+            return pixels;
+        };
+
+        bool uploaded = false;
+        bool usedRegionUpload = false;
+        u32 uploadX = 0u;
+        u32 uploadZ = 0u;
+        u32 uploadWidth = width;
+        u32 uploadHeight = width;
+        usize uploadedBytes = 0u;
+
+        if (!weightmap.gpuTexture.IsValid())
+        {
+            std::vector<u8> pixels = buildFullPixels();
+            uploadedBytes = pixels.size();
+            u32 textureIndex = 0u;
+            uploaded = renderer.RegisterRuntimeTextureRgba8(
                 Span<const u8>(pixels.data(), pixels.size()),
                 width,
                 width,
                 textureIndex,
-                false))
+                false);
+            if (uploaded)
+            {
+                weightmap.gpuTexture = Asset::AssetHandleBase{textureIndex, 1u};
+                GEN_LOG_INFO(
+                    kLogCategory,
+                    "[TerrainPaint] Upload terrain splat texture (weightmap=%u, textureIndex=%u, mode=full, size=%ux%u, region=%ux%u, bytes=%zu).",
+                    weightmapIndex,
+                    textureIndex,
+                    width,
+                    width,
+                    uploadWidth,
+                    uploadHeight,
+                    uploadedBytes);
+                TracyPlot("Editor/Terrain/UploadBytes", static_cast<int64_t>(uploadedBytes));
+                TracyPlot("Editor/Terrain/UploadWidth", static_cast<int64_t>(uploadWidth));
+                TracyPlot("Editor/Terrain/UploadHeight", static_cast<int64_t>(uploadHeight));
+                TracyPlot("Editor/Terrain/UploadModeFull", static_cast<int64_t>(1));
+            }
+        }
+        else
         {
-            continue;
+            const u32 textureIndex = weightmap.gpuTexture.index;
+            if (weightmap.dirtyRegionValid)
+            {
+                const u32 maxCoord = width - 1u;
+                const u32 minX = std::min(weightmap.dirtyMinX, maxCoord);
+                const u32 minZ = std::min(weightmap.dirtyMinZ, maxCoord);
+                const u32 maxX = std::min(weightmap.dirtyMaxX, maxCoord);
+                const u32 maxZ = std::min(weightmap.dirtyMaxZ, maxCoord);
+                if (minX <= maxX && minZ <= maxZ)
+                {
+                    uploadX = minX;
+                    uploadZ = minZ;
+                    uploadWidth = (maxX - minX) + 1u;
+                    uploadHeight = (maxZ - minZ) + 1u;
+
+                    const usize regionTexelCount =
+                        static_cast<usize>(uploadWidth) * static_cast<usize>(uploadHeight);
+                    std::vector<u8> pixels{};
+                    pixels.resize(regionTexelCount * 4u);
+                    for (u32 row = 0u; row < uploadHeight; ++row)
+                    {
+                        for (u32 col = 0u; col < uploadWidth; ++col)
+                        {
+                            const usize srcIndex =
+                                static_cast<usize>(uploadZ + row) * static_cast<usize>(width)
+                                + static_cast<usize>(uploadX + col);
+                            const usize dstIndex =
+                                static_cast<usize>(row) * static_cast<usize>(uploadWidth)
+                                + static_cast<usize>(col);
+                            const glm::vec4 weight = glm::clamp(weightmap.weights[srcIndex], glm::vec4(0.0f), glm::vec4(1.0f));
+                            const usize pixelBase = dstIndex * 4u;
+                            pixels[pixelBase + 0u] = static_cast<u8>(std::lround(weight.x * 255.0f));
+                            pixels[pixelBase + 1u] = static_cast<u8>(std::lround(weight.y * 255.0f));
+                            pixels[pixelBase + 2u] = static_cast<u8>(std::lround(weight.z * 255.0f));
+                            pixels[pixelBase + 3u] = static_cast<u8>(std::lround(weight.w * 255.0f));
+                        }
+                    }
+
+                    uploadedBytes = pixels.size();
+                    uploaded = renderer.UpdateRuntimeTextureRegionRgba8(
+                        textureIndex,
+                        Span<const u8>(pixels.data(), pixels.size()),
+                        uploadX,
+                        uploadZ,
+                        uploadWidth,
+                        uploadHeight);
+                    usedRegionUpload = uploaded;
+                }
+            }
+
+            if (!uploaded)
+            {
+                std::vector<u8> pixels = buildFullPixels();
+                uploadX = 0u;
+                uploadZ = 0u;
+                uploadWidth = width;
+                uploadHeight = width;
+                uploadedBytes = pixels.size();
+                uploaded = renderer.UpdateRuntimeTextureRgba8(
+                    textureIndex,
+                    Span<const u8>(pixels.data(), pixels.size()),
+                    width,
+                    width);
+                usedRegionUpload = false;
+            }
+
+            if (uploaded)
+            {
+                GEN_LOG_INFO(
+                    kLogCategory,
+                    "[TerrainPaint] Upload terrain splat texture (weightmap=%u, textureIndex=%u, mode=%s, size=%ux%u, region=%ux%u @ (%u,%u), bytes=%zu).",
+                    weightmapIndex,
+                    textureIndex,
+                    usedRegionUpload ? "region" : "full",
+                    width,
+                    width,
+                    uploadWidth,
+                    uploadHeight,
+                    uploadX,
+                    uploadZ,
+                    uploadedBytes);
+                TracyPlot("Editor/Terrain/UploadBytes", static_cast<int64_t>(uploadedBytes));
+                TracyPlot("Editor/Terrain/UploadWidth", static_cast<int64_t>(uploadWidth));
+                TracyPlot("Editor/Terrain/UploadHeight", static_cast<int64_t>(uploadHeight));
+                TracyPlot("Editor/Terrain/UploadModeFull", static_cast<int64_t>(usedRegionUpload ? 0 : 1));
+            }
         }
 
-        weightmap.gpuTexture = Asset::AssetHandleBase{textureIndex, 1u};
-        weightmap.dirty = false;
+        if (uploaded)
+        {
+            uploadedAnyWeightmap = true;
+            weightmap.dirty = false;
+            Scene::ClearWeightmapDirtyRegion(weightmap);
+
+            const auto uploadEnd = std::chrono::steady_clock::now();
+            const auto uploadCpuUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(uploadEnd - uploadStart).count();
+            TracyPlot("Editor/Terrain/UploadCpuUs", static_cast<int64_t>(uploadCpuUs));
+        }
+    }
+
+    if (uploadedAnyWeightmap)
+    {
+        const auto lastTickIt = s_lastDescriptorUpdateTick.find(&terrain);
+        u32 streak = 1u;
+        if (lastTickIt != s_lastDescriptorUpdateTick.end() && (lastTickIt->second + 1u) == s_uploadTick)
+        {
+            const auto streakIt = s_descriptorUpdateStreak.find(&terrain);
+            if (streakIt != s_descriptorUpdateStreak.end())
+            {
+                streak = streakIt->second + 1u;
+            }
+        }
+
+        s_lastDescriptorUpdateTick[&terrain] = s_uploadTick;
+        s_descriptorUpdateStreak[&terrain] = streak;
+        if (streak >= 60u && (streak % 60u) == 0u)
+        {
+            GEN_LOG_WARN(
+                kLogCategory,
+                "[Terrain] Terrain descriptors/weightmaps have updated every editor frame for %u consecutive frames.",
+                streak);
+        }
+    }
+    else
+    {
+        s_descriptorUpdateStreak[&terrain] = 0u;
     }
 
     return terrain.weightmaps[0].gpuTexture.IsValid();
 }
 
+[[nodiscard]] static u32 ResolveTerrainLayerAlbedoTextureIndex(
+    Runtime::MaterialResolver& materialResolver,
+    Render::Renderer& renderer,
+    const Asset::AssetDatabase* assetDatabase,
+    const char* projectRoot,
+    const Scene::MaterialComponent& layerMaterial)
+{
+    if (!layerMaterial.albedoTextureAssetId.IsValid())
+    {
+        return Genesis::kInvalidIndex;
+    }
+
+    u32 textureIndex = 0u;
+    if (materialResolver.TryResolveTextureIndex(layerMaterial.albedoTextureAssetId, renderer, textureIndex))
+    {
+        return textureIndex;
+    }
+
+    u32 sourceFallbackTextureIndex = 0u;
+    if (assetDatabase != nullptr
+        && projectRoot != nullptr
+        && projectRoot[0] != '\0'
+        && TryRegisterTextureFromSourceAsset(
+            assetDatabase,
+            projectRoot,
+            layerMaterial.albedoTextureAssetId,
+            renderer,
+            sourceFallbackTextureIndex))
+    {
+        materialResolver.PrimeTextureSlot(layerMaterial.albedoTextureAssetId, sourceFallbackTextureIndex);
+        return sourceFallbackTextureIndex;
+    }
+
+    return Genesis::kInvalidIndex;
+}
+
 void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
                                  Runtime::MaterialResolver& materialResolver,
                                  Render::Renderer& renderer,
-                                 Render::BindlessMeshDrawDesc& draw)
+                                 const Asset::AssetDatabase* assetDatabase,
+                                 const char* projectRoot,
+                                 Render::BindlessMeshDrawDesc& draw,
+                                 bool disableLayerBlending)
 {
     Scene::EnsureTerrainSplatMaps(terrain);
 
@@ -908,6 +1522,10 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
     }
 
     draw.terrainPaintLayerCount = terrainLayerSpan;
+    if (disableLayerBlending)
+    {
+        draw.terrainPaintLayerCount = std::min(terrainLayerSpan, 1u);
+    }
     draw.terrainSplatMapCount = 0u;
 
     std::fill(
@@ -961,76 +1579,89 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
     bool assignedFallbackMaterial = false;
     for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
     {
-        if (!terrain.paintLayerUsed[layerIndex])
+        if (disableLayerBlending && layerIndex > 0u)
         {
             continue;
         }
 
-        if (terrain.paintLayers[layerIndex].weightmapIndex != 0u
-            || terrain.paintLayers[layerIndex].channelIndex != layerIndex)
+        const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+        const bool paintLayerUsed = terrain.paintLayerUsed[layerIndex];
+        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
+
+        bool materialResolved = false;
+        bool hasMaterialAsset = false;
+
+        if (paintLayerUsed
+            && (layer.weightmapIndex != 0u || layer.channelIndex != layerIndex))
         {
             GEN_LOG_WARN(
                 kLogCategory,
                 "[TerrainPaint] Unexpected layer mapping in draw prep. slot=%u weightmap=%u channel=%u (expected 0/%u).",
                 layerIndex,
-                terrain.paintLayers[layerIndex].weightmapIndex,
-                terrain.paintLayers[layerIndex].channelIndex,
+                layer.weightmapIndex,
+                layer.channelIndex,
                 layerIndex);
         }
 
-        const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
-        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
-        if (!layer.visible)
+        if (paintLayerUsed && layer.visible)
         {
-            continue;
-        }
+            // Keep unresolved visible layers distinct so missing slots are obvious and never white-by-default.
+            draw.terrainLayerBaseColors[layerIndex] = GetTerrainLayerDebugColor(layerIndex);
 
-        // Keep unresolved but visible layers paint-visible via a flat fallback color.
-        draw.terrainLayerBaseColors[layerIndex] = Vec4(1.0f, 1.0f, 1.0f, 1.0f);
-
-        if (!layer.material.IsValid())
-        {
-            continue;
-        }
-
-        Scene::MaterialComponent layerMaterial{};
-        if (!materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial))
-        {
-            continue;
-        }
-
-        draw.terrainLayerBaseColors[layerIndex] = layerMaterial.baseColor;
-
-        u32 albedoTextureIndex = layerMaterial.textureIndex;
-        if (layerMaterial.albedoTextureAssetId.IsValid())
-        {
-            u32 resolvedAlbedo = 0u;
-            if (materialResolver.TryResolveTextureIndex(layerMaterial.albedoTextureAssetId, renderer, resolvedAlbedo))
+            hasMaterialAsset = layer.material.IsValid();
+            if (hasMaterialAsset)
             {
-                albedoTextureIndex = resolvedAlbedo;
+                Scene::MaterialComponent layerMaterial{};
+                materialResolved = materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial);
+                if (materialResolved)
+                {
+                    Vec4 terrainLayerBaseColor = layerMaterial.baseColor;
+                    // Terrain layer blending is opaque; do not gate visibility on imported base alpha.
+                    terrainLayerBaseColor.w = 1.0f;
+                    draw.terrainLayerBaseColors[layerIndex] = terrainLayerBaseColor;
+
+                    u32 albedoTextureIndex = Genesis::kInvalidIndex;
+                    if (layerMaterial.albedoTextureAssetId.IsValid())
+                    {
+                        albedoTextureIndex = ResolveTerrainLayerAlbedoTextureIndex(
+                            materialResolver,
+                            renderer,
+                            assetDatabase,
+                            projectRoot,
+                            layerMaterial);
+                    }
+                    else if (layerMaterial.textureIndex != Genesis::kInvalidIndex)
+                    {
+                        albedoTextureIndex = layerMaterial.textureIndex;
+                    }
+                    draw.terrainLayerAlbedoTextureIndices[layerIndex] = albedoTextureIndex;
+
+                    if (layerMaterial.normalTextureAssetId.IsValid())
+                    {
+                        resolveTextureAsset(layerMaterial.normalTextureAssetId, draw.terrainLayerNormalTextureIndices[layerIndex]);
+                    }
+                    else
+                    {
+                        resolveTextureAsset(layer.normalTexture, draw.terrainLayerNormalTextureIndices[layerIndex]);
+                    }
+                    resolveTextureAsset(layer.ormTexture, draw.terrainLayerOrmTextureIndices[layerIndex]);
+
+                    if (!assignedFallbackMaterial)
+                    {
+                        if (albedoTextureIndex != Genesis::kInvalidIndex)
+                        {
+                            draw.textureIndex = albedoTextureIndex;
+                        }
+                        draw.uvTiling = Vec2(draw.terrainLayerTiling[layerIndex], draw.terrainLayerTiling[layerIndex]);
+                        draw.roughness = layerMaterial.roughness;
+                        draw.specular = layerMaterial.specular;
+                        draw.metallic = layerMaterial.metallic;
+                        assignedFallbackMaterial = true;
+                    }
+                }
             }
         }
-        draw.terrainLayerAlbedoTextureIndices[layerIndex] = albedoTextureIndex;
 
-        if (layerMaterial.normalTextureAssetId.IsValid())
-        {
-            resolveTextureAsset(layerMaterial.normalTextureAssetId, draw.terrainLayerNormalTextureIndices[layerIndex]);
-        }
-        else
-        {
-            resolveTextureAsset(layer.normalTexture, draw.terrainLayerNormalTextureIndices[layerIndex]);
-        }
-        resolveTextureAsset(layer.ormTexture, draw.terrainLayerOrmTextureIndices[layerIndex]);
-
-        if (!assignedFallbackMaterial)
-        {
-            draw.textureIndex = albedoTextureIndex;
-            draw.uvTiling = Vec2(draw.terrainLayerTiling[layerIndex], draw.terrainLayerTiling[layerIndex]);
-            draw.roughness = layerMaterial.roughness;
-            draw.specular = layerMaterial.specular;
-            draw.metallic = layerMaterial.metallic;
-            assignedFallbackMaterial = true;
-        }
     }
 }
 
@@ -2782,9 +3413,141 @@ void RefreshSkeletalAnimationBindings(ECS::Registry& registry,
 {
     return (static_cast<u64>(handle.generation + 1) << 32ull) | static_cast<u64>(handle.index + 1);
 }
+
+[[nodiscard]] static Asset::AssetHandleBase ResolveTerrainChunkRenderMeshWithOverride(
+    const Scene::TerrainChunk& chunk,
+    i32 forcedLod,
+    u32* outResolvedLod)
+{
+    u32 startLod = std::min(chunk.currentLOD, Scene::TerrainComponent::MaxLODLevels - 1u);
+    if (forcedLod >= 0)
+    {
+        startLod = std::min(static_cast<u32>(forcedLod), Scene::TerrainComponent::MaxLODLevels - 1u);
+    }
+
+    for (i32 lodIndex = static_cast<i32>(startLod); lodIndex >= 0; --lodIndex)
+    {
+        const Asset::AssetHandleBase candidate = chunk.lodMeshes[static_cast<usize>(lodIndex)];
+        if (candidate.IsValid())
+        {
+            if (outResolvedLod != nullptr)
+            {
+                *outResolvedLod = static_cast<u32>(lodIndex);
+            }
+            return candidate;
+        }
+    }
+
+    if (outResolvedLod != nullptr)
+    {
+        *outResolvedLod = 0u;
+    }
+
+    return Asset::AssetHandleBase::Invalid();
+}
+
+[[nodiscard]] static Asset::AssetHandleBase ResolveTerrainChunkSharedIndexWithLod(
+    const Scene::TerrainChunk& chunk,
+    u32 resolvedLod)
+{
+    const u32 clampedLod = std::min(resolvedLod, Scene::TerrainComponent::MaxLODLevels - 1u);
+    for (i32 lodIndex = static_cast<i32>(clampedLod); lodIndex >= 0; --lodIndex)
+    {
+        const Asset::AssetHandleBase candidate = chunk.lodSharedIndexBuffers[static_cast<usize>(lodIndex)];
+        if (candidate.IsValid())
+        {
+            return candidate;
+        }
+    }
+
+    return Asset::AssetHandleBase::Invalid();
+}
+
 [[nodiscard]] static u64 BuildAssetKey(Asset::AssetID assetId)
 {
     return assetId.high ^ (assetId.low + 0x9e3779b97f4a7c15ull + (assetId.high << 6ull) + (assetId.high >> 2ull));
+}
+
+[[nodiscard]] static u64 HashCombine(u64 seed, u64 value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6ull) + (seed >> 2ull));
+}
+
+[[nodiscard]] static u32 PackFloatBits(f32 value)
+{
+    u32 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+[[nodiscard]] static glm::ivec3 ComputeHismVisibilityCell(const Vec3& cameraPosition, f32 cellSize)
+{
+    const f32 safeCellSize = std::max(cellSize, 1.0f);
+    return glm::ivec3(
+        static_cast<i32>(std::floor(cameraPosition.x / safeCellSize)),
+        static_cast<i32>(std::floor(cameraPosition.y / safeCellSize)),
+        static_cast<i32>(std::floor(cameraPosition.z / safeCellSize)));
+}
+
+[[nodiscard]] static u64 BuildHismCullSettingsHash(const Scene::FoliageTypeRuntime& runtimeType,
+                                                   bool hasCameraFrustum,
+                                                   bool enableFrustumCulling,
+                                                   bool hasCameraPosition)
+{
+    u64 key = 0xcbf29ce484222325ull;
+    key = HashCombine(key, runtimeType.enabled ? 1ull : 0ull);
+    key = HashCombine(key, runtimeType.castShadows ? 1ull : 0ull);
+    key = HashCombine(key, static_cast<u64>(runtimeType.renderType));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(runtimeType.cullStartDistance)));
+    key = HashCombine(key, static_cast<u64>(PackFloatBits(runtimeType.cullEndDistance)));
+    key = HashCombine(key, hasCameraFrustum ? 1ull : 0ull);
+    key = HashCombine(key, enableFrustumCulling ? 1ull : 0ull);
+    key = HashCombine(key, hasCameraPosition ? 1ull : 0ull);
+    return key;
+}
+
+[[nodiscard]] static u64 BuildHismFrustumHash(const Frustum& frustum, bool hasCameraFrustum)
+{
+    if (!hasCameraFrustum)
+    {
+        return 0ull;
+    }
+
+    // Quantise frustum planes to ~0.11° normal precision and 1/16 world-unit distance precision.
+    // This prevents spurious visibility-cache misses caused by floating-point noise in the VP matrix.
+    static constexpr f32 kNormalQ   = 512.0f;   // 1/512 rad ≈ 0.11°
+    static constexpr f32 kDistanceQ = 16.0f;    // 1/16 world unit
+    u64 key = 0xcbf29ce484222325ull;
+    for (u8 planeIndex = 0u; planeIndex < static_cast<u8>(FrustumPlane::Count); ++planeIndex)
+    {
+        const Plane& plane = frustum.planes[planeIndex];
+        key = HashCombine(key, static_cast<u64>(static_cast<i64>(plane.normal.x * kNormalQ)));
+        key = HashCombine(key, static_cast<u64>(static_cast<i64>(plane.normal.y * kNormalQ)));
+        key = HashCombine(key, static_cast<u64>(static_cast<i64>(plane.normal.z * kNormalQ)));
+        key = HashCombine(key, static_cast<u64>(static_cast<i64>(plane.distance * kDistanceQ)));
+    }
+    return key;
+}
+
+[[nodiscard]] static u64 BuildHismRenderStateHash(u64 meshKey,
+                                                  u64 materialKey,
+                                                  u32 subMeshIndex,
+                                                  u32 indexOffset,
+                                                  u32 indexCount,
+                                                  Asset::AssetID shader,
+                                                  u32 lod,
+                                                  bool castShadows)
+{
+    u64 key = 0xcbf29ce484222325ull;
+    key = HashCombine(key, meshKey);
+    key = HashCombine(key, materialKey);
+    key = HashCombine(key, static_cast<u64>(subMeshIndex));
+    key = HashCombine(key, static_cast<u64>(indexOffset));
+    key = HashCombine(key, static_cast<u64>(indexCount));
+    key = HashCombine(key, BuildAssetKey(shader));
+    key = HashCombine(key, static_cast<u64>(lod));
+    key = HashCombine(key, castShadows ? 1ull : 0ull);
+    return key;
 }
 
 static void InvalidateMeshViewCache(Asset::AssetHandleBase handle)
@@ -2823,6 +3586,11 @@ static void InvalidateMeshViewCache(Asset::AssetHandleBase handle)
 [[nodiscard]] static AABB GetTerrainChunkLocalBounds(const Scene::TerrainComponent& terrain,
                                                      const Scene::TerrainChunk& chunk)
 {
+    if (chunk.bounds.IsValid())
+    {
+        return chunk.bounds;
+    }
+
     if (!terrain.IsValid() || terrain.heightResolution < 2u || chunk.startX >= terrain.heightResolution || chunk.startZ >= terrain.heightResolution)
     {
         return AABB{};
@@ -3209,15 +3977,6 @@ static void LogStressMapSubmissionOnce(
         return;
     }
 
-    GEN_LOG_INFO(
-        kLogCategory,
-        "[StressMapDebug] Entity %u -> mesh %llu -> submesh %u -> material %u -> indexOffset %u -> indexCount %u",
-        static_cast<unsigned int>(entity.index),
-        static_cast<unsigned long long>(meshKey),
-        static_cast<unsigned int>(subMeshIndex),
-        static_cast<unsigned int>(materialIndex),
-        static_cast<unsigned int>(indexOffset),
-        static_cast<unsigned int>(indexCount));
 }
 
 [[nodiscard]] bool TryRegisterTextureFromSourceAsset(
@@ -3377,8 +4136,80 @@ void NormalizeSlashes(std::string& path)
         return true;
     }
 
+    struct ControllerSaveCandidate
+    {
+        Asset::AssetID controllerId = Asset::AssetID::Invalid();
+        Scene::AnimatorComponent animator{};
+        usize authoringScore = 0u;
+    };
+
+    auto scoreAnimatorAuthoring = [](const Scene::AnimatorComponent& animator) -> usize
+    {
+        usize score = 0u;
+
+        score += animator.parameters.size() * 13u;
+        score += animator.layers.size() * 11u;
+        score += animator.stateMachine.states.size() * 17u;
+        score += animator.stateMachine.transitions.size() * 7u;
+
+        for (const Scene::AnimatorState& state : animator.stateMachine.states)
+        {
+            if (state.motionGraphId.IsValid())
+            {
+                score += 19u;
+            }
+
+            if (state.blendTree.clipAssetId.IsValid() || state.blendTree.clipIndex >= 0)
+            {
+                score += 5u;
+            }
+
+            score += state.blendTree.points1D.size() * 3u;
+            score += state.blendTree.points2D.size() * 5u;
+        }
+
+        score += animator.graphAsset.graphAsset.graphs.size() * 23u;
+        score += animator.graphAsset.stateGraphNodes.size() * 29u;
+        score += animator.graphAsset.poseSourceNodes.size() * 17u;
+        score += animator.graphAsset.outputPoseNodes.size() * 5u;
+
+        for (const Scene::StateGraphNode& stateGraphNode : animator.graphAsset.stateGraphNodes)
+        {
+            score += stateGraphNode.stateMachine.states.size() * 19u;
+            score += stateGraphNode.stateMachine.transitions.size() * 7u;
+            for (const Scene::AnimatorState& state : stateGraphNode.stateMachine.states)
+            {
+                if (state.motionGraphId.IsValid())
+                {
+                    score += 23u;
+                }
+
+                if (state.blendTree.clipAssetId.IsValid() || state.blendTree.clipIndex >= 0)
+                {
+                    score += 5u;
+                }
+
+                score += state.blendTree.points1D.size() * 3u;
+                score += state.blendTree.points2D.size() * 5u;
+            }
+        }
+
+        for (const Scene::PoseSourceNode& poseSourceNode : animator.graphAsset.poseSourceNodes)
+        {
+            if (poseSourceNode.blendTree.clipAssetId.IsValid() || poseSourceNode.blendTree.clipIndex >= 0)
+            {
+                score += 11u;
+            }
+
+            score += poseSourceNode.blendTree.points1D.size() * 3u;
+            score += poseSourceNode.blendTree.points2D.size() * 5u;
+        }
+
+        return score;
+    };
+
     bool allSaved = true;
-    std::vector<Asset::AssetID> savedControllerIds{};
+    std::vector<ControllerSaveCandidate> candidates{};
 
     ECS::Query<ECS::Read<Scene::AnimatorComponent>> animatorQuery(registry);
     animatorQuery.ForEach([&](const Scene::AnimatorComponent& animator)
@@ -3388,45 +4219,79 @@ void NormalizeSlashes(std::string& path)
             return;
         }
 
-        for (const Asset::AssetID& savedId : savedControllerIds)
+        const usize score = scoreAnimatorAuthoring(animator);
+
+        for (ControllerSaveCandidate& candidate : candidates)
         {
-            if (savedId == animator.controllerAssetId)
+            if (candidate.controllerId != animator.controllerAssetId)
             {
-                return;
+                continue;
             }
+
+            const bool candidateEmpty = Scene::IsAnimatorAuthoringEmpty(candidate.animator);
+            const bool incomingEmpty = Scene::IsAnimatorAuthoringEmpty(animator);
+            if (score > candidate.authoringScore
+                || (candidateEmpty && !incomingEmpty && score >= candidate.authoringScore))
+            {
+                candidate.animator = animator;
+                candidate.authoringScore = score;
+            }
+
+            return;
+        }
+
+        ControllerSaveCandidate candidate{};
+        candidate.controllerId = animator.controllerAssetId;
+        candidate.animator = animator;
+        candidate.authoringScore = score;
+        candidates.push_back(static_cast<ControllerSaveCandidate&&>(candidate));
+    });
+
+    for (ControllerSaveCandidate& candidate : candidates)
+    {
+        Scene::AnimatorComponent animatorToSave = candidate.animator;
+        if (Scene::IsAnimatorAuthoringEmpty(animatorToSave)
+            && !Scene::HydrateAnimatorFromControllerAsset(assetDatabase,
+                                                          projectRoot,
+                                                          animatorToSave,
+                                                          false))
+        {
+            GEN_LOG_WARN(kLogCategory,
+                         "[EditorApp] Refusing to save authoring-empty linked animator controller %llu:%llu",
+                         static_cast<unsigned long long>(candidate.controllerId.high),
+                         static_cast<unsigned long long>(candidate.controllerId.low));
+            allSaved = false;
+            continue;
         }
 
         char sourcePath[1024] = {};
         if (!Scene::ResolveAnimatorSourcePath(assetDatabase,
                                               projectRoot,
-                                              animator.controllerAssetId,
+                                              candidate.controllerId,
                                               sourcePath,
                                               sizeof(sourcePath)))
         {
             GEN_LOG_WARN(kLogCategory,
                          "[EditorApp] Failed to resolve animator source for controller %llu:%llu",
-                         static_cast<unsigned long long>(animator.controllerAssetId.high),
-                         static_cast<unsigned long long>(animator.controllerAssetId.low));
+                         static_cast<unsigned long long>(candidate.controllerId.high),
+                         static_cast<unsigned long long>(candidate.controllerId.low));
             allSaved = false;
-            savedControllerIds.push_back(animator.controllerAssetId);
-            return;
+            continue;
         }
 
-        if (!Scene::SaveAnimatorToGanimator(sourcePath, animator))
+        if (!Scene::SaveAnimatorToGanimator(sourcePath, animatorToSave))
         {
             GEN_LOG_WARN(kLogCategory,
                          "[EditorApp] Failed to save animator source asset: %s",
                          sourcePath);
             allSaved = false;
-            savedControllerIds.push_back(animator.controllerAssetId);
-            return;
+            continue;
         }
 
         GEN_LOG_INFO(kLogCategory,
                      "[EditorApp] Saved animator source asset: %s",
                      sourcePath);
-        savedControllerIds.push_back(animator.controllerAssetId);
-    });
+    }
 
     return allSaved;
 }
@@ -3760,14 +4625,25 @@ void CopyRegistryToRegistry(ECS::Registry& src,
             Scene::TerrainComponent copy = *terrain;
             for (Scene::TerrainChunk& chunk : copy.chunks)
             {
-                chunk.mesh = Asset::AssetHandleBase::Invalid();
+                chunk.lodMeshes.fill(Asset::AssetHandleBase::Invalid());
+                chunk.currentLOD = 0u;
+                chunk.targetLOD = 0u;
+                chunk.bounds = AABB{};
                 chunk.dirty = true;
             }
             for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
             {
                 weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
                 weightmap.dirty = true;
+                Scene::ClearWeightmapDirtyRegion(weightmap);
             }
+            copy.foliage.cells.clear();
+            copy.foliage.instanceIdToIndex.clear();
+            copy.foliage.dirtyCellKeys.clear();
+            copy.foliage.dirtyCellSet.clear();
+            copy.foliage.dirty = true;
+            copy.foliage.dirtyAllBatches = true;
+            copy.foliage.cellsDirty = true;
             copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
             copy.nextChunkRebuildIndex = 0u;
             dst.AddComponent<Scene::TerrainComponent>(*dstEntity, copy);
@@ -4250,14 +5126,25 @@ void CopyEntitySubtreeToRegistry(
         Scene::TerrainComponent copy = *terrain;
         for (Scene::TerrainChunk& chunk : copy.chunks)
         {
-            chunk.mesh = Asset::AssetHandleBase::Invalid();
+            chunk.lodMeshes.fill(Asset::AssetHandleBase::Invalid());
+            chunk.currentLOD = 0u;
+            chunk.targetLOD = 0u;
+            chunk.bounds = AABB{};
             chunk.dirty = true;
         }
         for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
         {
             weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
             weightmap.dirty = true;
+            Scene::ClearWeightmapDirtyRegion(weightmap);
         }
+        copy.foliage.cells.clear();
+        copy.foliage.instanceIdToIndex.clear();
+        copy.foliage.dirtyCellKeys.clear();
+        copy.foliage.dirtyCellSet.clear();
+        copy.foliage.dirty = true;
+        copy.foliage.dirtyAllBatches = true;
+        copy.foliage.cellsDirty = true;
         copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
         copy.nextChunkRebuildIndex = 0u;
         registry.AddComponent<Scene::TerrainComponent>(dstEntity, copy);
@@ -5354,7 +6241,7 @@ void EditorApp::RunFrame()
         terrainPresentationQuery.ForEachWithEntity(
             [&](ECS::Entity entity, const Scene::TerrainComponent& terrain)
             {
-                if (terrain.chunks.empty())
+                if (terrain.chunks.empty() && IsTerrainPatchEntity(*ctx.registry, entity))
                 {
                     SyncTerrainEntityPresentation(entity);
                 }
@@ -5364,7 +6251,8 @@ void EditorApp::RunFrame()
         Scene::TerrainSystem terrainSystem(ctx.assetRegistry, ctx.systemAllocator);
         {
             ZoneScopedN("Editor/TerrainSystemUpdate");
-            if (terrainSystem.Update(*ctx.registry, &terrainRebuildResult))
+            const Vec3 terrainLodCameraPosition = m_camera.GetCamera().position;
+            if (terrainSystem.Update(*ctx.registry, &terrainRebuildResult, &terrainLodCameraPosition))
             {
                 TracyPlot(
                     "Editor/Terrain/RebuiltMeshCount",
@@ -5946,10 +6834,90 @@ void EditorApp::RunFrame()
         f32 taaMotionBlend = 0.55f;
         f32 taaDepthRejection = 0.002f;
         f32 taaSharpness = 0.22f;
+        bool terrainGpuDebugMode = false;
+        bool terrainForceFlatShader = false;
+        bool terrainDisableShadows = false;
+        bool terrainDisableOverlays = false;
+        bool terrainDisableLayerBlending = false;
+        i32 terrainForceLod = -1;
+        u32 terrainMaxSubmittedChunks = 0;
+        u32 terrainTotalChunks = 0u;
+        u32 terrainVisibleChunks = 0u;
+        u32 terrainSubmittedChunks = 0u;
+        u32 terrainCulledChunks = 0u;
+        u32 terrainSubmittedDraws = 0u;
+        u32 terrainBatchCount = 0u;
+        u32 terrainPipelineBinds = 0u;
+        u32 terrainMaterialBinds = 0u;
+        u32 terrainDescriptorBinds = 0u;
+        u32 terrainIndexBufferBinds = 0u;
+        u32 terrainVertexBufferBinds = 0u;
+        u64 terrainSubmittedTriangles = 0ull;
+        u64 terrainSubmittedVertices = 0ull;
+        std::array<u32, 4u> terrainLodDistribution = { 0u, 0u, 0u, 0u };
+        u32 foliageTotalInstances = 0u;
+        u32 foliageVisibleInstances = 0u;
+        u32 foliageCulledInstances = 0u;
+        u32 foliageDrawCalls = 0u;
+        u32 foliageBatches = 0u;
+        u32 foliageCellsTotal = 0u;
+        u32 grassCellsTotal = 0u;
+        u32 foliageCellsVisible = 0u;
+        u32 grassCellsVisible = 0u;
+        u32 grassCellsChecked = 0u;
+        u32 dirtyFoliageCells = 0u;
+        u32 foliageCellBatchesRebuilt = 0u;
+        u32 grassCellBatchesRebuilt = 0u;
+        u32 grassInstanceCount = 0u;
+        u32 visibleGrassInstances = 0u;
+        u32 treeInstanceCount = 0u;
+        u32 grassInstancesSubmitted = 0u;
+        u32 grassInstancesSkippedByCellCulling = 0u;
+        u32 foliageInstanceBufferUploads = 0u;
+        u32 grassInstanceBufferUploads = 0u;
+        u64 foliageUploadBytes = 0ull;
+        u64 grassUploadBytes = 0ull;
+        u32 foliageVectorReallocations = 0u;
+        u32 foliageDescriptorUpdates = 0u;
+        u32 foliageMaterialBinds = 0u;
+        u32 foliageShaderBinds = 0u;
+        u32 grassSortingCount = 0u;
+        u32 grassCollisionRegistrations = 0u;
+        u32 grassRaycastRegistrations = 0u;
+        u32 grassDebugRowsDrawn = 0u;
+        u32 shadowCastingFoliageInstances = 0u;
+        u32 foliageShadowDrawCalls = 0u;
+        u32 grassShadowDrawCalls = 0u;
+        u32 foliageTypeCount = 0u;
+        u32 foliageHismTreeCount = 0u;
+        u32 foliageClusterNodeCount = 0u;
+        u32 foliageVisibleLeafNodes = 0u;
+        u32 foliageUploadedClusterBuffers = 0u;
+        u32 foliageHismDrawCalls = 0u;
+        u32 foliageHismSubmittedInstances = 0u;
+        u32 foliageVisibleClusters = 0u;
+        u32 foliageDirtyClusters = 0u;
+        u32 foliageRebuiltClustersThisFrame = 0u;
+        u32 foliageUploadedInstanceBuffersThisFrame = 0u;
+        u32 foliageSubmittedBatches = 0u;
+        u32 foliageSubmittedInstances = 0u;
+        u32 foliageGrassSubmittedInstances = 0u;
+        u32 foliageTreeSubmittedInstances = 0u;
+        f32 foliageCpuTimeMs = 0.0f;
+        f32 foliageCellCullCpuMs = 0.0f;
+        f32 foliageBatchRebuildCpuMs = 0.0f;
+        f32 foliageInstanceUploadCpuMs = 0.0f;
+        f32 foliageSubmissionCpuMs = 0.0f;
+        f32 foliageHismCullCpuMs = 0.0f;
+        f32 foliageHismSubmitCpuMs = 0.0f;
+        f32 foliagePaintingCpuMs = 0.0f;
+        f32 foliageEraseQueryCpuMs = 0.0f;
+        Scene::RenderSettingsComponent* activeRenderSettings = nullptr;
 
-        ECS::Query<ECS::Read<Scene::RenderSettingsComponent>> renderSettingsQuery(*ctx.registry);
-        renderSettingsQuery.ForEach([&](const Scene::RenderSettingsComponent& settings)
+        ECS::Query<ECS::Write<Scene::RenderSettingsComponent>> renderSettingsQuery(*ctx.registry);
+        renderSettingsQuery.ForEach([&](Scene::RenderSettingsComponent& settings)
             {
+                activeRenderSettings = &settings;
                 enableFrustumCulling = settings.enableFrustumCulling;
                 enableOcclusionCulling = settings.enableOcclusionCulling;
                 windSettings.enabled = settings.enableWind;
@@ -5957,6 +6925,13 @@ void EditorApp::RunFrame()
                 windSettings.speed = settings.windSpeed;
                 windSettings.strength = settings.windStrength;
                 windSettings.direction = settings.windDirection;
+                terrainGpuDebugMode = settings.terrainGpuDebugMode;
+                terrainForceFlatShader = settings.terrainForceFlatShader;
+                terrainDisableShadows = settings.terrainDisableShadows;
+                terrainDisableOverlays = settings.terrainDisableOverlays;
+                terrainDisableLayerBlending = settings.terrainDisableLayerBlending;
+                terrainForceLod = settings.terrainForceLod;
+                terrainMaxSubmittedChunks = settings.terrainMaxSubmittedChunks;
             });
 
         renderer.SetWindSettings(windSettings);
@@ -6054,8 +7029,10 @@ void EditorApp::RunFrame()
         const std::string projectRootStr = m_ProjectRoot.string();
         const char* projectRootCStr = projectRootStr.c_str();
         const bool hasProjectRoot = !m_ProjectRoot.empty();
+        std::unordered_map<Scene::TerrainComponent*, Render::BindlessMeshDrawDesc> terrainPreparedDrawCache{};
+        terrainPreparedDrawCache.reserve(8u);
 
-        ECS::Query<ECS::Read<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*ctx.registry);
+        ECS::Query<ECS::Write<Scene::MeshComponent>, ECS::Read<Scene::TransformComponent>> meshQuery(*ctx.registry);
         meshQuery.ForEachWithEntity(
             [this,
              &renderer,
@@ -6063,12 +7040,92 @@ void EditorApp::RunFrame()
              hasCameraFrustum,
              enableFrustumCulling,
              &primitiveMeshCache,
+             &activeRenderCameraPosition,
+             &terrainPreparedDrawCache,
              projectRootCStr,
              hasProjectRoot,
                  viewportWireframeDebug,
-                 viewportEdgedFacesDebug](
+                 viewportEdgedFacesDebug,
+                 &terrainGpuDebugMode,
+                 &terrainForceFlatShader,
+                 &terrainDisableShadows,
+                 &terrainDisableOverlays,
+                 &terrainDisableLayerBlending,
+                 &terrainForceLod,
+                 &terrainMaxSubmittedChunks,
+                 &terrainTotalChunks,
+                 &terrainVisibleChunks,
+                 &terrainSubmittedChunks,
+                 &terrainCulledChunks,
+                 &terrainSubmittedDraws,
+                 &terrainBatchCount,
+                 &terrainPipelineBinds,
+                 &terrainMaterialBinds,
+                 &terrainDescriptorBinds,
+                  &terrainIndexBufferBinds,
+                  &terrainVertexBufferBinds,
+                  &terrainSubmittedTriangles,
+                  &terrainSubmittedVertices,
+                  &terrainLodDistribution,
+                  &foliageTotalInstances,
+                  &foliageVisibleInstances,
+                   &foliageCulledInstances,
+                   &foliageDrawCalls,
+                   &foliageBatches,
+                   &foliageCellsTotal,
+                   &grassCellsTotal,
+                   &foliageCellsVisible,
+                   &grassCellsVisible,
+                   &grassCellsChecked,
+                   &dirtyFoliageCells,
+                   &foliageCellBatchesRebuilt,
+                   &grassCellBatchesRebuilt,
+                   &grassInstanceCount,
+                   &visibleGrassInstances,
+                   &treeInstanceCount,
+                   &grassInstancesSubmitted,
+                   &grassInstancesSkippedByCellCulling,
+                   &foliageInstanceBufferUploads,
+                   &grassInstanceBufferUploads,
+                   &foliageUploadBytes,
+                   &grassUploadBytes,
+                   &foliageVectorReallocations,
+                   &foliageDescriptorUpdates,
+                   &foliageMaterialBinds,
+                   &foliageShaderBinds,
+                   &grassSortingCount,
+                   &grassCollisionRegistrations,
+                   &grassRaycastRegistrations,
+                   &grassDebugRowsDrawn,
+                   &shadowCastingFoliageInstances,
+                   &foliageShadowDrawCalls,
+                   &grassShadowDrawCalls,
+                   &foliageCellCullCpuMs,
+                   &foliageBatchRebuildCpuMs,
+                   &foliageInstanceUploadCpuMs,
+                   &foliageSubmissionCpuMs,
+                   &foliageTypeCount,
+                   &foliageHismTreeCount,
+                   &foliageClusterNodeCount,
+                   &foliageVisibleLeafNodes,
+                   &foliageUploadedClusterBuffers,
+                   &foliageHismDrawCalls,
+                   &foliageHismSubmittedInstances,
+                   &foliageVisibleClusters,
+                   &foliageDirtyClusters,
+                   &foliageRebuiltClustersThisFrame,
+                   &foliageUploadedInstanceBuffersThisFrame,
+                   &foliageSubmittedBatches,
+                   &foliageSubmittedInstances,
+                   &foliageGrassSubmittedInstances,
+                   &foliageTreeSubmittedInstances,
+                   &foliageCpuTimeMs,
+                   &foliageHismCullCpuMs,
+                   &foliageHismSubmitCpuMs,
+                   &foliagePaintingCpuMs,
+                   &foliageEraseQueryCpuMs](
                 ECS::Entity entity,
-                const Scene::MeshComponent& mesh,
+                Scene::MeshComponent& mesh,
                 const Scene::TransformComponent& transform)
             {
                 if (!Scene::IsEntityActiveInHierarchy(entity, *m_ctx->registry) || !mesh.visible)
@@ -6080,7 +7137,8 @@ void EditorApp::RunFrame()
                                                     bool usingBuiltInPrimitiveMesh,
                                                     Asset::AssetID sourceMeshAssetId,
                                                     const AABB* localBoundsOverride = nullptr,
-                                                    Scene::TerrainComponent* terrainOverride = nullptr)
+                                                    Scene::TerrainComponent* terrainOverride = nullptr,
+                                                    Asset::AssetHandleBase sharedIndexHandleOverride = Asset::AssetHandleBase::Invalid())
                 {
                     if (!handle.IsValid())
                     {
@@ -6176,12 +7234,66 @@ void EditorApp::RunFrame()
                         return;
                     }
 
+                    u64 sharedIndexBufferKey = 0u;
+                    if (terrainOverride != nullptr && sharedIndexHandleOverride.IsValid())
+                    {
+                        const u64 sharedMeshKey = BuildMeshKey(sharedIndexHandleOverride);
+                        Asset::GenaMeshView sharedIndexView{};
+                        bool sharedIndexValid = false;
+
+                        const auto cachedSharedIndex = s_meshViewCache.find(sharedMeshKey);
+                        if (cachedSharedIndex != s_meshViewCache.end())
+                        {
+                            sharedIndexView = cachedSharedIndex->second.mesh;
+                            sharedIndexValid = cachedSharedIndex->second.valid;
+                        }
+
+                        if (!sharedIndexValid)
+                        {
+                            const auto sharedStateResult = m_ctx->assetRegistry->GetState(sharedIndexHandleOverride);
+                            if (sharedStateResult.IsOk()
+                                && sharedStateResult.Value() == Asset::AssetLoadState::Loaded)
+                            {
+                                const auto sharedDataResult = m_ctx->assetRegistry->GetBinaryData(sharedIndexHandleOverride);
+                                if (sharedDataResult.IsOk())
+                                {
+                                    const Span<const u8> sharedData = sharedDataResult.Value();
+                                    if (sharedData.Data() != nullptr && sharedData.Size() > 0)
+                                    {
+                                        CachedMeshView cachedShared{};
+                                        cachedShared.ownedBytes.assign(sharedData.Data(), sharedData.Data() + sharedData.Size());
+                                        if (TryParseMeshViewFromOwnedBytes(cachedShared.ownedBytes, cachedShared.mesh, cachedShared.valid))
+                                        {
+                                            sharedIndexView = cachedShared.mesh;
+                                            sharedIndexValid = cachedShared.valid;
+                                            s_meshViewCache.insert_or_assign(sharedMeshKey, std::move(cachedShared));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (sharedIndexValid
+                            && sharedIndexView.indexCount > 0u
+                            && sharedIndexView.indexElementSize == meshView.indexElementSize
+                            && sharedIndexView.vertexCount == meshView.vertexCount)
+                        {
+                            meshView.indexData = sharedIndexView.indexData;
+                            meshView.indexCount = sharedIndexView.indexCount;
+                            meshView.subMeshData = Span<const u8>{};
+                            meshView.subMeshCount = 0u;
+                            meshView.subMeshStride = 0u;
+                            sharedIndexBufferKey = sharedMeshKey;
+                        }
+                    }
+
                     Render::BindlessMeshDrawDesc draw{};
                     draw.meshKey          = meshKey;
                     draw.vertexData       = meshView.vertexData;
                     draw.indexData        = meshView.indexData;
                     draw.vertexStride     = meshView.vertexStride;
                     draw.indexElementSize = meshView.indexElementSize;
+                    draw.sharedIndexBufferKey = sharedIndexBufferKey;
                     draw.model            = transform.worldMatrix;
 
                     Scene::SkeletalMeshComponent* skeletalMeshComp =
@@ -6230,7 +7342,8 @@ void EditorApp::RunFrame()
                     {
                         Render::BindlessMeshDrawDesc subDraw = draw;
                         const bool isTerrainDebugDraw = localBoundsOverride != nullptr;
-                        if (viewportWireframeDebug)
+                        const bool disableTerrainDebugOverlays = terrainGpuDebugMode && terrainDisableOverlays && (terrainOverride != nullptr);
+                        if (viewportWireframeDebug && !disableTerrainDebugOverlays)
                         {
                             subDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::Wireframe;
                             subDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
@@ -6240,7 +7353,7 @@ void EditorApp::RunFrame()
                             subDraw.metallic = 0.0f;
                             subDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
                         }
-                        else if (viewportEdgedFacesDebug && isTerrainDebugDraw)
+                        else if (viewportEdgedFacesDebug && isTerrainDebugDraw && !disableTerrainDebugOverlays)
                         {
                             subDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::EdgedFaces;
                             subDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
@@ -6252,6 +7365,10 @@ void EditorApp::RunFrame()
                         }
                         const bool subMeshCastShadows = mesh.GetSubMeshCastShadows(subMeshIndex);
                         subDraw.castShadows = mesh.castShadows && subMeshCastShadows;
+                        if (terrainGpuDebugMode && terrainDisableShadows && terrainOverride != nullptr)
+                        {
+                            subDraw.castShadows = false;
+                        }
                         subDraw.enableSkinning = entityEnableSkinning;
                         subDraw.bonePaletteOffset = entityBonePaletteOffset;
                         subDraw.boneCount = entityBoneCount;
@@ -6367,11 +7484,42 @@ void EditorApp::RunFrame()
                         if (terrainOverride != nullptr
                             && subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None)
                         {
-                            PrepareTerrainPaintDrawData(
-                                *terrainOverride,
-                                m_materialResolver,
-                                renderer,
-                                subDraw);
+                            auto preparedIt = terrainPreparedDrawCache.find(terrainOverride);
+                            if (preparedIt == terrainPreparedDrawCache.end())
+                            {
+                                Render::BindlessMeshDrawDesc prepared = subDraw;
+                                PrepareTerrainPaintDrawData(
+                                    *terrainOverride,
+                                    m_materialResolver,
+                                    renderer,
+                                    m_assetDatabase,
+                                    m_cachedProjectRootStr.c_str(),
+                                    prepared,
+                                    terrainGpuDebugMode && terrainDisableLayerBlending);
+                                if (terrainGpuDebugMode && terrainForceFlatShader)
+                                {
+                                    prepared.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                                    prepared.textureIndex = 0u;
+                                    prepared.baseColor = Vec4(0.58f, 0.58f, 0.58f, 1.0f);
+                                }
+                                preparedIt = terrainPreparedDrawCache.emplace(terrainOverride, prepared).first;
+                            }
+
+                            const Render::BindlessMeshDrawDesc& prepared = preparedIt->second;
+                            subDraw.textureIndex = prepared.textureIndex;
+                            subDraw.baseColor = prepared.baseColor;
+                            subDraw.materialType = prepared.materialType;
+                            subDraw.roughness = prepared.roughness;
+                            subDraw.specular = prepared.specular;
+                            subDraw.metallic = prepared.metallic;
+                            subDraw.terrainPaintLayerCount = prepared.terrainPaintLayerCount;
+                            subDraw.terrainSplatMapCount = prepared.terrainSplatMapCount;
+                            std::memcpy(subDraw.terrainSplatTextureIndices, prepared.terrainSplatTextureIndices, sizeof(subDraw.terrainSplatTextureIndices));
+                            std::memcpy(subDraw.terrainLayerAlbedoTextureIndices, prepared.terrainLayerAlbedoTextureIndices, sizeof(subDraw.terrainLayerAlbedoTextureIndices));
+                            std::memcpy(subDraw.terrainLayerNormalTextureIndices, prepared.terrainLayerNormalTextureIndices, sizeof(subDraw.terrainLayerNormalTextureIndices));
+                            std::memcpy(subDraw.terrainLayerOrmTextureIndices, prepared.terrainLayerOrmTextureIndices, sizeof(subDraw.terrainLayerOrmTextureIndices));
+                            std::memcpy(subDraw.terrainLayerBaseColors, prepared.terrainLayerBaseColors, sizeof(subDraw.terrainLayerBaseColors));
+                            std::memcpy(subDraw.terrainLayerTiling, prepared.terrainLayerTiling, sizeof(subDraw.terrainLayerTiling));
                         }
 
                         if (hasLocalBounds)
@@ -6409,7 +7557,17 @@ void EditorApp::RunFrame()
                             debugMaterialIndex,
                             subDraw.indexOffset,
                             subDraw.indexCount);
-                        renderer.SubmitBindlessMeshDraw(subDraw);
+                        const bool isTerrainSubmission =
+                            (terrainOverride != nullptr)
+                            && (subDraw.debugDrawMode == Render::BindlessMeshDrawDesc::DebugDrawMode::None);
+                        if (isTerrainSubmission)
+                        {
+                            renderer.SubmitBindlessTerrainDraw(subDraw);
+                        }
+                        else
+                        {
+                            renderer.SubmitBindlessMeshDraw(subDraw);
+                        }
 
                         if (viewportEdgedFacesDebug && !isTerrainDebugDraw)
                         {
@@ -6428,50 +7586,1808 @@ void EditorApp::RunFrame()
                 };
 
                 Scene::TerrainComponent* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(entity);
-                if (terrain != nullptr)
+                const bool isRealTerrain = terrain != nullptr
+                    && mesh.geometryType == Scene::MeshGeometryType::TerrainPatch
+                    && terrain->IsValid();
+                if (isRealTerrain)
                 {
-                    ZoneScopedN("Editor/TerrainSubmitChunks");
-                    u32 validChunkCount = 0u;
-                    for (const Scene::TerrainChunk& chunk : terrain->chunks)
                     {
-                        if (!chunk.mesh.IsValid())
+                        ZoneScopedN("Editor/TerrainSubmitChunks");
+                        u32 validChunkCount = 0u;
+                        const bool useChunkCap = terrainGpuDebugMode && terrainMaxSubmittedChunks > 0u;
+                        std::unordered_set<u64> terrainBatchKeys{};
+                        terrainTotalChunks += static_cast<u32>(terrain->chunks.size());
+                        for (const Scene::TerrainChunk& chunk : terrain->chunks)
                         {
-                            continue;
+                            bool chunkVisible = true;
+                            const AABB chunkLocalBounds = GetTerrainChunkLocalBounds(*terrain, chunk);
+
+                            if (terrain->maxRenderDistance > 0.0f)
+                            {
+                                const Vec3 chunkCenterWorld = transform.worldMatrix.TransformPoint(chunkLocalBounds.Center());
+                                const Vec3 toCamera = chunkCenterWorld - activeRenderCameraPosition;
+                                const f32 maxRenderDistanceSq = terrain->maxRenderDistance * terrain->maxRenderDistance;
+                                if (toCamera.LengthSquared() > maxRenderDistanceSq)
+                                {
+                                    chunkVisible = false;
+                                }
+                            }
+
+                            if (chunkVisible)
+                            {
+                                chunkVisible = IsSubMeshVisibleInFrustum(
+                                    cameraFrustum,
+                                    hasCameraFrustum,
+                                    enableFrustumCulling,
+                                    chunkLocalBounds,
+                                    transform.worldMatrix);
+                            }
+
+                            if (!chunkVisible)
+                            {
+                                terrainCulledChunks += 1u;
+                                continue;
+                            }
+
+                            terrainVisibleChunks += 1u;
+
+                            if (useChunkCap && validChunkCount >= terrainMaxSubmittedChunks)
+                            {
+                                terrainCulledChunks += 1u;
+                                continue;
+                            }
+
+                            u32 resolvedLod = 0u;
+                            const Asset::AssetHandleBase chunkRenderMesh = ResolveTerrainChunkRenderMeshWithOverride(
+                                chunk,
+                                terrainGpuDebugMode ? terrainForceLod : -1,
+                                &resolvedLod);
+                            if (!chunkRenderMesh.IsValid())
+                            {
+                                continue;
+                            }
+
+                            ++validChunkCount;
+                            terrainSubmittedChunks += 1u;
+                            terrainSubmittedDraws += 1u;
+                            if (resolvedLod < terrainLodDistribution.size())
+                            {
+                                terrainLodDistribution[resolvedLod] += 1u;
+                            }
+
+                            const u64 terrainMeshKey = BuildMeshKey(chunkRenderMesh);
+                            const auto chunkCacheIt = s_meshViewCache.find(terrainMeshKey);
+                            if (chunkCacheIt != s_meshViewCache.end() && chunkCacheIt->second.valid)
+                            {
+                                if (chunkCacheIt->second.mesh.subMeshCount > 1u)
+                                {
+                                    terrainSubmittedDraws += (chunkCacheIt->second.mesh.subMeshCount - 1u);
+                                }
+                                terrainSubmittedTriangles += static_cast<u64>(chunkCacheIt->second.mesh.indexCount / 3u);
+                                terrainSubmittedVertices += static_cast<u64>(chunkCacheIt->second.mesh.vertexCount);
+                            }
+                            const Asset::AssetHandleBase sharedIndexHandle =
+                                ResolveTerrainChunkSharedIndexWithLod(chunk, resolvedLod);
+                            const u64 terrainMaterialKey = BuildAssetKey(terrain->material);
+                            const u64 indexKey = sharedIndexHandle.IsValid()
+                                ? BuildMeshKey(sharedIndexHandle)
+                                : BuildMeshKey(chunkRenderMesh);
+                            u64 terrainDescriptorKey = 0u;
+                            if (!terrain->weightmaps.empty() && terrain->weightmaps[0].gpuTexture.IsValid())
+                            {
+                                terrainDescriptorKey = static_cast<u64>(terrain->weightmaps[0].gpuTexture.index) + 1ull;
+                            }
+                            u64 terrainBatchKey = HashCombine(0xcbf29ce484222325ull, terrainMaterialKey);
+                            terrainBatchKey = HashCombine(terrainBatchKey, terrainDescriptorKey);
+                            terrainBatchKey = HashCombine(terrainBatchKey, indexKey);
+                            terrainBatchKey = HashCombine(terrainBatchKey, static_cast<u64>(resolvedLod));
+                            if (terrainBatchKeys.insert(terrainBatchKey).second)
+                            {
+                                terrainBatchCount += 1u;
+                            }
+
+                            submitResolvedMeshHandle(
+                                chunkRenderMesh,
+                                false,
+                                Asset::AssetID::Invalid(),
+                                &chunkLocalBounds,
+                                terrain,
+                                sharedIndexHandle);
+                        }
+                        if (validChunkCount > 0u)
+                        {
+                            terrainPipelineBinds += 1u;
+                            terrainMaterialBinds += 1u;
+                            terrainDescriptorBinds += 1u;
+                            terrainIndexBufferBinds += static_cast<u32>(terrainBatchKeys.size());
+                            terrainVertexBufferBinds += validChunkCount;
+                        }
+                        TracyPlot("Editor/Terrain/SubmittedChunks", static_cast<int64_t>(validChunkCount));
+                        TracyPlot(
+                            "Editor/Terrain/PendingChunks",
+                            static_cast<int64_t>(terrain->pendingChunkRebuildCount));
+                    }
+
+                    if (terrain->foliage.dirty && !terrain->foliage.deferHismRebuilds)
+                    {
+                        Scene::RebuildFoliageBatches(*terrain);
+                    }
+
+#if 0
+                    if (!terrain->foliage.cells.empty())
+                    {
+                        ZoneScopedN("Editor/TerrainSubmitFoliage");
+                        foliageTotalInstances += static_cast<u32>(terrain->foliage.instances.size());
+                        grassInstanceCount += terrain->foliage.stats.grassInstanceCount;
+                        treeInstanceCount += terrain->foliage.stats.treeInstanceCount;
+
+                        u32 terrainVisibleInstances = 0u;
+                        u32 terrainCulledInstances = 0u;
+                        u32 terrainFoliageDrawCalls = 0u;
+                        u32 terrainFoliageBatches = 0u;
+                        u32 terrainShadowCastingInstances = 0u;
+                        u32 terrainFoliageShadowDrawCalls = 0u;
+                        u32 terrainGrassShadowDrawCalls = 0u;
+                        u32 terrainInstanceUploads = 0u;
+                        terrain->foliage.stats.visibleCells = 0u;
+                        terrain->foliage.stats.visibleGrassCells = 0u;
+                        terrain->foliage.stats.visibleGrassInstances = 0u;
+                        terrain->foliage.stats.grassCellsChecked = 0u;
+                        terrain->foliage.stats.rebuiltCellBatches = 0u;
+                        terrain->foliage.stats.rebuiltGrassBatches = 0u;
+                        terrain->foliage.stats.submittedInstances = 0u;
+                        terrain->foliage.stats.skippedByCellCulling = 0u;
+                        terrain->foliage.stats.cellCullCpuMs = 0.0f;
+                        terrain->foliage.stats.batchRebuildCpuMs = 0.0f;
+                        terrain->foliage.stats.instanceUploadCpuMs = 0.0f;
+                        terrain->foliage.stats.submissionCpuMs = 0.0f;
+                        terrain->foliage.stats.instanceBufferUploads = 0u;
+                        terrain->foliage.stats.grassInstanceBufferUploads = 0u;
+                        terrain->foliage.stats.uploadBytes = 0u;
+                        terrain->foliage.stats.grassUploadBytes = 0u;
+                        terrain->foliage.stats.vectorReallocations = 0u;
+                        terrain->foliage.stats.descriptorUpdates = 0u;
+                        terrain->foliage.stats.materialBinds = 0u;
+                        terrain->foliage.stats.shaderBinds = 0u;
+                        terrain->foliage.stats.grassDrawCalls = 0u;
+                        terrain->foliage.stats.grassIndirectDrawCalls = 0u;
+                        terrain->foliage.stats.grassBatchesSubmitted = 0u;
+                        terrain->foliage.stats.grassSortingCount = 0u;
+                        terrain->foliage.stats.grassCollisionRegistrations = 0u;
+                        terrain->foliage.stats.grassRaycastRegistrations = 0u;
+
+                        struct EditorGrassSubmissionCacheEntry
+                        {
+                            std::vector<Render::BindlessMeshDrawDesc> draws{};
+                            u32 visibleGrassCells = 0u;
+                            u32 grassCellsChecked = 0u;
+                            u32 grassDrawCalls = 0u;
+                            u32 grassBatchesSubmitted = 0u;
+                            u32 grassInstancesSubmitted = 0u;
+                            u32 grassShadowDrawCalls = 0u;
+                        };
+
+                        static std::unordered_map<u64, EditorGrassSubmissionCacheEntry> s_editorGrassSubmissionCache{};
+                        const u64 terrainRuntimeKey = (static_cast<u64>(entity.generation) << 32ull)
+                            | static_cast<u64>(entity.index);
+                        EditorGrassSubmissionCacheEntry& grassSubmissionCache = s_editorGrassSubmissionCache[terrainRuntimeKey];
+
+                        Scene::GrassVisibilityCache& grassVisibilityCache = terrain->foliage.grassVisibilityCache;
+                        bool grassUnlimitedRange = false;
+                        f32 grassMaxCullDistance = MaxFoliageTypeCullDistance(
+                            terrain->foliage,
+                            Scene::FoliageRenderType::Grass,
+                            grassUnlimitedRange);
+                        if (grassUnlimitedRange)
+                        {
+                            grassMaxCullDistance = std::max(
+                                terrain->maxRenderDistance,
+                                std::max(terrain->foliage.grassCellSize, 1.0f));
                         }
 
-                        ++validChunkCount;
-                        const AABB chunkLocalBounds = GetTerrainChunkLocalBounds(*terrain, chunk);
-                        submitResolvedMeshHandle(chunk.mesh, false, Asset::AssetID::Invalid(), &chunkLocalBounds, terrain);
+                        bool treeUnlimitedRange = false;
+                        f32 treeMaxCullDistance = MaxFoliageTypeCullDistance(
+                            terrain->foliage,
+                            Scene::FoliageRenderType::Mesh,
+                            treeUnlimitedRange);
+                        if (treeUnlimitedRange)
+                        {
+                            treeMaxCullDistance = std::max(
+                                terrain->maxRenderDistance,
+                                std::max(terrain->foliage.treeCellSize, 1.0f));
+                        }
+
+                        const Mat4x4 inverseTerrainWorld = transform.worldMatrix.Inverse();
+                        const Vec3 localCameraPosition = inverseTerrainWorld.TransformPoint(activeRenderCameraPosition);
+                        const f32 safeGrassCellSize = std::max(terrain->foliage.grassCellSize, 1.0f);
+                        const glm::ivec2 currentGrassVisibilityCell(
+                            static_cast<i32>(std::floor(localCameraPosition.x / safeGrassCellSize)),
+                            static_cast<i32>(std::floor(localCameraPosition.z / safeGrassCellSize)));
+
+                        const bool canReuseCandidateCells =
+                            !grassVisibilityCache.dirty
+                            && grassVisibilityCache.lastCameraCell == currentGrassVisibilityCell
+                            && FoliageFloatNear(grassVisibilityCache.lastCullDistance, grassMaxCullDistance, 0.001f);
+                        std::vector<Render::BindlessMeshDrawDesc> rebuiltGrassDraws{};
+
+                        std::vector<Scene::FoliageCellKey> candidateCellKeys{};
+                        std::vector<Scene::FoliageCellKey> visibleCellKeys{};
+                        if (canReuseCandidateCells)
+                        {
+                            candidateCellKeys = grassVisibilityCache.candidateCells;
+                            terrain->foliage.stats.grassCellsChecked = static_cast<u32>(candidateCellKeys.size());
+                        }
+                        {
+                            if (!canReuseCandidateCells)
+                            {
+                                ZoneScopedN("GrassBuildCandidateCellRange");
+                                u32 cellsChecked = 0u;
+                                BuildVisibleFoliageCellKeyListForEditor(
+                                    *terrain,
+                                    transform,
+                                    activeRenderCameraPosition,
+                                    true,
+                                    candidateCellKeys,
+                                    cellsChecked,
+                                    &terrain->foliage.stats.vectorReallocations);
+                                terrain->foliage.stats.grassCellsChecked = cellsChecked;
+                            }
+                        }
+                        // Compute a quantised frustum-orientation hash; invalidate submission
+                        // cache when the camera rotation changes enough to shift visible cells.
+                        u64 currentFrustumOrientationHash = 14695981039346656037ull;
+                        if (hasCameraFrustum && enableFrustumCulling)
+                        {
+                            for (int frustumPlaneIdx = 0; frustumPlaneIdx < 6; ++frustumPlaneIdx)
+                            {
+                                currentFrustumOrientationHash ^= static_cast<u64>(static_cast<u32>(static_cast<i32>(cameraFrustum.planes[frustumPlaneIdx].normal.x * 512.0f)));
+                                currentFrustumOrientationHash *= 1099511628211ull;
+                                currentFrustumOrientationHash ^= static_cast<u64>(static_cast<u32>(static_cast<i32>(cameraFrustum.planes[frustumPlaneIdx].normal.y * 512.0f)));
+                                currentFrustumOrientationHash *= 1099511628211ull;
+                                currentFrustumOrientationHash ^= static_cast<u64>(static_cast<u32>(static_cast<i32>(cameraFrustum.planes[frustumPlaneIdx].normal.z * 512.0f)));
+                                currentFrustumOrientationHash *= 1099511628211ull;
+                            }
+                        }
+                        const bool sameFrustumOrientation = (currentFrustumOrientationHash == grassVisibilityCache.lastFrustumVisibleHash);
+                        const bool canReuseGrassSubmissions =
+                            canReuseCandidateCells
+                            && sameFrustumOrientation
+                            && !terrain->foliage.grassSubmissionCache.dirty
+                            && !grassSubmissionCache.draws.empty();
+                        auto canBatchGrassDraws = [](const Render::BindlessMeshDrawDesc& lhs,
+                                                     const Render::BindlessMeshDrawDesc& rhs) -> bool
+                        {
+                            return lhs.meshKey == rhs.meshKey
+                                && lhs.sharedIndexBufferKey == rhs.sharedIndexBufferKey
+                                && lhs.vertexStride == rhs.vertexStride
+                                && lhs.indexElementSize == rhs.indexElementSize
+                                && lhs.indexOffset == rhs.indexOffset
+                                && lhs.indexCount == rhs.indexCount
+                                && lhs.textureIndex == rhs.textureIndex
+                                && lhs.materialType == rhs.materialType
+                                && lhs.roughness == rhs.roughness
+                                && lhs.specular == rhs.specular
+                                && lhs.metallic == rhs.metallic
+                                && lhs.alphaType == rhs.alphaType
+                                && lhs.alphaCutoff == rhs.alphaCutoff
+                                && lhs.uvType == rhs.uvType
+                                && lhs.uvTiling == rhs.uvTiling
+                                && lhs.uvOffset == rhs.uvOffset
+                                && lhs.uvScrollSpeed == rhs.uvScrollSpeed
+                                && lhs.uvRotationSpeed == rhs.uvRotationSpeed
+                                && lhs.emissiveColor == rhs.emissiveColor
+                                && lhs.emissiveIntensity == rhs.emissiveIntensity
+                                && lhs.emissiveTextureIndex == rhs.emissiveTextureIndex
+                                && lhs.windEnabled == rhs.windEnabled
+                                && lhs.windDistributionType == rhs.windDistributionType
+                                && lhs.windAmplitude == rhs.windAmplitude
+                                && lhs.windFrequency == rhs.windFrequency
+                                && lhs.windStiffness == rhs.windStiffness
+                                && lhs.windGustStrength == rhs.windGustStrength
+                                && lhs.grassRenderEnabled == rhs.grassRenderEnabled
+                                && lhs.grassShaderAssetHigh == rhs.grassShaderAssetHigh
+                                && lhs.grassShaderAssetLow == rhs.grassShaderAssetLow
+                                && lhs.grassFloatCount == rhs.grassFloatCount
+                                && lhs.grassVectorCount == rhs.grassVectorCount
+                                && lhs.grassTextureCount == rhs.grassTextureCount
+                                && lhs.castShadows == rhs.castShadows
+                                && std::memcmp(lhs.grassFloatValues, rhs.grassFloatValues, sizeof(lhs.grassFloatValues)) == 0
+                                && std::memcmp(lhs.grassVectorValues, rhs.grassVectorValues, sizeof(lhs.grassVectorValues)) == 0
+                                && std::memcmp(lhs.grassTextureIndices, rhs.grassTextureIndices, sizeof(lhs.grassTextureIndices)) == 0;
+                        };
+                        auto submitGrassBatch = [&renderer](const std::vector<Render::BindlessMeshDrawDesc>& draws)
+                        {
+                            if (draws.empty())
+                            {
+                                return;
+                            }
+
+                            const Render::BindlessMeshDrawDesc& first = draws.front();
+                            Render::GrassRenderBatchDesc batch{};
+                            batch.meshKey = first.meshKey;
+                            batch.vertexData = first.vertexData;
+                            batch.indexData = first.indexData;
+                            batch.vertexStride = first.vertexStride;
+                            batch.indexElementSize = first.indexElementSize;
+                            batch.sharedIndexBufferKey = first.sharedIndexBufferKey;
+                            batch.textureIndex = first.textureIndex;
+                            batch.baseColor = first.baseColor;
+                            batch.materialType = first.materialType;
+                            batch.roughness = first.roughness;
+                            batch.specular = first.specular;
+                            batch.metallic = first.metallic;
+                            batch.alphaType = first.alphaType;
+                            batch.alphaCutoff = first.alphaCutoff;
+                            batch.uvType = first.uvType;
+                            batch.uvTiling = first.uvTiling;
+                            batch.uvOffset = first.uvOffset;
+                            batch.uvScrollSpeed = first.uvScrollSpeed;
+                            batch.uvRotationSpeed = first.uvRotationSpeed;
+                            batch.emissiveColor = first.emissiveColor;
+                            batch.emissiveIntensity = first.emissiveIntensity;
+                            batch.emissiveTextureIndex = first.emissiveTextureIndex;
+                            batch.windEnabled = first.windEnabled;
+                            batch.windDistributionType = first.windDistributionType;
+                            batch.windAmplitude = first.windAmplitude;
+                            batch.windFrequency = first.windFrequency;
+                            batch.windStiffness = first.windStiffness;
+                            batch.windGustStrength = first.windGustStrength;
+                            batch.grassShaderAssetHigh = first.grassShaderAssetHigh;
+                            batch.grassShaderAssetLow = first.grassShaderAssetLow;
+                            batch.grassFloatCount = first.grassFloatCount;
+                            std::memcpy(batch.grassFloatValues, first.grassFloatValues, sizeof(batch.grassFloatValues));
+                            batch.grassVectorCount = first.grassVectorCount;
+                            std::memcpy(batch.grassVectorValues, first.grassVectorValues, sizeof(batch.grassVectorValues));
+                            batch.grassTextureCount = first.grassTextureCount;
+                            std::memcpy(batch.grassTextureIndices, first.grassTextureIndices, sizeof(batch.grassTextureIndices));
+                            batch.indexCount = first.indexCount;
+                            batch.firstIndex = first.indexOffset;
+                            batch.vertexOffset = 0;
+                            batch.castShadows = first.castShadows;
+                            batch.instances.reserve(draws.size());
+                            for (const Render::BindlessMeshDrawDesc& draw : draws)
+                            {
+                                batch.instances.push_back(draw.model);
+                            }
+                            renderer.SubmitGrassBatch(batch);
+                        };
+                        std::vector<Render::BindlessMeshDrawDesc> queuedGrassDraws{};
+                        queuedGrassDraws.reserve(256);
+                        const auto foliageSubmissionStart = std::chrono::high_resolution_clock::now();
+                        if (canReuseGrassSubmissions)
+                        {
+                            ZoneScopedN("GrassSubmitCachedGroups");
+                            for (const Render::BindlessMeshDrawDesc& cachedDraw : grassSubmissionCache.draws)
+                            {
+                                if (!queuedGrassDraws.empty() && !canBatchGrassDraws(queuedGrassDraws.back(), cachedDraw))
+                                {
+                                    submitGrassBatch(queuedGrassDraws);
+                                    queuedGrassDraws.clear();
+                                }
+                                queuedGrassDraws.push_back(cachedDraw);
+                            }
+                            if (!queuedGrassDraws.empty())
+                            {
+                                submitGrassBatch(queuedGrassDraws);
+                                queuedGrassDraws.clear();
+                            }
+
+                            terrain->foliage.stats.visibleGrassCells = grassSubmissionCache.visibleGrassCells;
+                            terrain->foliage.stats.grassDrawCalls = grassSubmissionCache.grassDrawCalls;
+                            terrain->foliage.stats.grassIndirectDrawCalls = grassSubmissionCache.grassDrawCalls;
+                            terrain->foliage.stats.grassBatchesSubmitted = grassSubmissionCache.grassBatchesSubmitted;
+                            terrain->foliage.stats.visibleGrassInstances = grassSubmissionCache.grassInstancesSubmitted;
+                            terrain->foliage.stats.submittedInstances += grassSubmissionCache.grassInstancesSubmitted;
+
+                            foliageVisibleInstances += grassSubmissionCache.grassInstancesSubmitted;
+                            terrainVisibleInstances += grassSubmissionCache.grassInstancesSubmitted;
+                            grassInstancesSubmitted += grassSubmissionCache.grassInstancesSubmitted;
+                            foliageDrawCalls += grassSubmissionCache.grassDrawCalls;
+                            terrainFoliageDrawCalls += grassSubmissionCache.grassDrawCalls;
+                            foliageShadowDrawCalls += grassSubmissionCache.grassShadowDrawCalls;
+                            grassShadowDrawCalls += grassSubmissionCache.grassShadowDrawCalls;
+                            terrainFoliageShadowDrawCalls += grassSubmissionCache.grassShadowDrawCalls;
+                            terrainGrassShadowDrawCalls += grassSubmissionCache.grassShadowDrawCalls;
+                        }
+                        {
+                            ZoneScopedN("GrassCellFrustumTests");
+                            for (const Scene::FoliageCellKey& cellKey : candidateCellKeys)
+                            {
+                            auto cellIt = terrain->foliage.cells.find(cellKey);
+                            if (cellIt == terrain->foliage.cells.end())
+                            {
+                                continue;
+                            }
+                            Scene::FoliageCell& cell = cellIt->second;
+                            cell.visible = false;
+                            if (cell.instanceIds.empty())
+                            {
+                                continue;
+                            }
+
+                            if (cell.bounds.IsValid())
+                            {
+                                const bool isTreeCell = IsTreeFoliageCellKey(cellKey);
+                                const f32 cellCullDistance = isTreeCell ? treeMaxCullDistance : grassMaxCullDistance;
+                                if (cellCullDistance > 0.0f)
+                                {
+                                    const Vec3 worldCenter = transform.worldMatrix.TransformPoint(cell.bounds.Center());
+                                    const Vec3 worldScale = transform.worldMatrix.GetScale();
+                                    const f32 maxWorldScale = std::max(
+                                        std::max(std::abs(worldScale.x), std::abs(worldScale.y)),
+                                        std::max(std::abs(worldScale.z), 0.001f));
+                                    const f32 worldRadius = cell.bounds.Extents().Length() * maxWorldScale;
+                                    const f32 maxDistance = cellCullDistance + worldRadius;
+                                    const Vec3 toCamera = worldCenter - activeRenderCameraPosition;
+                                    if (toCamera.LengthSquared() > (maxDistance * maxDistance))
+                                    {
+                                        terrain->foliage.stats.skippedByCellCulling += static_cast<u32>(cell.instanceIds.size());
+                                        terrainCulledInstances += static_cast<u32>(cell.instanceIds.size());
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            if (cell.bounds.IsValid()
+                                && !IsSubMeshVisibleInFrustum(
+                                    cameraFrustum,
+                                    hasCameraFrustum,
+                                    enableFrustumCulling,
+                                    cell.bounds,
+                                    transform.worldMatrix))
+                            {
+                                terrain->foliage.stats.skippedByCellCulling += static_cast<u32>(cell.instanceIds.size());
+                                terrainCulledInstances += static_cast<u32>(cell.instanceIds.size());
+                                continue;
+                            }
+
+                            cell.visible = true;
+                            ++terrain->foliage.stats.visibleCells;
+                            visibleCellKeys.push_back(cellKey);
+
+                            if (cell.dirty)
+                            {
+                                Scene::RebuildFoliageCellBatches(*terrain, cellKey);
+                            }
+
+                            bool cellContainsGrass = false;
+                            for (const auto& [batchKey, batch] : cell.batches)
+                            {
+                                (void)batch;
+                                if (batchKey.renderType == Scene::FoliageRenderType::Grass)
+                                {
+                                    cellContainsGrass = true;
+                                    break;
+                                }
+                            }
+                            if (cellContainsGrass)
+                            {
+                                ++terrain->foliage.stats.visibleGrassCells;
+                            }
+
+                            for (auto& [batchKey, batch] : cell.batches)
+                            {
+                                (void)batchKey;
+                                if (!batch.key.mesh.IsValid() || batch.instanceIds.empty() || m_assetManager == nullptr)
+                                {
+                                    continue;
+                                }
+
+                                ++foliageBatches;
+                                ++terrainFoliageBatches;
+
+                                const usize typeIndex = static_cast<usize>(batch.key.foliageTypeIndex);
+                                if (typeIndex >= terrain->foliage.foliageTypes.size())
+                                {
+                                    continue;
+                                }
+
+                                const Scene::FoliageType& foliageType = terrain->foliage.foliageTypes[typeIndex];
+                                if (!foliageType.enabled)
+                                {
+                                    continue;
+                                }
+                                const bool isGrassRenderType = (foliageType.renderType == Scene::FoliageRenderType::Grass);
+                                if (isGrassRenderType && canReuseGrassSubmissions)
+                                {
+                                    continue;
+                                }
+                                if (isGrassRenderType)
+                                {
+                                    ++terrain->foliage.stats.grassBatchesSubmitted;
+                                }
+
+                                if (cell.bounds.IsValid())
+                                {
+                                    ZoneScopedN("Grass distance culling");
+                                    const Vec3 cellCenterWorld = transform.worldMatrix.TransformPoint(cell.bounds.Center());
+                                    const Vec3 toCamera = cellCenterWorld - activeRenderCameraPosition;
+                                    const f32 cullEndDistance = std::max(foliageType.cullEndDistance, 0.0f);
+                                    if (cullEndDistance > 0.0f
+                                        && toCamera.LengthSquared() > (cullEndDistance * cullEndDistance))
+                                    {
+                                        terrain->foliage.stats.skippedByCellCulling += static_cast<u32>(batch.instanceIds.size());
+                                        if (isGrassRenderType)
+                                        {
+                                            grassInstancesSkippedByCellCulling += static_cast<u32>(batch.instanceIds.size());
+                                        }
+                                        terrainCulledInstances += static_cast<u32>(batch.instanceIds.size());
+                                        continue;
+                                    }
+                                }
+
+                                const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(batch.key.mesh);
+                                const Asset::AssetHandleBase foliageHandle = runtimeHandle.ToBase();
+                                if (!foliageHandle.IsValid())
+                                {
+                                    continue;
+                                }
+
+                                const u64 foliageMeshKey = BuildAssetKey(batch.key.mesh);
+                                Asset::GenaMeshView foliageMeshView{};
+                                bool foliageMeshValid = false;
+                                const auto cachedMeshView = s_meshViewCache.find(foliageMeshKey);
+                                if (cachedMeshView != s_meshViewCache.end())
+                                {
+                                    foliageMeshView = cachedMeshView->second.mesh;
+                                    foliageMeshValid = cachedMeshView->second.valid;
+                                }
+
+                                if (!foliageMeshValid)
+                                {
+                                    const auto stateResult = m_ctx->assetRegistry->GetState(foliageHandle);
+                                    if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+                                    {
+                                        const auto dataResult = m_ctx->assetRegistry->GetBinaryData(foliageHandle);
+                                        if (dataResult.IsOk())
+                                        {
+                                            const Span<const u8> data = dataResult.Value();
+                                            if (data.Data() != nullptr && data.Size() > 0)
+                                            {
+                                                CachedMeshView cached{};
+                                                cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                                if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                                                {
+                                                    foliageMeshView = cached.mesh;
+                                                    foliageMeshValid = true;
+                                                    s_meshViewCache.insert_or_assign(foliageMeshKey, std::move(cached));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!foliageMeshValid || foliageMeshView.indexCount == 0)
+                                {
+                                    continue;
+                                }
+
+                                if (batch.dirty)
+                                {
+                                    ZoneScopedN("GrassInstanceBufferUploads");
+                                    ++terrainInstanceUploads;
+                                    batch.uploadRevision += 1u;
+                                    batch.dirty = false;
+                                    const u64 uploadBytes = sizeof(Scene::FoliageInstance) * static_cast<u64>(batch.instanceIndices.size());
+                                    terrain->foliage.stats.uploadBytes += uploadBytes;
+                                    terrain->foliage.stats.descriptorUpdates += 1u;
+                                    if (batch.key.renderType == Scene::FoliageRenderType::Grass)
+                                    {
+                                        ++terrain->foliage.stats.grassInstanceBufferUploads;
+                                        terrain->foliage.stats.grassUploadBytes += uploadBytes;
+                                        terrain->foliage.grassSubmissionCache.dirty = true;
+                                    }
+                                }
+
+                                const u32 subMeshCount = foliageMeshView.subMeshCount > 0 ? foliageMeshView.subMeshCount : 1u;
+                                Scene::MeshComponent foliageMesh{};
+                                foliageMesh.meshAssetId = batch.key.mesh;
+                                foliageMesh.materialSlots = batch.key.materialSlots;
+                                foliageMesh.materialAssetId = batch.key.material;
+
+                                struct SubMeshPrep
+                                {
+                                    u32 indexOffset = 0u;
+                                    u32 indexCount = 0u;
+                                    u32 importedSlotIndex = Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters;
+                                    Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                                    AABB localBounds{};
+                                    bool hasLocalBounds = false;
+                                    bool materialResolved = false;
+                                    u32 albedoTextureIndex = 0u;
+                                    u32 emissiveTextureIndex = 0u;
+                                    Scene::MaterialComponent resolvedMaterial{};
+                                    Render::BindlessMeshDrawDesc templateDraw{};
+                                };
+                                static thread_local std::vector<SubMeshPrep> s_subMeshPrepScratch{};
+                                ReserveWithDoubling(
+                                    s_subMeshPrepScratch,
+                                    subMeshCount,
+                                    &terrain->foliage.stats.vectorReallocations);
+                                s_subMeshPrepScratch.resize(subMeshCount);
+                                for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                                {
+                                    SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                    if (foliageMeshView.subMeshCount > 0)
+                                    {
+                                        const Asset::GenaMeshSubMesh subMesh = foliageMeshView.GetSubMesh(subMeshIndex);
+                                        prep.indexOffset = subMesh.indexOffset;
+                                        prep.indexCount = subMesh.indexCount;
+                                        prep.importedSlotIndex = subMesh.materialIndex;
+                                    }
+                                    else
+                                    {
+                                        prep.indexOffset = 0u;
+                                        prep.indexCount = foliageMeshView.indexCount;
+                                    }
+
+                                    if (prep.importedSlotIndex != Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters
+                                        && prep.importedSlotIndex < foliageMesh.materialSlots.size())
+                                    {
+                                        prep.slotMaterialAssetId = foliageMesh.materialSlots[prep.importedSlotIndex];
+                                    }
+                                    else if (subMeshIndex < foliageMesh.materialSlots.size())
+                                    {
+                                        prep.slotMaterialAssetId = foliageMesh.materialSlots[subMeshIndex];
+                                    }
+
+                                    if (foliageMeshView.subMeshCount > 0 && foliageMeshView.HasSubMeshBounds())
+                                    {
+                                        prep.localBounds = foliageMeshView.GetSubMeshBounds(subMeshIndex);
+                                        prep.hasLocalBounds = prep.localBounds.IsValid();
+                                    }
+                                    else
+                                    {
+                                        prep.hasLocalBounds = ComputeIndexRangeLocalBounds(
+                                            foliageMeshView,
+                                            prep.indexOffset,
+                                            prep.indexCount,
+                                            prep.localBounds);
+                                    }
+
+                                    if (!viewportWireframeDebug)
+                                    {
+                                        const Runtime::MaterialResolveRequest materialRequest{
+                                            foliageMesh.meshAssetId,
+                                            foliageMesh.materialAssetId,
+                                            prep.slotMaterialAssetId,
+                                            prep.importedSlotIndex,
+                                            nullptr,
+                                            nullptr};
+                                        if (m_materialResolver.TryResolveEffectiveMaterial(materialRequest, prep.resolvedMaterial))
+                                        {
+                                            prep.albedoTextureIndex = ResolveMaterialTextureIndex(prep.resolvedMaterial, renderer);
+                                            prep.emissiveTextureIndex = ResolveEmissiveTextureIndex(prep.resolvedMaterial, renderer);
+                                            prep.materialResolved = true;
+                                        }
+                                    }
+                                }
+
+                                u32 grassTextureIndices[Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters] = {};
+                                std::fill(
+                                    grassTextureIndices,
+                                    grassTextureIndices + Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters,
+                                    Genesis::kInvalidIndex);
+                                for (u32 textureIndex = 0u;
+                                     textureIndex < batch.grassTextureCount
+                                        && textureIndex < Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters;
+                                     ++textureIndex)
+                                {
+                                    const Asset::AssetID textureAssetId = batch.grassTextureValues[textureIndex];
+                                    u32 resolvedTextureIndex = 0u;
+                                    if (textureAssetId.IsValid()
+                                        && m_materialResolver.TryResolveTextureIndex(textureAssetId, renderer, resolvedTextureIndex))
+                                    {
+                                        grassTextureIndices[textureIndex] = resolvedTextureIndex;
+                                    }
+                                }
+
+                                GEN_ASSERT(
+                                    isGrassRenderType == (batch.key.renderType == Scene::FoliageRenderType::Grass),
+                                    "Foliage type render mode must match batch render type.");
+                                const u32 grassShaderAssetHigh = static_cast<u32>(batch.key.shader.high & 0xFFFFFFFFull);
+                                const u32 grassShaderAssetLow = static_cast<u32>(batch.key.shader.low & 0xFFFFFFFFull);
+                                const u32 grassFloatCount = std::min(batch.grassFloatCount, Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters);
+                                const u32 grassVectorCount = std::min(batch.grassVectorCount, Render::BindlessMeshDrawDesc::kMaxGrassVectorParameters);
+                                const u32 grassTextureCount = std::min(batch.grassTextureCount, Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters);
+
+                                for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                                {
+                                    SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                    prep.templateDraw = {};
+                                    prep.templateDraw.meshKey = foliageMeshKey;
+                                    prep.templateDraw.vertexData = foliageMeshView.vertexData;
+                                    prep.templateDraw.indexData = foliageMeshView.indexData;
+                                    prep.templateDraw.vertexStride = foliageMeshView.vertexStride;
+                                    prep.templateDraw.indexElementSize = foliageMeshView.indexElementSize;
+                                    prep.templateDraw.castShadows = batch.key.castShadows;
+                                    prep.templateDraw.isFoliage = true;
+                                    prep.templateDraw.textureIndex = 0u;
+                                    prep.templateDraw.baseColor = Vec4::One();
+                                    prep.templateDraw.indexOffset = prep.indexOffset;
+                                    prep.templateDraw.indexCount = prep.indexCount;
+
+                                    if (viewportWireframeDebug)
+                                    {
+                                        prep.templateDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::Wireframe;
+                                        prep.templateDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                                        prep.templateDraw.textureIndex = 0u;
+                                        prep.templateDraw.baseColor = Vec4(0.08f, 0.92f, 0.72f, 1.0f);
+                                        prep.templateDraw.roughness = 1.0f;
+                                        prep.templateDraw.metallic = 0.0f;
+                                        prep.templateDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                                    }
+                                    else if (prep.materialResolved)
+                                    {
+                                        Runtime::MaterialResolver::ApplyMaterialToDraw(
+                                            prep.resolvedMaterial,
+                                            prep.albedoTextureIndex,
+                                            prep.emissiveTextureIndex,
+                                            prep.templateDraw);
+                                    }
+
+                                    prep.templateDraw.grassRenderEnabled = isGrassRenderType;
+                                    prep.templateDraw.grassShaderAssetHigh = grassShaderAssetHigh;
+                                    prep.templateDraw.grassShaderAssetLow = grassShaderAssetLow;
+                                    prep.templateDraw.grassFloatCount = grassFloatCount;
+                                    std::memcpy(
+                                        prep.templateDraw.grassFloatValues,
+                                        batch.grassFloatValues.data(),
+                                        sizeof(prep.templateDraw.grassFloatValues));
+                                    prep.templateDraw.grassVectorCount = grassVectorCount;
+                                    for (u32 i = 0u; i < Render::BindlessMeshDrawDesc::kMaxGrassVectorParameters; ++i)
+                                    {
+                                        const glm::vec4 value = batch.grassVectorValues[i];
+                                        prep.templateDraw.grassVectorValues[i] = Vec4(value.x, value.y, value.z, value.w);
+                                    }
+                                    prep.templateDraw.grassTextureCount = grassTextureCount;
+                                    std::memcpy(
+                                        prep.templateDraw.grassTextureIndices,
+                                        grassTextureIndices,
+                                        sizeof(prep.templateDraw.grassTextureIndices));
+                                }
+
+                                static thread_local std::vector<u8> s_subMeshSubmittedScratch{};
+                                static thread_local std::vector<u8> s_subMeshShadowSubmittedScratch{};
+                                ReserveWithDoubling(
+                                    s_subMeshSubmittedScratch,
+                                    subMeshCount,
+                                    &terrain->foliage.stats.vectorReallocations);
+                                ReserveWithDoubling(
+                                    s_subMeshShadowSubmittedScratch,
+                                    subMeshCount,
+                                    &terrain->foliage.stats.vectorReallocations);
+                                s_subMeshSubmittedScratch.assign(subMeshCount, 0u);
+                                s_subMeshShadowSubmittedScratch.assign(subMeshCount, 0u);
+
+                                for (const u32 instanceIndex : batch.instanceIndices)
+                                {
+                                    if (instanceIndex >= terrain->foliage.instances.size())
+                                    {
+                                        continue;
+                                    }
+
+                                    const Scene::FoliageInstance& instance = terrain->foliage.instances[instanceIndex];
+                                    const Vec3 localPosition(instance.position.x, instance.position.y, instance.position.z);
+                                    const Vec3 localScale(instance.scale.x, instance.scale.y, instance.scale.z);
+                                    const Mat4x4 localModel = Mat4x4::TRS(localPosition, Quat(instance.rotation), localScale);
+                                    const Mat4x4 foliageModel = transform.worldMatrix * localModel;
+
+                                    bool instanceSubmitted = false;
+                                    bool instanceShadowSubmitted = false;
+                                    for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                                    {
+                                        const SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                        if (!isGrassRenderType
+                                            && prep.hasLocalBounds
+                                            && !IsSubMeshVisibleInFrustum(
+                                                cameraFrustum,
+                                                hasCameraFrustum,
+                                                enableFrustumCulling,
+                                                prep.localBounds,
+                                                foliageModel))
+                                        {
+                                            continue;
+                                        }
+
+                                        Render::BindlessMeshDrawDesc draw = prep.templateDraw;
+                                        draw.model = foliageModel;
+
+                                        if (isGrassRenderType)
+                                        {
+                                            if (!queuedGrassDraws.empty() && !canBatchGrassDraws(queuedGrassDraws.back(), draw))
+                                            {
+                                                submitGrassBatch(queuedGrassDraws);
+                                                queuedGrassDraws.clear();
+                                            }
+                                            queuedGrassDraws.push_back(draw);
+                                        }
+                                        else
+                                        {
+                                            renderer.SubmitBindlessFoliageDraw(draw);
+                                        }
+                                        if (isGrassRenderType && !canReuseGrassSubmissions)
+                                        {
+                                            rebuiltGrassDraws.push_back(draw);
+                                        }
+                                        instanceSubmitted = true;
+                                        s_subMeshSubmittedScratch[subMeshIndex] = 1u;
+                                        if (draw.castShadows)
+                                        {
+                                            instanceShadowSubmitted = true;
+                                            s_subMeshShadowSubmittedScratch[subMeshIndex] = 1u;
+                                        }
+
+                                        if (viewportEdgedFacesDebug && !viewportWireframeDebug && !isGrassRenderType)
+                                        {
+                                            Render::BindlessMeshDrawDesc overlayDraw = draw;
+                                            overlayDraw.debugDrawMode = Render::BindlessMeshDrawDesc::DebugDrawMode::Wireframe;
+                                            overlayDraw.materialType = Render::BindlessMeshDrawDesc::MaterialType::Unlit;
+                                            overlayDraw.textureIndex = 0u;
+                                            overlayDraw.baseColor = Vec4(0.02f, 0.02f, 0.02f, 1.0f);
+                                            overlayDraw.roughness = 1.0f;
+                                            overlayDraw.metallic = 0.0f;
+                                            overlayDraw.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                                            overlayDraw.castShadows = false;
+                                            renderer.SubmitBindlessFoliageDraw(overlayDraw);
+                                        }
+                                    }
+
+                                    if (instanceSubmitted)
+                                    {
+                                        ++foliageVisibleInstances;
+                                        ++terrainVisibleInstances;
+                                        ++terrain->foliage.stats.submittedInstances;
+                                        if (foliageType.renderType == Scene::FoliageRenderType::Grass)
+                                        {
+                                            ++terrain->foliage.stats.visibleGrassInstances;
+                                            ++grassInstancesSubmitted;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        ++foliageCulledInstances;
+                                        ++terrainCulledInstances;
+                                    }
+
+                                    if (instanceShadowSubmitted)
+                                    {
+                                        ++shadowCastingFoliageInstances;
+                                        ++terrainShadowCastingInstances;
+                                    }
+                                }
+
+                                for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                                {
+                                    if (s_subMeshSubmittedScratch[subMeshIndex] != 0u)
+                                    {
+                                        ++foliageDrawCalls;
+                                        ++terrainFoliageDrawCalls;
+                                        ++terrain->foliage.stats.materialBinds;
+                                        if (isGrassRenderType)
+                                        {
+                                            ++terrain->foliage.stats.grassDrawCalls;
+                                            ++terrain->foliage.stats.grassIndirectDrawCalls;
+                                            ++terrain->foliage.stats.shaderBinds;
+                                        }
+                                    }
+
+                                    if (s_subMeshShadowSubmittedScratch[subMeshIndex] != 0u)
+                                    {
+                                        ++foliageShadowDrawCalls;
+                                        ++terrainFoliageShadowDrawCalls;
+                                        if (isGrassRenderType)
+                                        {
+                                            ++grassShadowDrawCalls;
+                                            ++terrainGrassShadowDrawCalls;
+                                        }
+                                    }
+                                }
+                            }
+                            }
+                        }
+                        if (!queuedGrassDraws.empty())
+                        {
+                            submitGrassBatch(queuedGrassDraws);
+                            queuedGrassDraws.clear();
+                        }
+                        const auto foliageSubmissionEnd = std::chrono::high_resolution_clock::now();
+                        terrain->foliage.stats.submissionCpuMs += static_cast<f32>(
+                            std::chrono::duration<double, std::milli>(foliageSubmissionEnd - foliageSubmissionStart).count());
+
+                        if (!canReuseCandidateCells)
+                        {
+                            ZoneScopedN("GrassCandidateCellCacheUpdate");
+                            grassVisibilityCache.candidateCells = candidateCellKeys;
+                            grassVisibilityCache.lastCameraCell = currentGrassVisibilityCell;
+                            grassVisibilityCache.lastCullDistance = grassMaxCullDistance;
+                            grassVisibilityCache.dirty = false;
+                            terrain->foliage.grassSubmissionCache.dirty = true;
+                        }
+                        grassVisibilityCache.lastFrustumVisibleHash = currentFrustumOrientationHash;
+
+                        if (!canReuseGrassSubmissions)
+                        {
+                            ZoneScopedN("GrassSubmissionCacheBuild");
+                            grassSubmissionCache.draws = rebuiltGrassDraws;
+                            grassSubmissionCache.visibleGrassCells = terrain->foliage.stats.visibleGrassCells;
+                            grassSubmissionCache.grassCellsChecked = terrain->foliage.stats.grassCellsChecked;
+                            grassSubmissionCache.grassDrawCalls = terrain->foliage.stats.grassDrawCalls;
+                            grassSubmissionCache.grassBatchesSubmitted = terrain->foliage.stats.grassBatchesSubmitted;
+                            grassSubmissionCache.grassInstancesSubmitted = terrain->foliage.stats.visibleGrassInstances;
+                            grassSubmissionCache.grassShadowDrawCalls = terrain->foliage.stats.grassShadowDrawCalls;
+                            terrain->foliage.grassSubmissionCache.dirty = false;
+                        }
+
+                        {
+                            ZoneScopedN("Grass debug stats collection");
+                            foliageInstanceBufferUploads += terrainInstanceUploads;
+                            terrain->foliage.stats.totalCells = static_cast<u32>(terrain->foliage.cells.size());
+                        terrain->foliage.stats.dirtyCells = static_cast<u32>(terrain->foliage.dirtyCellSet.size());
+                        terrain->foliage.stats.visibleInstances = terrainVisibleInstances;
+                        terrain->foliage.stats.culledInstances = terrainCulledInstances;
+                        terrain->foliage.stats.foliageDrawCalls = terrainFoliageDrawCalls;
+                        terrain->foliage.stats.foliageBatches = terrainFoliageBatches;
+                        terrain->foliage.stats.totalBatches = terrainFoliageBatches;
+                        terrain->foliage.stats.shadowCastingInstances = terrainShadowCastingInstances;
+                        terrain->foliage.stats.foliageShadowDrawCalls = terrainFoliageShadowDrawCalls;
+                        terrain->foliage.stats.grassShadowDrawCalls = terrainGrassShadowDrawCalls;
+                        terrain->foliage.stats.instanceBufferUploads = terrainInstanceUploads;
+                        terrain->foliage.stats.grassSortingCount = 0u;
+                        foliageCellsTotal += terrain->foliage.stats.totalCells;
+                        grassCellsTotal += terrain->foliage.stats.grassCellsTotal;
+                        foliageCellsVisible += terrain->foliage.stats.visibleCells;
+                        grassCellsVisible += terrain->foliage.stats.visibleGrassCells;
+                        grassCellsChecked += terrain->foliage.stats.grassCellsChecked;
+                        dirtyFoliageCells += terrain->foliage.stats.dirtyCells;
+                        foliageCellBatchesRebuilt += terrain->foliage.stats.rebuiltCellBatches;
+                        grassCellBatchesRebuilt += terrain->foliage.stats.rebuiltGrassBatches;
+                        visibleGrassInstances += terrain->foliage.stats.visibleGrassInstances;
+                        grassInstanceBufferUploads += terrain->foliage.stats.grassInstanceBufferUploads;
+                        foliageUploadBytes += terrain->foliage.stats.uploadBytes;
+                        grassUploadBytes += terrain->foliage.stats.grassUploadBytes;
+                        foliageVectorReallocations += terrain->foliage.stats.vectorReallocations;
+                        foliageDescriptorUpdates += terrain->foliage.stats.descriptorUpdates;
+                        foliageMaterialBinds += terrain->foliage.stats.materialBinds;
+                        foliageShaderBinds += terrain->foliage.stats.shaderBinds;
+                        grassSortingCount += terrain->foliage.stats.grassSortingCount;
+                        grassCollisionRegistrations += terrain->foliage.stats.grassCollisionRegistrations;
+                        grassRaycastRegistrations += terrain->foliage.stats.grassRaycastRegistrations;
+                        grassDebugRowsDrawn += terrain->foliage.stats.grassDebugRowsDrawn;
+                        foliageCellCullCpuMs += terrain->foliage.stats.cellCullCpuMs;
+                        foliageBatchRebuildCpuMs += terrain->foliage.stats.batchRebuildCpuMs;
+                        foliageInstanceUploadCpuMs += terrain->foliage.stats.instanceUploadCpuMs;
+                        foliageSubmissionCpuMs += terrain->foliage.stats.submissionCpuMs;
+                        foliagePaintingCpuMs += terrain->foliage.stats.paintingCpuMs;
+                        foliageEraseQueryCpuMs += terrain->foliage.stats.eraseQueryCpuMs;
+                        }
                     }
-                    TracyPlot("Editor/Terrain/SubmittedChunks", static_cast<int64_t>(validChunkCount));
-                    TracyPlot(
-                        "Editor/Terrain/PendingChunks",
-                        static_cast<int64_t>(terrain->pendingChunkRebuildCount));
+#endif
+                    if (!terrain->foliage.hismTrees.empty())
+                    {
+                        ZoneScopedN("Editor/TerrainSubmitFoliage");
+
+                        struct SubMeshPrep
+                        {
+                            u32 indexOffset = 0u;
+                            u32 indexCount = 0u;
+                            u32 importedSlotIndex = Runtime::MaterialResolver::kInvalidSlotIndex;
+                            Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                            Scene::MaterialComponent resolvedMaterial{};
+                            bool materialResolved = false;
+                            bool transparent = false;
+                            u64 materialKey = 0ull;
+                        };
+
+                        foliageTotalInstances += static_cast<u32>(terrain->foliage.instances.size());
+                        grassInstanceCount += terrain->foliage.stats.grassInstanceCount;
+                        treeInstanceCount += terrain->foliage.stats.treeInstanceCount;
+
+                        terrain->foliage.stats.visibleCells = 0u;
+                        terrain->foliage.stats.visibleGrassCells = 0u;
+                        terrain->foliage.stats.visibleGrassInstances = 0u;
+                        terrain->foliage.stats.visibleInstances = 0u;
+                        terrain->foliage.stats.submittedInstances = 0u;
+                        terrain->foliage.stats.culledInstances = 0u;
+                        terrain->foliage.stats.foliageDrawCalls = 0u;
+                        terrain->foliage.stats.foliageBatches = 0u;
+                        terrain->foliage.stats.grassDrawCalls = 0u;
+                        terrain->foliage.stats.grassIndirectDrawCalls = 0u;
+                        terrain->foliage.stats.grassBatchesSubmitted = 0u;
+                        terrain->foliage.stats.instanceBufferUploads = 0u;
+                        terrain->foliage.stats.grassInstanceBufferUploads = 0u;
+                        terrain->foliage.stats.uploadBytes = 0u;
+                        terrain->foliage.stats.grassUploadBytes = 0u;
+                        terrain->foliage.stats.shadowCastingInstances = 0u;
+                        terrain->foliage.stats.foliageShadowDrawCalls = 0u;
+                        terrain->foliage.stats.grassShadowDrawCalls = 0u;
+                        terrain->foliage.stats.visibleLeafNodes = 0u;
+                        terrain->foliage.stats.uploadedClusterBuffers = 0u;
+                        terrain->foliage.stats.hismDrawCalls = 0u;
+                        terrain->foliage.stats.hismSubmittedInstances = 0u;
+                        terrain->foliage.stats.foliageVisibleClusters = 0u;
+                        terrain->foliage.stats.uploadedInstanceBuffersThisFrame = 0u;
+                        terrain->foliage.stats.submittedBatches = 0u;
+                        terrain->foliage.stats.grassSubmittedInstances = 0u;
+                        terrain->foliage.stats.treeSubmittedInstances = 0u;
+                        terrain->foliage.stats.cellCullCpuMs = 0.0f;
+                        terrain->foliage.stats.submissionCpuMs = 0.0f;
+                        terrain->foliage.stats.hismCullCpuMs = 0.0f;
+                        terrain->foliage.stats.hismSubmitCpuMs = 0.0f;
+
+                        const u64 terrainRuntimeKey = (static_cast<u64>(entity.generation) << 32ull)
+                            | static_cast<u64>(entity.index);
+                        static thread_local std::vector<SubMeshPrep> s_subMeshPrepScratch{};
+                        std::unordered_map<u64, u32> preparedTextureSlots{};
+                        preparedTextureSlots.reserve(terrain->foliage.runtimeTypes.size() * 4u);
+
+                        auto resolveTextureSlot = [&](Asset::AssetID textureAssetId, u32 fallbackIndex) -> u32
+                        {
+                            if (!textureAssetId.IsValid())
+                            {
+                                return fallbackIndex;
+                            }
+
+                            const u64 textureKey = BuildAssetKey(textureAssetId);
+                            const auto cachedSlot = preparedTextureSlots.find(textureKey);
+                            if (cachedSlot != preparedTextureSlots.end())
+                            {
+                                return cachedSlot->second;
+                            }
+
+                            u32 resolvedTextureIndex = fallbackIndex;
+                            if (!m_materialResolver.TryResolveTextureIndex(textureAssetId, renderer, resolvedTextureIndex))
+                            {
+                                if (m_assetDatabase != nullptr
+                                    && hasProjectRoot
+                                    && TryRegisterTextureFromSourceAsset(
+                                        m_assetDatabase,
+                                        projectRootCStr,
+                                        textureAssetId,
+                                        renderer,
+                                        resolvedTextureIndex))
+                                {
+                                    m_materialResolver.PrimeTextureSlot(textureAssetId, resolvedTextureIndex);
+                                }
+                                else
+                                {
+                                    resolvedTextureIndex = fallbackIndex;
+                                }
+                            }
+
+                            preparedTextureSlots.emplace(textureKey, resolvedTextureIndex);
+                            return resolvedTextureIndex;
+                        };
+
+                        double hismCullCpuMsLocal = 0.0;
+                        double hismSubmitCpuMsLocal = 0.0;
+                        for (u32 typeIndex = 0u; typeIndex < static_cast<u32>(terrain->foliage.runtimeTypes.size()); ++typeIndex)
+                        {
+                            const auto treeIt = terrain->foliage.hismTrees.find(typeIndex);
+                            if (treeIt == terrain->foliage.hismTrees.end())
+                            {
+                                continue;
+                            }
+
+                            Scene::FoliageHISMTree& tree = treeIt->second;
+                            if (tree.nodes.empty())
+                            {
+                                continue;
+                            }
+
+                            const Scene::FoliageTypeRuntime& runtimeType = terrain->foliage.runtimeTypes[typeIndex];
+                            const Scene::FoliageType& authoredType = terrain->foliage.foliageTypes[typeIndex];
+                            if (!runtimeType.enabled || !runtimeType.mesh.IsValid())
+                            {
+                                continue;
+                            }
+
+                            const glm::ivec3 cameraCell = ComputeHismVisibilityCell(
+                                activeRenderCameraPosition,
+                                runtimeType.renderType == Scene::FoliageRenderType::Grass
+                                    ? terrain->foliage.grassCellSize
+                                    : terrain->foliage.treeCellSize);
+                            const u64 cullSettingsHash = BuildHismCullSettingsHash(
+                                runtimeType,
+                                hasCameraFrustum,
+                                enableFrustumCulling,
+                                true);
+                            const u64 frustumHash = BuildHismFrustumHash(cameraFrustum, hasCameraFrustum && enableFrustumCulling);
+                            Scene::HISMVisibilityCache& visibilityCache = tree.visibilityCache;
+                            const bool updateVisibleLeaves =
+                                visibilityCache.dirty
+                                || visibilityCache.foliageRevision != terrain->foliage.foliageRevision
+                                || visibilityCache.lastCameraCell != cameraCell
+                                || visibilityCache.cullSettingsHash != cullSettingsHash
+                                || visibilityCache.frustumHash != frustumHash;
+
+                            const auto cullStart = std::chrono::high_resolution_clock::now();
+                            if (updateVisibleLeaves)
+                            {
+                                ZoneScopedN("HISMVisibleLeafCacheUpdate");
+                                Scene::CullFoliageTree(
+                                    tree,
+                                    runtimeType,
+                                    cameraFrustum,
+                                    transform.worldMatrix,
+                                    hasCameraFrustum,
+                                    enableFrustumCulling,
+                                    activeRenderCameraPosition.Glm(),
+                                    true,
+                                    visibilityCache.visibleLeafNodes);
+                                visibilityCache.lastCameraCell = cameraCell;
+                                visibilityCache.foliageRevision = terrain->foliage.foliageRevision;
+                                visibilityCache.cullSettingsHash = cullSettingsHash;
+                                visibilityCache.frustumHash = frustumHash;
+                                ++visibilityCache.visibilityRevision;
+                                visibilityCache.dirty = false;
+                                tree.renderGroupCache.dirty = true;
+                            }
+                            const auto cullEnd = std::chrono::high_resolution_clock::now();
+                            hismCullCpuMsLocal += std::chrono::duration<double, std::milli>(cullEnd - cullStart).count();
+                            const std::vector<u32>& visibleLeafNodes = visibilityCache.visibleLeafNodes;
+
+                            terrain->foliage.stats.visibleLeafNodes += static_cast<u32>(visibleLeafNodes.size());
+                            terrain->foliage.stats.visibleCells += static_cast<u32>(visibleLeafNodes.size());
+                            terrain->foliage.stats.foliageVisibleClusters += static_cast<u32>(visibleLeafNodes.size());
+                            if (runtimeType.renderType == Scene::FoliageRenderType::Grass)
+                            {
+                                terrain->foliage.stats.visibleGrassCells += static_cast<u32>(visibleLeafNodes.size());
+                            }
+
+                            const auto submitStart = std::chrono::high_resolution_clock::now();
+                            const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(runtimeType.mesh);
+                            const Asset::AssetHandleBase foliageHandle = runtimeHandle.ToBase();
+                            if (!foliageHandle.IsValid())
+                            {
+                                const auto submitEnd = std::chrono::high_resolution_clock::now();
+                                hismSubmitCpuMsLocal += std::chrono::duration<double, std::milli>(submitEnd - submitStart).count();
+                                continue;
+                            }
+
+                            const u64 foliageMeshKey = BuildMeshKey(foliageHandle);
+                            Asset::GenaMeshView foliageMeshView{};
+                            bool foliageMeshValid = false;
+                            const auto cachedMeshView = s_meshViewCache.find(foliageMeshKey);
+                            if (cachedMeshView != s_meshViewCache.end())
+                            {
+                                foliageMeshView = cachedMeshView->second.mesh;
+                                foliageMeshValid = cachedMeshView->second.valid;
+                            }
+
+                            if (!foliageMeshValid)
+                            {
+                                const auto stateResult = m_ctx->assetRegistry->GetState(foliageHandle);
+                                if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+                                {
+                                    const auto dataResult = m_ctx->assetRegistry->GetBinaryData(foliageHandle);
+                                    if (dataResult.IsOk())
+                                    {
+                                        const Span<const u8> data = dataResult.Value();
+                                        if (data.Data() != nullptr && data.Size() > 0)
+                                        {
+                                            CachedMeshView cached{};
+                                            cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                                            if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                                            {
+                                                foliageMeshView = cached.mesh;
+                                                foliageMeshValid = true;
+                                                s_meshViewCache.insert_or_assign(foliageMeshKey, std::move(cached));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!foliageMeshValid || foliageMeshView.indexCount == 0u)
+                            {
+                                const auto submitEnd = std::chrono::high_resolution_clock::now();
+                                hismSubmitCpuMsLocal += std::chrono::duration<double, std::milli>(submitEnd - submitStart).count();
+                                continue;
+                            }
+
+                            Scene::MeshComponent foliageMesh{};
+                            foliageMesh.meshAssetId = runtimeType.mesh;
+                            foliageMesh.materialAssetId = authoredType.material;
+                            foliageMesh.materialSlots = authoredType.materialSlots;
+                            if (foliageMesh.materialSlots.empty() && authoredType.material.IsValid())
+                            {
+                                foliageMesh.materialSlots.push_back(authoredType.material);
+                            }
+
+                            const u32 subMeshCount = foliageMeshView.subMeshCount > 0u ? foliageMeshView.subMeshCount : 1u;
+                            ReserveWithDoubling(
+                                s_subMeshPrepScratch,
+                                subMeshCount,
+                                &terrain->foliage.stats.vectorReallocations);
+                            s_subMeshPrepScratch.resize(subMeshCount);
+
+                            for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                            {
+                                SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                prep = {};
+
+                                if (foliageMeshView.subMeshCount > 0u)
+                                {
+                                    const Asset::GenaMeshSubMesh subMesh = foliageMeshView.GetSubMesh(subMeshIndex);
+                                    prep.indexOffset = subMesh.indexOffset;
+                                    prep.indexCount = subMesh.indexCount;
+                                    prep.importedSlotIndex = subMesh.materialIndex;
+                                }
+                                else
+                                {
+                                    prep.indexOffset = 0u;
+                                    prep.indexCount = foliageMeshView.indexCount;
+                                }
+
+                                if (prep.importedSlotIndex != Runtime::MaterialResolver::kInvalidSlotIndex
+                                    && prep.importedSlotIndex < foliageMesh.materialSlots.size())
+                                {
+                                    prep.slotMaterialAssetId = foliageMesh.materialSlots[prep.importedSlotIndex];
+                                }
+                                else if (subMeshIndex < foliageMesh.materialSlots.size())
+                                {
+                                    prep.slotMaterialAssetId = foliageMesh.materialSlots[subMeshIndex];
+                                }
+
+                                if (prep.slotMaterialAssetId.IsValid())
+                                {
+                                    prep.materialResolved = m_materialResolver.TryResolveMaterialAsset(
+                                        prep.slotMaterialAssetId,
+                                        prep.resolvedMaterial);
+                                    prep.materialKey = BuildAssetKey(prep.slotMaterialAssetId);
+                                }
+                                else if (foliageMesh.materialAssetId.IsValid())
+                                {
+                                    prep.materialResolved = m_materialResolver.TryResolveMaterialAsset(
+                                        foliageMesh.materialAssetId,
+                                        prep.resolvedMaterial);
+                                    prep.materialKey = BuildAssetKey(foliageMesh.materialAssetId);
+                                }
+                                prep.transparent =
+                                    prep.materialResolved
+                                    && prep.resolvedMaterial.alphaType == Scene::AlphaType::Transparent;
+                            }
+
+                            std::array<Asset::AssetID, Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters> grassTextureAssetIds{};
+                            for (u32 textureIndex = 0u;
+                                 textureIndex < authoredType.grassTextureParameters.size()
+                                    && textureIndex < Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters;
+                                 ++textureIndex)
+                            {
+                                grassTextureAssetIds[textureIndex] = authoredType.grassTextureParameters[textureIndex].texture;
+                            }
+
+                            const u32 grassShaderAssetHigh = static_cast<u32>(runtimeType.shader.high & 0xFFFFFFFFull);
+                            const u32 grassShaderAssetLow = static_cast<u32>(runtimeType.shader.low & 0xFFFFFFFFull);
+
+                            u64 renderStateHash = 0xcbf29ce484222325ull;
+                            renderStateHash = HashCombine(renderStateHash, foliageMeshKey);
+                            renderStateHash = HashCombine(renderStateHash, BuildAssetKey(runtimeType.mesh));
+                            renderStateHash = HashCombine(renderStateHash, BuildAssetKey(runtimeType.material));
+                            renderStateHash = HashCombine(renderStateHash, BuildAssetKey(runtimeType.shader));
+                            renderStateHash = HashCombine(renderStateHash, runtimeType.castShadows ? 1ull : 0ull);
+                            renderStateHash = HashCombine(renderStateHash, static_cast<u64>(runtimeType.renderType));
+                            for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                            {
+                                const SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                renderStateHash = HashCombine(renderStateHash, BuildHismRenderStateHash(
+                                    foliageMeshKey,
+                                    prep.materialKey,
+                                    subMeshIndex,
+                                    prep.indexOffset,
+                                    prep.indexCount,
+                                    runtimeType.shader,
+                                    0u,
+                                    runtimeType.castShadows));
+                            }
+
+                            Scene::HISMRenderGroupCache& groupCache = tree.renderGroupCache;
+                            const bool rebuildRenderGroups =
+                                groupCache.dirty
+                                || groupCache.visibilityRevision != visibilityCache.visibilityRevision
+                                || groupCache.foliageRevision != terrain->foliage.foliageRevision
+                                || groupCache.renderStateHash != renderStateHash;
+
+                            if (rebuildRenderGroups)
+                            {
+                                ZoneScopedN("HISMRenderGroupBuild");
+                                groupCache.groups.clear();
+                                ReserveWithDoubling(groupCache.groups, subMeshCount, &terrain->foliage.stats.vectorReallocations);
+
+                                for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+                                {
+                                    const SubMeshPrep& prep = s_subMeshPrepScratch[subMeshIndex];
+                                    if (prep.indexCount == 0u)
+                                    {
+                                        continue;
+                                    }
+
+                                    Scene::HISMRenderGroup group{};
+                                    group.groupKey = BuildHismRenderStateHash(
+                                        foliageMeshKey,
+                                        prep.materialKey,
+                                        subMeshIndex,
+                                        prep.indexOffset,
+                                        prep.indexCount,
+                                        runtimeType.shader,
+                                        0u,
+                                        runtimeType.castShadows);
+                                    group.batchKey = HashCombine(HashCombine(terrainRuntimeKey, static_cast<u64>(typeIndex + 1u)), group.groupKey);
+                                    group.subMeshIndex = subMeshIndex;
+                                    group.indexOffset = prep.indexOffset;
+                                    group.indexCount = prep.indexCount;
+                                    group.lod = 0u;
+                                    group.castShadows = runtimeType.castShadows;
+                                    group.grassRenderEnabled = (runtimeType.renderType == Scene::FoliageRenderType::Grass);
+                                    group.uploadRevision = terrain->foliage.nextHismUploadRevision++;
+                                    ReserveWithDoubling(group.visibleLeafNodes, visibleLeafNodes.size(), &terrain->foliage.stats.vectorReallocations);
+
+                                    usize mergedInstanceCount = 0u;
+                                    for (const u32 leafNodeIndex : visibleLeafNodes)
+                                    {
+                                        if (leafNodeIndex >= tree.nodes.size())
+                                        {
+                                            continue;
+                                        }
+
+                                        const Scene::FoliageClusterNode& leafNode = tree.nodes[leafNodeIndex];
+                                        if (!leafNode.leaf || leafNode.instanceTransforms.empty())
+                                        {
+                                            continue;
+                                        }
+
+                                        group.visibleLeafNodes.push_back(leafNodeIndex);
+                                        mergedInstanceCount += leafNode.instanceTransforms.size();
+                                    }
+
+                                    ReserveWithDoubling(group.instances, mergedInstanceCount, &terrain->foliage.stats.vectorReallocations);
+                                    for (const u32 leafNodeIndex : group.visibleLeafNodes)
+                                    {
+                                        const Scene::FoliageClusterNode& leafNode = tree.nodes[leafNodeIndex];
+                                        group.instances.insert(
+                                            group.instances.end(),
+                                            leafNode.instanceTransforms.begin(),
+                                            leafNode.instanceTransforms.end());
+                                    }
+
+                                    if (!group.instances.empty())
+                                    {
+                                        groupCache.groups.push_back(std::move(group));
+                                    }
+                                }
+
+                                groupCache.visibilityRevision = visibilityCache.visibilityRevision;
+                                groupCache.foliageRevision = terrain->foliage.foliageRevision;
+                                groupCache.renderStateHash = renderStateHash;
+                                groupCache.dirty = false;
+                            }
+
+                            for (const u32 leafNodeIndex : visibleLeafNodes)
+                            {
+                                if (leafNodeIndex >= tree.nodes.size())
+                                {
+                                    continue;
+                                }
+
+                                Scene::FoliageClusterNode& leafNode = tree.nodes[leafNodeIndex];
+                                if (!leafNode.leaf || leafNode.instanceTransforms.empty())
+                                {
+                                    continue;
+                                }
+
+                                const u32 leafInstanceCount = static_cast<u32>(leafNode.instanceTransforms.size());
+                                terrain->foliage.stats.visibleInstances += leafInstanceCount;
+                                terrain->foliage.stats.submittedInstances += leafInstanceCount;
+                                terrain->foliage.stats.hismSubmittedInstances += leafInstanceCount;
+                                if (runtimeType.castShadows)
+                                {
+                                    terrain->foliage.stats.shadowCastingInstances += leafInstanceCount;
+                                }
+
+                                if (runtimeType.renderType == Scene::FoliageRenderType::Grass)
+                                {
+                                    terrain->foliage.stats.visibleGrassInstances += leafInstanceCount;
+                                    terrain->foliage.stats.grassSubmittedInstances += leafInstanceCount;
+                                }
+                                else
+                                {
+                                    terrain->foliage.stats.treeSubmittedInstances += leafInstanceCount;
+                                }
+
+                                if (leafNode.dirty)
+                                {
+                                    ZoneScopedN("HISMInstanceBufferUpload");
+                                    const u64 uploadBytes = sizeof(Mat4x4) * static_cast<u64>(leafNode.instanceTransforms.size());
+                                    leafNode.dirty = false;
+                                    ++terrain->foliage.stats.instanceBufferUploads;
+                                    ++terrain->foliage.stats.uploadedClusterBuffers;
+                                    ++terrain->foliage.stats.uploadedInstanceBuffersThisFrame;
+                                    terrain->foliage.stats.uploadBytes += uploadBytes;
+                                    if (runtimeType.renderType == Scene::FoliageRenderType::Grass)
+                                    {
+                                        ++terrain->foliage.stats.grassInstanceBufferUploads;
+                                        terrain->foliage.stats.grassUploadBytes += uploadBytes;
+                                    }
+                                }
+                            }
+
+                            for (const Scene::HISMRenderGroup& group : groupCache.groups)
+                            {
+                                if (group.subMeshIndex >= s_subMeshPrepScratch.size() || group.instances.empty())
+                                {
+                                    continue;
+                                }
+
+                                const SubMeshPrep& prep = s_subMeshPrepScratch[group.subMeshIndex];
+                                    Render::FoliageHismDrawDesc draw{};
+                                    draw.batchKey = group.batchKey;
+                                    draw.uploadRevision = group.uploadRevision;
+                                    draw.meshHandle = static_cast<u64>(foliageHandle.index);
+                                    draw.materialHandle = prep.slotMaterialAssetId.low;
+                                    draw.shaderHandle = runtimeType.shader.low;
+                                    draw.meshKey = foliageMeshKey;
+                                    draw.vertexData = foliageMeshView.vertexData;
+                                    draw.indexData = foliageMeshView.indexData;
+                                    draw.vertexStride = foliageMeshView.vertexStride;
+                                    draw.indexElementSize = foliageMeshView.indexElementSize;
+                                    draw.indexCount = group.indexCount;
+                                    draw.firstIndex = group.indexOffset;
+                                    draw.castShadows = group.castShadows;
+                                    draw.instances = Span<const Mat4x4>(group.instances.data(), group.instances.size());
+
+                                    if (prep.materialResolved)
+                                    {
+                                        draw.textureIndex = ResolveMaterialTextureIndex(prep.resolvedMaterial, renderer);
+                                        draw.baseColor = prep.resolvedMaterial.baseColor;
+                                        draw.materialType = static_cast<Render::FoliageHismDrawDesc::MaterialType>(prep.resolvedMaterial.materialType);
+                                        draw.roughness = prep.resolvedMaterial.roughness;
+                                        draw.specular = prep.resolvedMaterial.specular;
+                                        draw.metallic = prep.resolvedMaterial.metallic;
+                                        draw.alphaType = static_cast<Render::FoliageHismDrawDesc::AlphaType>(prep.resolvedMaterial.alphaType);
+                                        draw.alphaCutoff = prep.resolvedMaterial.alphaCutoff;
+                                        draw.uvType = static_cast<Render::FoliageHismDrawDesc::UVType>(prep.resolvedMaterial.uvType);
+                                        draw.uvTiling = prep.resolvedMaterial.uvTiling;
+                                        draw.uvOffset = prep.resolvedMaterial.uvOffset;
+                                        draw.uvScrollSpeed = prep.resolvedMaterial.uvScrollSpeed;
+                                        draw.uvRotationSpeed = prep.resolvedMaterial.uvRotationSpeed;
+                                        draw.emissiveColor = prep.resolvedMaterial.emissiveColor;
+                                        draw.emissiveIntensity = prep.resolvedMaterial.emissiveIntensity;
+                                        draw.emissiveTextureIndex = ResolveEmissiveTextureIndex(prep.resolvedMaterial, renderer);
+                                        draw.windEnabled = prep.resolvedMaterial.windEnabled;
+                                        draw.windDistributionType = static_cast<Render::FoliageHismDrawDesc::WindDistributionType>(prep.resolvedMaterial.windDistributionType);
+                                        draw.windAmplitude = prep.resolvedMaterial.windAmplitude;
+                                        draw.windFrequency = prep.resolvedMaterial.windFrequency;
+                                        draw.windStiffness = prep.resolvedMaterial.windStiffness;
+                                        draw.windGustStrength = prep.resolvedMaterial.windGustStrength;
+                                    }
+
+                                    draw.grassRenderEnabled = (runtimeType.renderType == Scene::FoliageRenderType::Grass);
+                                    draw.grassShaderAssetHigh = grassShaderAssetHigh;
+                                    draw.grassShaderAssetLow = grassShaderAssetLow;
+                                    draw.grassFloatCount = std::min(
+                                        static_cast<u32>(authoredType.grassFloatParameters.size()),
+                                        Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters);
+                                    for (u32 floatIndex = 0u; floatIndex < draw.grassFloatCount; ++floatIndex)
+                                    {
+                                        draw.grassFloatValues[floatIndex] = authoredType.grassFloatParameters[floatIndex].value;
+                                    }
+                                    draw.grassVectorCount = std::min(
+                                        static_cast<u32>(authoredType.grassVectorParameters.size()),
+                                        Render::BindlessMeshDrawDesc::kMaxGrassVectorParameters);
+                                    for (u32 vectorIndex = 0u; vectorIndex < draw.grassVectorCount; ++vectorIndex)
+                                    {
+                                        const glm::vec4 value = authoredType.grassVectorParameters[vectorIndex].value;
+                                        draw.grassVectorValues[vectorIndex] = Vec4(value.x, value.y, value.z, value.w);
+                                    }
+                                    draw.grassTextureCount = std::min(
+                                        static_cast<u32>(authoredType.grassTextureParameters.size()),
+                                        Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters);
+                                    for (u32 textureIndex = 0u; textureIndex < draw.grassTextureCount; ++textureIndex)
+                                    {
+                                        draw.grassTextureIndices[textureIndex] = resolveTextureSlot(
+                                            grassTextureAssetIds[textureIndex],
+                                            Genesis::kInvalidIndex);
+                                    }
+
+                                    renderer.SubmitFoliageHismDraw(draw);
+
+                                    ++terrain->foliage.stats.foliageDrawCalls;
+                                    ++terrain->foliage.stats.foliageBatches;
+                                    ++terrain->foliage.stats.submittedBatches;
+                                    ++terrain->foliage.stats.hismDrawCalls;
+                                    if (runtimeType.castShadows)
+                                    {
+                                        ++terrain->foliage.stats.foliageShadowDrawCalls;
+                                    }
+                                    if (draw.grassRenderEnabled)
+                                    {
+                                        ++terrain->foliage.stats.grassDrawCalls;
+                                        ++terrain->foliage.stats.grassIndirectDrawCalls;
+                                        ++terrain->foliage.stats.grassBatchesSubmitted;
+                                        if (runtimeType.castShadows)
+                                        {
+                                            ++terrain->foliage.stats.grassShadowDrawCalls;
+                                        }
+                                    }
+                            }
+
+                            const auto submitEnd = std::chrono::high_resolution_clock::now();
+                            hismSubmitCpuMsLocal += std::chrono::duration<double, std::milli>(submitEnd - submitStart).count();
+                        }
+
+                        terrain->foliage.stats.cellCullCpuMs = static_cast<f32>(hismCullCpuMsLocal);
+                        terrain->foliage.stats.hismCullCpuMs = static_cast<f32>(hismCullCpuMsLocal);
+                        terrain->foliage.stats.hismSubmitCpuMs = static_cast<f32>(hismSubmitCpuMsLocal);
+                        terrain->foliage.stats.submissionCpuMs = terrain->foliage.stats.hismSubmitCpuMs;
+                        terrain->foliage.stats.grassSubmissionCpuMs = terrain->foliage.stats.hismSubmitCpuMs;
+                        terrain->foliage.stats.culledInstances =
+                            (terrain->foliage.stats.totalInstances > terrain->foliage.stats.visibleInstances)
+                            ? (terrain->foliage.stats.totalInstances - terrain->foliage.stats.visibleInstances)
+                            : 0u;
+                        terrain->foliage.stats.foliageCpuTimeMs =
+                            terrain->foliage.stats.foliageUpdateCpuMs
+                            + terrain->foliage.stats.hismCullCpuMs
+                            + terrain->foliage.stats.hismSubmitCpuMs;
+
+                        foliageVisibleInstances += terrain->foliage.stats.visibleInstances;
+                        foliageCulledInstances += terrain->foliage.stats.culledInstances;
+                        foliageDrawCalls += terrain->foliage.stats.foliageDrawCalls;
+                        foliageBatches += terrain->foliage.stats.foliageBatches;
+                        foliageCellsTotal += terrain->foliage.stats.totalClusterNodes;
+                        grassCellsTotal += terrain->foliage.stats.grassCellsTotal;
+                        foliageCellsVisible += terrain->foliage.stats.visibleCells;
+                        grassCellsVisible += terrain->foliage.stats.visibleGrassCells;
+                        grassCellsChecked += terrain->foliage.stats.grassCellsChecked;
+                        dirtyFoliageCells += terrain->foliage.stats.foliageDirtyClusters;
+                        foliageCellBatchesRebuilt += terrain->foliage.stats.rebuiltCellBatches;
+                        grassCellBatchesRebuilt += terrain->foliage.stats.rebuiltGrassBatches;
+                        visibleGrassInstances += terrain->foliage.stats.visibleGrassInstances;
+                        grassInstancesSubmitted += terrain->foliage.stats.grassSubmittedInstances;
+                        grassInstancesSkippedByCellCulling += terrain->foliage.stats.culledInstances;
+                        foliageInstanceBufferUploads += terrain->foliage.stats.instanceBufferUploads;
+                        grassInstanceBufferUploads += terrain->foliage.stats.grassInstanceBufferUploads;
+                        foliageUploadBytes += terrain->foliage.stats.uploadBytes;
+                        grassUploadBytes += terrain->foliage.stats.grassUploadBytes;
+                        foliageVectorReallocations += terrain->foliage.stats.vectorReallocations;
+                        foliageDescriptorUpdates += terrain->foliage.stats.descriptorUpdates;
+                        foliageMaterialBinds += terrain->foliage.stats.materialBinds;
+                        foliageShaderBinds += terrain->foliage.stats.shaderBinds;
+                        grassSortingCount += terrain->foliage.stats.grassSortingCount;
+                        grassCollisionRegistrations += terrain->foliage.stats.grassCollisionRegistrations;
+                        grassRaycastRegistrations += terrain->foliage.stats.grassRaycastRegistrations;
+                        grassDebugRowsDrawn += terrain->foliage.stats.grassDebugRowsDrawn;
+                        shadowCastingFoliageInstances += terrain->foliage.stats.shadowCastingInstances;
+                        foliageShadowDrawCalls += terrain->foliage.stats.foliageShadowDrawCalls;
+                        grassShadowDrawCalls += terrain->foliage.stats.grassShadowDrawCalls;
+                        foliageTypeCount += terrain->foliage.stats.foliageTypeCount;
+                        foliageHismTreeCount += terrain->foliage.stats.hismTreeCount;
+                        foliageClusterNodeCount += terrain->foliage.stats.totalClusterNodes;
+                        foliageVisibleLeafNodes += terrain->foliage.stats.visibleLeafNodes;
+                        foliageUploadedClusterBuffers += terrain->foliage.stats.uploadedClusterBuffers;
+                        foliageHismDrawCalls += terrain->foliage.stats.hismDrawCalls;
+                        foliageHismSubmittedInstances += terrain->foliage.stats.hismSubmittedInstances;
+                        foliageVisibleClusters += terrain->foliage.stats.foliageVisibleClusters;
+                        foliageDirtyClusters += terrain->foliage.stats.foliageDirtyClusters;
+                        foliageRebuiltClustersThisFrame += terrain->foliage.stats.rebuiltClustersThisFrame;
+                        foliageUploadedInstanceBuffersThisFrame += terrain->foliage.stats.uploadedInstanceBuffersThisFrame;
+                        foliageSubmittedBatches += terrain->foliage.stats.submittedBatches;
+                        foliageSubmittedInstances += terrain->foliage.stats.submittedInstances;
+                        foliageGrassSubmittedInstances += terrain->foliage.stats.grassSubmittedInstances;
+                        foliageTreeSubmittedInstances += terrain->foliage.stats.treeSubmittedInstances;
+                        foliageCpuTimeMs += terrain->foliage.stats.foliageCpuTimeMs;
+                        foliageCellCullCpuMs += terrain->foliage.stats.cellCullCpuMs;
+                        foliageBatchRebuildCpuMs += terrain->foliage.stats.batchRebuildCpuMs;
+                        foliageInstanceUploadCpuMs += terrain->foliage.stats.instanceUploadCpuMs;
+                        foliageSubmissionCpuMs += terrain->foliage.stats.submissionCpuMs;
+                        foliageHismCullCpuMs += terrain->foliage.stats.hismCullCpuMs;
+                        foliageHismSubmitCpuMs += terrain->foliage.stats.hismSubmitCpuMs;
+                        foliagePaintingCpuMs += terrain->foliage.stats.paintingCpuMs;
+                        foliageEraseQueryCpuMs += terrain->foliage.stats.eraseQueryCpuMs;
+                    }
 
                     return;
                 }
 
                 Asset::AssetHandleBase handle = Asset::AssetHandleBase::Invalid();
                 const bool usingBuiltInPrimitiveMesh = !mesh.meshAssetId.IsValid();
+                Asset::AssetID sourceMeshAssetId = mesh.meshAssetId;
 
                 if (mesh.meshAssetId.IsValid())
                 {
-                    if (m_assetManager == nullptr)
+                    if (m_assetManager == nullptr || m_assetDatabase == nullptr)
                     {
                         return;
                     }
 
-                    const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(
-                        mesh.meshAssetId);
-                    handle = runtimeHandle.ToBase();
+                    const Asset::AssetDescriptor* descriptor = m_assetDatabase->FindByID(mesh.meshAssetId);
+                    if (descriptor == nullptr)
+                    {
+                        return;
+                    }
+
+                    const std::vector<Asset::MeshLOD> meshLods = BuildEffectiveMeshLods(*descriptor);
+                    if (meshLods.empty())
+                    {
+                        return;
+                    }
+
+                    std::vector<float> lodDistances{};
+                    lodDistances.reserve(meshLods.size());
+                    for (const Asset::MeshLOD& lod : meshLods)
+                    {
+                        lodDistances.push_back(std::max(lod.distance, 0.0f));
+                    }
+
+                    const u32 maxLod = static_cast<u32>(meshLods.size() - 1u);
+                    const u32 currentLod = std::min(mesh.currentLOD, maxLod);
+                    u32 selectedLod = currentLod;
+
+                    if (mesh.previewLOD >= 0)
+                    {
+                        selectedLod = std::min(static_cast<u32>(mesh.previewLOD), maxLod);
+                    }
+                    else if (!mesh.enableLOD)
+                    {
+                        selectedLod = 0u;
+                    }
+                    else
+                    {
+                        const Vec3 meshCenter = transform.worldMatrix.TransformPoint(Vec3::Zero());
+                        const f32 distance = glm::length(activeRenderCameraPosition - meshCenter);
+                        selectedLod = Scene::SelectLODByDistance(
+                            lodDistances,
+                            distance,
+                            currentLod,
+                            mesh.lodHysteresis);
+                    }
+
+                    bool resolved = false;
+                    for (i32 lodIndex = static_cast<i32>(selectedLod); lodIndex >= 0; --lodIndex)
+                    {
+                        const Asset::AssetID candidateAsset = meshLods[static_cast<usize>(lodIndex)].mesh;
+                        if (!candidateAsset.IsValid())
+                        {
+                            continue;
+                        }
+
+                        const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(candidateAsset);
+                        const Asset::AssetHandleBase candidateHandle = runtimeHandle.ToBase();
+                        if (!candidateHandle.IsValid())
+                        {
+                            continue;
+                        }
+
+                        handle = candidateHandle;
+                        mesh.currentLOD = static_cast<u32>(lodIndex);
+                        sourceMeshAssetId = candidateAsset;
+                        resolved = true;
+                        break;
+                    }
+
+                    if (!resolved)
+                    {
+                        return;
+                    }
                 }
                 else
                 {
                     handle = GetPrimitiveMeshHandle(*m_ctx, mesh.geometryType);
                 }
 
-                submitResolvedMeshHandle(handle, usingBuiltInPrimitiveMesh, mesh.meshAssetId);
+                submitResolvedMeshHandle(handle, usingBuiltInPrimitiveMesh, sourceMeshAssetId);
             });
+
+        if (activeRenderSettings != nullptr)
+        {
+            activeRenderSettings->terrainTotalChunks = terrainTotalChunks;
+            activeRenderSettings->terrainVisibleChunks = terrainVisibleChunks;
+            activeRenderSettings->terrainSubmittedChunks = terrainSubmittedChunks;
+            activeRenderSettings->terrainCulledChunks = terrainCulledChunks;
+            activeRenderSettings->terrainSubmittedDraws = terrainSubmittedDraws;
+            activeRenderSettings->terrainBatchCount = terrainBatchCount;
+            activeRenderSettings->terrainPipelineBinds = terrainPipelineBinds;
+            activeRenderSettings->terrainMaterialBinds = terrainMaterialBinds;
+            activeRenderSettings->terrainDescriptorBinds = terrainDescriptorBinds;
+            activeRenderSettings->terrainIndexBufferBinds = terrainIndexBufferBinds;
+            activeRenderSettings->terrainVertexBufferBinds = terrainVertexBufferBinds;
+            activeRenderSettings->terrainSubmittedTriangles = terrainSubmittedTriangles;
+            activeRenderSettings->terrainSubmittedVertices = terrainSubmittedVertices;
+            activeRenderSettings->terrainLodDistribution = terrainLodDistribution;
+            activeRenderSettings->foliageTotalInstances = foliageTotalInstances;
+            activeRenderSettings->foliageVisibleInstances = foliageVisibleInstances;
+            activeRenderSettings->foliageCulledInstances = foliageCulledInstances;
+            activeRenderSettings->foliageDrawCalls = foliageDrawCalls;
+            activeRenderSettings->foliageBatches = foliageBatches;
+            activeRenderSettings->foliageCellsTotal = foliageCellsTotal;
+            activeRenderSettings->grassCellsTotal = grassCellsTotal;
+            activeRenderSettings->foliageCellsVisible = foliageCellsVisible;
+            activeRenderSettings->grassCellsVisible = grassCellsVisible;
+            activeRenderSettings->grassCellsChecked = grassCellsChecked;
+            activeRenderSettings->dirtyFoliageCells = dirtyFoliageCells;
+            activeRenderSettings->foliageCellBatchesRebuilt = foliageCellBatchesRebuilt;
+            activeRenderSettings->grassCellBatchesRebuilt = grassCellBatchesRebuilt;
+            activeRenderSettings->grassInstanceCount = grassInstanceCount;
+            activeRenderSettings->visibleGrassInstances = visibleGrassInstances;
+            activeRenderSettings->treeInstanceCount = treeInstanceCount;
+            activeRenderSettings->grassInstancesSubmitted = grassInstancesSubmitted;
+            activeRenderSettings->grassInstancesSkippedByCellCulling = grassInstancesSkippedByCellCulling;
+            activeRenderSettings->foliageInstanceBufferUploads = foliageInstanceBufferUploads;
+            activeRenderSettings->grassInstanceBufferUploads = grassInstanceBufferUploads;
+            activeRenderSettings->foliageUploadBytes = foliageUploadBytes;
+            activeRenderSettings->grassUploadBytes = grassUploadBytes;
+            activeRenderSettings->foliageVectorReallocations = foliageVectorReallocations;
+            activeRenderSettings->foliageDescriptorUpdates = foliageDescriptorUpdates;
+            activeRenderSettings->foliageMaterialBinds = foliageMaterialBinds;
+            activeRenderSettings->foliageShaderBinds = foliageShaderBinds;
+            activeRenderSettings->grassSortingCount = grassSortingCount;
+            activeRenderSettings->grassCollisionRegistrations = grassCollisionRegistrations;
+            activeRenderSettings->grassRaycastRegistrations = grassRaycastRegistrations;
+            activeRenderSettings->grassDebugRowsDrawn = grassDebugRowsDrawn;
+            activeRenderSettings->shadowCastingFoliageInstances = shadowCastingFoliageInstances;
+            activeRenderSettings->foliageShadowDrawCalls = foliageShadowDrawCalls;
+            activeRenderSettings->grassShadowDrawCalls = grassShadowDrawCalls;
+            activeRenderSettings->foliageTypeCount = foliageTypeCount;
+            activeRenderSettings->foliageHismTreeCount = foliageHismTreeCount;
+            activeRenderSettings->foliageClusterNodeCount = foliageClusterNodeCount;
+            activeRenderSettings->foliageVisibleLeafNodes = foliageVisibleLeafNodes;
+            activeRenderSettings->foliageUploadedClusterBuffers = foliageUploadedClusterBuffers;
+            activeRenderSettings->foliageHismDrawCalls = foliageHismDrawCalls;
+            activeRenderSettings->foliageHismSubmittedInstances = foliageHismSubmittedInstances;
+            activeRenderSettings->foliageVisibleClusters = foliageVisibleClusters;
+            activeRenderSettings->foliageDirtyClusters = foliageDirtyClusters;
+            activeRenderSettings->foliageRebuiltClustersThisFrame = foliageRebuiltClustersThisFrame;
+            activeRenderSettings->foliageUploadedInstanceBuffersThisFrame = foliageUploadedInstanceBuffersThisFrame;
+            activeRenderSettings->foliageSubmittedBatches = foliageSubmittedBatches;
+            activeRenderSettings->foliageSubmittedInstances = foliageSubmittedInstances;
+            activeRenderSettings->foliageGrassSubmittedInstances = foliageGrassSubmittedInstances;
+            activeRenderSettings->foliageTreeSubmittedInstances = foliageTreeSubmittedInstances;
+            activeRenderSettings->foliageCpuTimeMs = foliageCpuTimeMs;
+            activeRenderSettings->foliageCellCullCpuMs = foliageCellCullCpuMs;
+            activeRenderSettings->foliageBatchRebuildCpuMs = foliageBatchRebuildCpuMs;
+            activeRenderSettings->foliageInstanceUploadCpuMs = foliageInstanceUploadCpuMs;
+            activeRenderSettings->foliageSubmissionCpuMs = foliageSubmissionCpuMs;
+            activeRenderSettings->foliageHismCullCpuMs = foliageHismCullCpuMs;
+            activeRenderSettings->foliageHismSubmitCpuMs = foliageHismSubmitCpuMs;
+            activeRenderSettings->foliagePaintingCpuMs = foliagePaintingCpuMs;
+            activeRenderSettings->foliageEraseQueryCpuMs = foliageEraseQueryCpuMs;
+            if (m_ctx->renderer != nullptr)
+            {
+                const Render::BindlessMeshStats bindlessStats =
+                    m_ctx->renderer->GetLastFrameBindlessMeshStats();
+                const Render::RendererFrameDiagnostics rendererDiag =
+                    m_ctx->renderer->GetLastFrameDiagnostics();
+                activeRenderSettings->bindlessTotalSubmittedItems = bindlessStats.totalSubmittedMeshItems;
+                activeRenderSettings->bindlessStaticMeshItems = bindlessStats.staticMeshItems;
+                activeRenderSettings->bindlessTerrainItems = bindlessStats.terrainItems;
+                activeRenderSettings->bindlessFoliageItems = bindlessStats.foliageItems;
+                activeRenderSettings->bindlessGrassItems = bindlessStats.grassItems;
+                activeRenderSettings->bindlessDrawCalls = bindlessStats.drawCalls;
+                activeRenderSettings->bindlessPipelineBinds = bindlessStats.pipelineBindCount;
+                activeRenderSettings->bindlessVertexIndexBufferBinds = bindlessStats.vertexIndexBufferBindCount;
+                activeRenderSettings->bindlessSortTimeMs = bindlessStats.sortTimeMs;
+                activeRenderSettings->bindlessMaterialLookupTimeMs = bindlessStats.materialLookupTimeMs;
+                activeRenderSettings->bindlessDescriptorLookupTimeMs = bindlessStats.descriptorLookupTimeMs;
+
+                activeRenderSettings->diagCommandBuffersSubmitted = rendererDiag.commandBuffersSubmitted;
+                activeRenderSettings->diagRenderQueuesSubmitted = rendererDiag.renderQueuesSubmitted;
+                activeRenderSettings->diagDrawCallsSubmitted = rendererDiag.drawCallsSubmitted;
+                activeRenderSettings->diagDescriptorSetsAllocated = rendererDiag.descriptorSetsAllocated;
+                activeRenderSettings->diagDescriptorSetsUpdated = rendererDiag.descriptorSetsUpdated;
+                activeRenderSettings->diagBuffersCreated = rendererDiag.buffersCreated;
+                activeRenderSettings->diagBuffersDestroyed = rendererDiag.buffersDestroyed;
+                activeRenderSettings->diagTexturesCreated = rendererDiag.texturesCreated;
+                activeRenderSettings->diagTexturesDestroyed = rendererDiag.texturesDestroyed;
+                activeRenderSettings->diagStagingUploads = rendererDiag.stagingUploads;
+                activeRenderSettings->diagDeletionQueueSize = rendererDiag.deletionQueueSize;
+                activeRenderSettings->diagFramesInFlight = rendererDiag.framesInFlight;
+                activeRenderSettings->diagFrameFenceWaitMs = rendererDiag.frameFenceWaitTimeMs;
+                activeRenderSettings->diagAcquireImageMs = rendererDiag.acquireImageTimeMs;
+                activeRenderSettings->diagPresentMs = rendererDiag.presentTimeMs;
+                activeRenderSettings->diagGpuFrameMs = rendererDiag.gpuFrameTimeMs;
+                activeRenderSettings->diagCpuFrameMs = rendererDiag.cpuFrameTimeMs;
+            }
+        }
 
         auto tryResolvePrimitiveMesh = [&](Scene::MeshGeometryType primitiveType,
                                            Asset::GenaMeshView& outMeshView,
@@ -6837,8 +9753,7 @@ void EditorApp::RunFrame()
                 }
                 if (m_showFoliagePanel)
                 {
-                    ImGui::Begin(kFoliageWindowName, &m_showFoliagePanel);
-                    ImGui::End();
+                    DrawFoliagePanel();
                 }
                 if (m_showRenderSettingsPanel)
                 {
@@ -7028,6 +9943,8 @@ void EditorApp::RunFrame()
     }
 
     // ── Draw scene meshes + ImGui overlay ───────────────────────────────
+    renderer.DrawSubmittedFoliageBatches();
+    renderer.DrawSubmittedGrassBatches();
     renderer.DrawSubmittedBindlessMeshes();
     renderer.ImGuiRenderPass();
     renderer.EndFrame();
@@ -9018,9 +11935,7 @@ bool EditorApp::IsTerrainEntitySelected() const
     }
 
     const ECS::Registry& registry = *m_ctx->registry;
-    return registry.IsAlive(m_state.selectedEntity)
-        && (registry.HasComponent<Scene::TerrainComponent>(m_state.selectedEntity)
-            || IsTerrainPatchEntity(registry, m_state.selectedEntity));
+    return IsTerrainPatchEntity(registry, m_state.selectedEntity);
 }
 
 bool EditorApp::IsTerrainCreationStateValid() const
@@ -9124,6 +12039,764 @@ void EditorApp::DrawTerrainPanel()
     else
     {
         DrawImportTerrainUI();
+    }
+
+    ImGui::End();
+}
+
+void EditorApp::DrawFoliagePanel()
+{
+    if (!ImGui::Begin(kFoliageWindowName, &m_showFoliagePanel))
+    {
+        ImGui::End();
+        return;
+    }
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        ImGui::TextDisabled("Foliage editor is unavailable without an active registry.");
+        ImGui::End();
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity foliageTerrainEntity = ResolveFoliageTerrainEntity(
+        registry,
+        m_state.selectedEntity,
+        m_lastTerrainEditorEntity);
+    if (!foliageTerrainEntity.IsValid())
+    {
+        ImGui::TextDisabled("No foliage owner available.");
+        ImGui::TextDisabled("Select a mesh or terrain patch once, then paint foliage on terrain or static meshes.");
+        ImGui::End();
+        return;
+    }
+
+    m_lastTerrainEditorEntity = foliageTerrainEntity;
+
+    if (foliageTerrainEntity != m_state.selectedEntity)
+    {
+        if (const auto* terrainName = registry.TryGetComponent<Scene::NameComponent>(foliageTerrainEntity))
+        {
+            ImGui::TextDisabled("Foliage Data Owner: %s", terrainName->name);
+        }
+        else
+        {
+            ImGui::TextDisabled("Foliage Data Owner: (unnamed entity)");
+        }
+    }
+
+    Scene::TerrainComponent* terrain = TryGetFoliageOwnerComponent(
+        registry,
+        foliageTerrainEntity);
+    if (terrain == nullptr)
+    {
+        const bool canCreateFoliageOwner =
+            registry.HasComponent<Scene::MeshComponent>(foliageTerrainEntity)
+            && registry.HasComponent<Scene::TransformComponent>(foliageTerrainEntity);
+
+        if (!canCreateFoliageOwner)
+        {
+            ImGui::TextDisabled("Active foliage owner is missing required mesh/transform data.");
+            ImGui::End();
+            return;
+        }
+
+        ImGui::TextDisabled("This mesh does not have foliage data yet.");
+        if (ImGui::Button("Enable Foliage On Selected Mesh"))
+        {
+            bool createdFoliageOwner = false;
+            terrain = TryGetOrCreateFoliageOwnerComponent(
+                registry,
+                foliageTerrainEntity,
+                createdFoliageOwner);
+            if (createdFoliageOwner)
+            {
+                m_state.sceneDirty = true;
+            }
+        }
+
+        if (terrain == nullptr)
+        {
+            ImGui::End();
+            return;
+        }
+    }
+
+    Scene::TerrainFoliageComponent& foliage = terrain->foliage;
+    const int foliageTypeCount = static_cast<int>(foliage.foliageTypes.size());
+    if (foliageTypeCount == 0)
+    {
+        m_foliageEditorState.selectedFoliageType = -1;
+    }
+    else
+    {
+        m_foliageEditorState.selectedFoliageType = std::clamp(
+            m_foliageEditorState.selectedFoliageType,
+            0,
+            foliageTypeCount - 1);
+    }
+
+    bool dataChanged = false;
+    bool fullRebuildRequested = false;
+    struct FoliageMeshSlotLayout
+    {
+        struct Slot
+        {
+            u32 slotIndex = 0u;
+            std::string label{};
+        };
+
+        u32 slotCount = 0u;
+        bool hasMeshMetadata = false;
+        std::vector<Slot> slots{};
+    };
+
+    auto resolveFoliageMeshSlotLayout = [&](Asset::AssetID meshAssetId) -> FoliageMeshSlotLayout
+    {
+        FoliageMeshSlotLayout layout{};
+        if (!meshAssetId.IsValid() || m_assetManager == nullptr || m_ctx->assetRegistry == nullptr)
+        {
+            return layout;
+        }
+
+        const auto runtimeHandle = m_assetManager->GetAsset<Asset::GenaRuntimeAssetTag>(meshAssetId);
+        const Asset::AssetHandleBase handle = runtimeHandle.ToBase();
+        if (!handle.IsValid())
+        {
+            return layout;
+        }
+
+        const u64 meshKey = BuildAssetKey(meshAssetId);
+        Asset::GenaMeshView meshView{};
+        bool meshValid = false;
+
+        auto cacheIt = s_meshViewCache.find(meshKey);
+        if (cacheIt != s_meshViewCache.end())
+        {
+            meshView = cacheIt->second.mesh;
+            meshValid = cacheIt->second.valid;
+        }
+
+        if (!meshValid)
+        {
+            const auto stateResult = m_ctx->assetRegistry->GetState(handle);
+            if (stateResult.IsOk() && stateResult.Value() == Asset::AssetLoadState::Loaded)
+            {
+                const auto dataResult = m_ctx->assetRegistry->GetBinaryData(handle);
+                if (dataResult.IsOk())
+                {
+                    const Span<const u8> data = dataResult.Value();
+                    if (data.Data() != nullptr && data.Size() > 0)
+                    {
+                        CachedMeshView cached{};
+                        cached.ownedBytes.assign(data.Data(), data.Data() + data.Size());
+                        if (TryParseMeshViewFromOwnedBytes(cached.ownedBytes, cached.mesh, cached.valid))
+                        {
+                            meshView = cached.mesh;
+                            meshValid = true;
+                            s_meshViewCache.insert_or_assign(meshKey, std::move(cached));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!meshValid || meshView.subMeshCount == 0 || meshView.subMeshData.Data() == nullptr)
+        {
+            return layout;
+        }
+
+        layout.hasMeshMetadata = true;
+        u32 maxMaterialIndex = 0u;
+        std::unordered_map<u32, std::string> slotLabelByIndex{};
+        for (u32 subMeshIndex = 0u; subMeshIndex < meshView.subMeshCount; ++subMeshIndex)
+        {
+            const Asset::GenaMeshSubMesh subMesh = meshView.GetSubMesh(subMeshIndex);
+            maxMaterialIndex = std::max(maxMaterialIndex, subMesh.materialIndex);
+
+            auto& slotLabel = slotLabelByIndex[subMesh.materialIndex];
+            if (slotLabel.empty())
+            {
+                char subMeshName[64] = {};
+                if (meshView.TryGetSubMeshName(subMeshIndex, subMeshName, sizeof(subMeshName))
+                    && subMeshName[0] != '\0')
+                {
+                    slotLabel = subMeshName;
+                }
+            }
+        }
+
+        layout.slotCount = std::max(maxMaterialIndex + 1u, 1u);
+        layout.slots.reserve(slotLabelByIndex.size());
+        for (const auto& [slotIndex, slotName] : slotLabelByIndex)
+        {
+            FoliageMeshSlotLayout::Slot slot{};
+            slot.slotIndex = slotIndex;
+            if (!slotName.empty())
+            {
+                slot.label = slotName;
+            }
+            layout.slots.push_back(std::move(slot));
+        }
+
+        std::sort(
+            layout.slots.begin(),
+            layout.slots.end(),
+            [](const FoliageMeshSlotLayout::Slot& lhs, const FoliageMeshSlotLayout::Slot& rhs)
+            {
+                return lhs.slotIndex < rhs.slotIndex;
+            });
+
+        return layout;
+    };
+
+    if (ImGui::CollapsingHeader("Tool Mode", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const char* currentLabel = "Paint";
+        switch (m_foliageEditorState.toolMode)
+        {
+            case Scene::FoliagePlacementMode::Paint: currentLabel = "Paint"; break;
+            case Scene::FoliagePlacementMode::Erase: currentLabel = "Erase"; break;
+            case Scene::FoliagePlacementMode::Single: currentLabel = "Single"; break;
+            default: break;
+        }
+
+        if (ImGui::BeginCombo("Mode", currentLabel))
+        {
+            const Scene::FoliagePlacementMode modes[] = {
+                Scene::FoliagePlacementMode::Paint,
+                Scene::FoliagePlacementMode::Erase,
+                Scene::FoliagePlacementMode::Single,
+            };
+
+            for (Scene::FoliagePlacementMode mode : modes)
+            {
+                const char* label = "Paint";
+                switch (mode)
+                {
+                    case Scene::FoliagePlacementMode::Paint: label = "Paint"; break;
+                    case Scene::FoliagePlacementMode::Erase: label = "Erase"; break;
+                    case Scene::FoliagePlacementMode::Single: label = "Single"; break;
+                    default: break;
+                }
+
+                const bool selected = (m_foliageEditorState.toolMode == mode);
+                if (ImGui::Selectable(label, selected))
+                {
+                    m_foliageEditorState.toolMode = mode;
+                }
+                if (selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+
+            ImGui::EndCombo();
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Brush Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static_cast<void>(ImGui::DragFloat("Brush Size", &m_foliageEditorState.brushSize, 0.1f, 0.1f, 100000.0f, "%.2f"));
+        static_cast<void>(ImGui::SliderFloat("Brush Strength", &m_foliageEditorState.brushStrength, 0.0f, 1.0f, "%.2f"));
+        static_cast<void>(ImGui::DragFloat("Density", &m_foliageEditorState.brushDensity, 0.01f, 0.0f, 1000.0f, "%.2f"));
+        m_foliageEditorState.brushSize = std::max(m_foliageEditorState.brushSize, 0.1f);
+        m_foliageEditorState.brushStrength = std::clamp(m_foliageEditorState.brushStrength, 0.0f, 1.0f);
+        m_foliageEditorState.brushDensity = std::max(m_foliageEditorState.brushDensity, 0.0f);
+    }
+
+    if (ImGui::CollapsingHeader("Selected Foliage Type Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        const int selectedIndex = m_foliageEditorState.selectedFoliageType;
+        if (selectedIndex < 0 || selectedIndex >= static_cast<int>(foliage.foliageTypes.size()))
+        {
+            ImGui::TextDisabled("No foliage type selected.");
+        }
+        else
+        {
+            Scene::FoliageType& type = foliage.foliageTypes[static_cast<usize>(selectedIndex)];
+
+            char nameBuffer[128] = {};
+            std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", type.name.c_str());
+            if (ImGui::InputText("Name", nameBuffer, sizeof(nameBuffer)))
+            {
+                type.name = (nameBuffer[0] != '\0') ? nameBuffer : "Foliage";
+                dataChanged = true;
+            }
+
+            const bool meshChanged = DrawTerrainAssetPicker(
+                "Mesh",
+                "PickFoliageTypeMesh",
+                m_assetDatabase,
+                Asset::GenaAssetType::Mesh,
+                type.mesh);
+            dataChanged |= meshChanged;
+
+            const FoliageMeshSlotLayout slotLayout = type.mesh.IsValid()
+                ? resolveFoliageMeshSlotLayout(type.mesh)
+                : FoliageMeshSlotLayout{};
+            const u32 resolvedMaterialSlotCount = slotLayout.slotCount;
+            const u32 materialSlotCount = (resolvedMaterialSlotCount > 0u)
+                ? resolvedMaterialSlotCount
+                : static_cast<u32>(std::max<usize>(type.materialSlots.size(), 1u));
+            if (type.materialSlots.size() < static_cast<usize>(materialSlotCount))
+            {
+                type.materialSlots.resize(static_cast<usize>(materialSlotCount), Asset::AssetID::Invalid());
+                dataChanged = true;
+            }
+            else if (resolvedMaterialSlotCount > 0u
+                && type.materialSlots.size() != static_cast<usize>(materialSlotCount))
+            {
+                type.materialSlots.resize(static_cast<usize>(materialSlotCount), Asset::AssetID::Invalid());
+                dataChanged = true;
+            }
+            if (!type.materialSlots.empty()
+                && !type.materialSlots[0].IsValid()
+                && type.material.IsValid())
+            {
+                type.materialSlots[0] = type.material;
+                dataChanged = true;
+            }
+
+            ImGui::TextDisabled("Material Slots: %u", materialSlotCount);
+            if (!slotLayout.slots.empty())
+            {
+                for (const FoliageMeshSlotLayout::Slot& slotInfo : slotLayout.slots)
+                {
+                    if (slotInfo.slotIndex >= type.materialSlots.size())
+                    {
+                        continue;
+                    }
+
+                    char slotLabel[160] = {};
+                    if (!slotInfo.label.empty())
+                    {
+                        std::snprintf(
+                            slotLabel,
+                            sizeof(slotLabel),
+                            "Material Slot %u (%s)",
+                            slotInfo.slotIndex,
+                            slotInfo.label.c_str());
+                    }
+                    else
+                    {
+                        std::snprintf(slotLabel, sizeof(slotLabel), "Material Slot %u", slotInfo.slotIndex);
+                    }
+
+                    char slotPickerKey[96] = {};
+                    std::snprintf(
+                        slotPickerKey,
+                        sizeof(slotPickerKey),
+                        "PickFoliageTypeMaterialSlot_%u",
+                        slotInfo.slotIndex);
+                    dataChanged |= DrawTerrainAssetPicker(
+                        slotLabel,
+                        slotPickerKey,
+                        m_assetDatabase,
+                        Asset::GenaAssetType::Material,
+                        type.materialSlots[slotInfo.slotIndex]);
+                }
+            }
+            else
+            {
+                for (u32 slotIndex = 0u; slotIndex < materialSlotCount; ++slotIndex)
+                {
+                    char slotLabel[64] = {};
+                    std::snprintf(slotLabel, sizeof(slotLabel), "Material Slot %u", slotIndex);
+                    char slotPickerKey[96] = {};
+                    std::snprintf(slotPickerKey, sizeof(slotPickerKey), "PickFoliageTypeMaterialSlot_%u", slotIndex);
+                    dataChanged |= DrawTerrainAssetPicker(
+                        slotLabel,
+                        slotPickerKey,
+                        m_assetDatabase,
+                        Asset::GenaAssetType::Material,
+                        type.materialSlots[slotIndex]);
+                }
+            }
+            type.material = !type.materialSlots.empty()
+                ? type.materialSlots[0]
+                : Asset::AssetID::Invalid();
+
+            const char* renderTypeLabel = (type.renderType == Scene::FoliageRenderType::Mesh) ? "Mesh" : "Grass";
+            if (ImGui::BeginCombo("Render Type", renderTypeLabel))
+            {
+                const bool meshSelected = (type.renderType == Scene::FoliageRenderType::Mesh);
+                if (ImGui::Selectable("Mesh", meshSelected))
+                {
+                    type.renderType = Scene::FoliageRenderType::Mesh;
+                    dataChanged = true;
+                }
+                if (meshSelected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+
+                const bool grassSelected = (type.renderType == Scene::FoliageRenderType::Grass);
+                if (ImGui::Selectable("Grass", grassSelected))
+                {
+                    type.renderType = Scene::FoliageRenderType::Grass;
+                    Scene::ApplyFoliageTypeDefaults(type);
+                    dataChanged = true;
+                }
+                if (grassSelected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+
+                ImGui::EndCombo();
+            }
+
+            dataChanged |= ImGui::DragFloat("Density##TypeDensity", &type.density, 0.01f, 0.0f, 1000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Min Scale", &type.minScale, 0.01f, 0.0f, 1000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Max Scale", &type.maxScale, 0.01f, 0.0f, 1000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Min Spacing", &type.minSpacing, 0.01f, 0.0f, 1000.0f, "%.2f");
+            dataChanged |= ImGui::Checkbox("Random Yaw", &type.randomYaw);
+            dataChanged |= ImGui::Checkbox("Align To Surface", &type.alignToSurface);
+            dataChanged |= ImGui::Checkbox("Cast Shadows", &type.castShadows);
+            dataChanged |= ImGui::Checkbox("Enable Collisions", &type.enableCollisions);
+            dataChanged |= ImGui::Checkbox("Paint On Terrain", &type.paintOnTerrain);
+            dataChanged |= ImGui::Checkbox("Paint On Static Meshes", &type.paintOnStaticMeshes);
+            dataChanged |= ImGui::DragFloat("Min Slope", &type.minSlope, 0.25f, 0.0f, 90.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Max Slope", &type.maxSlope, 0.25f, 0.0f, 90.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Min Height", &type.minHeight, 1.0f, -100000.0f, 100000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Max Height", &type.maxHeight, 1.0f, -100000.0f, 100000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Cull Start Distance", &type.cullStartDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
+            dataChanged |= ImGui::DragFloat("Cull End Distance", &type.cullEndDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
+            dataChanged |= ImGui::Checkbox("Use Layer Mask", &type.useLayerMask);
+
+            ImGui::BeginDisabled(!type.useLayerMask || !type.paintOnTerrain);
+            dataChanged |= ImGui::InputInt("Terrain Layer Index", &type.terrainLayerIndex);
+            dataChanged |= ImGui::DragFloat("Minimum Layer Weight", &type.minLayerWeight, 0.01f, 0.0f, 1.0f, "%.2f");
+            ImGui::EndDisabled();
+            if (type.useLayerMask)
+            {
+                ImGui::TextDisabled("Layer masks only affect terrain placement.");
+            }
+
+            if (type.renderType == Scene::FoliageRenderType::Grass)
+            {
+                dataChanged |= DrawTerrainAssetPicker(
+                    "Grass Shader",
+                    "PickFoliageTypeGrassShader",
+                    m_assetDatabase,
+                    Asset::GenaAssetType::Shader,
+                    type.grassShader);
+
+                if (ImGui::TreeNode("Grass Float Parameters"))
+                {
+                    int removeFloatIndex = -1;
+                    for (int parameterIndex = 0;
+                         parameterIndex < static_cast<int>(type.grassFloatParameters.size());
+                         ++parameterIndex)
+                    {
+                        Scene::FoliageType::GrassFloatParameter& parameter =
+                            type.grassFloatParameters[static_cast<usize>(parameterIndex)];
+                        ImGui::PushID(parameterIndex);
+
+                        char parameterNameBuffer[64] = {};
+                        std::snprintf(parameterNameBuffer, sizeof(parameterNameBuffer), "%s", parameter.name.c_str());
+                        if (ImGui::InputText("Name##GrassFloatName", parameterNameBuffer, sizeof(parameterNameBuffer)))
+                        {
+                            parameter.name = (parameterNameBuffer[0] != '\0') ? parameterNameBuffer : "Float";
+                            dataChanged = true;
+                        }
+                        if (ImGui::DragFloat("Value##GrassFloatValue", &parameter.value, 0.01f, -100000.0f, 100000.0f, "%.3f"))
+                        {
+                            dataChanged = true;
+                        }
+                        if (ImGui::Button("Remove##GrassFloatRemove"))
+                        {
+                            removeFloatIndex = parameterIndex;
+                        }
+                        ImGui::Separator();
+
+                        ImGui::PopID();
+                    }
+
+                    if (removeFloatIndex >= 0)
+                    {
+                        type.grassFloatParameters.erase(
+                            type.grassFloatParameters.begin() + removeFloatIndex);
+                        dataChanged = true;
+                    }
+
+                    if (ImGui::Button("Add Float Parameter##AddGrassFloat"))
+                    {
+                        type.grassFloatParameters.push_back(Scene::FoliageType::GrassFloatParameter{});
+                        dataChanged = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNode("Grass Vector Parameters"))
+                {
+                    int removeVectorIndex = -1;
+                    for (int parameterIndex = 0;
+                         parameterIndex < static_cast<int>(type.grassVectorParameters.size());
+                         ++parameterIndex)
+                    {
+                        Scene::FoliageType::GrassVectorParameter& parameter =
+                            type.grassVectorParameters[static_cast<usize>(parameterIndex)];
+                        ImGui::PushID(parameterIndex + 1000);
+
+                        char parameterNameBuffer[64] = {};
+                        std::snprintf(parameterNameBuffer, sizeof(parameterNameBuffer), "%s", parameter.name.c_str());
+                        if (ImGui::InputText("Name##GrassVectorName", parameterNameBuffer, sizeof(parameterNameBuffer)))
+                        {
+                            parameter.name = (parameterNameBuffer[0] != '\0') ? parameterNameBuffer : "Vector";
+                            dataChanged = true;
+                        }
+
+                        float value[4] = {
+                            parameter.value.x,
+                            parameter.value.y,
+                            parameter.value.z,
+                            parameter.value.w,
+                        };
+                        if (ImGui::DragFloat4("Value##GrassVectorValue", value, 0.01f, -100000.0f, 100000.0f, "%.3f"))
+                        {
+                            parameter.value = glm::vec4(value[0], value[1], value[2], value[3]);
+                            dataChanged = true;
+                        }
+
+                        if (ImGui::Button("Remove##GrassVectorRemove"))
+                        {
+                            removeVectorIndex = parameterIndex;
+                        }
+                        ImGui::Separator();
+
+                        ImGui::PopID();
+                    }
+
+                    if (removeVectorIndex >= 0)
+                    {
+                        type.grassVectorParameters.erase(
+                            type.grassVectorParameters.begin() + removeVectorIndex);
+                        dataChanged = true;
+                    }
+
+                    if (ImGui::Button("Add Vector Parameter##AddGrassVector"))
+                    {
+                        type.grassVectorParameters.push_back(Scene::FoliageType::GrassVectorParameter{});
+                        dataChanged = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+
+                if (ImGui::TreeNode("Grass Texture Parameters"))
+                {
+                    int removeTextureIndex = -1;
+                    for (int parameterIndex = 0;
+                         parameterIndex < static_cast<int>(type.grassTextureParameters.size());
+                         ++parameterIndex)
+                    {
+                        Scene::FoliageType::GrassTextureParameter& parameter =
+                            type.grassTextureParameters[static_cast<usize>(parameterIndex)];
+                        ImGui::PushID(parameterIndex + 2000);
+
+                        char parameterNameBuffer[64] = {};
+                        std::snprintf(parameterNameBuffer, sizeof(parameterNameBuffer), "%s", parameter.name.c_str());
+                        if (ImGui::InputText("Name##GrassTextureName", parameterNameBuffer, sizeof(parameterNameBuffer)))
+                        {
+                            parameter.name = (parameterNameBuffer[0] != '\0') ? parameterNameBuffer : "Texture";
+                            dataChanged = true;
+                        }
+
+                        char pickerKey[64] = {};
+                        std::snprintf(pickerKey, sizeof(pickerKey), "PickGrassTextureParameter_%d", parameterIndex);
+                        dataChanged |= DrawTerrainAssetPicker(
+                            "Texture##GrassTextureAsset",
+                            pickerKey,
+                            m_assetDatabase,
+                            Asset::GenaAssetType::Texture,
+                            parameter.texture);
+
+                        if (ImGui::Button("Remove##GrassTextureRemove"))
+                        {
+                            removeTextureIndex = parameterIndex;
+                        }
+                        ImGui::Separator();
+
+                        ImGui::PopID();
+                    }
+
+                    if (removeTextureIndex >= 0)
+                    {
+                        type.grassTextureParameters.erase(
+                            type.grassTextureParameters.begin() + removeTextureIndex);
+                        dataChanged = true;
+                    }
+
+                    if (ImGui::Button("Add Texture Parameter##AddGrassTexture"))
+                    {
+                        type.grassTextureParameters.push_back(Scene::FoliageType::GrassTextureParameter{});
+                        dataChanged = true;
+                    }
+
+                    ImGui::TreePop();
+                }
+            }
+
+            type.density = std::max(type.density, 0.0f);
+            type.minScale = std::max(type.minScale, 0.0f);
+            type.maxScale = std::max(type.maxScale, type.minScale);
+            type.minSpacing = std::max(type.minSpacing, 0.0f);
+            type.minSlope = std::clamp(type.minSlope, 0.0f, 90.0f);
+            type.maxSlope = std::clamp(type.maxSlope, type.minSlope, 90.0f);
+            type.maxHeight = std::max(type.maxHeight, type.minHeight);
+            type.cullStartDistance = std::max(type.cullStartDistance, 0.0f);
+            type.cullEndDistance = std::max(type.cullEndDistance, type.cullStartDistance);
+            type.minLayerWeight = std::clamp(type.minLayerWeight, 0.0f, 1.0f);
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Foliage Type List", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        int removeIndex = -1;
+        if (ImGui::BeginChild("FoliageTypeList", ImVec2(0.0f, 240.0f), true))
+        {
+            for (int i = 0; i < static_cast<int>(foliage.foliageTypes.size()); ++i)
+            {
+                Scene::FoliageType& type = foliage.foliageTypes[static_cast<usize>(i)];
+                ImGui::PushID(i);
+
+                ImGui::Text("%s", type.name.c_str());
+                ImGui::SameLine();
+
+                if (ImGui::Button("Select", ImVec2(56.0f, 0.0f)))
+                {
+                    m_foliageEditorState.selectedFoliageType = i;
+                }
+                ImGui::SameLine();
+
+                if (ImGui::Checkbox("Enabled", &type.enabled))
+                {
+                    dataChanged = true;
+                }
+                ImGui::SameLine();
+
+                if (ImGui::Button("Remove", ImVec2(60.0f, 0.0f)))
+                {
+                    removeIndex = i;
+                }
+
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+
+            if (removeIndex >= 0 && removeIndex < static_cast<int>(foliage.foliageTypes.size()))
+        {
+            foliage.foliageTypes.erase(foliage.foliageTypes.begin() + removeIndex);
+            dataChanged = true;
+            fullRebuildRequested = true;
+
+            if (foliage.foliageTypes.empty())
+            {
+                m_foliageEditorState.selectedFoliageType = -1;
+            }
+            else if (m_foliageEditorState.selectedFoliageType >= static_cast<int>(foliage.foliageTypes.size()))
+            {
+                m_foliageEditorState.selectedFoliageType = static_cast<int>(foliage.foliageTypes.size()) - 1;
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Add Foliage Type", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        if (ImGui::Button("Add Foliage Type##AddFoliageTypeButton", ImVec2(-1.0f, 0.0f)))
+        {
+            Scene::FoliageType type{};
+            const int typeNumber = static_cast<int>(foliage.foliageTypes.size()) + 1;
+            type.name = "Foliage " + std::to_string(typeNumber);
+            Scene::ApplyFoliageTypeDefaults(type);
+            foliage.foliageTypes.push_back(std::move(type));
+            m_foliageEditorState.selectedFoliageType = static_cast<int>(foliage.foliageTypes.size()) - 1;
+            dataChanged = true;
+            fullRebuildRequested = true;
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Performance Stats", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ZoneScopedN("Grass UI/debug overlay");
+        const Scene::TerrainFoliageComponent::PerformanceStats& stats = foliage.stats;
+        u32 debugRowCount = 0u;
+#define GEN_FOLIAGE_STAT_ROW(...) do { ImGui::Text(__VA_ARGS__); ++debugRowCount; } while (0)
+        GEN_FOLIAGE_STAT_ROW("Total Foliage Instances: %u", stats.totalInstances);
+        GEN_FOLIAGE_STAT_ROW("Visible Foliage Instances: %u", stats.visibleInstances);
+        GEN_FOLIAGE_STAT_ROW("Visible Grass Instances: %u", stats.visibleGrassInstances);
+        GEN_FOLIAGE_STAT_ROW("Culled Foliage Instances: %u", stats.culledInstances);
+        GEN_FOLIAGE_STAT_ROW("Grass Instance Count: %u", stats.grassInstanceCount);
+        GEN_FOLIAGE_STAT_ROW("Tree Instance Count: %u", stats.treeInstanceCount);
+        GEN_FOLIAGE_STAT_ROW("Foliage Draw Calls (Grouped): %u", stats.foliageDrawCalls);
+        GEN_FOLIAGE_STAT_ROW("Foliage Batches: %u", stats.foliageBatches);
+        GEN_FOLIAGE_STAT_ROW("Foliage Cells Total: %u", stats.totalCells);
+        GEN_FOLIAGE_STAT_ROW("Grass Cells Total: %u", stats.grassCellsTotal);
+        GEN_FOLIAGE_STAT_ROW("Foliage Cells Visible: %u", stats.visibleCells);
+        GEN_FOLIAGE_STAT_ROW("Grass Cells Visible: %u", stats.visibleGrassCells);
+        GEN_FOLIAGE_STAT_ROW("Grass Cells Checked/Frame: %u", stats.grassCellsChecked);
+        GEN_FOLIAGE_STAT_ROW("Dirty Foliage Cells: %u", stats.dirtyCells);
+        GEN_FOLIAGE_STAT_ROW("Cell Batches Rebuilt: %u", stats.rebuiltCellBatches);
+        GEN_FOLIAGE_STAT_ROW("Grass Cell Batches Rebuilt: %u", stats.rebuiltGrassBatches);
+        GEN_FOLIAGE_STAT_ROW("Instances Submitted: %u", stats.submittedInstances);
+        GEN_FOLIAGE_STAT_ROW("Skipped By Cell Culling: %u", stats.skippedByCellCulling);
+        GEN_FOLIAGE_STAT_ROW("Instance Buffer Uploads/Frame: %u", stats.instanceBufferUploads);
+        GEN_FOLIAGE_STAT_ROW("Grass Instance Buffer Uploads/Frame: %u", stats.grassInstanceBufferUploads);
+        GEN_FOLIAGE_STAT_ROW("Upload Bytes/Frame: %llu", static_cast<unsigned long long>(stats.uploadBytes));
+        GEN_FOLIAGE_STAT_ROW("Grass Upload Bytes/Frame: %llu", static_cast<unsigned long long>(stats.grassUploadBytes));
+        GEN_FOLIAGE_STAT_ROW("Vector Reallocations/Frame: %u", stats.vectorReallocations);
+        GEN_FOLIAGE_STAT_ROW("Descriptor Updates/Frame: %u", stats.descriptorUpdates);
+        GEN_FOLIAGE_STAT_ROW("Material Binds/Frame: %u", stats.materialBinds);
+        GEN_FOLIAGE_STAT_ROW("Shader Binds/Frame: %u", stats.shaderBinds);
+        GEN_FOLIAGE_STAT_ROW("Grass Sorting Count: %u", stats.grassSortingCount);
+        GEN_FOLIAGE_STAT_ROW("Grass Collision Registrations: %u", stats.grassCollisionRegistrations);
+        GEN_FOLIAGE_STAT_ROW("Grass Physics/Raycast Registrations: %u", stats.grassRaycastRegistrations);
+        GEN_FOLIAGE_STAT_ROW("Grass Debug Rows Drawn: %u", stats.grassDebugRowsDrawn);
+        GEN_FOLIAGE_STAT_ROW("Shadow-Casting Instances: %u", stats.shadowCastingInstances);
+        GEN_FOLIAGE_STAT_ROW("Foliage Shadow Draw Calls: %u", stats.foliageShadowDrawCalls);
+        GEN_FOLIAGE_STAT_ROW("Grass Shadow Draw Calls: %u", stats.grassShadowDrawCalls);
+        GEN_FOLIAGE_STAT_ROW("Foliage Update CPU Time: %.3f ms", stats.foliageUpdateCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Cell Culling CPU: %.3f ms", stats.cellCullCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Batch Rebuild CPU: %.3f ms", stats.batchRebuildCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Instance Upload CPU: %.3f ms", stats.instanceUploadCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Submission CPU: %.3f ms", stats.submissionCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Painting CPU: %.3f ms", stats.paintingCpuMs);
+        GEN_FOLIAGE_STAT_ROW("Erase Query CPU: %.3f ms", stats.eraseQueryCpuMs);
+        foliage.stats.grassDebugRowsDrawn = debugRowCount;
+#undef GEN_FOLIAGE_STAT_ROW
+    }
+
+    if (dataChanged)
+    {
+        foliage.dirty = true;
+        if (fullRebuildRequested)
+        {
+            foliage.dirtyAllBatches = true;
+        }
+        else
+        {
+            foliage.dirtyAllBatches = false;
+            const int selectedTypeIndex = m_foliageEditorState.selectedFoliageType;
+            if (selectedTypeIndex >= 0
+                && selectedTypeIndex < static_cast<int>(foliage.foliageTypes.size()))
+            {
+                const u32 dirtyType = static_cast<u32>(selectedTypeIndex);
+                if (foliage.dirtyTypeSet.insert(dirtyType).second)
+                {
+                    foliage.dirtyTypeIndices.push_back(dirtyType);
+                }
+            }
+            else
+            {
+                foliage.dirtyAllBatches = true;
+            }
+        }
+        m_state.sceneDirty = true;
     }
 
     ImGui::End();
@@ -9361,6 +13034,10 @@ void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
     if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::Checkbox("Show Chunk Bounds", &m_terrainEditorState.showChunkBoundsDebug);
+        if (m_terrainEditorState.showChunkBoundsDebug)
+        {
+            ImGui::Checkbox("Color Bounds By LOD", &m_terrainEditorState.colorChunkBoundsByLodDebug);
+        }
         ImGui::Checkbox("Show Hit Point", &m_terrainEditorState.showHitPointDebug);
         ImGui::Checkbox("Show Surface Normal", &m_terrainEditorState.showSurfaceNormalDebug);
 
@@ -9611,7 +13288,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         ImGui::EndChild();
     }
 
-    if (ImGui::CollapsingHeader("Add Layer", ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::CollapsingHeader("Add Layer##TerrainPaintAddLayerSection", ImGuiTreeNodeFlags_DefaultOpen))
     {
         static char s_newLayerName[128] = "Layer";
         static Asset::AssetID s_newMaterial = Asset::AssetID::Invalid();
@@ -9623,7 +13300,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         {
             ImGui::BeginDisabled();
         }
-        if (ImGui::Button("Add Layer", ImVec2(-1.0f, 0.0f)))
+        if (ImGui::Button("Add Layer##TerrainPaintAddLayerButton", ImVec2(-1.0f, 0.0f)))
         {
             Scene::TerrainMaterialLayer layer{};
             layer.name = s_newLayerName[0] != '\0' ? s_newLayerName : "Layer";
@@ -9815,8 +13492,11 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
         int detailResolution = static_cast<int>(terrain.detailResolution);
         const bool heightResolutionChanged = ImGui::InputInt("Height Resolution", &heightResolution);
         const bool detailResolutionChanged = ImGui::InputInt("Detail Resolution", &detailResolution);
+        int chunkResolution = static_cast<int>(terrain.chunkResolution);
+        const bool chunkResolutionChanged = ImGui::InputInt("Chunk Resolution", &chunkResolution);
         heightResolution = std::max(heightResolution, 2);
         detailResolution = std::max(detailResolution, 1);
+        chunkResolution = std::max(chunkResolution, 2);
 
         if (heightResolutionChanged)
         {
@@ -9828,19 +13508,134 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
             terrain.SetDetailResolution(static_cast<u32>(detailResolution));
             changed = true;
         }
+        if (chunkResolutionChanged)
+        {
+            terrain.SetChunkResolution(static_cast<u32>(chunkResolution));
+            changed = true;
+        }
+
+        if (ImGui::Button("Chunk Preset: 129 (Performance)"))
+        {
+            terrain.SetChunkResolution(129u);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Chunk Preset: 64 (High Edit Detail)"))
+        {
+            terrain.SetChunkResolution(64u);
+            changed = true;
+        }
 
         ImGui::TextDisabled("Height Samples: %u", terrain.GetSampleCount());
     }
 
     if (ImGui::CollapsingHeader("LOD", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        f32 lodDistance = terrain.lodDistance;
-        if (ImGui::DragFloat("LOD Distance", &lodDistance, 1.0f, 1.0f, 100000.0f, "%.1f"))
+        bool skirtSettingsChanged = false;
+
+        bool enableLOD = terrain.enableLOD;
+        if (ImGui::Checkbox("Enable LOD", &enableLOD))
         {
-            terrain.SetLodDistance(lodDistance);
+            terrain.enableLOD = enableLOD;
             changed = true;
         }
-        ImGui::TextDisabled("Additional terrain LOD controls will land here.");
+
+        f32 lod1Distance = terrain.lodDistances[1];
+        f32 lod2Distance = terrain.lodDistances[2];
+        f32 lod3Distance = terrain.lodDistances[3];
+        const bool lodDistanceChanged =
+            ImGui::DragFloat("LOD 1 Distance", &lod1Distance, 1.0f, 1.0f, 100000.0f, "%.1f")
+            | ImGui::DragFloat("LOD 2 Distance", &lod2Distance, 1.0f, 1.0f, 100000.0f, "%.1f")
+            | ImGui::DragFloat("LOD 3 Distance", &lod3Distance, 1.0f, 1.0f, 100000.0f, "%.1f");
+        if (lodDistanceChanged)
+        {
+            terrain.lodDistances[0] = 0.0f;
+            terrain.lodDistances[1] = std::max(lod1Distance, terrain.lodDistances[0]);
+            terrain.lodDistances[2] = std::max(lod2Distance, terrain.lodDistances[1]);
+            terrain.lodDistances[3] = std::max(lod3Distance, terrain.lodDistances[2]);
+            terrain.lodDistance = terrain.lodDistances[1];
+            changed = true;
+        }
+
+        f32 lodHysteresis = terrain.lodHysteresis;
+        if (ImGui::DragFloat("LOD Hysteresis", &lodHysteresis, 0.25f, 0.0f, 5000.0f, "%.2f"))
+        {
+            terrain.lodHysteresis = std::max(lodHysteresis, 0.0f);
+            changed = true;
+        }
+
+        f32 maxRenderDistance = terrain.maxRenderDistance;
+        if (ImGui::DragFloat("Max Render Distance", &maxRenderDistance, 5.0f, 50.0f, 100000.0f, "%.1f"))
+        {
+            terrain.maxRenderDistance = std::max(maxRenderDistance, 50.0f);
+            changed = true;
+        }
+
+        if (ImGui::Button("Apply Aggressive LOD Preset"))
+        {
+            terrain.lodDistances = { 0.0f, 80.0f, 180.0f, 350.0f };
+            terrain.lodDistance = terrain.lodDistances[1];
+            changed = true;
+        }
+
+        bool useLodSkirts = terrain.useLODSkirts;
+        if (ImGui::Checkbox("Use LOD Skirts", &useLodSkirts))
+        {
+            terrain.useLODSkirts = useLodSkirts;
+            skirtSettingsChanged = true;
+            changed = true;
+        }
+
+        f32 skirtDepth = terrain.skirtDepth;
+        if (ImGui::DragFloat("Skirt Depth", &skirtDepth, 0.25f, 0.0f, 10000.0f, "%.2f"))
+        {
+            terrain.skirtDepth = std::max(skirtDepth, 0.0f);
+            skirtSettingsChanged = true;
+            changed = true;
+        }
+
+        std::array<u32, Scene::TerrainComponent::MaxLODLevels> chunkLodCounts = { 0u, 0u, 0u, 0u };
+        for (const Scene::TerrainChunk& chunk : terrain.chunks)
+        {
+            const u32 clampedLod = std::min(chunk.currentLOD, Scene::TerrainComponent::MaxLODLevels - 1u);
+            ++chunkLodCounts[clampedLod];
+        }
+        ImGui::TextDisabled(
+            "Chunk LOD usage: LOD0=%u LOD1=%u LOD2=%u LOD3=%u",
+            chunkLodCounts[0],
+            chunkLodCounts[1],
+            chunkLodCounts[2],
+            chunkLodCounts[3]);
+
+        if (m_terrainBrushHitValid)
+        {
+            const auto findHoveredChunk = [this, &terrain]() -> const Scene::TerrainChunk*
+            {
+                for (const Scene::TerrainChunk& chunk : terrain.chunks)
+                {
+                    if (chunk.chunkX == m_terrainBrushChunkX && chunk.chunkZ == m_terrainBrushChunkZ)
+                    {
+                        return &chunk;
+                    }
+                }
+                return nullptr;
+            };
+
+            if (const Scene::TerrainChunk* hoveredChunk = findHoveredChunk())
+            {
+                ImGui::Text(
+                    "Hovered Chunk LOD: (%u, %u) current=%u target=%u",
+                    hoveredChunk->chunkX,
+                    hoveredChunk->chunkZ,
+                    hoveredChunk->currentLOD,
+                    hoveredChunk->targetLOD);
+            }
+        }
+
+        if (skirtSettingsChanged)
+        {
+            Scene::MarkAllChunksDirty(terrain);
+        }
     }
 
     if (ImGui::CollapsingHeader("Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
@@ -9938,9 +13733,12 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
                     {
                         for (const Scene::TerrainChunk& chunk : terrain.chunks)
                         {
-                            if (chunk.mesh.IsValid())
+                            for (u32 lodIndex = 0u; lodIndex < Scene::TerrainComponent::MaxLODLevels; ++lodIndex)
                             {
-                                m_ctx->renderer->InvalidateBindlessMeshResident(BuildMeshKey(chunk.mesh));
+                                if (chunk.lodMeshes[lodIndex].IsValid())
+                                {
+                                    m_ctx->renderer->InvalidateBindlessMeshResident(BuildMeshKey(chunk.lodMeshes[lodIndex]));
+                                }
                             }
                         }
                     }
@@ -10065,6 +13863,15 @@ void EditorApp::DrawCreateNewTerrainUI()
                 ImGui::DragFloat("LOD Distance", &state.lodDistance, 1.0f, 1.0f, 100000.0f, "%.1f");
                 ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
                 state.chunkResolution = std::max(state.chunkResolution, 2);
+                if (ImGui::Button("Use 129 Chunk Preset"))
+                {
+                    state.chunkResolution = 129;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Use 64 Chunk Preset"))
+                {
+                    state.chunkResolution = 64;
+                }
                 break;
             case Scene::TerrainType::Infinite:
                 ImGui::DragFloat("Chunk Size", &state.chunkSize, 1.0f, 1.0f, 100000.0f, "%.1f");
@@ -10192,6 +13999,15 @@ void EditorApp::DrawImportTerrainUI()
         state.detailResolution = std::max(state.detailResolution, 1);
         ImGui::InputInt("Chunk Resolution", &state.chunkResolution);
         state.chunkResolution = std::max(state.chunkResolution, 2);
+        if (ImGui::Button("Use 129 Chunk Preset"))
+        {
+            state.chunkResolution = 129;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Use 64 Chunk Preset"))
+        {
+            state.chunkResolution = 64;
+        }
         ImGui::Checkbox("Flip X", &state.flipX);
         ImGui::Checkbox("Flip Z", &state.flipZ);
         ImGui::Checkbox("Invert", &state.invertHeightmap);
@@ -10443,6 +14259,299 @@ void EditorApp::RecordTerrainSampleBeforeEditCallback(void* userData,
     static_cast<EditorApp*>(userData)->RecordTerrainSampleBeforeEdit(terrain, index, currentHeight);
 }
 
+void EditorApp::BeginTerrainPaintStroke(ECS::Entity terrainEntity)
+{
+    if (!terrainEntity.IsValid())
+    {
+        CancelTerrainPaintStroke();
+        return;
+    }
+
+    if (m_terrainPaintStrokeState.active && m_terrainPaintStrokeState.terrainEntity == terrainEntity)
+    {
+        return;
+    }
+
+    CancelTerrainPaintStroke();
+    m_terrainPaintStrokeState.active = true;
+    m_terrainPaintStrokeState.terrainEntity = terrainEntity;
+}
+
+void EditorApp::RecordTerrainPaintPixelBeforeEdit(Scene::TerrainComponent& terrain,
+                                                  u32 pixelIndex,
+                                                  const glm::vec4& currentWeight)
+{
+    if (!m_terrainPaintStrokeState.active || terrain.weightmaps.empty())
+    {
+        return;
+    }
+
+    m_terrainPaintStrokeState.modifiedPixels.insert(pixelIndex);
+    static_cast<void>(m_terrainPaintStrokeState.beforeWeights.emplace(pixelIndex, currentWeight));
+}
+
+void EditorApp::EndTerrainPaintStroke()
+{
+    if (!m_terrainPaintStrokeState.active)
+    {
+        return;
+    }
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        CancelTerrainPaintStroke();
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity terrainEntity = m_terrainPaintStrokeState.terrainEntity;
+    if (!terrainEntity.IsValid() || !registry.IsAlive(terrainEntity))
+    {
+        CancelTerrainPaintStroke();
+        return;
+    }
+
+    Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(terrainEntity);
+    if (terrain == nullptr || terrain->weightmaps.empty() || m_terrainPaintStrokeState.beforeWeights.empty())
+    {
+        CancelTerrainPaintStroke();
+        return;
+    }
+
+    const Scene::TerrainWeightmap& weightmap = terrain->weightmaps[0];
+    if (weightmap.resolution == 0u || weightmap.weights.empty())
+    {
+        CancelTerrainPaintStroke();
+        return;
+    }
+
+    auto* command = new TerrainPaintEditCommand{};
+    command->registry = &registry;
+    command->terrainEntity = terrainEntity;
+
+    std::vector<u32> sortedPixels{};
+    sortedPixels.reserve(m_terrainPaintStrokeState.modifiedPixels.size());
+    for (const u32 pixelIndex : m_terrainPaintStrokeState.modifiedPixels)
+    {
+        sortedPixels.push_back(pixelIndex);
+    }
+    std::sort(sortedPixels.begin(), sortedPixels.end());
+
+    for (const u32 pixelIndex : sortedPixels)
+    {
+        const auto beforeIt = m_terrainPaintStrokeState.beforeWeights.find(pixelIndex);
+        if (beforeIt == m_terrainPaintStrokeState.beforeWeights.end())
+        {
+            continue;
+        }
+
+        const usize sampleIndex = static_cast<usize>(pixelIndex);
+        if (sampleIndex >= weightmap.weights.size())
+        {
+            continue;
+        }
+
+        const glm::vec4 beforeWeight = beforeIt->second;
+        const glm::vec4 afterWeight = weightmap.weights[sampleIndex];
+        if (!TerrainPaintWeightsDiffer(beforeWeight, afterWeight))
+        {
+            continue;
+        }
+
+        command->pixelIndices.push_back(pixelIndex);
+        command->beforeWeights.push_back(beforeWeight);
+        command->afterWeights.push_back(afterWeight);
+    }
+
+    CancelTerrainPaintStroke();
+
+    if (command->pixelIndices.empty())
+    {
+        delete command;
+        return;
+    }
+
+    m_undoRedo.Execute(command);
+    m_state.sceneDirty = true;
+}
+
+void EditorApp::CancelTerrainPaintStroke()
+{
+    m_terrainPaintStrokeState.active = false;
+    m_terrainPaintStrokeState.terrainEntity = ECS::Entity::Invalid();
+    m_terrainPaintStrokeState.beforeWeights.clear();
+    m_terrainPaintStrokeState.modifiedPixels.clear();
+}
+
+void EditorApp::BeginFoliageStroke(ECS::Entity terrainEntity)
+{
+    if (!terrainEntity.IsValid())
+    {
+        CancelFoliageStroke();
+        return;
+    }
+
+    if (m_foliageStrokeState.active && m_foliageStrokeState.terrainEntity == terrainEntity)
+    {
+        return;
+    }
+
+    CancelFoliageStroke();
+    m_foliageStrokeState.active = true;
+    m_foliageStrokeState.terrainEntity = terrainEntity;
+
+    if (m_ctx != nullptr && m_ctx->registry != nullptr && m_ctx->registry->IsAlive(terrainEntity))
+    {
+        if (auto* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(terrainEntity))
+        {
+            terrain->foliage.deferHismRebuilds = true;
+        }
+    }
+}
+
+void EditorApp::RecordFoliageInstanceAdded(const Scene::FoliageInstance& instance)
+{
+    if (!m_foliageStrokeState.active)
+    {
+        return;
+    }
+
+    m_foliageStrokeState.addedInstances.push_back(instance);
+}
+
+void EditorApp::RecordFoliageInstanceRemoved(const Scene::FoliageInstance& instance)
+{
+    if (!m_foliageStrokeState.active)
+    {
+        return;
+    }
+
+    m_foliageStrokeState.removedInstances.push_back(instance);
+}
+
+void EditorApp::EndFoliageStroke()
+{
+    if (!m_foliageStrokeState.active)
+    {
+        return;
+    }
+
+    if (m_ctx == nullptr || m_ctx->registry == nullptr)
+    {
+        CancelFoliageStroke();
+        return;
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const ECS::Entity terrainEntity = m_foliageStrokeState.terrainEntity;
+    if (!terrainEntity.IsValid() || !registry.IsAlive(terrainEntity))
+    {
+        CancelFoliageStroke();
+        return;
+    }
+
+    Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(terrainEntity);
+    if (terrain == nullptr)
+    {
+        CancelFoliageStroke();
+        return;
+    }
+
+    terrain->foliage.deferHismRebuilds = false;
+
+    std::vector<Scene::FoliageInstance> added = m_foliageStrokeState.addedInstances;
+    std::vector<Scene::FoliageInstance> removed = m_foliageStrokeState.removedInstances;
+
+    for (auto removeIt = removed.begin(); removeIt != removed.end();)
+    {
+        auto addIt = std::find_if(
+            added.begin(),
+            added.end(),
+            [&](const Scene::FoliageInstance& instance)
+            {
+                return FoliageIdentityMatches(instance, *removeIt);
+            });
+        if (addIt != added.end())
+        {
+            added.erase(addIt);
+            removeIt = removed.erase(removeIt);
+            continue;
+        }
+
+        ++removeIt;
+    }
+
+    CancelFoliageStroke();
+
+    if (added.empty() && removed.empty())
+    {
+        return;
+    }
+
+    auto* command = new FoliageEditCommand{};
+    command->registry = &registry;
+    command->terrainEntity = terrainEntity;
+    command->addedInstances = std::move(added);
+    command->removedInstances = std::move(removed);
+
+    m_undoRedo.Execute(command);
+    m_state.sceneDirty = true;
+}
+
+void EditorApp::CancelFoliageStroke()
+{
+    if (m_ctx != nullptr
+        && m_ctx->registry != nullptr
+        && m_foliageStrokeState.terrainEntity.IsValid()
+        && m_ctx->registry->IsAlive(m_foliageStrokeState.terrainEntity))
+    {
+        if (auto* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(m_foliageStrokeState.terrainEntity))
+        {
+            terrain->foliage.deferHismRebuilds = false;
+        }
+    }
+
+    m_foliageStrokeState.active = false;
+    m_foliageStrokeState.terrainEntity = ECS::Entity::Invalid();
+    m_foliageStrokeState.addedInstances.clear();
+    m_foliageStrokeState.removedInstances.clear();
+}
+
+void EditorApp::RecordTerrainPaintPixelBeforeEditCallback(void* userData,
+                                                          Scene::TerrainComponent& terrain,
+                                                          u32 pixelIndex,
+                                                          const glm::vec4& currentWeight)
+{
+    if (userData == nullptr)
+    {
+        return;
+    }
+
+    static_cast<EditorApp*>(userData)->RecordTerrainPaintPixelBeforeEdit(terrain, pixelIndex, currentWeight);
+}
+
+void EditorApp::RecordFoliageInstanceAddedCallback(void* userData,
+                                                   const Scene::FoliageInstance& instance)
+{
+    if (userData == nullptr)
+    {
+        return;
+    }
+
+    static_cast<EditorApp*>(userData)->RecordFoliageInstanceAdded(instance);
+}
+
+void EditorApp::RecordFoliageInstanceRemovedCallback(void* userData,
+                                                     const Scene::FoliageInstance& instance)
+{
+    if (userData == nullptr)
+    {
+        return;
+    }
+
+    static_cast<EditorApp*>(userData)->RecordFoliageInstanceRemoved(instance);
+}
+
 void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f32 deltaTime)
 {
     m_terrainBrushPreview.visible = false;
@@ -10460,31 +14569,76 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
     {
         EndTerrainBrushStroke();
     }
+    if (input.IsMouseButtonReleased(Platform::MouseButton::Left) && m_terrainPaintStrokeState.active)
+    {
+        EndTerrainPaintStroke();
+    }
+    if (input.IsMouseButtonReleased(Platform::MouseButton::Left) && m_foliageStrokeState.active)
+    {
+        EndFoliageStroke();
+    }
 
-    if (!m_showTerrainPanel
-        || m_activeToolbarTool != EditorToolbarTool::Terrain
+    const bool terrainToolActive = m_showTerrainPanel && (m_activeToolbarTool == EditorToolbarTool::Terrain);
+    const bool foliageToolActive = m_showFoliagePanel && (m_activeToolbarTool == EditorToolbarTool::Foliage);
+
+    if (!(terrainToolActive || foliageToolActive)
         || m_state.mode != EditorMode::Edit)
     {
         CancelTerrainBrushStroke();
+        CancelTerrainPaintStroke();
+        CancelFoliageStroke();
         return;
     }
 
-    if (IsTerrainEntitySelected())
+    if (!terrainToolActive)
     {
-        if ((m_terrainEditorState.activeTab != TerrainEditorState::Tab::Build
-                && m_terrainEditorState.activeTab != TerrainEditorState::Tab::Paint)
-            || !m_state.selectedEntity.IsValid())
+        CancelTerrainBrushStroke();
+        CancelTerrainPaintStroke();
+    }
+    if (!foliageToolActive)
+    {
+        CancelFoliageStroke();
+    }
+
+    ECS::Registry& registry = *m_ctx->registry;
+    const bool terrainEntitySelected = IsTerrainEntitySelected();
+    const ECS::Entity foliageTerrainEntity = foliageToolActive
+        ? ResolveFoliageTerrainEntity(registry, m_state.selectedEntity, m_lastTerrainEditorEntity)
+        : ECS::Entity::Invalid();
+
+    if (terrainEntitySelected || (foliageToolActive && foliageTerrainEntity.IsValid()))
+    {
+        const ECS::Entity activeTerrainEntity = terrainEntitySelected ? m_state.selectedEntity : foliageTerrainEntity;
+        if (terrainToolActive
+            && (!terrainEntitySelected
+                || (m_terrainEditorState.activeTab != TerrainEditorState::Tab::Build
+                    && m_terrainEditorState.activeTab != TerrainEditorState::Tab::Paint)))
         {
             CancelTerrainBrushStroke();
+            CancelTerrainPaintStroke();
+            CancelFoliageStroke();
             return;
         }
 
-        ECS::Registry& registry = *m_ctx->registry;
-        Scene::TerrainComponent* terrain = registry.TryGetComponent<Scene::TerrainComponent>(m_state.selectedEntity);
-        Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(m_state.selectedEntity);
+        if (!activeTerrainEntity.IsValid())
+        {
+            CancelTerrainBrushStroke();
+            CancelTerrainPaintStroke();
+            CancelFoliageStroke();
+            return;
+        }
+
+        m_lastTerrainEditorEntity = activeTerrainEntity;
+
+        Scene::TerrainComponent* terrain = terrainEntitySelected
+            ? registry.TryGetComponent<Scene::TerrainComponent>(activeTerrainEntity)
+            : TryGetFoliageOwnerComponent(registry, activeTerrainEntity);
+        Scene::TransformComponent* transform = registry.TryGetComponent<Scene::TransformComponent>(activeTerrainEntity);
         if (terrain == nullptr || transform == nullptr)
         {
             CancelTerrainBrushStroke();
+            CancelTerrainPaintStroke();
+            CancelFoliageStroke();
             return;
         }
 
@@ -10494,6 +14648,9 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
         {
             return;
         }
+
+        // Brush edits are allowed only while the viewport window actively owns pointer interaction.
+        const bool viewportOwnsMouseInput = m_state.viewportHovered && m_state.viewportFocused;
 
         Ray terrainRay{};
         if (!BuildViewportPickRay(
@@ -10507,25 +14664,41 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
             return;
         }
 
-        const Scene::TerrainRaycastHit hit = Scene::RaycastTerrain(*terrain, transform->worldMatrix, terrainRay);
-        if (!hit.hit)
+        const Scene::TerrainRaycastHit terrainHit = Scene::RaycastTerrain(*terrain, transform->worldMatrix, terrainRay);
+        const Scene::FoliageSurfaceHit foliageHit = foliageToolActive
+            ? Scene::RaycastFoliageSurface(registry, terrainRay)
+            : Scene::FoliageSurfaceHit{};
+
+        if ((terrainToolActive && !terrainHit.hit)
+            || (foliageToolActive && !foliageHit.hit))
         {
             return;
         }
 
+        const Vec3 previewPosition = terrainToolActive
+            ? terrainHit.worldPosition
+            : Vec3(foliageHit.position);
+        const Vec3 previewNormal = terrainToolActive
+            ? terrainHit.normal
+            : Vec3(foliageHit.normal);
+
         m_terrainBrushPreview.visible = true;
-        m_terrainBrushPreview.position = hit.worldPosition;
-        m_terrainBrushPreview.normal = hit.normal;
-        m_terrainBrushPreview.radius = std::max(m_terrainEditorState.brushSize, 0.1f);
-        m_terrainBrushPreview.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
-        m_terrainBrushHitValid = true;
-        m_terrainBrushSampleX = hit.sampleX;
-        m_terrainBrushSampleZ = hit.sampleZ;
-        m_terrainBrushHitDistance = hit.distance;
-        if (hit.chunk != nullptr)
+        m_terrainBrushPreview.position = previewPosition;
+        m_terrainBrushPreview.normal = previewNormal;
+        m_terrainBrushPreview.radius = terrainToolActive
+            ? std::max(m_terrainEditorState.brushSize, 0.1f)
+            : std::max(m_foliageEditorState.brushSize, 0.1f);
+        m_terrainBrushPreview.strength = terrainToolActive
+            ? std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f)
+            : std::clamp(m_foliageEditorState.brushStrength, 0.0f, 1.0f);
+        m_terrainBrushHitValid = terrainHit.hit;
+        m_terrainBrushSampleX = terrainHit.sampleX;
+        m_terrainBrushSampleZ = terrainHit.sampleZ;
+        m_terrainBrushHitDistance = terrainHit.distance;
+        if (terrainHit.chunk != nullptr)
         {
-            m_terrainBrushChunkX = hit.chunk->chunkX;
-            m_terrainBrushChunkZ = hit.chunk->chunkZ;
+            m_terrainBrushChunkX = terrainHit.chunk->chunkX;
+            m_terrainBrushChunkZ = terrainHit.chunk->chunkZ;
         }
         else
         {
@@ -10535,7 +14708,9 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
 
         RenderTerrainBrushPreview(m_terrainBrushPreview);
 
-        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
+        if (terrainToolActive
+            && m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
+            && viewportOwnsMouseInput
             && input.IsMouseButtonPressed(Platform::MouseButton::Left)
             && TerrainBrushCanModifySamples(
                 m_terrainEditorState.buildTool,
@@ -10543,18 +14718,37 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
                 m_terrainEditorState.noiseStrength,
                 deltaTime))
         {
-            BeginTerrainBrushStroke(m_state.selectedEntity);
+            BeginTerrainBrushStroke(activeTerrainEntity);
         }
 
-        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
+        if (terrainToolActive
+            && m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
+            && viewportOwnsMouseInput
             && input.IsMouseButtonPressed(Platform::MouseButton::Left)
             && TerrainPaintCanModifySplat(*terrain, m_terrainEditorState.brushStrength))
         {
-            BeginTerrainBrushStroke(m_state.selectedEntity);
+            BeginTerrainPaintStroke(activeTerrainEntity);
         }
 
-        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
-            && (m_state.viewportHovered || m_terrainBrushStrokeState.active)
+        if (foliageToolActive
+            && m_foliageEditorState.toolMode != Scene::FoliagePlacementMode::Single
+            && viewportOwnsMouseInput
+            && input.IsMouseButtonPressed(Platform::MouseButton::Left)
+            && FoliageBrushCanModifyInstances(
+                *terrain,
+                m_foliageEditorState.toolMode,
+                m_foliageEditorState.brushSize,
+                m_foliageEditorState.brushStrength,
+                m_foliageEditorState.brushDensity,
+                m_foliageEditorState.selectedFoliageType,
+                deltaTime))
+        {
+            BeginFoliageStroke(activeTerrainEntity);
+        }
+
+        if (terrainToolActive
+            && m_terrainEditorState.activeTab == TerrainEditorState::Tab::Build
+            && viewportOwnsMouseInput
             && input.IsMouseButtonDown(Platform::MouseButton::Left)
             && TerrainBrushCanModifySamples(
                 m_terrainEditorState.buildTool,
@@ -10562,7 +14756,7 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
                 m_terrainEditorState.noiseStrength,
                 deltaTime))
         {
-            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(hit.worldPosition);
+            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(terrainHit.worldPosition);
             const bool shiftInvert = m_terrainEditorState.useInvertShortcut
                 && (input.IsPhysicalKeyDown(Platform::Key::LeftShift)
                     || input.IsPhysicalKeyDown(Platform::Key::RightShift));
@@ -10573,7 +14767,7 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
             {
                 if (!m_terrainBrushStrokeState.hasFlattenSampleHeight)
                 {
-                    m_terrainBrushStrokeState.flattenSampleHeight = terrain->GetWorldHeight(hit.sampleX, hit.sampleZ);
+                    m_terrainBrushStrokeState.flattenSampleHeight = terrain->GetWorldHeight(terrainHit.sampleX, terrainHit.sampleZ);
                     m_terrainBrushStrokeState.hasFlattenSampleHeight = true;
                 }
                 flattenTargetHeight = m_terrainBrushStrokeState.flattenSampleHeight;
@@ -10581,8 +14775,8 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
 
             Scene::TerrainBrushContext brushContext{};
             brushContext.worldPosition = localHitPosition.Glm();
-            brushContext.centerX = hit.sampleX;
-            brushContext.centerZ = hit.sampleZ;
+            brushContext.centerX = terrainHit.sampleX;
+            brushContext.centerZ = terrainHit.sampleZ;
             brushContext.radius = ComputeTerrainBrushLocalRadius(transform->worldMatrix, m_terrainEditorState.brushSize);
             brushContext.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
             brushContext.brushShape = ToSceneBrushShape(m_terrainEditorState.brushShape);
@@ -10603,56 +14797,132 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
             m_state.sceneDirty = true;
         }
 
-        if (m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
-            && (m_state.viewportHovered || m_terrainBrushStrokeState.active)
+        if (terrainToolActive
+            && m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint
+            && viewportOwnsMouseInput
             && input.IsMouseButtonDown(Platform::MouseButton::Left)
             && TerrainPaintCanModifySplat(*terrain, m_terrainEditorState.brushStrength))
         {
-            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(hit.worldPosition);
+            const Vec3 localHitPosition = transform->worldMatrix.Inverse().TransformPoint(terrainHit.worldPosition);
 
             Scene::TerrainPaintBrushContext paintContext{};
             paintContext.worldPosition = localHitPosition.Glm();
-            paintContext.centerX = hit.sampleX;
-            paintContext.centerZ = hit.sampleZ;
+            paintContext.centerX = terrainHit.sampleX;
+            paintContext.centerZ = terrainHit.sampleZ;
             paintContext.radius = ComputeTerrainBrushLocalRadius(transform->worldMatrix, m_terrainEditorState.brushSize);
             paintContext.strength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
             paintContext.brushShape = ToSceneBrushShape(m_terrainEditorState.brushShape);
             paintContext.brushFalloff = ToSceneBrushFalloff(m_terrainEditorState.brushFalloff);
             paintContext.deltaTime = std::max(deltaTime, 0.0f);
             paintContext.layerIndex = static_cast<u32>(terrain->selectedPaintLayer);
+            paintContext.recordPixelBeforeEdit = &EditorApp::RecordTerrainPaintPixelBeforeEditCallback;
+            paintContext.recordPixelBeforeEditUserData = this;
 
             Scene::ApplyTerrainLayerPaintBrush(*terrain, paintContext);
             m_state.sceneDirty = true;
         }
 
-        if (m_terrainEditorState.showChunkBoundsDebug && hit.chunk != nullptr)
+        const bool foliageContinuousStroke = foliageToolActive
+            && m_foliageEditorState.toolMode != Scene::FoliagePlacementMode::Single
+            && viewportOwnsMouseInput
+            && input.IsMouseButtonDown(Platform::MouseButton::Left);
+        const bool foliageSinglePlacement = foliageToolActive
+            && m_foliageEditorState.toolMode == Scene::FoliagePlacementMode::Single
+            && viewportOwnsMouseInput
+            && input.IsMouseButtonPressed(Platform::MouseButton::Left);
+
+        if ((foliageContinuousStroke || foliageSinglePlacement)
+            && FoliageBrushCanModifyInstances(
+                *terrain,
+                m_foliageEditorState.toolMode,
+                m_foliageEditorState.brushSize,
+                m_foliageEditorState.brushStrength,
+                m_foliageEditorState.brushDensity,
+                m_foliageEditorState.selectedFoliageType,
+                deltaTime))
         {
-            const AABB chunkWorldBounds = TransformBounds(Scene::ComputeChunkBounds(*terrain, *hit.chunk), transform->worldMatrix);
-            if (chunkWorldBounds.IsValid())
+            Scene::FoliageBrushContext foliageContext{};
+            foliageContext.mode = m_foliageEditorState.toolMode;
+            foliageContext.worldPosition = foliageHit.position;
+            foliageContext.worldNormal = foliageHit.normal;
+            foliageContext.surfaceRay = terrainRay;
+            foliageContext.useSurfaceRayProjection =
+                (m_foliageEditorState.toolMode == Scene::FoliagePlacementMode::Single)
+                || (foliageHit.surfaceType == Scene::FoliageSurfaceType::StaticMesh);
+            foliageContext.brushRadius = std::max(m_foliageEditorState.brushSize, 0.1f);
+            foliageContext.brushStrength = std::clamp(m_foliageEditorState.brushStrength, 0.0f, 1.0f);
+            foliageContext.density = std::max(m_foliageEditorState.brushDensity, 0.0f);
+            foliageContext.selectedFoliageType = (m_foliageEditorState.selectedFoliageType >= 0)
+                ? static_cast<uint32_t>(m_foliageEditorState.selectedFoliageType)
+                : std::numeric_limits<uint32_t>::max();
+            foliageContext.deltaTime = std::max(deltaTime, 0.0f);
+            foliageContext.recordInstanceAdded = &EditorApp::RecordFoliageInstanceAddedCallback;
+            foliageContext.recordInstanceRemoved = &EditorApp::RecordFoliageInstanceRemovedCallback;
+            foliageContext.recordInstanceUserData = this;
+
+            if (foliageSinglePlacement)
             {
+                BeginFoliageStroke(activeTerrainEntity);
+            }
+
+            const usize beforeInstanceCount = terrain->foliage.instances.size();
+            const bool wasDirty = terrain->foliage.dirty;
+            Scene::ApplyFoliageBrush(
+                registry,
+                *terrain,
+                transform->worldMatrix,
+                foliageContext);
+            if (foliageSinglePlacement)
+            {
+                EndFoliageStroke();
+            }
+            if (terrain->foliage.instances.size() != beforeInstanceCount
+                || (!wasDirty && terrain->foliage.dirty))
+            {
+                m_state.sceneDirty = true;
+            }
+        }
+
+        if (m_terrainEditorState.showChunkBoundsDebug)
+        {
+            for (const Scene::TerrainChunk& chunk : terrain->chunks)
+            {
+                const AABB chunkLocalBounds = chunk.bounds.IsValid()
+                    ? chunk.bounds
+                    : Scene::ComputeChunkBounds(*terrain, chunk);
+                const AABB chunkWorldBounds = TransformBounds(chunkLocalBounds, transform->worldMatrix);
+                if (!chunkWorldBounds.IsValid())
+                {
+                    continue;
+                }
+
+                const u32 clampedLod = std::min(chunk.currentLOD, Scene::TerrainComponent::MaxLODLevels - 1u);
+                const Vec3 color = m_terrainEditorState.colorChunkBoundsByLodDebug
+                    ? GetTerrainLodDebugColor(clampedLod)
+                    : Vec3(0.22f, 0.66f, 0.96f);
                 renderer.SubmitEditorBoundsDraw(Render::EditorBoundsDrawDesc{
                     .transform = Mat4x4::TRS(chunkWorldBounds.Center(), Quat::Identity(), chunkWorldBounds.Size()),
-                    .color = Vec3(0.22f, 0.66f, 0.96f),
+                    .color = color,
                 });
             }
         }
 
-        if (m_terrainEditorState.showHitPointDebug)
+        if (terrainHit.hit && m_terrainEditorState.showHitPointDebug)
         {
             renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
                 .primitive = Render::EditorWirePrimitive::Sphere,
-                .transform = Mat4x4::TRS(hit.worldPosition + hit.normal * 0.04f, Quat::Identity(), Vec3(0.15f)),
+                .transform = Mat4x4::TRS(terrainHit.worldPosition + terrainHit.normal * 0.04f, Quat::Identity(), Vec3(0.15f)),
                 .color = Vec3(1.0f, 0.98f, 0.98f),
             });
         }
 
-        if (m_terrainEditorState.showSurfaceNormalDebug)
+        if (terrainHit.hit && m_terrainEditorState.showSurfaceNormalDebug)
         {
-            const Quat normalRotation = BuildRotationFromUpToNormal(hit.normal);
+            const Quat normalRotation = BuildRotationFromUpToNormal(terrainHit.normal);
             renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
                 .primitive = Render::EditorWirePrimitive::Cylinder,
                 .transform = Mat4x4::TRS(
-                    hit.worldPosition + hit.normal * 1.2f,
+                    terrainHit.worldPosition + terrainHit.normal * 1.2f,
                     normalRotation,
                     Vec3(0.08f, 1.2f, 0.08f)),
                 .color = Vec3(0.95f, 0.36f, 0.22f),
@@ -10662,6 +14932,13 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
     }
 
     CancelTerrainBrushStroke();
+    CancelTerrainPaintStroke();
+    CancelFoliageStroke();
+
+    if (!terrainToolActive)
+    {
+        return;
+    }
 
     const TerrainCreationState& state = m_terrainCreationState;
     if (state.width <= 0.0f || state.length <= 0.0f)
@@ -10822,6 +15099,9 @@ void EditorApp::CreateTerrainFromState(const TerrainCreationState& state)
     terrain.SetDimensions(state.width, state.length, state.maxHeight);
     terrain.SetDetailResolution(static_cast<u32>(std::max(state.detailResolution, 1)));
     terrain.SetLodDistance(state.lodDistance);
+    terrain.lodDistances = { 0.0f, 80.0f, 180.0f, 350.0f };
+    terrain.lodDistance = terrain.lodDistances[1];
+    terrain.maxRenderDistance = 1500.0f;
     terrain.material = state.material;
 
     bool heightmapReady = true;

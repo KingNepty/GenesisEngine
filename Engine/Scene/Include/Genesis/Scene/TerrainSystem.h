@@ -4,6 +4,8 @@
 /// @brief Dirty terrain rebuild orchestration for generated runtime terrain meshes.
 
 #include <Genesis/Scene/TerrainComponent.h>
+#include <Genesis/Scene/TerrainSharedIndexBufferCache.h>
+#include <Genesis/Core/Math/Vec3.h>
 
 namespace Genesis::Asset
 {
@@ -25,9 +27,14 @@ namespace Genesis::Scene
 
 class World;
 
+[[nodiscard]] u32 ComputeTerrainChunkLOD(const TerrainComponent& terrain,
+                                         const TerrainChunk& chunk,
+                                         const glm::vec3& cameraPosition);
+void ClampTerrainNeighborLODs(TerrainComponent& terrain);
+
 struct TerrainRebuildResult
 {
-    static constexpr u32 kMaxTrackedMeshes = 8u;
+    static constexpr u32 kMaxTrackedMeshes = 64u;
 
     Asset::AssetHandleBase rebuiltMeshes[kMaxTrackedMeshes]{};
     u32                    rebuiltMeshCount = 0;
@@ -58,14 +65,19 @@ public:
 
     void SetDependencies(Asset::AssetRegistry* assetRegistry, Core::Memory::Allocator* allocator);
 
-    [[nodiscard]] bool Update(ECS::Registry& registry, TerrainRebuildResult* outResult = nullptr);
-    [[nodiscard]] bool Update(World& world, TerrainRebuildResult* outResult = nullptr);
+    [[nodiscard]] bool Update(ECS::Registry& registry,
+                              TerrainRebuildResult* outResult = nullptr,
+                              const Vec3* cameraPosition = nullptr);
+    [[nodiscard]] bool Update(World& world,
+                              TerrainRebuildResult* outResult = nullptr,
+                              const Vec3* cameraPosition = nullptr);
     [[nodiscard]] bool RebuildTerrainChunk(TerrainComponent& terrain, TerrainChunk& chunk);
     [[nodiscard]] bool RebuildTerrainMesh(TerrainComponent& terrain);
 
 private:
     Asset::AssetRegistry*      m_assetRegistry = nullptr;
     Core::Memory::Allocator*   m_allocator = nullptr;
+    TerrainSharedIndexBufferCache m_sharedIndexBufferCache{};
 };
 
 } // namespace Genesis::Scene

@@ -551,13 +551,17 @@ bool LoadStartupSceneToRegistry(
             Scene::TerrainComponent copy = *terrain;
             for (Scene::TerrainChunk& chunk : copy.chunks)
             {
-                chunk.mesh = Asset::AssetHandleBase::Invalid();
+                chunk.lodMeshes.fill(Asset::AssetHandleBase::Invalid());
+                chunk.currentLOD = 0u;
+                chunk.targetLOD = 0u;
+                chunk.bounds = AABB{};
                 chunk.dirty = true;
             }
             for (Scene::TerrainWeightmap& weightmap : copy.weightmaps)
             {
                 weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
                 weightmap.dirty = true;
+                Scene::ClearWeightmapDirtyRegion(weightmap);
             }
             copy.pendingChunkRebuildCount = static_cast<u32>(copy.chunks.size());
             copy.nextChunkRebuildIndex = 0u;

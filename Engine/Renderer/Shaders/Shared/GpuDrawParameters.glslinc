@@ -11,6 +11,16 @@ struct GpuDrawParameters
     uint terrainLayerPadding[3];
     vec4 terrainLayerBaseColors[4];
     float terrainLayerTiling[4];
+    uint grassRenderEnabled;
+    uint grassShaderAssetHigh;
+    uint grassShaderAssetLow;
+    uint grassFloatCount;
+    uint grassVectorCount;
+    uint grassTextureCount;
+    uint grassPadding[2];
+    float grassFloatValues[4];
+    vec4 grassVectorValues[4];
+    uint grassTextureIndices[4];
 };
 
 layout(set = 1, binding = 7) readonly buffer DrawParameterBuffer

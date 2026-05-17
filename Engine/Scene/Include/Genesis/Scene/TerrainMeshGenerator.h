@@ -30,6 +30,9 @@ struct MeshData
 
 [[nodiscard]] MeshData GenerateTerrainChunkMesh(const TerrainComponent& terrain,
                                                 const TerrainChunk& chunk);
+[[nodiscard]] MeshData GenerateTerrainChunkMeshLOD(const TerrainComponent& terrain,
+                                                   const TerrainChunk& chunk,
+                                                   u32 lodLevel);
 [[nodiscard]] MeshData GenerateTerrainMesh(const TerrainComponent& terrain);
 
 } // namespace Genesis::Scene

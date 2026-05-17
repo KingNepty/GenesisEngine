@@ -1,0 +1,27 @@
+GENESIS_GMAT 1
+materialType=0
+alphaType=0
+roughness=1
+specular=0.5
+metallic=0
+alphaCutoff=0.5
+baseColor=1 1 1 1
+textureIndex=0
+albedoTextureAsset=128140686289839274 10389480525261881889
+normalTextureAsset=17923489777680241776 5997741471410282139
+normalMapIntensity=1
+uvType=0
+uvTiling=1 1
+uvOffset=0 0
+uvScrollSpeed=0 0
+uvRotationSpeed=0
+emissiveColor=0 0 0
+emissiveIntensity=1
+emissiveTextureAsset=0 0
+windEnabled=0
+windUseVertexMask=1
+windDistributionType=0
+windAmplitude=0.0399999991
+windFrequency=1
+windStiffness=0.349999994
+windGustStrength=0.200000003

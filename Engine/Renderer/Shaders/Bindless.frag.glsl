@@ -19,6 +19,10 @@
 #define ALPHA_TYPE_OPAQUE 0u
 #define ALPHA_TYPE_MASKED 1u
 #define ALPHA_TYPE_TRANSPARENT 2u
+#define BINDLESS_TERRAIN_DEBUG_BRANCH 0
+
+const uint kInvalidTextureIndex = 0xFFFFFFFFu;
+const uint kTerrainPaintLayerCount = 4u;
 
 // ── Bindless texture array (set 0, binding 0) ────────────────────────────────
 
@@ -27,6 +31,7 @@ layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 // ── Material SSBO (set 1, binding 1) ─────────────────────────────────────────
 
 #include "Shared/GpuMaterial.glslinc"
+#include "Shared/GpuDrawParameters.glslinc"
 
 // ── Scene Data SSBO (set 1, binding 2) ───────────────────────────────────────
 
@@ -96,6 +101,7 @@ layout(location = 0) in vec2      fragTexCoord;
 layout(location = 1) in flat uint fragMaterialIndex;
 layout(location = 2) in vec3      fragWorldPos;
 layout(location = 3) in vec3      fragWorldNormal;
+layout(location = 5) in flat uint fragDrawIndex;
 
 // ── Fragment output ───────────────────────────────────────────────────────────
 
@@ -408,15 +414,135 @@ float ResolveMaterialOpacity(GpuMaterial mat, float sampledAlpha)
     return baseAlpha;
 }
 
+float GetTerrainWeightChannel(vec4 weights, uint layerIndex)
+{
+    // Terrain Paint v1 fixed mapping: layer0->R, layer1->G, layer2->B, layer3->A.
+    if (layerIndex == 0u) return weights.r;
+    if (layerIndex == 1u) return weights.g;
+    if (layerIndex == 2u) return weights.b;
+    return weights.a;
+}
+
+bool SampleTerrainLayerAlbedo(const GpuDrawParameters drawMeta, uint layerIndex, out vec4 sampled)
+{
+    sampled = vec4(0.0);
+    if (layerIndex >= kTerrainPaintLayerCount || layerIndex >= drawMeta.terrainPaintLayerCount)
+    {
+        return false;
+    }
+
+    const uint textureIndex = drawMeta.terrainLayerAlbedoTextureIndices[layerIndex];
+    const vec4 baseColor = drawMeta.terrainLayerBaseColors[layerIndex];
+    if (textureIndex == kInvalidTextureIndex)
+    {
+        if (baseColor.a <= 0.0)
+        {
+            return false;
+        }
+
+        sampled = baseColor;
+        return true;
+    }
+
+    const float safeTiling = max(drawMeta.terrainLayerTiling[layerIndex], 0.01);
+    const vec2 tiledUv = fragTexCoord * vec2(safeTiling);
+    sampled = texture(textures[nonuniformEXT(textureIndex)], tiledUv) * baseColor;
+    return true;
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 void main()
 {
     GpuMaterial mat = materials[fragMaterialIndex];
+    GpuDrawParameters drawMeta = drawParams[fragDrawIndex];
     vec2 uv         = ComputeMaterialUv(mat, fragTexCoord);
     vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
     vec4 albedo     = texColor * mat.baseColor;
     float opacity   = ResolveMaterialOpacity(mat, texColor.a);
+    bool usedTerrainBranch = false;
+    vec4 terrainDebugWeights = vec4(0.0);
+
+    if (drawMeta.terrainPaintLayerCount > 0u)
+    {
+        vec4 terrainBase = vec4(0.0);
+        bool hasTerrainColor = false;
+        const bool hasSplatMap = drawMeta.terrainSplatMapCount > 0u
+            && drawMeta.terrainSplatTextureIndices[0] != kInvalidTextureIndex;
+
+        if (!hasSplatMap)
+        {
+            // Terrain Paint v1 fallback: missing splat map renders layer 0 only.
+            terrainDebugWeights = vec4(1.0, 0.0, 0.0, 1.0);
+            hasTerrainColor = SampleTerrainLayerAlbedo(drawMeta, 0u, terrainBase);
+        }
+        else
+        {
+            vec4 weights = texture(
+                textures[nonuniformEXT(drawMeta.terrainSplatTextureIndices[0])],
+                fragTexCoord);
+            weights = clamp(weights, vec4(0.0), vec4(1.0));
+            terrainDebugWeights = weights;
+
+            for (uint layerIndex = 0u; layerIndex < kTerrainPaintLayerCount; ++layerIndex)
+            {
+                const float weight = GetTerrainWeightChannel(weights, layerIndex);
+                if (weight <= 0.0)
+                {
+                    continue;
+                }
+
+                vec4 layerAlbedo = vec4(0.0);
+                if (!SampleTerrainLayerAlbedo(drawMeta, layerIndex, layerAlbedo))
+                {
+                    // Terrain Paint v1 fallback: missing layer material/texture is skipped.
+                    continue;
+                }
+
+                terrainBase += layerAlbedo * weight;
+                hasTerrainColor = true;
+            }
+        }
+
+        if (hasTerrainColor)
+        {
+            texColor = terrainBase;
+            albedo = vec4(texColor.rgb, clamp(texColor.a, 0.0, 1.0));
+            opacity = clamp(texColor.a, 0.0, 1.0);
+            usedTerrainBranch = true;
+        }
+    }
+
+    float grassRoughnessOverride = -1.0;
+    float grassMetallicOverride = -1.0;
+    if (drawMeta.grassRenderEnabled != 0u)
+    {
+        if (drawMeta.grassTextureCount > 0u && drawMeta.grassTextureIndices[0] != kInvalidTextureIndex)
+        {
+            vec4 grassTextureColor = texture(textures[nonuniformEXT(drawMeta.grassTextureIndices[0])], uv);
+            albedo *= grassTextureColor;
+        }
+
+        if (drawMeta.grassVectorCount > 0u)
+        {
+            albedo *= drawMeta.grassVectorValues[0];
+        }
+
+        if (drawMeta.grassFloatCount > 0u)
+        {
+            albedo.rgb *= max(drawMeta.grassFloatValues[0], 0.0);
+        }
+
+        if (drawMeta.grassFloatCount > 1u)
+        {
+            grassRoughnessOverride = clamp(drawMeta.grassFloatValues[1], 0.02, 1.0);
+        }
+
+        if (drawMeta.grassFloatCount > 2u)
+        {
+            grassMetallicOverride = clamp(drawMeta.grassFloatValues[2], 0.0, 1.0);
+        }
+    }
 
     if (mat.alphaType == ALPHA_TYPE_MASKED && opacity < mat.alphaCutoff)
     {
@@ -444,11 +570,15 @@ void main()
 
     vec3 viewDir = normalize(scene.cameraPosition.xyz - fragWorldPos);
     vec3 halfDir = normalize(lightDir + viewDir);
-    float roughness = clamp(mat.roughness, 0.02, 1.0);
+    float roughness = (grassRoughnessOverride >= 0.0)
+        ? grassRoughnessOverride
+        : clamp(mat.roughness, 0.02, 1.0);
     float shininess = mix(128.0, 4.0, roughness);
     float specularN = pow(max(dot(normal, halfDir), 0.0), shininess);
     float specularStrength = clamp(mat.specular, 0.0, 1.0);
-    float metallic = clamp(mat.metallic, 0.0, 1.0);
+    float metallic = (grassMetallicOverride >= 0.0)
+        ? grassMetallicOverride
+        : clamp(mat.metallic, 0.0, 1.0);
 
     // Ambient
     vec3 ambient = scene.skylightColorIntensity.rgb * scene.skylightColorIntensity.w * albedo.rgb;
@@ -641,6 +771,13 @@ void main()
         float gammaValue = max(scene.postProcessParamsB.z, 1e-4);
         finalColor = pow(max(finalColor, vec3(0.0)), vec3(1.0 / gammaValue));
     }
+
+    #if BINDLESS_TERRAIN_DEBUG_BRANCH
+    if (usedTerrainBranch)
+    {
+        finalColor = terrainDebugWeights.rgb;
+    }
+    #endif
 
     outColor = vec4(finalColor, opacity);
 }

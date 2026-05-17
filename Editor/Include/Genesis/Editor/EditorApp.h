@@ -241,7 +241,7 @@ private:
         f32 width = 1000.0f;
         f32 length = 1000.0f;
         f32 maxHeight = 100.0f;
-        f32 lodDistance = 500.0f;
+        f32 lodDistance = 80.0f;
 
         i32 heightResolution = 512;
         i32 detailResolution = 256;
@@ -250,7 +250,7 @@ private:
         f32 viewDistance = 2000.0f;
         i32 lodLevels = 4;
         f32 voxelSize = 1.0f;
-        i32 chunkResolution = 64;
+        i32 chunkResolution = 129;
         f32 streamingRadius = 1024.0f;
 
         Asset::AssetID material = Asset::AssetID::Invalid();
@@ -293,6 +293,7 @@ private:
         TerrainNoiseMode noiseMode = TerrainNoiseMode::Both;
         u32 noiseSeed = 12345u;
         bool showChunkBoundsDebug = false;
+        bool colorChunkBoundsByLodDebug = true;
         bool showHitPointDebug = false;
         bool showSurfaceNormalDebug = false;
         bool heightmapFlipX = false;
@@ -333,6 +334,35 @@ private:
         u32 maxZ = 0;
     };
 
+    struct TerrainPaintStrokeState
+    {
+        bool active = false;
+        ECS::Entity terrainEntity = ECS::Entity::Invalid();
+
+        std::unordered_map<u32, glm::vec4> beforeWeights{};
+        std::unordered_set<u32> modifiedPixels{};
+    };
+
+    struct FoliageStrokeState
+    {
+        bool active = false;
+        ECS::Entity terrainEntity = ECS::Entity::Invalid();
+
+        std::vector<Scene::FoliageInstance> addedInstances{};
+        std::vector<Scene::FoliageInstance> removedInstances{};
+    };
+
+    struct FoliageEditorState
+    {
+        Scene::FoliagePlacementMode toolMode = Scene::FoliagePlacementMode::Paint;
+
+        f32 brushSize = 8.0f;
+        f32 brushStrength = 1.0f;
+        f32 brushDensity = 1.0f;
+
+        int selectedFoliageType = -1;
+    };
+
     /// @brief Returns true when path targets immutable shipped default scene.
     [[nodiscard]] bool IsProtectedDefaultScenePath(const char* scenePath) const;
 
@@ -350,15 +380,33 @@ private:
     void RecordTerrainSampleBeforeEdit(Scene::TerrainComponent& terrain, u32 index, f32 currentHeight);
     void EndTerrainBrushStroke();
     void CancelTerrainBrushStroke();
+    void BeginTerrainPaintStroke(ECS::Entity terrainEntity);
+    void RecordTerrainPaintPixelBeforeEdit(Scene::TerrainComponent& terrain, u32 pixelIndex, const glm::vec4& currentWeight);
+    void EndTerrainPaintStroke();
+    void CancelTerrainPaintStroke();
+    void BeginFoliageStroke(ECS::Entity terrainEntity);
+    void RecordFoliageInstanceAdded(const Scene::FoliageInstance& instance);
+    void RecordFoliageInstanceRemoved(const Scene::FoliageInstance& instance);
+    void EndFoliageStroke();
+    void CancelFoliageStroke();
     static void RecordTerrainSampleBeforeEditCallback(void* userData,
                                                       Scene::TerrainComponent& terrain,
                                                       u32 index,
                                                       f32 currentHeight);
+    static void RecordTerrainPaintPixelBeforeEditCallback(void* userData,
+                                                          Scene::TerrainComponent& terrain,
+                                                          u32 pixelIndex,
+                                                          const glm::vec4& currentWeight);
+    static void RecordFoliageInstanceAddedCallback(void* userData,
+                                                   const Scene::FoliageInstance& instance);
+    static void RecordFoliageInstanceRemovedCallback(void* userData,
+                                                     const Scene::FoliageInstance& instance);
     void CreateTerrainFromState(const TerrainCreationState& state);
     void SyncTerrainEntityPresentation(ECS::Entity terrainEntity);
     [[nodiscard]] bool IsTerrainEntitySelected() const;
     [[nodiscard]] bool IsTerrainCreationStateValid() const;
     [[nodiscard]] bool IsTerrainImportStateValid() const;
+    void DrawFoliagePanel();
 
     /// @brief Duplicates the selected entity and its core components.
     void DuplicateSelectedEntity();
@@ -482,6 +530,9 @@ private:
     TerrainEditorState m_terrainEditorState{};
     TerrainBrushPreview m_terrainBrushPreview{};
     TerrainBrushStrokeState m_terrainBrushStrokeState{};
+    TerrainPaintStrokeState m_terrainPaintStrokeState{};
+    FoliageStrokeState m_foliageStrokeState{};
+    FoliageEditorState m_foliageEditorState{};
     bool m_terrainBrushHitValid = false;
     u32 m_terrainBrushSampleX = 0;
     u32 m_terrainBrushSampleZ = 0;

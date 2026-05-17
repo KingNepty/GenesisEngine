@@ -72,6 +72,8 @@ set(SHADER_SOURCES
     Bindless.vert.glsl
     BindlessSkinned.vert.glsl
     Bindless.frag.glsl
+    Terrain.vert.glsl
+    Terrain.frag.glsl
     GBuffer.frag.glsl
     LightingPass.frag.glsl
     DeferredLighting.frag.glsl

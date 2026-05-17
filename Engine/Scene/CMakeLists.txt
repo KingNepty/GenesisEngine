@@ -15,10 +15,13 @@ genesis_add_module(
         Private/AnimationSystem.cpp
         Private/TerrainMeshGenerator.cpp
         Private/TerrainPaint.cpp
+        Private/TerrainFoliage.cpp
         Private/TerrainHeightmap.cpp
         Private/TerrainEditing.cpp
         Private/TerrainInteraction.cpp
+        Private/TerrainSharedIndexBufferCache.cpp
         Private/TerrainSystem.cpp
+        Private/LodSelection.cpp
         Private/SkeletalAnimationBinding.cpp
         Private/Camera.cpp
         Private/CameraSystem.cpp
@@ -42,7 +45,9 @@ genesis_add_module(
         Include/Genesis/Scene/TerrainHeightmap.h
         Include/Genesis/Scene/TerrainEditing.h
         Include/Genesis/Scene/TerrainInteraction.h
+        Include/Genesis/Scene/TerrainSharedIndexBufferCache.h
         Include/Genesis/Scene/TerrainSystem.h
+        Include/Genesis/Scene/LodSelection.h
         Include/Genesis/Scene/SkeletalAnimationComponent.h
         Include/Genesis/Scene/World.h
         Include/Genesis/Scene/TransformSystem.h

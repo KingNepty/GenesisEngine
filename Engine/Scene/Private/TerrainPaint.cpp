@@ -3,12 +3,65 @@
 
 #include <Genesis/Scene/TerrainEditing.h>
 
+#include <Genesis/ECS/Registry.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <limits>
+#include <random>
 #include <utility>
+
+#include <tracy/Tracy.hpp>
 
 namespace Genesis::Scene
 {
+
+void MarkWeightmapRegionDirty(TerrainWeightmap& weightmap,
+                              u32 minX,
+                              u32 minZ,
+                              u32 maxX,
+                              u32 maxZ)
+{
+    const u32 resolution = std::max(weightmap.resolution, 1u);
+    const u32 maxIndex = resolution - 1u;
+
+    const u32 clampedMinX = std::min(minX, maxIndex);
+    const u32 clampedMinZ = std::min(minZ, maxIndex);
+    const u32 clampedMaxX = std::min(maxX, maxIndex);
+    const u32 clampedMaxZ = std::min(maxZ, maxIndex);
+    if (clampedMinX > clampedMaxX || clampedMinZ > clampedMaxZ)
+    {
+        return;
+    }
+
+    if (!weightmap.dirtyRegionValid)
+    {
+        weightmap.dirtyMinX = clampedMinX;
+        weightmap.dirtyMinZ = clampedMinZ;
+        weightmap.dirtyMaxX = clampedMaxX;
+        weightmap.dirtyMaxZ = clampedMaxZ;
+        weightmap.dirtyRegionValid = true;
+    }
+    else
+    {
+        weightmap.dirtyMinX = std::min(weightmap.dirtyMinX, clampedMinX);
+        weightmap.dirtyMinZ = std::min(weightmap.dirtyMinZ, clampedMinZ);
+        weightmap.dirtyMaxX = std::max(weightmap.dirtyMaxX, clampedMaxX);
+        weightmap.dirtyMaxZ = std::max(weightmap.dirtyMaxZ, clampedMaxZ);
+    }
+
+    weightmap.dirty = true;
+}
+
+void ClearWeightmapDirtyRegion(TerrainWeightmap& weightmap)
+{
+    weightmap.dirtyRegionValid = false;
+    weightmap.dirtyMinX = 0u;
+    weightmap.dirtyMinZ = 0u;
+    weightmap.dirtyMaxX = 0u;
+    weightmap.dirtyMaxZ = 0u;
+}
 
 namespace
 {
@@ -170,7 +223,8 @@ void EnsurePrimaryWeightmapStorage(TerrainComponent& terrain)
         weightmap.resolution = resolution;
         weightmap.weights.swap(resizedWeights);
         weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
-        weightmap.dirty = true;
+        ClearWeightmapDirtyRegion(weightmap);
+        MarkWeightmapRegionDirty(weightmap, 0u, 0u, resolution - 1u, resolution - 1u);
     }
 }
 
@@ -220,7 +274,408 @@ void NormalizeWeightmap(TerrainComponent& terrain)
         NormalizeTerrainWeightPixel(terrain, pixel);
     }
 
-    weightmap->dirty = true;
+    if (weightmap->resolution > 0u)
+    {
+        MarkWeightmapRegionDirty(*weightmap, 0u, 0u, weightmap->resolution - 1u, weightmap->resolution - 1u);
+    }
+    else
+    {
+        weightmap->dirty = true;
+    }
+}
+
+[[nodiscard]] f32 SampleLayerWeightAtTerrainHit(const TerrainComponent& terrain,
+                                                const FoliageSurfaceHit& hit,
+                                                u32 layerIndex)
+{
+    if (layerIndex >= static_cast<u32>(TerrainComponent::MaxPaintLayers)
+        || !terrain.paintLayerUsed[layerIndex])
+    {
+        return 0.0f;
+    }
+
+    const TerrainPaintLayer& layer = terrain.paintLayers[layerIndex];
+    if (layer.weightmapIndex >= terrain.weightmaps.size())
+    {
+        return 0.0f;
+    }
+
+    const TerrainWeightmap& weightmap = terrain.weightmaps[layer.weightmapIndex];
+    if (weightmap.resolution == 0u || weightmap.weights.empty())
+    {
+        return 0.0f;
+    }
+
+    if (terrain.heightResolution < 2u)
+    {
+        return 0.0f;
+    }
+
+    const f32 u = static_cast<f32>(hit.terrainSampleX) / static_cast<f32>(terrain.heightResolution - 1u);
+    const f32 v = static_cast<f32>(hit.terrainSampleZ) / static_cast<f32>(terrain.heightResolution - 1u);
+    const u32 splatX = static_cast<u32>(std::lround(
+        std::clamp(u, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const u32 splatZ = static_cast<u32>(std::lround(
+        std::clamp(v, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const usize index = static_cast<usize>(splatZ) * static_cast<usize>(weightmap.resolution)
+        + static_cast<usize>(splatX);
+    if (index >= weightmap.weights.size())
+    {
+        return 0.0f;
+    }
+
+    return std::clamp(GetWeightChannel(weightmap.weights[index], layer.channelIndex), 0.0f, 1.0f);
+}
+
+constexpr i32 kTreeCellCoordOffset = 1 << 27;
+
+[[nodiscard]] i32 EncodeCellCoordByType(i32 coord, bool isGrass)
+{
+    return isGrass ? coord : (coord + kTreeCellCoordOffset);
+}
+
+[[nodiscard]] i32 DecodeCellCoordByType(i32 encodedCoord, bool isGrass)
+{
+    return isGrass ? encodedCoord : (encodedCoord - kTreeCellCoordOffset);
+}
+
+[[nodiscard]] f32 GetFoliageCellSize(const TerrainFoliageComponent& foliage, const FoliageType& type)
+{
+    const f32 cellSize = (type.renderType == FoliageRenderType::Grass)
+        ? foliage.grassCellSize
+        : foliage.treeCellSize;
+    return std::max(cellSize, 1.0f);
+}
+
+[[nodiscard]] FoliageCellKey ComputeFoliageCellKey(const glm::vec3& localPosition, f32 cellSize, bool isGrass)
+{
+    const f32 safeCellSize = std::max(cellSize, 1.0f);
+    FoliageCellKey key{};
+    key.x = EncodeCellCoordByType(static_cast<i32>(std::floor(localPosition.x / safeCellSize)), isGrass);
+    key.z = EncodeCellCoordByType(static_cast<i32>(std::floor(localPosition.z / safeCellSize)), isGrass);
+    return key;
+}
+
+[[nodiscard]] f32 ComputeLocalFoliageRadius(const Mat4x4& foliageOwnerWorldMatrix, f32 worldRadius)
+{
+    const Vec3 ownerScale = foliageOwnerWorldMatrix.GetScale();
+    const f32 maxScaleXZ = std::max(std::max(std::fabs(ownerScale.x), std::fabs(ownerScale.z)), 0.001f);
+    return std::max(worldRadius / maxScaleXZ, 0.0f);
+}
+
+void MarkFoliageTypeDirty(TerrainFoliageComponent& foliage, u32 typeIndex)
+{
+    if (foliage.dirtyTypeSet.insert(typeIndex).second)
+    {
+        foliage.dirtyTypeIndices.push_back(typeIndex);
+    }
+}
+
+void MarkFoliageCellDirty(TerrainFoliageComponent& foliage, const FoliageCellKey& cellKey)
+{
+    foliage.grassVisibilityCache.dirty = true;
+    foliage.grassSubmissionCache.dirty = true;
+
+    auto cellIt = foliage.cells.find(cellKey);
+    if (cellIt != foliage.cells.end())
+    {
+        cellIt->second.dirty = true;
+    }
+
+    if (foliage.dirtyCellSet.insert(cellKey).second)
+    {
+        foliage.dirtyCellKeys.push_back(cellKey);
+    }
+}
+
+void RemoveDirtyFoliageCellMarker(TerrainFoliageComponent& foliage, const FoliageCellKey& cellKey)
+{
+    foliage.dirtyCellSet.erase(cellKey);
+    foliage.dirtyCellKeys.erase(
+        std::remove(foliage.dirtyCellKeys.begin(), foliage.dirtyCellKeys.end(), cellKey),
+        foliage.dirtyCellKeys.end());
+}
+
+void EnsureFoliageCellData(TerrainComponent& foliageOwner)
+{
+    TerrainFoliageComponent& foliage = foliageOwner.foliage;
+    if (!foliage.deferHismRebuilds
+        && (foliage.dirty
+            || foliage.cellsDirty
+            || foliage.instanceIdToIndex.size() != foliage.instances.size()))
+    {
+        RebuildFoliageBatches(foliageOwner);
+    }
+}
+
+void GatherFoliageCandidatesInRadius(const TerrainFoliageComponent& foliage,
+                                     const glm::vec3& localCenter,
+                                     f32 localRadius,
+                                     std::vector<u64>& outCandidateIds)
+{
+    outCandidateIds.clear();
+    if (foliage.instances.empty())
+    {
+        return;
+    }
+
+    const auto gatherForCellSize = [&](f32 cellSize, bool isGrass)
+    {
+        const f32 safeCellSize = std::max(cellSize, 1.0f);
+        const i32 minCellX = static_cast<i32>(std::floor((localCenter.x - localRadius) / safeCellSize));
+        const i32 maxCellX = static_cast<i32>(std::floor((localCenter.x + localRadius) / safeCellSize));
+        const i32 minCellZ = static_cast<i32>(std::floor((localCenter.z - localRadius) / safeCellSize));
+        const i32 maxCellZ = static_cast<i32>(std::floor((localCenter.z + localRadius) / safeCellSize));
+        for (i32 cellZ = minCellZ; cellZ <= maxCellZ; ++cellZ)
+        {
+            for (i32 cellX = minCellX; cellX <= maxCellX; ++cellX)
+            {
+                FoliageCellKey key{};
+                key.x = EncodeCellCoordByType(cellX, isGrass);
+                key.z = EncodeCellCoordByType(cellZ, isGrass);
+                const auto cellIt = foliage.cells.find(key);
+                if (cellIt == foliage.cells.end())
+                {
+                    continue;
+                }
+
+                outCandidateIds.insert(
+                    outCandidateIds.end(),
+                    cellIt->second.instanceIds.begin(),
+                    cellIt->second.instanceIds.end());
+            }
+        }
+    };
+
+    gatherForCellSize(foliage.grassCellSize, true);
+    gatherForCellSize(foliage.treeCellSize, false);
+}
+
+[[nodiscard]] FoliageCellKey ComputeFoliageCellKeyForInstance(const TerrainFoliageComponent& foliage,
+                                                              const FoliageInstance& instance,
+                                                              const FoliageType* typeOverride = nullptr)
+{
+    const FoliageType* type = typeOverride;
+    if (type == nullptr)
+    {
+        const usize typeIndex = static_cast<usize>(instance.foliageTypeIndex);
+        if (typeIndex >= foliage.foliageTypes.size())
+        {
+            return {};
+        }
+        type = &foliage.foliageTypes[typeIndex];
+    }
+
+    const bool isGrass = (type->renderType == FoliageRenderType::Grass);
+    const f32 cellSize = GetFoliageCellSize(foliage, *type);
+    return ComputeFoliageCellKey(instance.position, cellSize, isGrass);
+}
+
+void RemoveFoliageInstanceSwapBack(TerrainFoliageComponent& foliage, u64 instanceId)
+{
+    const auto removeIndexIt = foliage.instanceIdToIndex.find(instanceId);
+    if (removeIndexIt == foliage.instanceIdToIndex.end())
+    {
+        return;
+    }
+
+    const u32 removeIndex = removeIndexIt->second;
+    if (removeIndex >= foliage.instances.size())
+    {
+        foliage.instanceIdToIndex.erase(removeIndexIt);
+        return;
+    }
+
+    const FoliageInstance& removedInstance = foliage.instances[removeIndex];
+    const FoliageCellKey removedCellKey = ComputeFoliageCellKeyForInstance(foliage, removedInstance);
+    auto removedCellIt = foliage.cells.find(removedCellKey);
+    if (removedCellIt != foliage.cells.end())
+    {
+        std::vector<u64>& cellInstanceIds = removedCellIt->second.instanceIds;
+        cellInstanceIds.erase(
+            std::remove(cellInstanceIds.begin(), cellInstanceIds.end(), removedInstance.id),
+            cellInstanceIds.end());
+        removedCellIt->second.dirty = true;
+        MarkFoliageCellDirty(foliage, removedCellKey);
+        if (cellInstanceIds.empty())
+        {
+            foliage.cells.erase(removedCellIt);
+            RemoveDirtyFoliageCellMarker(foliage, removedCellKey);
+        }
+    }
+
+    const u32 lastIndex = static_cast<u32>(foliage.instances.size() - 1u);
+    if (removeIndex != lastIndex)
+    {
+        foliage.instances[removeIndex] = foliage.instances[lastIndex];
+        foliage.instanceIdToIndex[foliage.instances[removeIndex].id] = removeIndex;
+        const FoliageCellKey movedCellKey = ComputeFoliageCellKeyForInstance(foliage, foliage.instances[removeIndex]);
+        MarkFoliageCellDirty(foliage, movedCellKey);
+    }
+
+    foliage.instances.pop_back();
+    foliage.instanceIdToIndex.erase(instanceId);
+}
+
+[[nodiscard]] bool HasFoliageSpacingConflict(const TerrainComponent& foliageOwner,
+                                             const Mat4x4& foliageOwnerWorldMatrix,
+                                             const FoliageType& foliageType,
+                                             const FoliageSurfaceHit& hit,
+                                             u32 selectedFoliageType)
+{
+    const TerrainFoliageComponent& foliage = foliageOwner.foliage;
+    const f32 minSpacing = std::max(foliageType.minSpacing, 0.0f);
+    if (minSpacing <= 0.0f)
+    {
+        return false;
+    }
+
+    if (foliage.instanceIdToIndex.size() != foliage.instances.size())
+    {
+        return false;
+    }
+
+    std::vector<u64> candidateIds{};
+    const Mat4x4 foliageOwnerInverse = foliageOwnerWorldMatrix.Inverse();
+    const glm::vec3 localCenter = foliageOwnerInverse.TransformPoint(Vec3(hit.position)).Glm();
+    const f32 localRadius = ComputeLocalFoliageRadius(foliageOwnerWorldMatrix, minSpacing);
+    GatherFoliageCandidatesInRadius(foliage, localCenter, localRadius, candidateIds);
+
+    const f32 minSpacingSq = minSpacing * minSpacing;
+    const Vec3 hitWorldPosition(hit.position);
+    for (u64 candidateId : candidateIds)
+    {
+        const auto candidateIt = foliage.instanceIdToIndex.find(candidateId);
+        if (candidateIt == foliage.instanceIdToIndex.end())
+        {
+            continue;
+        }
+
+        const u32 candidateIndex = candidateIt->second;
+        if (candidateIndex >= foliage.instances.size())
+        {
+            continue;
+        }
+
+        const FoliageInstance& existing = foliage.instances[candidateIndex];
+        if (existing.foliageTypeIndex != selectedFoliageType)
+        {
+            continue;
+        }
+
+        const Vec3 existingWorld = foliageOwnerWorldMatrix.TransformPoint(Vec3(existing.position));
+        const Vec3 delta = existingWorld - hitWorldPosition;
+        if (delta.LengthSquared() < minSpacingSq)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] glm::quat BuildSurfaceAlignmentRotation(const glm::vec3& surfaceNormal)
+{
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 normal = glm::normalize(surfaceNormal);
+    const f32 dot = std::clamp(glm::dot(up, normal), -1.0f, 1.0f);
+    if (dot >= 0.9999f)
+    {
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    if (dot <= -0.9999f)
+    {
+        return glm::angleAxis(3.14159265358979323846f, glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+
+    const glm::vec3 axis = glm::normalize(glm::cross(up, normal));
+    const f32 angle = std::acos(dot);
+    return glm::angleAxis(angle, axis);
+}
+
+[[nodiscard]] f32 RandomRange(std::mt19937& rng, f32 minValue, f32 maxValue)
+{
+    std::uniform_real_distribution<f32> distribution(minValue, maxValue);
+    return distribution(rng);
+}
+
+[[nodiscard]] u32 ComputePaintCandidateCount(const FoliageBrushContext& context)
+{
+    const f32 radius = std::max(context.brushRadius, 0.0f);
+    const f32 brushArea = 3.14159265358979323846f * radius * radius;
+    const f32 strength = std::clamp(context.brushStrength, 0.0f, 1.0f);
+    const f32 density = std::max(context.density, 0.0f);
+    const f32 dt = std::max(context.deltaTime, 0.0f);
+
+    const f32 expectedCount = brushArea * density * strength * dt;
+    const f32 floorCount = std::floor(expectedCount);
+    u32 count = static_cast<u32>(std::max(floorCount, 0.0f));
+
+    static thread_local std::mt19937 s_rng{std::random_device{}()};
+    const f32 remainder = expectedCount - floorCount;
+    if (remainder > 0.0f && RandomRange(s_rng, 0.0f, 1.0f) < remainder)
+    {
+        ++count;
+    }
+
+    return std::min(count, 1024u);
+}
+
+void RecordPaintPixelBeforeEdit(const TerrainPaintBrushContext& context,
+                                TerrainComponent& terrain,
+                                u32 pixelIndex,
+                                const glm::vec4& currentWeight)
+{
+    if (context.recordPixelBeforeEdit == nullptr)
+    {
+        return;
+    }
+
+    context.recordPixelBeforeEdit(
+        context.recordPixelBeforeEditUserData,
+        terrain,
+        pixelIndex,
+        currentWeight);
+}
+
+void EnsureFoliageIdCounterCoversInstance(TerrainFoliageComponent& foliage, const FoliageInstance& instance)
+{
+    if (instance.id == 0)
+    {
+        return;
+    }
+
+    if (foliage.nextInstanceId <= instance.id)
+    {
+        foliage.nextInstanceId = instance.id + 1;
+        if (foliage.nextInstanceId == 0)
+        {
+            foliage.nextInstanceId = 1;
+        }
+    }
+}
+
+[[nodiscard]] uint64_t AllocateFoliageInstanceId(TerrainFoliageComponent& foliage)
+{
+    if (foliage.nextInstanceId == 0)
+    {
+        foliage.nextInstanceId = 1;
+    }
+
+    while (foliage.nextInstanceId == 0u
+        || foliage.instanceIdToIndex.find(foliage.nextInstanceId) != foliage.instanceIdToIndex.end())
+    {
+        ++foliage.nextInstanceId;
+    }
+
+    const uint64_t allocated = foliage.nextInstanceId++;
+    if (foliage.nextInstanceId == 0)
+    {
+        foliage.nextInstanceId = 1;
+    }
+
+    return allocated;
 }
 
 } // namespace
@@ -264,7 +719,7 @@ bool AddTerrainPaintLayer(TerrainComponent& terrain, const TerrainPaintLayer& la
             {
                 pixel = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
             }
-            weightmap->dirty = true;
+            MarkWeightmapRegionDirty(*weightmap, 0u, 0u, weightmap->resolution - 1u, weightmap->resolution - 1u);
         }
         else
         {
@@ -306,7 +761,7 @@ bool RemoveTerrainPaintLayer(TerrainComponent& terrain, u32 layerIndex)
             NormalizeTerrainWeightPixel(terrain, pixel);
         }
 
-        weightmap->dirty = true;
+        MarkWeightmapRegionDirty(*weightmap, 0u, 0u, weightmap->resolution - 1u, weightmap->resolution - 1u);
     }
 
     if (terrain.selectedPaintLayer == static_cast<int>(layerIndex))
@@ -367,7 +822,8 @@ void InitializeTerrainWeightmaps(TerrainComponent& terrain)
     weightmap.resolution = resolution;
     weightmap.weights.assign(texelCount, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
     weightmap.gpuTexture = Asset::AssetHandleBase::Invalid();
-    weightmap.dirty = true;
+    ClearWeightmapDirtyRegion(weightmap);
+    MarkWeightmapRegionDirty(weightmap, 0u, 0u, resolution - 1u, resolution - 1u);
 
     AssignFixedLayerMappings(terrain);
     ClampSelectedPaintLayer(terrain);
@@ -536,6 +992,10 @@ void ApplyTerrainLayerPaintBrush(TerrainComponent& terrain, const TerrainPaintBr
     const i32 maxZ = std::clamp(center.y + std::max(radiusZ, 1), 0, maxIndex);
 
     bool changed = false;
+    u32 changedMinX = resolution - 1u;
+    u32 changedMaxX = 0u;
+    u32 changedMinZ = resolution - 1u;
+    u32 changedMaxZ = 0u;
     constexpr f32 kChangeEpsilon = 1e-6f;
 
     for (i32 z = minZ; z <= maxZ; ++z)
@@ -565,6 +1025,7 @@ void ApplyTerrainLayerPaintBrush(TerrainComponent& terrain, const TerrainPaintBr
             const usize texelIndex = static_cast<usize>(z) * static_cast<usize>(resolution) + static_cast<usize>(x);
             glm::vec4 pixel = weightmap->weights[texelIndex];
             const glm::vec4 before = pixel;
+            RecordPaintPixelBeforeEdit(context, terrain, static_cast<u32>(texelIndex), before);
 
             const u32 selectedChannel = selectedLayer.channelIndex;
             f32 selectedBefore = GetWeightChannel(pixel, selectedChannel);
@@ -624,19 +1085,277 @@ void ApplyTerrainLayerPaintBrush(TerrainComponent& terrain, const TerrainPaintBr
             {
                 weightmap->weights[texelIndex] = pixel;
                 changed = true;
+                const u32 ux = static_cast<u32>(x);
+                const u32 uz = static_cast<u32>(z);
+                changedMinX = std::min(changedMinX, ux);
+                changedMaxX = std::max(changedMaxX, ux);
+                changedMinZ = std::min(changedMinZ, uz);
+                changedMaxZ = std::max(changedMaxZ, uz);
             }
         }
     }
 
     if (changed)
     {
-        weightmap->dirty = true;
+        MarkWeightmapRegionDirty(*weightmap, changedMinX, changedMinZ, changedMaxX, changedMaxZ);
     }
 }
 
 void ApplyTerrainPaintBrush(TerrainComponent& terrain, const TerrainPaintBrushContext& context)
 {
     ApplyTerrainLayerPaintBrush(terrain, context);
+}
+
+bool CanPlaceFoliageInstance(const ECS::Registry& scene,
+                             const TerrainComponent& foliageOwner,
+                             const Mat4x4& foliageOwnerWorldMatrix,
+                             const FoliageType& type,
+                             const FoliageSurfaceHit& hit,
+                             uint32_t selectedFoliageType)
+{
+    if (!hit.hit || !type.enabled)
+    {
+        return false;
+    }
+
+    if (hit.surfaceType == FoliageSurfaceType::Terrain)
+    {
+        if (!type.paintOnTerrain)
+        {
+            return false;
+        }
+    }
+    else if (hit.surfaceType == FoliageSurfaceType::StaticMesh)
+    {
+        if (!type.paintOnStaticMeshes)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    const glm::vec3 normalizedNormal = glm::normalize(hit.normal);
+    const f32 clampedNormalY = std::clamp(normalizedNormal.y, -1.0f, 1.0f);
+    const f32 slopeDegrees = std::acos(clampedNormalY) * (180.0f / 3.14159265358979323846f);
+    if (slopeDegrees < type.minSlope || slopeDegrees > type.maxSlope)
+    {
+        return false;
+    }
+
+    if (hit.position.y < type.minHeight || hit.position.y > type.maxHeight)
+    {
+        return false;
+    }
+
+    if (hit.surfaceType == FoliageSurfaceType::Terrain && type.useLayerMask)
+    {
+        if (type.terrainLayerIndex < 0
+            || static_cast<u32>(type.terrainLayerIndex) >= static_cast<u32>(TerrainComponent::MaxPaintLayers))
+        {
+            return false;
+        }
+
+        const TerrainComponent* terrainSurface = scene.TryGetComponent<TerrainComponent>(hit.entity);
+        if (terrainSurface == nullptr)
+        {
+            return false;
+        }
+
+        const f32 minLayerWeight = std::clamp(type.minLayerWeight, 0.0f, 1.0f);
+        const f32 sampledWeight = SampleLayerWeightAtTerrainHit(
+            *terrainSurface,
+            hit,
+            static_cast<u32>(type.terrainLayerIndex));
+        if (sampledWeight < minLayerWeight)
+        {
+            return false;
+        }
+    }
+
+    if (HasFoliageSpacingConflict(
+            foliageOwner,
+            foliageOwnerWorldMatrix,
+            type,
+            hit,
+            selectedFoliageType))
+    {
+        return false;
+    }
+
+    return true;
+}
+
+void ApplyFoliageBrush(ECS::Registry& scene,
+                       TerrainComponent& foliageOwner,
+                       const Mat4x4& foliageOwnerWorldMatrix,
+                       const FoliageBrushContext& context)
+{
+    ZoneScopedN("Grass painting");
+    const auto paintStart = std::chrono::high_resolution_clock::now();
+    TerrainFoliageComponent& foliage = foliageOwner.foliage;
+    const Mat4x4 foliageOwnerInverseWorld = foliageOwnerWorldMatrix.Inverse();
+    EnsureFoliageCellData(foliageOwner);
+
+    if (context.mode == FoliagePlacementMode::Erase)
+    {
+        ZoneScopedN("Grass erase query");
+        const auto eraseStart = std::chrono::high_resolution_clock::now();
+        const f32 eraseRadius = std::max(context.brushRadius, 0.0f);
+        const glm::vec3 localCenter = foliageOwnerInverseWorld.TransformPoint(Vec3(context.worldPosition)).Glm();
+        const f32 localRadius = ComputeLocalFoliageRadius(foliageOwnerWorldMatrix, eraseRadius);
+        std::vector<FoliageInstance> removedInstances{};
+        const u32 selectedType = (context.selectedFoliageType < foliage.foliageTypes.size())
+            ? context.selectedFoliageType
+            : std::numeric_limits<u32>::max();
+        RemoveFoliageInstancesInRadius(
+            foliageOwner,
+            localCenter,
+            localRadius,
+            selectedType,
+            &removedInstances);
+        if (context.recordInstanceRemoved != nullptr)
+        {
+            for (const FoliageInstance& removed : removedInstances)
+            {
+                context.recordInstanceRemoved(context.recordInstanceUserData, removed);
+            }
+        }
+
+        const auto eraseEnd = std::chrono::high_resolution_clock::now();
+        foliage.stats.eraseQueryCpuMs = static_cast<f32>(
+            std::chrono::duration<double, std::milli>(eraseEnd - eraseStart).count());
+        return;
+    }
+
+    if (context.selectedFoliageType >= foliage.foliageTypes.size())
+    {
+        return;
+    }
+
+    FoliageType& foliageType = foliage.foliageTypes[context.selectedFoliageType];
+    if (!foliageType.enabled)
+    {
+        return;
+    }
+
+    const f32 minScale = std::max(foliageType.minScale, 0.0f);
+    const f32 maxScale = std::max(foliageType.maxScale, minScale);
+    const f32 paintRadius = std::max(context.brushRadius, 0.0f);
+
+    static thread_local std::mt19937 s_rng{std::random_device{}()};
+    bool changed = false;
+
+    const auto tryPlaceAtRay = [&](const Ray& projectionRay)
+    {
+        const FoliageSurfaceHit surfaceHit = RaycastFoliageSurface(scene, projectionRay);
+        if (!CanPlaceFoliageInstance(
+                scene,
+                foliageOwner,
+                foliageOwnerWorldMatrix,
+                foliageType,
+                surfaceHit,
+                context.selectedFoliageType))
+        {
+            return;
+        }
+
+        const glm::vec3 hitNormal = glm::normalize(surfaceHit.normal);
+        const f32 yaw = foliageType.randomYaw
+            ? RandomRange(s_rng, 0.0f, 6.28318530717958647692f)
+            : 0.0f;
+        const glm::quat yawRotation = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::quat alignRotation = foliageType.alignToSurface
+            ? BuildSurfaceAlignmentRotation(hitNormal)
+            : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+        FoliageInstance instance{};
+        instance.position = foliageOwnerInverseWorld.TransformPoint(Vec3(surfaceHit.position)).Glm();
+        instance.normal = hitNormal;
+        instance.rotation = glm::normalize(alignRotation * yawRotation);
+        instance.scale = glm::vec3(RandomRange(s_rng, minScale, maxScale));
+        instance.foliageTypeIndex = static_cast<uint32_t>(context.selectedFoliageType);
+        instance.typeId = FoliageTypeId(instance.foliageTypeIndex);
+        instance.sourceSurface = surfaceHit.entity;
+        instance.sourceSurfaceType = surfaceHit.surfaceType;
+
+        instance.id = AddFoliageInstance(foliageOwner, instance);
+        if (context.recordInstanceAdded != nullptr)
+        {
+            context.recordInstanceAdded(context.recordInstanceUserData, instance);
+        }
+
+        changed = true;
+    };
+
+    if (context.mode == FoliagePlacementMode::Single)
+    {
+        const Ray singleRay = context.useSurfaceRayProjection
+            ? context.surfaceRay
+            : Ray(
+                Vec3(context.worldPosition) + Vec3(0.0f, 2048.0f, 0.0f),
+                Vec3(0.0f, -1.0f, 0.0f));
+        tryPlaceAtRay(singleRay);
+    }
+    else if (context.mode == FoliagePlacementMode::Paint && paintRadius > 0.0f)
+    {
+        const u32 candidateCount = ComputePaintCandidateCount(context);
+        constexpr f32 kProjectionEpsilon = 1e-6f;
+        Vec3 projectedDirection = context.surfaceRay.direction.NormalizedSafe();
+        if (projectedDirection.LengthSquared() <= kProjectionEpsilon * kProjectionEpsilon)
+        {
+            projectedDirection = Vec3(0.0f, -1.0f, 0.0f);
+        }
+
+        glm::vec3 surfaceNormal = glm::normalize(context.worldNormal);
+        if (glm::dot(surfaceNormal, surfaceNormal) <= kProjectionEpsilon * kProjectionEpsilon)
+        {
+            surfaceNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+        }
+        glm::vec3 tangent = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), surfaceNormal);
+        if (glm::dot(tangent, tangent) <= kProjectionEpsilon * kProjectionEpsilon)
+        {
+            tangent = glm::cross(glm::vec3(1.0f, 0.0f, 0.0f), surfaceNormal);
+        }
+        tangent = glm::normalize(tangent);
+        const glm::vec3 bitangent = glm::normalize(glm::cross(surfaceNormal, tangent));
+
+        for (u32 i = 0u; i < candidateCount; ++i)
+        {
+            const f32 radiusFactor = std::sqrt(RandomRange(s_rng, 0.0f, 1.0f));
+            const f32 angle = RandomRange(s_rng, 0.0f, 6.28318530717958647692f);
+            const glm::vec2 offset(
+                std::cos(angle) * paintRadius * radiusFactor,
+                std::sin(angle) * paintRadius * radiusFactor);
+
+            Vec3 candidateOrigin{};
+            Vec3 candidateDirection{};
+            if (context.useSurfaceRayProjection)
+            {
+                const glm::vec3 planarOffset = tangent * offset.x + bitangent * offset.y;
+                candidateDirection = projectedDirection;
+                candidateOrigin = Vec3(context.worldPosition + planarOffset) - candidateDirection * 0.05f;
+            }
+            else
+            {
+                candidateOrigin = Vec3(context.worldPosition) + Vec3(offset.x, 2048.0f, offset.y);
+                candidateDirection = Vec3(0.0f, -1.0f, 0.0f);
+            }
+            tryPlaceAtRay(Ray(candidateOrigin, candidateDirection));
+        }
+    }
+
+    if (changed)
+    {
+        foliage.dirtyAllBatches = false;
+        foliage.dirty = true;
+    }
+
+    const auto paintEnd = std::chrono::high_resolution_clock::now();
+    foliage.stats.paintingCpuMs = static_cast<f32>(
+        std::chrono::duration<double, std::milli>(paintEnd - paintStart).count());
 }
 
 Asset::AssetID ResolveTerrainBaseMaterial(const TerrainComponent& terrain)
