@@ -4410,3 +4410,15 @@ This gives a conservative AABB-frustum intersection that won't falsely cull visi
 RULE:
 AABB-frustum tests must use the p-vertex (positive vertex per plane) to avoid false culling. Always testing only one corner (especially the max corner) is incorrect for AABBs where any extent can be arbitrarily large.
 ---
+
+### Scene/JobSystem - Frame-Scoped Job Pool Contract For Procedural Grass
+
+WRONG:
+Scheduling procedural grass tile jobs as cross-frame background work while the runtime/editor resets `JobSystem` pool allocation every frame. Deferred jobs can outlive their pool frame and become invalid when new submissions reuse pool slots.
+
+CORRECT:
+Keep procedural grass generation worker-threaded but frame-scoped: submit a budgeted set of tile jobs, wait for completion in-frame, queue CPU results, and apply a separate main-thread tile-upload budget with revision checks.
+
+RULE:
+Systems using `Genesis::Jobs::JobSystem` must honor pool lifetime semantics. If `ResetPool()` is called each frame, submitted jobs must complete before frame end; cross-frame deferral must use owned result queues, not live JobSystem work items.
+---

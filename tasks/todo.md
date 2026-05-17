@@ -8241,3 +8241,26 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - [x] Rebuild procedural grass groups only when visible-tile membership, tile upload revisions, or authored render state changes.
 - [x] Switch runtime and editor procedural grass submission to consume merged groups, preserve per-submesh mesh/material layout, and report grouped instancing stats.
 - [x] Validate with `cmake --build build --config Debug --target GenesisEditor -- /m:1`.
+
+## TODO - Procedural Grass Tile Generation On JobSystem (2026-05-17)
+
+### Plan
+- [x] Introduce procedural grass tile generation job/result contracts and tile revision state required for stale-result rejection.
+- [x] Move tile instance generation from direct main-thread loops to JobSystem worker tasks with immutable terrain snapshot data.
+- [x] Add per-frame generation/upload budgets (`maxGrassGenerationJobsPerFrame`, `maxGrassTileUploadsPerFrame`) and queue completed CPU results for budgeted main-thread application.
+- [x] Prevent duplicate scheduling by tracking queued/in-flight tile keys and only regenerating dirty visible tiles.
+- [x] Wire runtime/editor grass update callsites to pass terrain handle + job system and validate with `build-genesiseditor`.
+
+### Review
+- Added job-facing contracts: `TerrainHandle`, `ProceduralGrassTypeId`, `GrassTileGenerationJob`, `GrassTileGenerationResult` and queued-result/in-flight tracking fields on terrain foliage state.
+- Reworked `UpdateProceduralGrassTiles(...)` in `TerrainFoliage.cpp` to:
+	- snapshot terrain sampling data for worker-safe reads,
+	- submit budgeted tile-generation jobs via `Genesis::Jobs::JobSystem`,
+	- queue completed CPU results,
+	- apply queued results on the main thread with a separate upload budget and tile revision validation,
+	- discard stale or missing-tile results safely.
+- Added revision counters (`terrainHeightRevision`, `grassDensityRevision`, `terrainPaintRevision`) and dirty propagation that bumps tile revisions when terrain/paint/settings mutate.
+- Updated procedural density painting to increment density revision and mark affected tiles dirty via revision-aware invalidation.
+- Updated runtime/editor callsites to pass terrain handle and `jobSystem` into procedural grass updates.
+- Updated Scene module CMake deps to include `Genesis::JobSystem` for the new worker integration.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.

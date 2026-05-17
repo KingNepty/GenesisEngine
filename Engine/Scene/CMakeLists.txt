@@ -68,6 +68,7 @@ genesis_add_module(
     PRIVATE_DEPS
         Genesis::Asset
         Genesis::Gameplay
+        Genesis::JobSystem
         Genesis::Physics
         stb_headers
 )

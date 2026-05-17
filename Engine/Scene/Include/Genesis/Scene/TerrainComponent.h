@@ -14,9 +14,12 @@
 
 #include <array>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <deque>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,6 +29,11 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
+
+namespace Genesis::Jobs
+{
+class JobSystem;
+}
 
 namespace Genesis::Scene
 {
@@ -164,6 +172,9 @@ struct FoliageTypeId
     }
 };
 
+using TerrainHandle = ECS::Entity;
+using ProceduralGrassTypeId = u32;
+
 struct FoliageInstanceId
 {
     u64 value = 0ull;
@@ -294,6 +305,47 @@ struct GrassInstanceGPU
     float pad[3] = {};
 };
 
+struct GrassTileGenerationJob
+{
+    TerrainHandle terrain = ECS::Entity::Invalid();
+    ProceduralGrassTypeId grassType = 0u;
+    glm::ivec2 tileCoord{};
+    u64 tileRevision = 0ull;
+};
+
+struct GrassTileGenerationResult
+{
+    ProceduralGrassTypeId grassType = 0u;
+    glm::ivec2 tileCoord{};
+    u64 tileRevision = 0ull;
+    std::vector<GrassInstanceGPU> instances{};
+};
+
+struct ProceduralGrassQueuedResultKey
+{
+    ProceduralGrassTypeId grassType = 0u;
+    glm::ivec2 tileCoord{};
+
+    [[nodiscard]] bool operator==(const ProceduralGrassQueuedResultKey& other) const
+    {
+        return grassType == other.grassType
+            && tileCoord.x == other.tileCoord.x
+            && tileCoord.y == other.tileCoord.y;
+    }
+};
+
+struct ProceduralGrassQueuedResultKeyHasher
+{
+    [[nodiscard]] size_t operator()(const ProceduralGrassQueuedResultKey& key) const noexcept
+    {
+        size_t hash = 0xcbf29ce484222325ull;
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.grassType);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.tileCoord.x);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.tileCoord.y);
+        return hash;
+    }
+};
+
 struct ProceduralGrassTile
 {
     glm::ivec2 coord{};
@@ -307,6 +359,7 @@ struct ProceduralGrassTile
     u64 uploadRevision = 0ull;
     u64 lastSubmittedUploadRevision = 0ull;
     u32 lastSubmittedInstanceCapacity = 0u;
+    u64 tileRevision = 1ull;
 
     bool dirty = true;
     bool visible = false;
@@ -825,6 +878,17 @@ struct TerrainFoliageComponent
     std::unordered_map<u32, std::unordered_map<ProceduralGrassTileKey, ProceduralGrassTile, ProceduralGrassTileKeyHasher>> proceduralTiles{};
     std::unordered_map<u32, std::vector<float>> proceduralDensityMaps{};
     std::unordered_map<u32, ProceduralGrassRenderGroupCache> proceduralRenderGroupCaches{};
+    std::deque<GrassTileGenerationResult> proceduralQueuedTileResults{};
+    std::unordered_set<ProceduralGrassQueuedResultKey, ProceduralGrassQueuedResultKeyHasher> proceduralQueuedResultSet{};
+    std::unordered_set<ProceduralGrassQueuedResultKey, ProceduralGrassQueuedResultKeyHasher> proceduralInFlightSet{};
+    std::unordered_map<u32, u64> proceduralGrassTypeSettingsHash{};
+    u32 maxGrassGenerationJobsPerFrame = 8u;
+    u32 maxGrassTileUploadsPerFrame = 4u;
+    u64 terrainHeightRevision = 1ull;
+    u64 grassDensityRevision = 1ull;
+    u64 terrainPaintRevision = 1ull;
+    u64 lastObservedTerrainHeightHash = 0ull;
+    u64 lastObservedTerrainPaintHash = 0ull;
     ProceduralGrassStats proceduralGrassStats{};
 
     PerformanceStats stats{};
@@ -858,6 +922,8 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
                                   bool erase);
 
 void UpdateProceduralGrassTiles(TerrainComponent& terrain,
+                                 TerrainHandle terrainHandle,
+                                 Genesis::Jobs::JobSystem* jobSystem,
                                  const Mat4x4& terrainWorldMatrix,
                                  const glm::vec3& cameraPosition,
                                  float frustumPlanes[6][4],

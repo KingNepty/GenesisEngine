@@ -8593,7 +8593,14 @@ void EditorApp::RunFrame()
                             }
                         }
                         const glm::vec3 cameraPos(activeRenderCameraPosition.x, activeRenderCameraPosition.y, activeRenderCameraPosition.z);
-                        Scene::UpdateProceduralGrassTiles(*terrain, transform.worldMatrix, cameraPos, frustumPlanes, hasCameraFrustum);
+                        Scene::UpdateProceduralGrassTiles(
+                            *terrain,
+                            entity,
+                            m_ctx->jobSystem,
+                            transform.worldMatrix,
+                            cameraPos,
+                            frustumPlanes,
+                            hasCameraFrustum);
 
                         const auto proceduralSubmitStart = std::chrono::high_resolution_clock::now();
                         u32 proceduralSubmittedInstances = 0;

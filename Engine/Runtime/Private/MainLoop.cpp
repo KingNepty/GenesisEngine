@@ -3245,6 +3245,8 @@ void MainLoop::QueueTerrainFoliageSubmissions(ECS::Entity terrainEntity,
         }
         Scene::UpdateProceduralGrassTiles(
             terrain,
+            ECS::Entity::Invalid(),
+            m_ctx->jobSystem,
             terrainTransform.worldMatrix,
             cameraPosition,
             frustumPlanes,
