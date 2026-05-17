@@ -30,6 +30,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -2656,15 +2657,16 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 std::snprintf(
                     line,
                     sizeof(line),
-                    "TFP %u %u %u %.9g %.9g %.9g %.9g %u %u %u %u",
+                    "TFP %u %u %u %.9g %.9g %.9g %.9g %u %.9g %u %u %u",
                     static_cast<unsigned int>(i),
                     foliageTypeIndex,
                     type.proceduralSeed,
-                    type.proceduralTileSize,
+                    type.proceduralCellSize,
                     type.proceduralCullDistance,
                     type.proceduralPatchScale,
                     type.proceduralPatchThreshold,
-                    type.proceduralCandidatesPerTile,
+                    type.proceduralCandidatesPerAxis,
+                    type.proceduralJitterStrength,
                     type.proceduralDensityMapResolution,
                     static_cast<u32>(type.proceduralLayerBlendMode),
                     static_cast<u32>(type.proceduralAllowedTerrainLayers.size()));
@@ -6440,14 +6442,42 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (std::strncmp(line, "TFP ", 4) == 0)
         {
             const char* cursor = line + 4;
+            auto CountRemainingTokens = [](const char* tokenCursor) -> unsigned int
+            {
+                unsigned int tokenCount = 0u;
+                const char* it = tokenCursor;
+                while (it != nullptr && *it != '\0')
+                {
+                    while (*it == ' ' || *it == '\t' || *it == '\r' || *it == '\n')
+                    {
+                        ++it;
+                    }
+
+                    if (*it == '\0')
+                    {
+                        break;
+                    }
+
+                    ++tokenCount;
+
+                    while (*it != '\0' && *it != ' ' && *it != '\t' && *it != '\r' && *it != '\n')
+                    {
+                        ++it;
+                    }
+                }
+
+                return tokenCount;
+            };
+
             unsigned int entityIndex = 0u;
             unsigned int foliageTypeIndex = 0u;
             unsigned int proceduralSeed = 0u;
-            float proceduralTileSize = 8.0f;
+            float proceduralCellSize = 8.0f;
             float proceduralCullDistance = 80.0f;
             float proceduralPatchScale = 0.05f;
             float proceduralPatchThreshold = 0.25f;
-            unsigned int proceduralCandidatesPerTile = 128u;
+            unsigned int proceduralCandidatesPerAxis = 8u;
+            float proceduralJitterStrength = 0.35f;
             unsigned int proceduralDensityMapResolution = 512u;
             unsigned int proceduralLayerBlendModeRaw = 0u;
             unsigned int proceduralLayerMaskCount = 0u;
@@ -6455,12 +6485,28 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             if (!ParseNextUInt(cursor, entityIndex)
                 || !ParseNextUInt(cursor, foliageTypeIndex)
                 || !ParseNextUInt(cursor, proceduralSeed)
-                || !ParseNextFloat(cursor, proceduralTileSize)
+                || !ParseNextFloat(cursor, proceduralCellSize)
                 || !ParseNextFloat(cursor, proceduralCullDistance)
                 || !ParseNextFloat(cursor, proceduralPatchScale)
                 || !ParseNextFloat(cursor, proceduralPatchThreshold)
-                || !ParseNextUInt(cursor, proceduralCandidatesPerTile)
-                || !ParseNextUInt(cursor, proceduralDensityMapResolution)
+                || !ParseNextUInt(cursor, proceduralCandidatesPerAxis))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            const unsigned int trailingTokenCount = CountRemainingTokens(cursor);
+            if (trailingTokenCount >= 4u)
+            {
+                const char* optionalCursor = cursor;
+                if (!ParseNextFloat(optionalCursor, proceduralJitterStrength))
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                cursor = optionalCursor;
+            }
+
+            if (!ParseNextUInt(cursor, proceduralDensityMapResolution)
                 || !ParseNextUInt(cursor, proceduralLayerBlendModeRaw)
                 || !ParseNextUInt(cursor, proceduralLayerMaskCount))
             {
@@ -6485,11 +6531,17 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
 
             FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
             type.proceduralSeed = proceduralSeed;
-            type.proceduralTileSize = std::max(proceduralTileSize, 1.0f);
+            type.proceduralCellSize = std::max(proceduralCellSize, 1.0f);
             type.proceduralCullDistance = std::max(proceduralCullDistance, 0.0f);
             type.proceduralPatchScale = std::max(proceduralPatchScale, 0.001f);
             type.proceduralPatchThreshold = std::clamp(proceduralPatchThreshold, 0.0f, 1.0f);
-            type.proceduralCandidatesPerTile = std::max(proceduralCandidatesPerTile, 1u);
+            if (proceduralCandidatesPerAxis > 64u)
+            {
+                const float legacyCount = static_cast<float>(std::max(proceduralCandidatesPerAxis, 1u));
+                proceduralCandidatesPerAxis = static_cast<unsigned int>(std::max(1.0f, std::ceil(std::sqrt(legacyCount))));
+            }
+            type.proceduralCandidatesPerAxis = std::clamp(proceduralCandidatesPerAxis, 1u, 64u);
+            type.proceduralJitterStrength = std::clamp(proceduralJitterStrength, 0.0f, 1.0f);
             type.proceduralDensityMapResolution = std::max(proceduralDensityMapResolution, 1u);
             type.proceduralLayerBlendMode = static_cast<GrassLayerBlendMode>(proceduralLayerBlendModeRaw);
             type.proceduralAllowedTerrainLayers.clear();

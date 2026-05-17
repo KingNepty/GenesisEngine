@@ -6,10 +6,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 
-struct GrassTileDispatchGPU
+struct GrassGridCellDispatchGPU
 {
-    int tileX;
-    int tileZ;
+    int cellX;
+    int cellZ;
     uint grassTypeIndex;
     uint seed;
 };
@@ -17,15 +17,16 @@ struct GrassTileDispatchGPU
 struct GrassTypeGPU
 {
     uint seed;
-    uint candidatesPerTile;
+    uint candidatesPerAxis;
     uint densityMapTextureIndex;
     uint terrainLayerMaskCount;
 
-    float tileSize;
+    float cellSize;
     float density;
     float cullDistance;
-    float patchScale;
+    float jitterStrength;
 
+    float patchScale;
     float patchThreshold;
     float minScale;
     float maxScale;
@@ -45,7 +46,7 @@ struct GrassTypeGPU
 
 layout(set = 1, binding = 0, scalar) readonly buffer TileDispatchBuffer
 {
-    GrassTileDispatchGPU tiles[];
+    GrassGridCellDispatchGPU cells[];
 };
 
 layout(set = 1, binding = 1, scalar) readonly buffer GrassTypeBuffer
@@ -79,7 +80,7 @@ layout(push_constant) uniform PushConstants
     float terrainWidth;
     float terrainLength;
     float terrainMaxHeight;
-    uint tileCount;
+    uint cellCount;
     uint maxGeneratedInstances;
     uint terrainHeightTextureIndex;
     uint terrainWeightTextureIndex;
@@ -201,22 +202,37 @@ float EvaluateLayerFactor(vec4 weights)
 
 void main()
 {
-    uint tileIndex = gl_GlobalInvocationID.x;
+    uint cellIndex = gl_GlobalInvocationID.x;
     uint candidateIndex = gl_GlobalInvocationID.y;
 
-    if (tileIndex >= pc.tileCount || candidateIndex >= typeData.candidatesPerTile)
+    uint candidatesPerAxis = max(typeData.candidatesPerAxis, 1u);
+    uint candidatesPerCell = candidatesPerAxis * candidatesPerAxis;
+
+    if (cellIndex >= pc.cellCount || candidateIndex >= candidatesPerCell)
     {
         return;
     }
 
-    GrassTileDispatchGPU tile = tiles[tileIndex];
-    uint seed = typeData.seed ^ tile.seed;
+    GrassGridCellDispatchGPU cell = cells[cellIndex];
+    uint seed = typeData.seed ^ cell.seed;
 
-    float rx = Hash01(uint(tile.tileX), uint(tile.tileZ), seed, candidateIndex * 3u + 1u);
-    float rz = Hash01(uint(tile.tileX), uint(tile.tileZ), seed, candidateIndex * 3u + 2u);
+    uint cx = candidateIndex % candidatesPerAxis;
+    uint cz = candidateIndex / candidatesPerAxis;
 
-    float worldX = (float(tile.tileX) + rx) * typeData.tileSize;
-    float worldZ = (float(tile.tileZ) + rz) * typeData.tileSize;
+    vec2 baseUV = (vec2(float(cx), float(cz)) + vec2(0.5)) / float(candidatesPerAxis);
+    vec2 jitter = vec2(
+        Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 19u + 1u),
+        Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 19u + 7u));
+    jitter = (jitter * 2.0 - 1.0) * (typeData.jitterStrength / float(candidatesPerAxis));
+
+    vec2 localCellUV = clamp(baseUV + jitter, 0.0, 1.0);
+    float worldX = (float(cell.cellX) + localCellUV.x) * typeData.cellSize;
+    float worldZ = (float(cell.cellZ) + localCellUV.y) * typeData.cellSize;
+
+    if (worldX < 0.0 || worldX > pc.terrainWidth || worldZ < 0.0 || worldZ > pc.terrainLength)
+    {
+        return;
+    }
 
     float u = clamp(worldX / max(pc.terrainWidth, 0.0001), 0.0, 1.0);
     float v = clamp(worldZ / max(pc.terrainLength, 0.0001), 0.0, 1.0);
@@ -243,7 +259,7 @@ void main()
         return;
     }
 
-    float patchNoise = Hash01(uint(tile.tileX) * 92821u, uint(tile.tileZ) * 68917u, seed, candidateIndex * 7u + 5u);
+    float patchNoise = Hash01(uint(cell.cellX) * 92821u, uint(cell.cellZ) * 68917u, seed, candidateIndex * 7u + 5u);
     float patchFactor = patchNoise > typeData.patchThreshold ? 1.0 : 0.0;
     if (patchFactor <= 0.0)
     {
@@ -264,15 +280,15 @@ void main()
     }
 
     float finalDensity = paintedDensity * layerFactor * patchFactor * typeData.density;
-    float densityRoll = Hash01(uint(tile.tileX), uint(tile.tileZ), seed, candidateIndex * 11u + 17u);
+    float densityRoll = Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 11u + 17u);
     if (densityRoll > finalDensity)
     {
         return;
     }
 
-    float scaleRand = Hash01(uint(tile.tileX), uint(tile.tileZ), seed, candidateIndex * 13u + 3u);
+    float scaleRand = Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 13u + 3u);
     float scale = mix(typeData.minScale, typeData.maxScale, scaleRand);
-    float yaw = Hash01(uint(tile.tileX), uint(tile.tileZ), seed, candidateIndex * 17u + 9u) * 6.28318530718;
+    float yaw = Hash01(uint(cell.cellX), uint(cell.cellZ), seed, candidateIndex * 17u + 9u) * 6.28318530718;
 
     vec3 up = normalize(terrainNormal);
     vec3 tangent = normalize(abs(up.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : cross(vec3(0.0, 1.0, 0.0), up));

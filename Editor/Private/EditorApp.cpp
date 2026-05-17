@@ -13034,9 +13034,10 @@ void EditorApp::DrawFoliagePanel()
             {
                 type.castShadows = false;
 
-                dataChanged |= ImGui::DragFloat("Tile Size", &type.proceduralTileSize, 0.5f, 1.0f, 256.0f, "%.1f");
+                dataChanged |= ImGui::DragFloat("Cell Size", &type.proceduralCellSize, 0.5f, 1.0f, 256.0f, "%.1f");
                 dataChanged |= ImGui::DragFloat("Cull Distance", &type.proceduralCullDistance, 1.0f, 10.0f, 500.0f, "%.1f");
-                dataChanged |= ImGui::DragInt("Candidates Per Tile", reinterpret_cast<int*>(&type.proceduralCandidatesPerTile), 1, 1, 1024);
+                dataChanged |= ImGui::DragInt("Candidates Per Axis", reinterpret_cast<int*>(&type.proceduralCandidatesPerAxis), 1, 1, 64);
+                dataChanged |= ImGui::DragFloat("Jitter Strength", &type.proceduralJitterStrength, 0.01f, 0.0f, 1.0f, "%.2f");
                 dataChanged |= ImGui::DragInt("Seed", reinterpret_cast<int*>(&type.proceduralSeed), 1.0f, 0, 999999);
 
                 dataChanged |= ImGui::DragFloat("Patch Scale", &type.proceduralPatchScale, 0.001f, 0.001f, 1.0f, "%.3f");

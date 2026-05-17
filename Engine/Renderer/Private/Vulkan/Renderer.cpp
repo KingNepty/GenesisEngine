@@ -296,7 +296,7 @@ struct ProceduralGrassComputePushConstants
     f32 terrainWidth = 1.0f;
     f32 terrainLength = 1.0f;
     f32 terrainMaxHeight = 1.0f;
-    u32 tileCount = 0u;
+    u32 cellCount = 0u;
     u32 maxGeneratedInstances = 0u;
     u32 terrainHeightTextureIndex = kInvalidIndex;
     u32 terrainWeightTextureIndex = kInvalidIndex;
@@ -314,11 +314,13 @@ struct ProceduralGrassComputePushConstants
     HashAppendValue(hash, batch.terrainMaxHeight);
     HashAppendBytes(hash, batch.terrainWorld.Data(), sizeof(f32) * 16u);
     HashAppendValue(hash, batch.type.seed);
-    HashAppendValue(hash, batch.type.candidatesPerTile);
+    HashAppendValue(hash, batch.type.candidatesPerAxis);
     HashAppendValue(hash, batch.type.densityMapTextureIndex);
     HashAppendValue(hash, batch.type.terrainLayerMaskCount);
-    HashAppendValue(hash, batch.type.tileSize);
+    HashAppendValue(hash, batch.type.cellSize);
     HashAppendValue(hash, batch.type.density);
+    HashAppendValue(hash, batch.type.cullDistance);
+    HashAppendValue(hash, batch.type.jitterStrength);
     HashAppendValue(hash, batch.type.patchScale);
     HashAppendValue(hash, batch.type.patchThreshold);
     HashAppendValue(hash, batch.type.minScale);
@@ -332,14 +334,14 @@ struct ProceduralGrassComputePushConstants
     HashAppendBytes(hash, batch.type.terrainLayerMinWeights, sizeof(batch.type.terrainLayerMinWeights));
     HashAppendBytes(hash, batch.type.terrainLayerInfluences, sizeof(batch.type.terrainLayerInfluences));
 
-    const u32 dispatchCount = static_cast<u32>(batch.dispatchTiles.Size());
+    const u32 dispatchCount = static_cast<u32>(batch.dispatchCells.Size());
     HashAppendValue(hash, dispatchCount);
-    if (!batch.dispatchTiles.IsEmpty())
+    if (!batch.dispatchCells.IsEmpty())
     {
         HashAppendBytes(
             hash,
-            batch.dispatchTiles.Data(),
-            sizeof(ProceduralGrassTileDispatchGPU) * static_cast<usize>(batch.dispatchTiles.Size()));
+            batch.dispatchCells.Data(),
+            sizeof(ProceduralGrassGridCellDispatchGPU) * static_cast<usize>(batch.dispatchCells.Size()));
     }
 
     return HashU64(hash);
@@ -807,7 +809,7 @@ struct Renderer::Impl
     {
         struct ProceduralGrassGpuPayload
         {
-            std::vector<ProceduralGrassTileDispatchGPU> dispatchTiles{};
+            std::vector<ProceduralGrassGridCellDispatchGPU> dispatchCells{};
             ProceduralGrassTypeGPU type{};
             Mat4x4 terrainWorld = Mat4x4::Identity();
             f32 terrainWidth = 1.0f;
@@ -5960,7 +5962,7 @@ void Renderer::RecordShadowPass()
             pc.terrainWidth = batch.gpuPayload.terrainWidth;
             pc.terrainLength = batch.gpuPayload.terrainLength;
             pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-            pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+            pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
             pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
             pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
             pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
@@ -5973,9 +5975,10 @@ void Renderer::RecordShadowPass()
                 sizeof(pc),
                 &pc);
 
-            const u32 tileCount = std::max(pc.tileCount, 1u);
-            const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
-            const u32 groupX = (tileCount + 7u) / 8u;
+            const u32 cellCount = std::max(pc.cellCount, 1u);
+            const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
+            const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
+            const u32 groupX = (cellCount + 7u) / 8u;
             const u32 groupY = (candidateCount + 7u) / 8u;
             vkCmdDispatch(cmd, groupX, groupY, 1u);
 
@@ -7503,7 +7506,7 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     Impl::GrassRenderBatch& storedBatch = storedIt->second;
     storedBatch.gpuProcedural = true;
-    storedBatch.gpuPayload.dispatchTiles.assign(batch.dispatchTiles.begin(), batch.dispatchTiles.end());
+    storedBatch.gpuPayload.dispatchCells.assign(batch.dispatchCells.begin(), batch.dispatchCells.end());
     storedBatch.gpuPayload.type = batch.type;
     storedBatch.gpuPayload.terrainWorld = batch.terrainWorld;
     storedBatch.gpuPayload.terrainWidth = batch.terrainWidth;
@@ -7523,8 +7526,8 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
     storedBatch.gpuResourceRevision = resourceRevision;
 
     const VkDeviceSize dispatchBytes = std::max<VkDeviceSize>(
-        sizeof(ProceduralGrassTileDispatchGPU),
-        sizeof(ProceduralGrassTileDispatchGPU) * static_cast<VkDeviceSize>(storedBatch.gpuPayload.dispatchTiles.size()));
+        sizeof(ProceduralGrassGridCellDispatchGPU),
+        sizeof(ProceduralGrassGridCellDispatchGPU) * static_cast<VkDeviceSize>(storedBatch.gpuPayload.dispatchCells.size()));
     const VkDeviceSize typeBytes = sizeof(ProceduralGrassTypeGPU);
     const VkDeviceSize counterBytes = sizeof(ProceduralGrassComputeCounterGPU);
     const VkDeviceSize instanceBytes = sizeof(Mat4x4) * static_cast<VkDeviceSize>(std::max(batch.maxGeneratedInstances, 1u));
@@ -7568,16 +7571,16 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     if (storedBatch.gpuTileDispatchBuffer.mappedData != nullptr)
     {
-        if (!storedBatch.gpuPayload.dispatchTiles.empty())
+        if (!storedBatch.gpuPayload.dispatchCells.empty())
         {
             std::memcpy(
                 storedBatch.gpuTileDispatchBuffer.mappedData,
-                storedBatch.gpuPayload.dispatchTiles.data(),
-                sizeof(ProceduralGrassTileDispatchGPU) * storedBatch.gpuPayload.dispatchTiles.size());
+                storedBatch.gpuPayload.dispatchCells.data(),
+                sizeof(ProceduralGrassGridCellDispatchGPU) * storedBatch.gpuPayload.dispatchCells.size());
         }
         else
         {
-            ProceduralGrassTileDispatchGPU dummy{};
+            ProceduralGrassGridCellDispatchGPU dummy{};
             std::memcpy(storedBatch.gpuTileDispatchBuffer.mappedData, &dummy, sizeof(dummy));
         }
     }
@@ -9601,7 +9604,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 pc.terrainWidth = batch.gpuPayload.terrainWidth;
                 pc.terrainLength = batch.gpuPayload.terrainLength;
                 pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-                pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+                pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
                 pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
                 pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
                 pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
@@ -9614,9 +9617,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     sizeof(pc),
                     &pc);
 
-                const u32 tileCount = std::max(pc.tileCount, 1u);
-                const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
-                const u32 groupX = (tileCount + 7u) / 8u;
+                const u32 cellCount = std::max(pc.cellCount, 1u);
+                const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
+                const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
+                const u32 groupX = (cellCount + 7u) / 8u;
                 const u32 groupY = (candidateCount + 7u) / 8u;
                 vkCmdDispatch(vkCmd, groupX, groupY, 1u);
 
@@ -10547,7 +10551,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 pc.terrainWidth = batch.gpuPayload.terrainWidth;
                 pc.terrainLength = batch.gpuPayload.terrainLength;
                 pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-                pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+                pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
                 pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
                 pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
                 pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
@@ -10560,9 +10564,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     sizeof(pc),
                     &pc);
 
-                const u32 tileCount = std::max(pc.tileCount, 1u);
-                const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
-                const u32 groupX = (tileCount + 7u) / 8u;
+                const u32 cellCount = std::max(pc.cellCount, 1u);
+                const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
+                const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
+                const u32 groupX = (cellCount + 7u) / 8u;
                 const u32 groupY = (candidateCount + 7u) / 8u;
                 vkCmdDispatch(vkCmd, groupX, groupY, 1u);
 
@@ -14678,3 +14683,4 @@ bool Renderer::ConsumeViewportSelectionPickResult(u32& outSelectionObjectId)
 }
 
 } // namespace Genesis::Render
+

@@ -1427,11 +1427,12 @@ void BuildLocalFrustumPlanes(const Mat4x4& terrainWorldMatrix,
     HashAppendBytesLocal(hash, &foliageType.maxHeight, sizeof(foliageType.maxHeight));
     HashAppendBytesLocal(hash, &foliageType.alignToSurface, sizeof(foliageType.alignToSurface));
     HashAppendBytesLocal(hash, &foliageType.proceduralSeed, sizeof(foliageType.proceduralSeed));
-    HashAppendBytesLocal(hash, &foliageType.proceduralTileSize, sizeof(foliageType.proceduralTileSize));
+    HashAppendBytesLocal(hash, &foliageType.proceduralCellSize, sizeof(foliageType.proceduralCellSize));
     HashAppendBytesLocal(hash, &foliageType.proceduralCullDistance, sizeof(foliageType.proceduralCullDistance));
     HashAppendBytesLocal(hash, &foliageType.proceduralPatchScale, sizeof(foliageType.proceduralPatchScale));
     HashAppendBytesLocal(hash, &foliageType.proceduralPatchThreshold, sizeof(foliageType.proceduralPatchThreshold));
-    HashAppendBytesLocal(hash, &foliageType.proceduralCandidatesPerTile, sizeof(foliageType.proceduralCandidatesPerTile));
+    HashAppendBytesLocal(hash, &foliageType.proceduralCandidatesPerAxis, sizeof(foliageType.proceduralCandidatesPerAxis));
+    HashAppendBytesLocal(hash, &foliageType.proceduralJitterStrength, sizeof(foliageType.proceduralJitterStrength));
     HashAppendBytesLocal(hash, &foliageType.proceduralDensityMapResolution, sizeof(foliageType.proceduralDensityMapResolution));
     HashAppendBytesLocal(hash, &foliageType.proceduralLayerBlendMode, sizeof(foliageType.proceduralLayerBlendMode));
     for (const GrassLayerMask& layerMask : foliageType.proceduralAllowedTerrainLayers)
@@ -2032,23 +2033,37 @@ void GenerateProceduralGrassTileInstances(GrassTileGenerationWorkItem& work)
     const f32 terrainOriginX = 0.0f;
     const f32 terrainOriginZ = 0.0f;
 
-    const f32 tileSize = foliageType.proceduralTileSize;
+    const f32 cellSize = foliageType.proceduralCellSize;
     const glm::ivec2 tc = work.job.tileCoord;
 
-    const f32 tileMinX = terrainOriginX + static_cast<f32>(tc.x) * tileSize;
-    const f32 tileMinZ = terrainOriginZ + static_cast<f32>(tc.y) * tileSize;
+    const f32 cellMinX = terrainOriginX + static_cast<f32>(tc.x) * cellSize;
+    const f32 cellMinZ = terrainOriginZ + static_cast<f32>(tc.y) * cellSize;
 
     const u32 seed = foliageType.proceduralSeed;
-    const u32 candidatesPerTile = foliageType.proceduralCandidatesPerTile;
+    const u32 candidatesPerAxis = std::max(foliageType.proceduralCandidatesPerAxis, 1u);
+    const u32 candidatesPerCell = candidatesPerAxis * candidatesPerAxis;
+    const f32 jitterStrength = std::clamp(foliageType.proceduralJitterStrength, 0.0f, 1.0f);
 
     u32 candidateId = 0;
-    for (u32 i = 0; i < candidatesPerTile; ++i)
+    for (u32 i = 0; i < candidatesPerCell; ++i)
     {
-        const f32 rx = HashFloat(tc.x, tc.y, seed, candidateId++);
-        const f32 rz = HashFloat(tc.x, tc.y, seed, candidateId++);
+        const u32 candidateX = i % candidatesPerAxis;
+        const u32 candidateZ = i / candidatesPerAxis;
+        const glm::vec2 baseUv = (glm::vec2(static_cast<f32>(candidateX), static_cast<f32>(candidateZ)) + glm::vec2(0.5f))
+            / static_cast<f32>(candidatesPerAxis);
+        glm::vec2 jitter(
+            HashFloat(tc.x, tc.y, seed, candidateId++),
+            HashFloat(tc.x, tc.y, seed, candidateId++));
+        jitter = (jitter * 2.0f - glm::vec2(1.0f)) * (jitterStrength / static_cast<f32>(candidatesPerAxis));
+        const glm::vec2 localCellUv = glm::clamp(baseUv + jitter, glm::vec2(0.0f), glm::vec2(1.0f));
 
-        const f32 worldX = tileMinX + rx * tileSize;
-        const f32 worldZ = tileMinZ + rz * tileSize;
+        const f32 worldX = cellMinX + localCellUv.x * cellSize;
+        const f32 worldZ = cellMinZ + localCellUv.y * cellSize;
+
+        if (worldX < 0.0f || worldX > terrain.width || worldZ < 0.0f || worldZ > terrain.length)
+        {
+            continue;
+        }
 
         const f32 height = SampleTerrainHeightAtWorld(terrain, worldX, worldZ);
         if (height < foliageType.minHeight || height > foliageType.maxHeight)
@@ -2316,7 +2331,7 @@ void PaintProceduralGrassDensity(TerrainComponent& terrain,
     if (anyModified)
     {
         terrain.foliage.grassDensityRevision = std::max<u64>(terrain.foliage.grassDensityRevision + 1ull, 1ull);
-        const f32 tileSize = foliageType.proceduralTileSize;
+        const f32 tileSize = foliageType.proceduralCellSize;
         const i32 tileMinX = static_cast<i32>(std::floor(brushMinX / tileSize));
         const i32 tileMaxX = static_cast<i32>(std::ceil(brushMaxX / tileSize));
         const i32 tileMinZ = static_cast<i32>(std::floor(brushMinZ / tileSize));
@@ -2425,7 +2440,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
         }
         const auto& densityMap = densityMapIt->second;
 
-        const f32 tileSize = foliageType.proceduralTileSize;
+        const f32 tileSize = foliageType.proceduralCellSize;
         const f32 cullDist = foliageType.proceduralCullDistance;
 
         const i32 camTileX = static_cast<i32>(std::floor(localCameraPosition.x / tileSize));
@@ -2529,8 +2544,8 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
 
         if (useGpuGeneration)
         {
-            gpuTypeState.dispatchTiles.clear();
-            gpuTypeState.dispatchTiles.reserve(tiles.size());
+            gpuTypeState.dispatchCells.clear();
+            gpuTypeState.dispatchCells.reserve(tiles.size());
 
             u64 dispatchHash = 0xcbf29ce484222325ull;
             u32 dirtyTileCount = 0u;
@@ -2546,16 +2561,16 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
                     continue;
                 }
 
-                GrassTileDispatchGPU dispatchTile{};
-                dispatchTile.tileX = tile.coord.x;
-                dispatchTile.tileZ = tile.coord.y;
-                dispatchTile.grassTypeIndex = typeIdx;
-                dispatchTile.seed = foliageType.proceduralSeed;
-                gpuTypeState.dispatchTiles.push_back(dispatchTile);
+                GrassGridCellDispatchGPU dispatchCell{};
+                dispatchCell.cellX = tile.coord.x;
+                dispatchCell.cellZ = tile.coord.y;
+                dispatchCell.grassTypeIndex = typeIdx;
+                dispatchCell.seed = foliageType.proceduralSeed;
+                gpuTypeState.dispatchCells.push_back(dispatchCell);
 
-                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(static_cast<u32>(dispatchTile.tileX)));
-                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(static_cast<u32>(dispatchTile.tileZ)));
-                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(dispatchTile.seed));
+                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(static_cast<u32>(dispatchCell.cellX)));
+                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(static_cast<u32>(dispatchCell.cellZ)));
+                dispatchHash = HashCombineLocal(dispatchHash, static_cast<u64>(dispatchCell.seed));
             }
 
             if (gpuTypeState.dispatchHash != dispatchHash)
@@ -2566,7 +2581,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
             gpuTypeState.densityTextureRevision = foliage.grassDensityRevision;
 
             foliage.proceduralGrassStats.activeTiles += static_cast<u32>(tiles.size());
-            foliage.proceduralGrassStats.visibleTiles += static_cast<u32>(gpuTypeState.dispatchTiles.size());
+            foliage.proceduralGrassStats.visibleTiles += static_cast<u32>(gpuTypeState.dispatchCells.size());
             foliage.proceduralGrassStats.dirtyTiles += dirtyTileCount;
 
             continue;
@@ -2694,7 +2709,7 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
         for (const auto& [typeIndex, gpuTypeState] : foliage.proceduralGpuTypes)
         {
             (void)typeIndex;
-            foliage.stats.proceduralGrassDispatchCount += static_cast<u32>(gpuTypeState.dispatchTiles.size());
+            foliage.stats.proceduralGrassDispatchCount += static_cast<u32>(gpuTypeState.dispatchCells.size());
         }
         foliage.stats.proceduralGrassComputeDispatchCount = foliage.stats.proceduralGrassDispatchCount;
     }

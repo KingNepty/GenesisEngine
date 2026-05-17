@@ -1,4 +1,22 @@
-﻿## TODO - Procedural Grass Tile Update CPU Hotspot (2026-05-17)
+﻿## TODO - GPU Grass Grid System Refactor (2026-05-17)
+
+### Plan
+- [x] Replace procedural grass tile-centric GPU contracts with grid-cell contracts (`GrassGridCellDispatchGPU`, `cellX/cellZ`) while preserving dedicated grass queue ownership and indirect rendering.
+- [x] Switch candidate generation from random-per-cell samples to deterministic jittered grid sampling (`candidatesPerAxis x candidatesPerAxis`) in both compute shader and CPU fallback generation path.
+- [x] Update runtime submission to send cell dispatch payloads plus compact `GrassTypeGPU` settings (cell size, candidates-per-axis, jitter strength, density/layer/noise/slope/height constraints).
+- [x] Update editor procedural grass authoring controls and scene serialization compatibility to expose/round-trip `Cell Size` + `Candidates Per Axis` + jitter while preserving legacy scene values.
+- [x] Refresh procedural grass stats naming/meaning around active/dispatched cells and candidate counts.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Refactored scene+renderer GPU payload contracts from tile dispatch to grid-cell dispatch (`GrassGridCellDispatchGPU` / `ProceduralGrassGridCellDispatchGPU`) and switched runtime submission to `dispatchCells`.
+- Reworked compute generation to deterministic jittered grid candidates using `candidatesPerAxis * candidatesPerAxis` and per-cell UV jitter clamped inside each cell.
+- Added compact grid settings (`proceduralCellSize`, `proceduralCandidatesPerAxis`, `proceduralJitterStrength`) and routed them through runtime upload, renderer hashing, and shader evaluation.
+- Updated CPU fallback generation to the same stable jittered grid sampling model so GPU/CPU modes share candidate layout semantics.
+- Updated editor procedural grass controls to Cell/CandidatesPerAxis/Jitter and updated scene serialization (`TFP`) with backward-compatible read handling for legacy per-tile candidate counts.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Procedural Grass Tile Update CPU Hotspot (2026-05-17)
 
 ### Plan
 - [x] Remove frame-global terrain height/paint full-buffer hashing from `UpdateProceduralGrassTiles` and replace with lightweight dirty-signal hashing over chunk/weightmap dirtiness metadata.

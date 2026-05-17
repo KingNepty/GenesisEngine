@@ -267,11 +267,12 @@ struct FoliageType
 
     // Procedural grass fields (used when renderType == ProceduralGrass)
     uint32_t proceduralSeed = 12345;
-    float proceduralTileSize = 8.0f;
+    float proceduralCellSize = 8.0f;
     float proceduralCullDistance = 80.0f;
     float proceduralPatchScale = 0.05f;
     float proceduralPatchThreshold = 0.25f;
-    uint32_t proceduralCandidatesPerTile = 128;
+    uint32_t proceduralCandidatesPerAxis = 8;
+    float proceduralJitterStrength = 0.35f;
     uint32_t proceduralDensityMapResolution = 512;
     GrassLayerBlendMode proceduralLayerBlendMode = GrassLayerBlendMode::WeightedSum;
     std::vector<GrassLayerMask> proceduralAllowedTerrainLayers{};
@@ -311,10 +312,10 @@ struct GrassInstanceGPU
     float pad[3] = {};
 };
 
-struct GrassTileDispatchGPU
+struct GrassGridCellDispatchGPU
 {
-    i32 tileX = 0;
-    i32 tileZ = 0;
+    i32 cellX = 0;
+    i32 cellZ = 0;
     u32 grassTypeIndex = 0u;
     u32 seed = 0u;
 };
@@ -322,15 +323,16 @@ struct GrassTileDispatchGPU
 struct GrassTypeGPU
 {
     u32 seed = 0u;
-    u32 candidatesPerTile = 0u;
+    u32 candidatesPerAxis = 0u;
     u32 densityMapTextureIndex = kInvalidIndex;
     u32 terrainLayerMaskCount = 0u;
 
-    f32 tileSize = 1.0f;
+    f32 cellSize = 1.0f;
     f32 density = 1.0f;
     f32 cullDistance = 0.0f;
-    f32 patchScale = 0.0f;
+    f32 jitterStrength = 0.0f;
 
+    f32 patchScale = 0.0f;
     f32 patchThreshold = 0.0f;
     f32 minScale = 1.0f;
     f32 maxScale = 1.0f;
@@ -356,7 +358,7 @@ struct GrassGenerationCounterGPU
 
 struct ProceduralGrassGpuTypeState
 {
-    std::vector<GrassTileDispatchGPU> dispatchTiles{};
+    std::vector<GrassGridCellDispatchGPU> dispatchCells{};
     u64 dispatchHash = 0ull;
     u64 dispatchRevision = 0ull;
     u64 lastSubmittedDispatchRevision = 0ull;

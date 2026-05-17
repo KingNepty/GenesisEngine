@@ -306,10 +306,10 @@ struct GrassRenderBatchDesc
     bool            castShadows = false;
 };
 
-struct ProceduralGrassTileDispatchGPU
+struct ProceduralGrassGridCellDispatchGPU
 {
-    i32 tileX = 0;
-    i32 tileZ = 0;
+    i32 cellX = 0;
+    i32 cellZ = 0;
     u32 grassTypeIndex = 0u;
     u32 seed = 0u;
 };
@@ -317,15 +317,16 @@ struct ProceduralGrassTileDispatchGPU
 struct ProceduralGrassTypeGPU
 {
     u32 seed = 0u;
-    u32 candidatesPerTile = 0u;
+    u32 candidatesPerAxis = 0u;
     u32 densityMapTextureIndex = Genesis::kInvalidIndex;
     u32 terrainLayerMaskCount = 0u;
 
-    f32 tileSize = 1.0f;
+    f32 cellSize = 1.0f;
     f32 density = 1.0f;
     f32 cullDistance = 0.0f;
-    f32 patchScale = 0.0f;
+    f32 jitterStrength = 0.0f;
 
+    f32 patchScale = 0.0f;
     f32 patchThreshold = 0.0f;
     f32 minScale = 1.0f;
     f32 maxScale = 1.0f;
@@ -346,7 +347,7 @@ struct ProceduralGrassTypeGPU
 struct ProceduralGrassGpuBatchDesc
 {
     GrassRenderBatchDesc draw{};
-    Span<const ProceduralGrassTileDispatchGPU> dispatchTiles{};
+    Span<const ProceduralGrassGridCellDispatchGPU> dispatchCells{};
     ProceduralGrassTypeGPU type{};
 
     Mat4x4 terrainWorld = Mat4x4::Identity();

@@ -37,6 +37,7 @@ foundation → core → high-level → editor → games
 - NEVER reintroduce a previously fixed bug.
 - Check relevant `tasks/lessons.md` entries before modifying related systems.
 - If a change touches fragile systems, verify invariants before and after the change.
+- Scene serializer token/layout changes must update save and load together, preserve legacy compatibility (or explicit version-gate), and be validated by reopening existing authored scenes.
 
 ## Fragile Systems
 

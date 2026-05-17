@@ -4481,7 +4481,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
             }
 
             Scene::ProceduralGrassGpuTypeState& gpuTypeState = gpuTypeIt->second;
-            if (gpuTypeState.dispatchTiles.empty())
+            if (gpuTypeState.dispatchCells.empty())
             {
                 continue;
             }
@@ -4582,12 +4582,13 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
 
             Render::ProceduralGrassTypeGPU typeGpu{};
             typeGpu.seed = foliageType.proceduralSeed;
-            typeGpu.candidatesPerTile = foliageType.proceduralCandidatesPerTile;
+            typeGpu.candidatesPerAxis = foliageType.proceduralCandidatesPerAxis;
             typeGpu.densityMapTextureIndex = gpuTypeState.densityTexture.IsValid() ? gpuTypeState.densityTexture.index : Genesis::kInvalidIndex;
             typeGpu.terrainLayerMaskCount = static_cast<u32>(std::min<usize>(foliageType.proceduralAllowedTerrainLayers.size(), 4u));
-            typeGpu.tileSize = foliageType.proceduralTileSize;
+            typeGpu.cellSize = foliageType.proceduralCellSize;
             typeGpu.density = foliageType.density;
             typeGpu.cullDistance = foliageType.proceduralCullDistance;
+            typeGpu.jitterStrength = foliageType.proceduralJitterStrength;
             typeGpu.patchScale = foliageType.proceduralPatchScale;
             typeGpu.patchThreshold = foliageType.proceduralPatchThreshold;
             typeGpu.minScale = foliageType.minScale;
@@ -4605,16 +4606,16 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                 typeGpu.terrainLayerInfluences[maskIndex] = mask.influence;
             }
 
-            std::vector<Render::ProceduralGrassTileDispatchGPU> dispatchTiles{};
-            dispatchTiles.reserve(gpuTypeState.dispatchTiles.size());
-            for (const Scene::GrassTileDispatchGPU& tile : gpuTypeState.dispatchTiles)
+            std::vector<Render::ProceduralGrassGridCellDispatchGPU> dispatchCells{};
+            dispatchCells.reserve(gpuTypeState.dispatchCells.size());
+            for (const Scene::GrassGridCellDispatchGPU& cell : gpuTypeState.dispatchCells)
             {
-                Render::ProceduralGrassTileDispatchGPU out{};
-                out.tileX = tile.tileX;
-                out.tileZ = tile.tileZ;
-                out.grassTypeIndex = tile.grassTypeIndex;
-                out.seed = tile.seed;
-                dispatchTiles.push_back(out);
+                Render::ProceduralGrassGridCellDispatchGPU out{};
+                out.cellX = cell.cellX;
+                out.cellZ = cell.cellZ;
+                out.grassTypeIndex = cell.grassTypeIndex;
+                out.seed = cell.seed;
+                dispatchCells.push_back(out);
             }
 
             const u32 grassShaderAssetHigh = static_cast<u32>(foliageType.grassShader.high & 0xFFFFFFFFull);
@@ -4704,7 +4705,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
 
                 Render::ProceduralGrassGpuBatchDesc gpuBatch{};
                 gpuBatch.draw = drawBatch;
-                gpuBatch.dispatchTiles = Span<const Render::ProceduralGrassTileDispatchGPU>(dispatchTiles.data(), dispatchTiles.size());
+                gpuBatch.dispatchCells = Span<const Render::ProceduralGrassGridCellDispatchGPU>(dispatchCells.data(), dispatchCells.size());
                 gpuBatch.type = typeGpu;
                 gpuBatch.terrainWorld = terrainWorldMatrix;
                 gpuBatch.terrainWidth = terrain.width;
@@ -4725,7 +4726,8 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
             }
 
             renderGroups += 1u;
-            submittedInstances += static_cast<u32>(dispatchTiles.size()) * foliageType.proceduralCandidatesPerTile;
+            submittedInstances += static_cast<u32>(dispatchCells.size())
+                * (foliageType.proceduralCandidatesPerAxis * foliageType.proceduralCandidatesPerAxis);
         }
 
         const auto endTimeGpu = std::chrono::high_resolution_clock::now();
