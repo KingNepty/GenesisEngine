@@ -118,7 +118,28 @@ enum class FoliagePlacementMode
 enum class FoliageRenderType : u32
 {
     Mesh,
-    Grass
+    Grass,
+    ProceduralGrass
+};
+
+[[nodiscard]] inline bool IsProceduralGrassRenderType(FoliageRenderType renderType)
+{
+    return renderType == FoliageRenderType::Grass
+        || renderType == FoliageRenderType::ProceduralGrass;
+}
+
+enum class GrassLayerBlendMode : u32
+{
+    Any,
+    All,
+    WeightedSum
+};
+
+struct GrassLayerMask
+{
+    int layerIndex = -1;
+    float minWeight = 0.25f;
+    float influence = 1.0f;
 };
 
 enum class FoliageSurfaceType : u8
@@ -226,6 +247,17 @@ struct FoliageType
     std::vector<GrassFloatParameter> grassFloatParameters{};
     std::vector<GrassVectorParameter> grassVectorParameters{};
     std::vector<GrassTextureParameter> grassTextureParameters{};
+
+    // Procedural grass fields (used when renderType == ProceduralGrass)
+    uint32_t proceduralSeed = 12345;
+    float proceduralTileSize = 8.0f;
+    float proceduralCullDistance = 80.0f;
+    float proceduralPatchScale = 0.05f;
+    float proceduralPatchThreshold = 0.25f;
+    uint32_t proceduralCandidatesPerTile = 128;
+    uint32_t proceduralDensityMapResolution = 512;
+    GrassLayerBlendMode proceduralLayerBlendMode = GrassLayerBlendMode::WeightedSum;
+    std::vector<GrassLayerMask> proceduralAllowedTerrainLayers{};
 };
 
 struct FoliageInstance
@@ -244,6 +276,161 @@ struct FoliageInstance
 
     ECS::Entity sourceSurface = ECS::Entity::Invalid();
     FoliageSurfaceType sourceSurfaceType = FoliageSurfaceType::Terrain;
+};
+
+struct ProceduralGrassInstanceBufferHandle
+{
+    u32 index = kInvalidIndex;
+    u32 generation = 0;
+
+    [[nodiscard]] bool IsValid() const { return index != kInvalidIndex; }
+    bool operator==(const ProceduralGrassInstanceBufferHandle&) const = default;
+};
+
+struct GrassInstanceGPU
+{
+    Mat4x4 transform{};
+    float scaleVariation = 1.0f;
+    float pad[3] = {};
+};
+
+struct ProceduralGrassTile
+{
+    glm::ivec2 coord{};
+    AABB bounds{};
+
+    std::vector<GrassInstanceGPU> instances{};
+    std::vector<Mat4x4> instanceTransforms{};
+    ProceduralGrassInstanceBufferHandle instanceBuffer{};
+
+    uint32_t instanceCount = 0;
+    u64 uploadRevision = 0ull;
+    u64 lastSubmittedUploadRevision = 0ull;
+    u32 lastSubmittedInstanceCapacity = 0u;
+
+    bool dirty = true;
+    bool visible = false;
+};
+
+struct ProceduralGrassTileKey
+{
+    glm::ivec2 coord{};
+
+    [[nodiscard]] bool operator==(const ProceduralGrassTileKey& other) const
+    {
+        return coord.x == other.coord.x && coord.y == other.coord.y;
+    }
+};
+
+struct ProceduralGrassTileKeyHasher
+{
+    [[nodiscard]] size_t operator()(const ProceduralGrassTileKey& key) const noexcept
+    {
+        size_t h = 0xcbf29ce484222325ull;
+        h = (h * 16777619ull) ^ static_cast<size_t>(key.coord.x);
+        h = (h * 16777619ull) ^ static_cast<size_t>(key.coord.y);
+        return h;
+    }
+};
+
+struct ProceduralGrassStats
+{
+    u32 activeTiles = 0;
+    u32 visibleTiles = 0;
+    u32 dirtyTiles = 0;
+    u32 generatedInstances = 0;
+    u32 renderGroups = 0;
+    u32 drawCalls = 0;
+    u32 instancedDrawCalls = 0;
+    u32 submittedInstances = 0;
+    u32 instanceBufferUploads = 0;
+    u64 uploadedBytes = 0ull;
+    f32 averageInstancesPerDraw = 0.0f;
+    f32 generationCpuMs = 0.0f;
+    f32 renderSubmissionCpuMs = 0.0f;
+};
+
+struct ProceduralGrassRenderGroup
+{
+    AssetHandle mesh = AssetHandle::Invalid();
+    AssetHandle material = AssetHandle::Invalid();
+    std::vector<AssetHandle> materialSlots{};
+    AssetHandle shader = AssetHandle::Invalid();
+
+    u32 typeIndex = 0u;
+    u32 lod = 0u;
+
+    std::vector<GrassInstanceGPU> instances{};
+    std::vector<Mat4x4> instanceTransforms{};
+    ProceduralGrassInstanceBufferHandle instanceBuffer{};
+    u64 groupKey = 0ull;
+    u64 uploadRevision = 0ull;
+    u64 lastSubmittedUploadRevision = 0ull;
+    u32 instanceCount = 0u;
+    u32 instanceCapacity = 0u;
+
+    bool castShadows = true;
+    bool receiveShadows = true;
+    bool dirty = true;
+};
+
+struct ProceduralGrassRenderGroupKey
+{
+    AssetHandle mesh = AssetHandle::Invalid();
+    std::vector<AssetHandle> materialSlots{};
+    AssetHandle material = AssetHandle::Invalid();
+    AssetHandle shader = AssetHandle::Invalid();
+    u32 typeIndex = 0u;
+    u32 lod = 0u;
+    bool castShadows = true;
+    bool receiveShadows = true;
+
+    [[nodiscard]] bool operator==(const ProceduralGrassRenderGroupKey& other) const
+    {
+        return mesh == other.mesh
+            && materialSlots == other.materialSlots
+            && material == other.material
+            && shader == other.shader
+            && typeIndex == other.typeIndex
+            && lod == other.lod
+            && castShadows == other.castShadows
+            && receiveShadows == other.receiveShadows;
+    }
+};
+
+struct ProceduralGrassRenderGroupKeyHasher
+{
+    [[nodiscard]] size_t operator()(const ProceduralGrassRenderGroupKey& key) const noexcept
+    {
+        size_t hash = 0xcbf29ce484222325ull;
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.mesh.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.material.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.high);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.shader.low);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.typeIndex);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.lod);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.castShadows ? 1u : 0u);
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(key.receiveShadows ? 1u : 0u);
+        for (const AssetHandle materialSlot : key.materialSlots)
+        {
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.high);
+            hash = (hash * 16777619ull) ^ static_cast<size_t>(materialSlot.low);
+        }
+        return hash;
+    }
+};
+
+struct ProceduralGrassRenderGroupCache
+{
+    u64 visibleTileHash = 0ull;
+    u64 renderStateHash = 0ull;
+    bool dirty = true;
+    std::unordered_map<ProceduralGrassRenderGroupKey,
+                       ProceduralGrassRenderGroup,
+                       ProceduralGrassRenderGroupKeyHasher> groups{};
+    std::vector<ProceduralGrassRenderGroupKey> orderedKeys{};
 };
 
 struct FoliageTypeRuntime
@@ -589,6 +776,19 @@ struct TerrainFoliageComponent
         f32 hismSubmitCpuMs = 0.0f;
         f32 paintingCpuMs = 0.0f;
         f32 eraseQueryCpuMs = 0.0f;
+        u32 proceduralActiveTiles = 0u;
+        u32 proceduralVisibleTiles = 0u;
+        u32 proceduralDirtyTiles = 0u;
+        u32 proceduralGeneratedInstances = 0u;
+        u32 proceduralRenderGroups = 0u;
+        u32 proceduralDrawCalls = 0u;
+        u32 proceduralInstancedDrawCalls = 0u;
+        u32 proceduralSubmittedInstances = 0u;
+        u32 proceduralInstanceBufferUploads = 0u;
+        u64 proceduralUploadBytes = 0ull;
+        f32 proceduralAverageInstancesPerDraw = 0.0f;
+        f32 proceduralGenerationCpuMs = 0.0f;
+        f32 proceduralRenderSubmissionCpuMs = 0.0f;
     };
 
     // FoliageWorld v2 logical layout:
@@ -622,6 +822,11 @@ struct TerrainFoliageComponent
     GrassVisibilityCache grassVisibilityCache{};
     GrassSubmissionCache grassSubmissionCache{};
 
+    std::unordered_map<u32, std::unordered_map<ProceduralGrassTileKey, ProceduralGrassTile, ProceduralGrassTileKeyHasher>> proceduralTiles{};
+    std::unordered_map<u32, std::vector<float>> proceduralDensityMaps{};
+    std::unordered_map<u32, ProceduralGrassRenderGroupCache> proceduralRenderGroupCaches{};
+    ProceduralGrassStats proceduralGrassStats{};
+
     PerformanceStats stats{};
 };
 
@@ -642,7 +847,21 @@ u32 RemoveFoliageInstancesInRadius(TerrainComponent& terrain,
                                    const glm::vec3& localCenter,
                                    f32 localRadius,
                                    u32 selectedFoliageType = std::numeric_limits<u32>::max(),
-                                   std::vector<FoliageInstance>* outRemovedInstances = nullptr);
+                                    std::vector<FoliageInstance>* outRemovedInstances = nullptr);
+
+void PaintProceduralGrassDensity(TerrainComponent& terrain,
+                                  const Mat4x4& terrainWorldMatrix,
+                                  u32 grassTypeIndex,
+                                  const glm::vec2& worldXZ,
+                                  float radius,
+                                  float strength,
+                                  bool erase);
+
+void UpdateProceduralGrassTiles(TerrainComponent& terrain,
+                                 const Mat4x4& terrainWorldMatrix,
+                                 const glm::vec3& cameraPosition,
+                                 float frustumPlanes[6][4],
+                                 bool hasFrustum);
 
 struct TerrainChunk
 {

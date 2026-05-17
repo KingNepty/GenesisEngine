@@ -375,6 +375,9 @@ private:
     void PrepareVisibleFoliageSubmissions(Render::Renderer& renderer);
     void FlushVisibleSceneMeshSubmissions(Render::Renderer& renderer);
     void RenderVisibleFoliage(Render::Renderer& renderer);
+    void RenderProceduralGrass(Render::Renderer& renderer,
+                               Scene::TerrainComponent& terrain,
+                               const Mat4x4& terrainWorldMatrix);
 
     EngineContext* m_ctx        = nullptr;
     bool           m_isRunning  = false;

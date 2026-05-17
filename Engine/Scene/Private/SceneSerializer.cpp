@@ -2650,6 +2650,79 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                     static_cast<unsigned long long>(param.texture.low));
                 AppendLine(output, line);
             }
+
+            if (IsProceduralGrassRenderType(type.renderType))
+            {
+                std::snprintf(
+                    line,
+                    sizeof(line),
+                    "TFP %u %u %u %.9g %.9g %.9g %.9g %u %u %u %u",
+                    static_cast<unsigned int>(i),
+                    foliageTypeIndex,
+                    type.proceduralSeed,
+                    type.proceduralTileSize,
+                    type.proceduralCullDistance,
+                    type.proceduralPatchScale,
+                    type.proceduralPatchThreshold,
+                    type.proceduralCandidatesPerTile,
+                    type.proceduralDensityMapResolution,
+                    static_cast<u32>(type.proceduralLayerBlendMode),
+                    static_cast<u32>(type.proceduralAllowedTerrainLayers.size()));
+                AppendLine(output, line);
+
+                for (u32 layerMaskIndex = 0u;
+                     layerMaskIndex < static_cast<u32>(type.proceduralAllowedTerrainLayers.size());
+                     ++layerMaskIndex)
+                {
+                    const GrassLayerMask& layerMask = type.proceduralAllowedTerrainLayers[layerMaskIndex];
+                    std::snprintf(
+                        line,
+                        sizeof(line),
+                        "TFL %u %u %u %d %.9g %.9g",
+                        static_cast<unsigned int>(i),
+                        foliageTypeIndex,
+                        layerMaskIndex,
+                        layerMask.layerIndex,
+                        layerMask.minWeight,
+                        layerMask.influence);
+                    AppendLine(output, line);
+                }
+
+                const auto densityMapIt = foliage.proceduralDensityMaps.find(foliageTypeIndex);
+                if (densityMapIt != foliage.proceduralDensityMaps.end() && !densityMapIt->second.empty())
+                {
+                    constexpr u32 kDensityChunkSize = 64u;
+                    const std::vector<float>& densityMap = densityMapIt->second;
+                    const u32 densityTexelCount = static_cast<u32>(densityMap.size());
+                    for (u32 texelStart = 0u; texelStart < densityTexelCount; texelStart += kDensityChunkSize)
+                    {
+                        const u32 chunkCount = std::min(kDensityChunkSize, densityTexelCount - texelStart);
+                        std::snprintf(
+                            line,
+                            sizeof(line),
+                            "TFD %u %u %u %u",
+                            static_cast<unsigned int>(i),
+                            foliageTypeIndex,
+                            texelStart,
+                            chunkCount);
+                        for (u32 chunkOffset = 0u; chunkOffset < chunkCount; ++chunkOffset)
+                        {
+                            const f32 densityValue = std::clamp(
+                                densityMap[static_cast<usize>(texelStart + chunkOffset)],
+                                0.0f,
+                                1.0f);
+                            const u32 quantizedValue = static_cast<u32>(std::lround(densityValue * 255.0f));
+                            const usize lineLength = std::strlen(line);
+                            std::snprintf(
+                                line + lineLength,
+                                sizeof(line) - lineLength,
+                                " %u",
+                                quantizedValue);
+                        }
+                        AppendLine(output, line);
+                    }
+                }
+            }
         }
 
         for (u32 instanceIndex = 0u;
@@ -6082,6 +6155,9 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 case static_cast<unsigned int>(FoliageRenderType::Grass):
                     renderType = FoliageRenderType::Grass;
                     break;
+                case static_cast<unsigned int>(FoliageRenderType::ProceduralGrass):
+                    renderType = FoliageRenderType::ProceduralGrass;
+                    break;
                 default:
                     return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
             }
@@ -6104,7 +6180,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             type.materialSlots.clear();
             type.grassShader = Asset::AssetID{static_cast<u64>(shaderHigh), static_cast<u64>(shaderLow)};
             type.enabled = (enabled != 0u);
-            type.castShadows = (renderType == FoliageRenderType::Grass) ? false : true;
+            type.castShadows = (renderType == FoliageRenderType::Grass || renderType == FoliageRenderType::ProceduralGrass) ? false : true;
             type.receiveShadows = true;
             type.enableCollisions = true;
             type.density = std::max(density, 0.0f);
@@ -6361,6 +6437,165 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             continue;
         }
 
+        if (std::strncmp(line, "TFP ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int proceduralSeed = 0u;
+            float proceduralTileSize = 8.0f;
+            float proceduralCullDistance = 80.0f;
+            float proceduralPatchScale = 0.05f;
+            float proceduralPatchThreshold = 0.25f;
+            unsigned int proceduralCandidatesPerTile = 128u;
+            unsigned int proceduralDensityMapResolution = 512u;
+            unsigned int proceduralLayerBlendModeRaw = 0u;
+            unsigned int proceduralLayerMaskCount = 0u;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, proceduralSeed)
+                || !ParseNextFloat(cursor, proceduralTileSize)
+                || !ParseNextFloat(cursor, proceduralCullDistance)
+                || !ParseNextFloat(cursor, proceduralPatchScale)
+                || !ParseNextFloat(cursor, proceduralPatchThreshold)
+                || !ParseNextUInt(cursor, proceduralCandidatesPerTile)
+                || !ParseNextUInt(cursor, proceduralDensityMapResolution)
+                || !ParseNextUInt(cursor, proceduralLayerBlendModeRaw)
+                || !ParseNextUInt(cursor, proceduralLayerMaskCount))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (proceduralLayerBlendModeRaw > static_cast<unsigned int>(GrassLayerBlendMode::WeightedSum))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            type.proceduralSeed = proceduralSeed;
+            type.proceduralTileSize = std::max(proceduralTileSize, 1.0f);
+            type.proceduralCullDistance = std::max(proceduralCullDistance, 0.0f);
+            type.proceduralPatchScale = std::max(proceduralPatchScale, 0.001f);
+            type.proceduralPatchThreshold = std::clamp(proceduralPatchThreshold, 0.0f, 1.0f);
+            type.proceduralCandidatesPerTile = std::max(proceduralCandidatesPerTile, 1u);
+            type.proceduralDensityMapResolution = std::max(proceduralDensityMapResolution, 1u);
+            type.proceduralLayerBlendMode = static_cast<GrassLayerBlendMode>(proceduralLayerBlendModeRaw);
+            type.proceduralAllowedTerrainLayers.clear();
+            type.proceduralAllowedTerrainLayers.resize(static_cast<usize>(proceduralLayerMaskCount));
+            continue;
+        }
+
+        if (std::strncmp(line, "TFL ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int layerMaskIndex = 0u;
+            int layerIndex = -1;
+            float minWeight = 0.25f;
+            float influence = 1.0f;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, layerMaskIndex)
+                || !ParseNextInt(cursor, layerIndex)
+                || !ParseNextFloat(cursor, minWeight)
+                || !ParseNextFloat(cursor, influence))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            if (type.proceduralAllowedTerrainLayers.size() <= layerMaskIndex)
+            {
+                type.proceduralAllowedTerrainLayers.resize(static_cast<usize>(layerMaskIndex) + 1u);
+            }
+
+            GrassLayerMask& layerMask = type.proceduralAllowedTerrainLayers[layerMaskIndex];
+            layerMask.layerIndex = layerIndex;
+            layerMask.minWeight = std::clamp(minWeight, 0.0f, 1.0f);
+            layerMask.influence = std::max(influence, 0.0f);
+            continue;
+        }
+
+        if (std::strncmp(line, "TFD ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int texelStart = 0u;
+            unsigned int chunkCount = 0u;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, texelStart)
+                || !ParseNextUInt(cursor, chunkCount))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            const u32 resolution = std::max(type.proceduralDensityMapResolution, 1u);
+            const usize texelCount = static_cast<usize>(resolution) * resolution;
+            std::vector<float>& densityMap = foliage.proceduralDensityMaps[foliageTypeIndex];
+            if (densityMap.size() != texelCount)
+            {
+                densityMap.assign(texelCount, 0.0f);
+            }
+
+            if (static_cast<usize>(texelStart) + static_cast<usize>(chunkCount) > densityMap.size())
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            for (u32 chunkOffset = 0u; chunkOffset < chunkCount; ++chunkOffset)
+            {
+                unsigned int quantizedValue = 0u;
+                if (!ParseNextUInt(cursor, quantizedValue))
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                densityMap[static_cast<usize>(texelStart + chunkOffset)] =
+                    std::clamp(static_cast<f32>(quantizedValue) / 255.0f, 0.0f, 1.0f);
+            }
+            continue;
+        }
+
         if (std::strncmp(line, "TFI ", 4) == 0)
         {
             const char* cursor = line + 4;
@@ -6473,8 +6708,10 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             NormalizeAllSplatWeights(rec.terrain);
             SelectTerrainPaintLayer(rec.terrain, rec.terrain.selectedPaintLayer);
 
-            for (FoliageType& foliageType : rec.terrain.foliage.foliageTypes)
+            for (u32 foliageTypeIdx = 0u; foliageTypeIdx < static_cast<u32>(rec.terrain.foliage.foliageTypes.size()); ++foliageTypeIdx)
             {
+                FoliageType& foliageType = rec.terrain.foliage.foliageTypes[foliageTypeIdx];
+
                 if (foliageType.materialSlots.empty() && foliageType.material.IsValid())
                 {
                     foliageType.materialSlots.push_back(foliageType.material);
@@ -6483,6 +6720,32 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 foliageType.material = !foliageType.materialSlots.empty()
                     ? foliageType.materialSlots[0]
                     : Asset::AssetID::Invalid();
+
+                if (IsProceduralGrassRenderType(foliageType.renderType))
+                {
+                    const auto densityIt = rec.terrain.foliage.proceduralDensityMaps.find(foliageTypeIdx);
+                    if (densityIt == rec.terrain.foliage.proceduralDensityMaps.end())
+                    {
+                        if (foliageType.renderType == FoliageRenderType::ProceduralGrass)
+                        {
+                            const u32 res = std::max(foliageType.proceduralDensityMapResolution, 1u);
+                            rec.terrain.foliage.proceduralDensityMaps[foliageTypeIdx].assign(
+                                static_cast<usize>(res) * res,
+                                1.0f);
+                        }
+                    }
+                    else
+                    {
+                        const u32 res = std::max(foliageType.proceduralDensityMapResolution, 1u);
+                        const usize expectedTexelCount = static_cast<usize>(res) * res;
+                        if (densityIt->second.size() != expectedTexelCount)
+                        {
+                            rec.terrain.foliage.proceduralDensityMaps[foliageTypeIdx].resize(
+                                expectedTexelCount,
+                                0.0f);
+                        }
+                    }
+                }
             }
 
             if (rec.terrain.foliage.nextInstanceId == 0u)

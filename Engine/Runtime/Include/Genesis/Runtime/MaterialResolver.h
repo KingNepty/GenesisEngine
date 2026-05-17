@@ -20,6 +20,7 @@ namespace Genesis::Render
 {
 class Renderer;
 struct BindlessMeshDrawDesc;
+struct GrassRenderBatchDesc;
 }
 
 namespace Genesis::Runtime
@@ -69,6 +70,10 @@ public:
                                     u32 albedoTextureIndex,
                                     u32 emissiveTextureIndex,
                                     Render::BindlessMeshDrawDesc& ioDraw);
+    static void ApplyMaterialToDraw(const Scene::MaterialComponent& material,
+                                    u32 albedoTextureIndex,
+                                    u32 emissiveTextureIndex,
+                                    Render::GrassRenderBatchDesc& ioDraw);
 
 private:
     const Asset::AssetDatabase* m_assetDatabase = nullptr;

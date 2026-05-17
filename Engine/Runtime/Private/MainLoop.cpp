@@ -545,6 +545,19 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
     return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6ull) + (seed >> 2ull));
 }
 
+[[nodiscard]] static u64 BuildMatrixHash(const Mat4x4& matrix)
+{
+    u64 hash = 0xcbf29ce484222325ull;
+    for (u32 row = 0u; row < 4u; ++row)
+    {
+        for (u32 column = 0u; column < 4u; ++column)
+        {
+            hash = HashCombine(hash, static_cast<u64>(PackFloatBits(matrix[row][column])));
+        }
+    }
+    return hash;
+}
+
 [[nodiscard]] static u64 BuildSubmissionMaterialKey(const Scene::MaterialComponent& material)
 {
     u64 key = 0xcbf29ce484222325ull;
@@ -3214,6 +3227,29 @@ void MainLoop::QueueTerrainFoliageSubmissions(ECS::Entity terrainEntity,
     m_foliageDebugStats.hismCullCpuMs += terrain.foliage.stats.hismCullCpuMs;
     m_foliageDebugStats.hismSubmitCpuMs += terrain.foliage.stats.hismSubmitCpuMs;
     m_foliageDebugStats.foliageCpuTimeMs += terrain.foliage.stats.foliageCpuTimeMs;
+
+    // Procedural grass tile update
+    if (hasCameraPosition)
+    {
+        float frustumPlanes[6][4] = {};
+        if (hasCameraFrustum)
+        {
+            for (int p = 0; p < 6; ++p)
+            {
+                const auto& plane = cameraFrustum.planes[p];
+                frustumPlanes[p][0] = plane.normal.x;
+                frustumPlanes[p][1] = plane.normal.y;
+                frustumPlanes[p][2] = plane.normal.z;
+                frustumPlanes[p][3] = plane.distance;
+            }
+        }
+        Scene::UpdateProceduralGrassTiles(
+            terrain,
+            terrainTransform.worldMatrix,
+            cameraPosition,
+            frustumPlanes,
+            hasCameraFrustum);
+    }
 }
 
 void MainLoop::BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
@@ -4121,11 +4157,13 @@ void MainLoop::RenderVisibleFoliage(Render::Renderer& renderer)
         batch.firstIndex = first.indexOffset;
         batch.vertexOffset = 0;
         batch.castShadows = first.castShadows;
-        batch.instances.reserve(draws.size());
+        std::vector<Mat4x4> batchInstances{};
+        batchInstances.reserve(draws.size());
         for (const Render::BindlessMeshDrawDesc& draw : draws)
         {
-            batch.instances.push_back(draw.model);
+            batchInstances.push_back(draw.model);
         }
+        batch.instances = Span<const Mat4x4>(batchInstances.data(), batchInstances.size());
         renderer.SubmitGrassBatch(batch);
     };
 
@@ -4277,6 +4315,291 @@ void MainLoop::RenderVisibleFoliage(Render::Renderer& renderer)
     }
 
     m_visibleFoliageSubmissions.clear();
+}
+
+void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
+                                       Scene::TerrainComponent& terrain,
+                                       const Mat4x4& terrainWorldMatrix)
+{
+    ZoneScopedN("ProceduralGrassRender");
+
+    auto& foliage = terrain.foliage;
+    const auto startTime = std::chrono::high_resolution_clock::now();
+
+    u32 submittedInstances = 0;
+    u32 instanceBufferUploads = 0;
+    u32 drawCalls = 0;
+    u32 instancedDrawCalls = 0;
+    u32 renderGroups = 0;
+    u64 uploadedBytes = 0ull;
+    const u64 terrainTransformHash = BuildMatrixHash(terrainWorldMatrix);
+
+    for (u32 typeIdx = 0; typeIdx < foliage.foliageTypes.size(); ++typeIdx)
+    {
+        const auto& foliageType = foliage.foliageTypes[typeIdx];
+        if (!Scene::IsProceduralGrassRenderType(foliageType.renderType))
+        {
+            continue;
+        }
+        if (!foliageType.enabled)
+        {
+            continue;
+        }
+
+        auto groupCacheIt = foliage.proceduralRenderGroupCaches.find(typeIdx);
+        if (groupCacheIt == foliage.proceduralRenderGroupCaches.end())
+        {
+            continue;
+        }
+        const Scene::ProceduralGrassRenderGroupCache& renderGroupCache = groupCacheIt->second;
+        if (renderGroupCache.orderedKeys.empty())
+        {
+            continue;
+        }
+        renderGroups += static_cast<u32>(renderGroupCache.orderedKeys.size());
+
+        std::array<u32, Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters> grassTextureIndices = {};
+        for (u32 textureIndex = 0u;
+             textureIndex < foliageType.grassTextureParameters.size()
+                && textureIndex < Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters;
+             ++textureIndex)
+        {
+            const Asset::AssetID textureAssetId = foliageType.grassTextureParameters[textureIndex].texture;
+            u32 resolvedTextureIndex = Genesis::kInvalidIndex;
+            if (textureAssetId.IsValid())
+            {
+                static_cast<void>(m_materialResolver.TryResolveTextureIndex(
+                    textureAssetId,
+                    renderer,
+                    resolvedTextureIndex));
+            }
+            grassTextureIndices[textureIndex] = resolvedTextureIndex;
+        }
+
+        const u32 grassShaderAssetHigh = static_cast<u32>(foliageType.grassShader.high & 0xFFFFFFFFull);
+        const u32 grassShaderAssetLow = static_cast<u32>(foliageType.grassShader.low & 0xFFFFFFFFull);
+
+        for (const Scene::ProceduralGrassRenderGroupKey& groupStateKey : renderGroupCache.orderedKeys)
+        {
+            const auto groupIt = renderGroupCache.groups.find(groupStateKey);
+            if (groupIt == renderGroupCache.groups.end())
+            {
+                continue;
+            }
+            auto& group = const_cast<Scene::ProceduralGrassRenderGroup&>(groupIt->second);
+            if (group.instanceCount == 0u || group.instanceTransforms.empty())
+            {
+                continue;
+            }
+
+            Asset::AssetHandleBase meshHandle = Asset::AssetHandleBase::Invalid();
+            if (!TryResolveRuntimeMeshHandle(group.mesh, meshHandle))
+            {
+                continue;
+            }
+
+            MeshViewCacheEntry meshView{};
+            if (!TryGetCachedMeshView(meshHandle, meshView) || meshView.indexCount == 0u)
+            {
+                continue;
+            }
+
+            const u64 meshKey = BuildMeshKey(meshHandle);
+
+            Scene::MeshComponent foliageMesh{};
+            foliageMesh.meshAssetId = group.mesh;
+            foliageMesh.materialAssetId = group.material;
+            foliageMesh.materialSlots = group.materialSlots;
+            if (foliageMesh.materialSlots.empty() && group.material.IsValid())
+            {
+                foliageMesh.materialSlots.push_back(group.material);
+            }
+
+            struct ProceduralSubMeshPrep
+            {
+                u32 indexOffset = 0u;
+                u32 indexCount = 0u;
+                u32 importedSlotIndex = MaterialResolver::kInvalidSlotIndex;
+                Asset::AssetID slotMaterialAssetId = Asset::AssetID::Invalid();
+                bool materialResolved = false;
+                Scene::MaterialComponent resolvedMaterial{};
+            };
+
+            const u32 subMeshCount = meshView.subMeshCount > 0u ? meshView.subMeshCount : 1u;
+            std::vector<ProceduralSubMeshPrep> subMeshPreps(subMeshCount);
+            for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+            {
+                ProceduralSubMeshPrep& prep = subMeshPreps[subMeshIndex];
+                if (meshView.subMeshCount > 0u)
+                {
+                    Asset::GenaMeshSubMesh subMesh{};
+                    std::memcpy(
+                        &subMesh,
+                        meshView.subMeshData.Data() + (static_cast<usize>(subMeshIndex) * meshView.subMeshStride),
+                        sizeof(Asset::GenaMeshSubMesh));
+                    prep.indexOffset = subMesh.indexOffset;
+                    prep.indexCount = subMesh.indexCount;
+                    prep.importedSlotIndex = subMesh.materialIndex;
+                }
+                else
+                {
+                    prep.indexOffset = 0u;
+                    prep.indexCount = meshView.indexCount;
+                }
+
+                if (prep.importedSlotIndex != MaterialResolver::kInvalidSlotIndex
+                    && prep.importedSlotIndex < foliageMesh.materialSlots.size())
+                {
+                    prep.slotMaterialAssetId = foliageMesh.materialSlots[prep.importedSlotIndex];
+                }
+                else if (subMeshIndex < foliageMesh.materialSlots.size())
+                {
+                    prep.slotMaterialAssetId = foliageMesh.materialSlots[subMeshIndex];
+                }
+
+                prep.materialResolved = TryResolveSubmissionMaterial(
+                    foliageMesh,
+                    prep.slotMaterialAssetId,
+                    prep.importedSlotIndex,
+                    nullptr,
+                    foliageMesh.meshAssetId,
+                    prep.resolvedMaterial);
+            }
+
+            std::vector<Mat4x4> worldInstances{};
+            worldInstances.reserve(group.instanceTransforms.size());
+            for (const Mat4x4& localTransform : group.instanceTransforms)
+            {
+                worldInstances.push_back(terrainWorldMatrix * localTransform);
+            }
+            const u64 worldUploadRevision = HashCombine(group.uploadRevision, terrainTransformHash);
+
+            for (u32 subMeshIndex = 0u; subMeshIndex < subMeshCount; ++subMeshIndex)
+            {
+                const ProceduralSubMeshPrep& prep = subMeshPreps[subMeshIndex];
+
+                Render::GrassRenderBatchDesc batch{};
+                batch.batchKey = HashCombine(group.groupKey, static_cast<u64>(subMeshIndex + 1u));
+                batch.uploadRevision = worldUploadRevision;
+                batch.meshKey = meshKey;
+                batch.vertexData = meshView.vertexData;
+                batch.indexData = meshView.indexData;
+                batch.vertexStride = meshView.vertexStride;
+                batch.indexElementSize = meshView.indexElementSize;
+                batch.indexCount = prep.indexCount;
+                batch.firstIndex = prep.indexOffset;
+                batch.vertexOffset = 0;
+                batch.castShadows = foliageType.castShadows;
+                batch.baseColor = Vec4::One();
+                batch.materialType = Render::BindlessMeshDrawDesc::MaterialType::Lit;
+                batch.roughness = 0.5f;
+                batch.specular = 0.5f;
+                batch.metallic = 0.0f;
+                batch.alphaType = Render::BindlessMeshDrawDesc::AlphaType::Opaque;
+                batch.alphaCutoff = 0.5f;
+                batch.uvType = Render::BindlessMeshDrawDesc::UVType::Repeat;
+                batch.uvTiling = Vec2::One();
+                batch.uvOffset = Vec2::Zero();
+                batch.uvScrollSpeed = Vec2::Zero();
+                batch.uvRotationSpeed = 0.0f;
+                batch.emissiveColor = Vec3::Zero();
+                batch.emissiveIntensity = 1.0f;
+                batch.emissiveTextureIndex = Genesis::kInvalidIndex;
+
+                if (prep.materialResolved)
+                {
+                    u32 albedoTextureIndex = prep.resolvedMaterial.textureIndex;
+                    if (prep.resolvedMaterial.albedoTextureAssetId.IsValid())
+                    {
+                        static_cast<void>(m_materialResolver.TryResolveTextureIndex(
+                            prep.resolvedMaterial.albedoTextureAssetId,
+                            renderer,
+                            albedoTextureIndex));
+                    }
+
+                    u32 emissiveTextureIndex = Genesis::kInvalidIndex;
+                    if (prep.resolvedMaterial.emissiveTextureAssetId.IsValid())
+                    {
+                        static_cast<void>(m_materialResolver.TryResolveTextureIndex(
+                            prep.resolvedMaterial.emissiveTextureAssetId,
+                            renderer,
+                            emissiveTextureIndex));
+                    }
+
+                    Runtime::MaterialResolver::ApplyMaterialToDraw(
+                        prep.resolvedMaterial,
+                        albedoTextureIndex,
+                        emissiveTextureIndex,
+                        batch);
+                }
+
+                batch.grassShaderAssetHigh = grassShaderAssetHigh;
+                batch.grassShaderAssetLow = grassShaderAssetLow;
+                batch.grassFloatCount = std::min(
+                    static_cast<u32>(foliageType.grassFloatParameters.size()),
+                    Render::BindlessMeshDrawDesc::kMaxGrassFloatParameters);
+                for (u32 floatIndex = 0u; floatIndex < batch.grassFloatCount; ++floatIndex)
+                {
+                    batch.grassFloatValues[floatIndex] = foliageType.grassFloatParameters[floatIndex].value;
+                }
+                batch.grassVectorCount = std::min(
+                    static_cast<u32>(foliageType.grassVectorParameters.size()),
+                    Render::BindlessMeshDrawDesc::kMaxGrassVectorParameters);
+                for (u32 vectorIndex = 0u; vectorIndex < batch.grassVectorCount; ++vectorIndex)
+                {
+                    const glm::vec4 value = foliageType.grassVectorParameters[vectorIndex].value;
+                    batch.grassVectorValues[vectorIndex] = Vec4(value.x, value.y, value.z, value.w);
+                }
+                batch.grassTextureCount = std::min(
+                    static_cast<u32>(foliageType.grassTextureParameters.size()),
+                    Render::BindlessMeshDrawDesc::kMaxGrassTextureParameters);
+                std::memcpy(
+                    batch.grassTextureIndices,
+                    grassTextureIndices.data(),
+                    sizeof(u32) * static_cast<usize>(batch.grassTextureCount));
+                batch.instances = Span<const Mat4x4>(worldInstances.data(), worldInstances.size());
+
+                renderer.SubmitGrassBatch(batch);
+                ++drawCalls;
+                if (group.instanceCount > 1u)
+                {
+                    ++instancedDrawCalls;
+                }
+            }
+
+            submittedInstances += group.instanceCount;
+            if (group.lastSubmittedUploadRevision != worldUploadRevision
+                || group.instanceCapacity < group.instanceCount)
+            {
+                ++instanceBufferUploads;
+                uploadedBytes += sizeof(Mat4x4) * static_cast<u64>(group.instanceCount);
+                group.lastSubmittedUploadRevision = worldUploadRevision;
+                group.instanceCapacity = group.instanceCount;
+            }
+        }
+    }
+
+    const auto endTime = std::chrono::high_resolution_clock::now();
+    const f32 averageInstancesPerDraw = drawCalls > 0u
+        ? (static_cast<f32>(submittedInstances) / static_cast<f32>(drawCalls))
+        : 0.0f;
+    foliage.proceduralGrassStats.renderGroups = renderGroups;
+    foliage.proceduralGrassStats.drawCalls = drawCalls;
+    foliage.proceduralGrassStats.instancedDrawCalls = instancedDrawCalls;
+    foliage.proceduralGrassStats.submittedInstances = submittedInstances;
+    foliage.proceduralGrassStats.instanceBufferUploads = instanceBufferUploads;
+    foliage.proceduralGrassStats.uploadedBytes = uploadedBytes;
+    foliage.proceduralGrassStats.averageInstancesPerDraw = averageInstancesPerDraw;
+    foliage.proceduralGrassStats.renderSubmissionCpuMs = std::chrono::duration<f32, std::milli>(endTime - startTime).count();
+
+    foliage.stats.proceduralRenderGroups = renderGroups;
+    foliage.stats.proceduralDrawCalls = drawCalls;
+    foliage.stats.proceduralInstancedDrawCalls = instancedDrawCalls;
+    foliage.stats.proceduralSubmittedInstances = submittedInstances;
+    foliage.stats.proceduralInstanceBufferUploads = instanceBufferUploads;
+    foliage.stats.proceduralUploadBytes = uploadedBytes;
+    foliage.stats.proceduralAverageInstancesPerDraw = averageInstancesPerDraw;
+    foliage.stats.proceduralRenderSubmissionCpuMs = foliage.proceduralGrassStats.renderSubmissionCpuMs;
 }
 
 void MainLoop::Run()
@@ -5207,6 +5530,22 @@ void MainLoop::Run()
 
                 FlushVisibleSceneMeshSubmissions(renderer);
                 RenderVisibleFoliage(renderer);
+
+                // Render procedural grass for all terrains
+                if (m_ctx->registry != nullptr && hasActiveRenderCameraPosition)
+                {
+                    ECS::Query<ECS::Read<Scene::TerrainComponent>, ECS::Read<Scene::TransformComponent>> terrainQuery(*m_ctx->registry);
+                    terrainQuery.ForEach([&](const Scene::TerrainComponent& terrain,
+                                              const Scene::TransformComponent& transform)
+                    {
+                        if (!terrain.IsValid())
+                        {
+                            return;
+                        }
+                        auto& mutableTerrain = const_cast<Scene::TerrainComponent&>(terrain);
+                        RenderProceduralGrass(renderer, mutableTerrain, transform.worldMatrix);
+                    });
+                }
 
                 auto tryResolvePrimitiveMesh = [&](Scene::MeshGeometryType primitiveType,
                                                    MeshViewCacheEntry& outMeshView,

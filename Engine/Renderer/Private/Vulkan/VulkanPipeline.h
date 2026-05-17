@@ -43,6 +43,15 @@ struct GraphicsPipelineDesc
     /// @details When zero, stride is inferred from reflected vertex attributes.
     u32                  vertexBindingStride = 0;
 
+    /// @brief Non-zero: add a second per-instance vertex binding (binding 1).
+    /// @details Vertex attributes at locations >= instanceVertexFirstLocation are
+    ///          assigned to binding 1 with VK_VERTEX_INPUT_RATE_INSTANCE and their
+    ///          offsets are recomputed starting from zero.
+    u32                  instanceVertexBindingStride = 0;
+
+    /// @brief First vertex attribute location that belongs to the instance binding.
+    u32                  instanceVertexFirstLocation = 4;
+
     /// @brief If non-null, skip auto-generated layout and use this instead.
     /// @details The caller retains ownership — VulkanPipeline will NOT destroy
     ///          this layout when DestroyPipeline() is called.
@@ -98,11 +107,11 @@ private:
     VulkanShader*  m_shader  = nullptr;
 
     // Simple inline storage for cached layouts (max 8 for Phase 7)
-    static constexpr u32 kMaxCachedLayouts = 8;
+    static constexpr u32 kMaxCachedLayouts = 12;
     VkPipelineLayout     m_cachedLayouts[kMaxCachedLayouts]{};
     u32                  m_layoutCount = 0;
 
-    static constexpr u32 kMaxCachedPipelines = 16;
+    static constexpr u32 kMaxCachedPipelines = 24;
     VkPipeline           m_cachedPipelines[kMaxCachedPipelines]{};
     u32                  m_pipelineCount = 0;
 };

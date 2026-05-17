@@ -1,10 +1,12 @@
 #include <Genesis/Scene/TerrainComponent.h>
 
 #include <Genesis/Core/Math/Quat.h>
+#include <Genesis/Scene/TerrainInteraction.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <unordered_set>
 
@@ -17,6 +19,66 @@ namespace
 {
 constexpr f32 kGrassDefaultDensity = 0.5f;
 constexpr i32 kTreeCellCoordOffset = 1 << 27;
+
+[[nodiscard]] u64 HashCombineLocal(u64 seed, u64 value)
+{
+    return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6ull) + (seed >> 2ull));
+}
+
+[[nodiscard]] f32 GetWeightChannelLocal(const glm::vec4& value, u32 channel)
+{
+    switch (channel)
+    {
+        case 0u: return value.x;
+        case 1u: return value.y;
+        case 2u: return value.z;
+        case 3u: return value.w;
+        default: return 0.0f;
+    }
+}
+
+[[nodiscard]] f32 SampleLayerWeightAtSample(const TerrainComponent& terrain,
+                                             glm::ivec2 sampleCoord,
+                                             u32 layerIndex)
+{
+    if (layerIndex >= static_cast<u32>(TerrainComponent::MaxPaintLayers)
+        || !terrain.paintLayerUsed[layerIndex])
+    {
+        return 0.0f;
+    }
+
+    const TerrainPaintLayer& layer = terrain.paintLayers[layerIndex];
+    if (layer.weightmapIndex >= terrain.weightmaps.size())
+    {
+        return 0.0f;
+    }
+
+    const TerrainWeightmap& weightmap = terrain.weightmaps[layer.weightmapIndex];
+    if (weightmap.resolution == 0u || weightmap.weights.empty())
+    {
+        return 0.0f;
+    }
+
+    if (terrain.heightResolution < 2u)
+    {
+        return 0.0f;
+    }
+
+    const f32 u = static_cast<f32>(sampleCoord.x) / static_cast<f32>(terrain.heightResolution - 1u);
+    const f32 v = static_cast<f32>(sampleCoord.y) / static_cast<f32>(terrain.heightResolution - 1u);
+    const u32 splatX = static_cast<u32>(std::lround(
+        std::clamp(u, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const u32 splatZ = static_cast<u32>(std::lround(
+        std::clamp(v, 0.0f, 1.0f) * static_cast<f32>(weightmap.resolution - 1u)));
+    const usize index = static_cast<usize>(splatZ) * static_cast<usize>(weightmap.resolution)
+        + static_cast<usize>(splatX);
+    if (index >= weightmap.weights.size())
+    {
+        return 0.0f;
+    }
+
+    return std::clamp(GetWeightChannelLocal(weightmap.weights[index], layer.channelIndex), 0.0f, 1.0f);
+}
 
 struct FoliageBuildInstanceRef
 {
@@ -1150,6 +1212,816 @@ u32 RemoveFoliageInstancesInRadius(TerrainComponent& terrain,
     foliage.dirty = removedCount > 0u;
     foliage.dirtyAllBatches = false;
     return removedCount;
+}
+
+// ---------------------------------------------------------------------------
+// Procedural Grass v1
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+[[nodiscard]] f32 HashFloat(i32 x, i32 z, u32 seed, u32 variant)
+{
+    u64 h = static_cast<u64>(x) * 374761393ull
+          + static_cast<u64>(z) * 668265263ull
+          + static_cast<u64>(seed) * 1274126177ull
+          + static_cast<u64>(variant) * 805306457ull;
+    h = (h ^ (h >> 33)) * 0xff51afd7ed558ccdull;
+    h = (h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53ull;
+    h = h ^ (h >> 33);
+    return static_cast<f32>(h & 0xFFFFFFFFull) / static_cast<f32>(0xFFFFFFFFull);
+}
+
+[[nodiscard]] f32 Simplex2D(f32 x, f32 z, u32 seed)
+{
+    const f32 sx = x + static_cast<f32>(seed) * 0.001f;
+    const f32 sz = z + static_cast<f32>(seed) * 0.001f;
+    return glm::simplex(glm::vec2(sx, sz)) * 0.5f + 0.5f;
+}
+
+inline void HashAppendBytesLocal(u64& ioHash, const void* data, usize size)
+{
+    const auto* bytes = static_cast<const u8*>(data);
+    for (usize i = 0; i < size; ++i)
+    {
+        ioHash ^= static_cast<u64>(bytes[i]);
+        ioHash *= 1099511628211ull;
+    }
+}
+
+[[nodiscard]] u64 BuildProceduralGrassTileUploadRevision(Span<const Mat4x4> transforms)
+{
+    u64 hash = 1469598103934665603ull;
+    const u32 instanceCount = static_cast<u32>(transforms.Size());
+    HashAppendBytesLocal(hash, &instanceCount, sizeof(instanceCount));
+    if (!transforms.IsEmpty())
+    {
+        HashAppendBytesLocal(
+            hash,
+            transforms.Data(),
+            sizeof(Mat4x4) * static_cast<usize>(transforms.Size()));
+    }
+    return hash;
+}
+
+[[nodiscard]] u64 BuildProceduralGrassRenderStateHash(const FoliageType& foliageType, u32 typeIndex)
+{
+    u64 hash = 0xcbf29ce484222325ull;
+    hash = HashCombineLocal(hash, static_cast<u64>(typeIndex + 1u));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.mesh.high));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.mesh.low));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.material.high));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.material.low));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.grassShader.high));
+    hash = HashCombineLocal(hash, static_cast<u64>(foliageType.grassShader.low));
+    hash = HashCombineLocal(hash, foliageType.castShadows ? 1ull : 0ull);
+    hash = HashCombineLocal(hash, foliageType.receiveShadows ? 1ull : 0ull);
+    for (const AssetHandle materialSlot : foliageType.materialSlots)
+    {
+        hash = HashCombineLocal(hash, static_cast<u64>(materialSlot.high));
+        hash = HashCombineLocal(hash, static_cast<u64>(materialSlot.low));
+    }
+    return hash;
+}
+
+[[nodiscard]] ProceduralGrassRenderGroupKey BuildProceduralGrassRenderGroupKey(const FoliageType& foliageType,
+                                                                               u32 typeIndex)
+{
+    ProceduralGrassRenderGroupKey key{};
+    key.mesh = foliageType.mesh;
+    key.materialSlots = BuildFoliageMaterialSlots(foliageType);
+    key.material = !key.materialSlots.empty() ? key.materialSlots[0] : foliageType.material;
+    key.shader = foliageType.grassShader;
+    key.typeIndex = typeIndex;
+    key.lod = 0u;
+    key.castShadows = foliageType.castShadows;
+    key.receiveShadows = foliageType.receiveShadows;
+    return key;
+}
+
+void RebuildProceduralGrassRenderGroups(TerrainFoliageComponent& foliage, u32 typeIndex)
+{
+    auto cacheIt = foliage.proceduralRenderGroupCaches.find(typeIndex);
+    if (cacheIt == foliage.proceduralRenderGroupCaches.end())
+    {
+        return;
+    }
+
+    auto tileMapIt = foliage.proceduralTiles.find(typeIndex);
+    if (tileMapIt == foliage.proceduralTiles.end())
+    {
+        cacheIt->second.groups.clear();
+        cacheIt->second.orderedKeys.clear();
+        cacheIt->second.dirty = false;
+        return;
+    }
+
+    if (typeIndex >= foliage.foliageTypes.size())
+    {
+        return;
+    }
+
+    const FoliageType& foliageType = foliage.foliageTypes[typeIndex];
+    ProceduralGrassRenderGroupCache& cache = cacheIt->second;
+    cache.groups.clear();
+    cache.orderedKeys.clear();
+
+    const ProceduralGrassRenderGroupKey groupKey = BuildProceduralGrassRenderGroupKey(foliageType, typeIndex);
+    ProceduralGrassRenderGroup& group = cache.groups[groupKey];
+    group.mesh = groupKey.mesh;
+    group.materialSlots = groupKey.materialSlots;
+    group.material = groupKey.material;
+    group.shader = groupKey.shader;
+    group.typeIndex = groupKey.typeIndex;
+    group.lod = groupKey.lod;
+    group.castShadows = groupKey.castShadows;
+    group.receiveShadows = groupKey.receiveShadows;
+    group.groupKey = cache.renderStateHash;
+    group.instances.clear();
+    group.instanceTransforms.clear();
+
+    const auto& tiles = tileMapIt->second;
+    for (const auto& [tileKey, tile] : tiles)
+    {
+        (void)tileKey;
+        if (!tile.visible || tile.instanceCount == 0u)
+        {
+            continue;
+        }
+
+        group.instances.insert(group.instances.end(), tile.instances.begin(), tile.instances.end());
+        group.instanceTransforms.insert(group.instanceTransforms.end(), tile.instanceTransforms.begin(), tile.instanceTransforms.end());
+    }
+
+    group.instanceCount = static_cast<u32>(group.instanceTransforms.size());
+    group.uploadRevision = BuildProceduralGrassTileUploadRevision(
+        Span<const Mat4x4>(group.instanceTransforms.data(), group.instanceTransforms.size()));
+    group.dirty = false;
+
+    if (group.instanceCount > 0u)
+    {
+        cache.orderedKeys.push_back(groupKey);
+    }
+    else
+    {
+        cache.groups.clear();
+    }
+
+    cache.dirty = false;
+}
+
+[[nodiscard]] glm::quat BuildSurfaceAlignmentRotation(const glm::vec3& surfaceNormal)
+{
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 normal = glm::normalize(surfaceNormal);
+    const f32 dot = std::clamp(glm::dot(up, normal), -1.0f, 1.0f);
+    if (dot >= 0.9999f)
+    {
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    if (dot <= -0.9999f)
+    {
+        return glm::angleAxis(3.14159265358979323846f, glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+
+    const glm::vec3 axis = glm::normalize(glm::cross(up, normal));
+    const f32 angle = std::acos(dot);
+    return glm::angleAxis(angle, axis);
+}
+
+[[nodiscard]] f32 SampleProceduralDensityMap(const std::vector<float>& densityMap,
+                                              u32 resolution,
+                                              f32 worldX,
+                                              f32 worldZ,
+                                              f32 terrainOriginX,
+                                              f32 terrainOriginZ,
+                                              f32 terrainWidth,
+                                              f32 terrainLength)
+{
+    if (densityMap.empty())
+    {
+        return 1.0f;
+    }
+
+    const f32 u = (worldX - terrainOriginX) / terrainWidth;
+    const f32 v = (worldZ - terrainOriginZ) / terrainLength;
+
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+    {
+        return 0.0f;
+    }
+
+    const f32 fx = u * static_cast<f32>(resolution - 1);
+    const f32 fz = v * static_cast<f32>(resolution - 1);
+
+    const u32 x0 = static_cast<u32>(std::floor(fx));
+    const u32 z0 = static_cast<u32>(std::floor(fz));
+    const u32 x1 = std::min(x0 + 1u, resolution - 1u);
+    const u32 z1 = std::min(z0 + 1u, resolution - 1u);
+
+    const f32 tx = fx - static_cast<f32>(x0);
+    const f32 tz = fz - static_cast<f32>(z0);
+
+    const usize idx00 = static_cast<usize>(z0) * resolution + x0;
+    const usize idx10 = static_cast<usize>(z0) * resolution + x1;
+    const usize idx01 = static_cast<usize>(z1) * resolution + x0;
+    const usize idx11 = static_cast<usize>(z1) * resolution + x1;
+
+    const f32 v00 = densityMap[idx00];
+    const f32 v10 = densityMap[idx10];
+    const f32 v01 = densityMap[idx01];
+    const f32 v11 = densityMap[idx11];
+
+    const f32 top = v00 + (v10 - v00) * tx;
+    const f32 bot = v01 + (v11 - v01) * tx;
+    return top + (bot - top) * tz;
+}
+
+[[nodiscard]] f32 EvaluateProceduralLayerMask(const FoliageType& foliageType,
+                                               const TerrainComponent& terrain,
+                                               f32 worldX,
+                                               f32 worldZ)
+{
+    if (foliageType.proceduralAllowedTerrainLayers.empty())
+    {
+        return 1.0f;
+    }
+
+    const glm::ivec2 sampleCoord = WorldToTerrainSample(terrain, glm::vec3(worldX, 0.0f, worldZ));
+
+    switch (foliageType.proceduralLayerBlendMode)
+    {
+    case GrassLayerBlendMode::Any:
+        {
+            for (const auto& layerMask : foliageType.proceduralAllowedTerrainLayers)
+            {
+                if (layerMask.layerIndex < 0 || layerMask.layerIndex >= TerrainComponent::MaxPaintLayers)
+                {
+                    continue;
+                }
+                if (!terrain.paintLayerUsed[static_cast<usize>(layerMask.layerIndex)])
+                {
+                    continue;
+                }
+                const f32 weight = SampleLayerWeightAtSample(terrain, sampleCoord, static_cast<u32>(layerMask.layerIndex));
+                if (weight >= layerMask.minWeight)
+                {
+                    return 1.0f;
+                }
+            }
+            return 0.0f;
+        }
+
+    case GrassLayerBlendMode::All:
+        {
+            for (const auto& layerMask : foliageType.proceduralAllowedTerrainLayers)
+            {
+                if (layerMask.layerIndex < 0 || layerMask.layerIndex >= TerrainComponent::MaxPaintLayers)
+                {
+                    continue;
+                }
+                if (!terrain.paintLayerUsed[static_cast<usize>(layerMask.layerIndex)])
+                {
+                    continue;
+                }
+                const f32 weight = SampleLayerWeightAtSample(terrain, sampleCoord, static_cast<u32>(layerMask.layerIndex));
+                if (weight < layerMask.minWeight)
+                {
+                    return 0.0f;
+                }
+            }
+            return 1.0f;
+        }
+
+    case GrassLayerBlendMode::WeightedSum:
+        {
+            f32 sum = 0.0f;
+            for (const auto& layerMask : foliageType.proceduralAllowedTerrainLayers)
+            {
+                if (layerMask.layerIndex < 0 || layerMask.layerIndex >= TerrainComponent::MaxPaintLayers)
+                {
+                    continue;
+                }
+                if (!terrain.paintLayerUsed[static_cast<usize>(layerMask.layerIndex)])
+                {
+                    continue;
+                }
+                const f32 weight = SampleLayerWeightAtSample(terrain, sampleCoord, static_cast<u32>(layerMask.layerIndex));
+                sum += weight * layerMask.influence;
+            }
+            return std::clamp(sum, 0.0f, 1.0f);
+        }
+
+    default:
+        return 1.0f;
+    }
+}
+
+[[nodiscard]] f32 SampleTerrainHeightAtWorld(const TerrainComponent& terrain, f32 worldX, f32 worldZ)
+{
+    if (!terrain.IsValid())
+    {
+        return 0.0f;
+    }
+
+    const f32 u = worldX / terrain.width;
+    const f32 v = worldZ / terrain.length;
+
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+    {
+        return 0.0f;
+    }
+
+    const f32 fx = u * static_cast<f32>(terrain.heightResolution - 1);
+    const f32 fz = v * static_cast<f32>(terrain.heightResolution - 1);
+
+    const u32 x0 = static_cast<u32>(std::floor(fx));
+    const u32 z0 = static_cast<u32>(std::floor(fz));
+    const u32 x1 = std::min(x0 + 1u, terrain.heightResolution - 1u);
+    const u32 z1 = std::min(z0 + 1u, terrain.heightResolution - 1u);
+
+    const f32 tx = fx - static_cast<f32>(x0);
+    const f32 tz = fz - static_cast<f32>(z0);
+
+    const f32 h00 = terrain.GetWorldHeight(x0, z0);
+    const f32 h10 = terrain.GetWorldHeight(x1, z0);
+    const f32 h01 = terrain.GetWorldHeight(x0, z1);
+    const f32 h11 = terrain.GetWorldHeight(x1, z1);
+
+    const f32 top = h00 + (h10 - h00) * tx;
+    const f32 bot = h01 + (h11 - h01) * tx;
+    return top + (bot - top) * tz;
+}
+
+[[nodiscard]] Vec3 SampleTerrainNormalAtWorld(const TerrainComponent& terrain, f32 worldX, f32 worldZ)
+{
+    if (!terrain.IsValid())
+    {
+        return Vec3::Up();
+    }
+
+    const f32 u = worldX / terrain.width;
+    const f32 v = worldZ / terrain.length;
+
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+    {
+        return Vec3::Up();
+    }
+
+    const f32 fx = u * static_cast<f32>(terrain.heightResolution - 1);
+    const f32 fz = v * static_cast<f32>(terrain.heightResolution - 1);
+
+    const u32 sampleX = static_cast<u32>(std::round(fx));
+    const u32 sampleZ = static_cast<u32>(std::round(fz));
+
+    const u32 maxIndex = terrain.heightResolution - 1u;
+    const u32 leftX = (sampleX > 0u) ? (sampleX - 1u) : sampleX;
+    const u32 rightX = std::min(sampleX + 1u, maxIndex);
+    const u32 downZ = (sampleZ > 0u) ? (sampleZ - 1u) : sampleZ;
+    const u32 upZ = std::min(sampleZ + 1u, maxIndex);
+
+    const f32 cellSizeX = terrain.width / static_cast<f32>(terrain.heightResolution - 1);
+    const f32 cellSizeZ = terrain.length / static_cast<f32>(terrain.heightResolution - 1);
+
+    const Vec3 left(worldX - cellSizeX, terrain.GetWorldHeight(leftX, sampleZ), worldZ);
+    const Vec3 right(worldX + cellSizeX, terrain.GetWorldHeight(rightX, sampleZ), worldZ);
+    const Vec3 down(worldX, terrain.GetWorldHeight(sampleX, downZ), worldZ - cellSizeZ);
+    const Vec3 up(worldX, terrain.GetWorldHeight(sampleX, upZ), worldZ + cellSizeZ);
+
+    const glm::vec3 dx = right - left;
+    const glm::vec3 dz = up - down;
+    glm::vec3 normal = glm::cross(dz, dx);
+    const f32 len = glm::length(normal);
+    if (len > 0.0001f)
+    {
+        normal /= len;
+    }
+    else
+    {
+        normal = glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+
+    return Vec3(normal.x, normal.y, normal.z);
+}
+
+void GenerateProceduralGrassTileInstances(ProceduralGrassTile& tile,
+                                           const FoliageType& foliageType,
+                                           const std::vector<float>& densityMap,
+                                           const TerrainComponent& terrain,
+                                           f32 terrainOriginX,
+                                           f32 terrainOriginZ)
+{
+    tile.instances.clear();
+    tile.instanceTransforms.clear();
+
+    const f32 tileSize = foliageType.proceduralTileSize;
+    const glm::ivec2 tc = tile.coord;
+
+    const f32 tileMinX = terrainOriginX + static_cast<f32>(tc.x) * tileSize;
+    const f32 tileMinZ = terrainOriginZ + static_cast<f32>(tc.y) * tileSize;
+    const f32 tileMaxX = tileMinX + tileSize;
+    const f32 tileMaxZ = tileMinZ + tileSize;
+
+    tile.bounds.min = Vec3(tileMinX, foliageType.minHeight, tileMinZ);
+    tile.bounds.max = Vec3(tileMaxX, foliageType.maxHeight, tileMaxZ);
+
+    const u32 seed = foliageType.proceduralSeed;
+    const u32 candidatesPerTile = foliageType.proceduralCandidatesPerTile;
+
+    u32 candidateId = 0;
+    for (u32 i = 0; i < candidatesPerTile; ++i)
+    {
+        const f32 rx = HashFloat(tc.x, tc.y, seed, candidateId++);
+        const f32 rz = HashFloat(tc.x, tc.y, seed, candidateId++);
+
+        const f32 worldX = tileMinX + rx * tileSize;
+        const f32 worldZ = tileMinZ + rz * tileSize;
+
+        const f32 height = SampleTerrainHeightAtWorld(terrain, worldX, worldZ);
+        if (height < foliageType.minHeight || height > foliageType.maxHeight)
+        {
+            continue;
+        }
+
+        const Vec3 normal = SampleTerrainNormalAtWorld(terrain, worldX, worldZ);
+        const f32 slopeDegrees = glm::degrees(std::acos(glm::clamp(glm::dot(glm::vec3(normal.Glm()), glm::vec3(0.0f, 1.0f, 0.0f)), -1.0f, 1.0f)));
+        if (slopeDegrees < foliageType.minSlope || slopeDegrees > foliageType.maxSlope)
+        {
+            continue;
+        }
+
+        const f32 paintedDensity = SampleProceduralDensityMap(densityMap,
+                                                               foliageType.proceduralDensityMapResolution,
+                                                               worldX, worldZ,
+                                                               terrainOriginX, terrainOriginZ,
+                                                               terrain.width, terrain.length);
+        if (paintedDensity < 0.01f)
+        {
+            continue;
+        }
+
+        const f32 layerFactor = EvaluateProceduralLayerMask(foliageType, terrain, worldX, worldZ);
+        if (layerFactor < 0.01f)
+        {
+            continue;
+        }
+
+        const f32 patchNoise = Simplex2D(worldX * foliageType.proceduralPatchScale,
+                                          worldZ * foliageType.proceduralPatchScale, seed);
+        const f32 patchFactor = (patchNoise > foliageType.proceduralPatchThreshold) ? 1.0f : 0.0f;
+
+        const f32 finalDensity = paintedDensity * layerFactor * patchFactor * foliageType.density;
+        const f32 roll = HashFloat(tc.x, tc.y, seed, candidateId++);
+        if (roll >= finalDensity)
+        {
+            continue;
+        }
+
+        const f32 scale = foliageType.minScale + HashFloat(tc.x, tc.y, seed, candidateId++) * (foliageType.maxScale - foliageType.minScale);
+        const f32 yaw = HashFloat(tc.x, tc.y, seed, candidateId++) * 360.0f;
+
+        const glm::vec3 position(worldX, height, worldZ);
+        const glm::quat yawQuat = glm::angleAxis(glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::quat alignQuat = foliageType.alignToSurface
+            ? BuildSurfaceAlignmentRotation(glm::vec3(normal.x, normal.y, normal.z))
+            : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        const glm::quat rotation = glm::normalize(alignQuat * yawQuat);
+
+        Mat4x4 transform = Mat4x4::TRS(
+            Vec3(position.x, position.y, position.z),
+            Quat(rotation.x, rotation.y, rotation.z, rotation.w),
+            Vec3(scale, scale, scale));
+
+        GrassInstanceGPU instance;
+        instance.transform = transform;
+        instance.scaleVariation = scale;
+        tile.instances.push_back(instance);
+        tile.instanceTransforms.push_back(transform);
+    }
+
+    tile.instanceCount = static_cast<u32>(tile.instances.size());
+    tile.uploadRevision = BuildProceduralGrassTileUploadRevision(
+        Span<const Mat4x4>(tile.instanceTransforms.data(), tile.instanceTransforms.size()));
+    tile.dirty = false;
+}
+
+} // anonymous namespace
+
+void PaintProceduralGrassDensity(TerrainComponent& terrain,
+                                  const Mat4x4& terrainWorldMatrix,
+                                  u32 grassTypeIndex,
+                                  const glm::vec2& worldXZ,
+                                  float radius,
+                                  float strength,
+                                  bool erase)
+{
+    ZoneScoped;
+
+    if (grassTypeIndex >= terrain.foliage.foliageTypes.size())
+    {
+        return;
+    }
+
+    auto& foliageType = terrain.foliage.foliageTypes[grassTypeIndex];
+    if (!IsProceduralGrassRenderType(foliageType.renderType))
+    {
+        return;
+    }
+
+    auto& densityMap = terrain.foliage.proceduralDensityMaps[grassTypeIndex];
+    if (densityMap.empty())
+    {
+        const u32 res = foliageType.proceduralDensityMapResolution;
+        densityMap.assign(static_cast<usize>(res) * res, 0.0f);
+    }
+
+    const Mat4x4 inverseWorld = terrainWorldMatrix.Inverse();
+    const Vec3 localBrushCenter = inverseWorld.TransformPoint(Vec3(worldXZ.x, 0.0f, worldXZ.y));
+
+    const u32 res = foliageType.proceduralDensityMapResolution;
+    const f32 brushMinX = localBrushCenter.x - radius;
+    const f32 brushMaxX = localBrushCenter.x + radius;
+    const f32 brushMinZ = localBrushCenter.z - radius;
+    const f32 brushMaxZ = localBrushCenter.z + radius;
+
+    const f32 uMin = std::max(brushMinX / terrain.width, 0.0f);
+    const f32 uMax = std::min(brushMaxX / terrain.width, 1.0f);
+    const f32 vMin = std::max(brushMinZ / terrain.length, 0.0f);
+    const f32 vMax = std::min(brushMaxZ / terrain.length, 1.0f);
+
+    const i32 xMin = static_cast<i32>(std::floor(uMin * static_cast<f32>(res - 1)));
+    const i32 xMax = static_cast<i32>(std::ceil(uMax * static_cast<f32>(res - 1)));
+    const i32 zMin = static_cast<i32>(std::floor(vMin * static_cast<f32>(res - 1)));
+    const i32 zMax = static_cast<i32>(std::ceil(vMax * static_cast<f32>(res - 1)));
+
+    const f32 radiusSquared = radius * radius;
+    bool anyModified = false;
+
+    for (i32 z = zMin; z <= zMax; ++z)
+    {
+        for (i32 x = xMin; x <= xMax; ++x)
+        {
+            if (x < 0 || x >= static_cast<i32>(res) || z < 0 || z >= static_cast<i32>(res))
+            {
+                continue;
+            }
+
+            const f32 u = static_cast<f32>(x) / static_cast<f32>(res - 1);
+            const f32 v = static_cast<f32>(z) / static_cast<f32>(res - 1);
+
+            const f32 texelWorldX = u * terrain.width;
+            const f32 texelWorldZ = v * terrain.length;
+
+            const f32 dx = texelWorldX - localBrushCenter.x;
+            const f32 dz = texelWorldZ - localBrushCenter.z;
+            const f32 distSq = dx * dx + dz * dz;
+
+            if (distSq > radiusSquared)
+            {
+                continue;
+            }
+
+            const f32 falloff = 1.0f - std::sqrt(distSq) / radius;
+            const f32 delta = strength * falloff;
+
+            const usize idx = static_cast<usize>(z) * res + x;
+            auto& value = densityMap[idx];
+
+            if (erase)
+            {
+                value = std::max(value - delta, 0.0f);
+            }
+            else
+            {
+                value = std::min(value + delta, 1.0f);
+            }
+
+            anyModified = true;
+        }
+    }
+
+    if (anyModified)
+    {
+        const f32 tileSize = foliageType.proceduralTileSize;
+        const i32 tileMinX = static_cast<i32>(std::floor(brushMinX / tileSize));
+        const i32 tileMaxX = static_cast<i32>(std::ceil(brushMaxX / tileSize));
+        const i32 tileMinZ = static_cast<i32>(std::floor(brushMinZ / tileSize));
+        const i32 tileMaxZ = static_cast<i32>(std::ceil(brushMaxZ / tileSize));
+
+        auto& tiles = terrain.foliage.proceduralTiles[grassTypeIndex];
+        for (i32 tz = tileMinZ; tz <= tileMaxZ; ++tz)
+        {
+            for (i32 tx = tileMinX; tx <= tileMaxX; ++tx)
+            {
+                ProceduralGrassTileKey key{ glm::ivec2(tx, tz) };
+                auto it = tiles.find(key);
+                if (it != tiles.end())
+                {
+                    it->second.dirty = true;
+                }
+            }
+        }
+
+        terrain.foliage.dirty = true;
+    }
+}
+
+void UpdateProceduralGrassTiles(TerrainComponent& terrain,
+                                 const Mat4x4& terrainWorldMatrix,
+                                 const glm::vec3& cameraPosition,
+                                 float frustumPlanes[6][4],
+                                 bool hasFrustum)
+{
+    ZoneScoped;
+
+    const auto startTime = std::chrono::high_resolution_clock::now();
+
+    auto& foliage = terrain.foliage;
+    foliage.proceduralGrassStats = {};
+
+    const Mat4x4 inverseWorld = terrainWorldMatrix.Inverse();
+    const Vec3 localCameraPosition = inverseWorld.TransformPoint(
+        Vec3(cameraPosition.x, cameraPosition.y, cameraPosition.z));
+    const f32 terrainOriginX = 0.0f;
+    const f32 terrainOriginZ = 0.0f;
+
+    for (u32 typeIdx = 0; typeIdx < foliage.foliageTypes.size(); ++typeIdx)
+    {
+        const auto& foliageType = foliage.foliageTypes[typeIdx];
+        if (!IsProceduralGrassRenderType(foliageType.renderType))
+        {
+            continue;
+        }
+        if (!foliageType.enabled)
+        {
+            continue;
+        }
+
+        auto densityMapIt = foliage.proceduralDensityMaps.find(typeIdx);
+        if (densityMapIt == foliage.proceduralDensityMaps.end() || densityMapIt->second.empty())
+        {
+            continue;
+        }
+        const auto& densityMap = densityMapIt->second;
+
+        const f32 tileSize = foliageType.proceduralTileSize;
+        const f32 cullDist = foliageType.proceduralCullDistance;
+
+        const i32 camTileX = static_cast<i32>(std::floor(localCameraPosition.x / tileSize));
+        const i32 camTileZ = static_cast<i32>(std::floor(localCameraPosition.z / tileSize));
+
+        const i32 tileRadius = static_cast<i32>(std::ceil(cullDist / tileSize));
+
+        auto& tiles = foliage.proceduralTiles[typeIdx];
+        ProceduralGrassRenderGroupCache& renderGroupCache = foliage.proceduralRenderGroupCaches[typeIdx];
+
+        std::unordered_set<ProceduralGrassTileKey, ProceduralGrassTileKeyHasher> neededTiles;
+        neededTiles.reserve(static_cast<usize>((tileRadius * 2 + 1) * (tileRadius * 2 + 1)));
+
+        for (i32 dz = -tileRadius; dz <= tileRadius; ++dz)
+        {
+            for (i32 dx = -tileRadius; dx <= tileRadius; ++dx)
+            {
+                const i32 tx = camTileX + dx;
+                const i32 tz = camTileZ + dz;
+
+                const f32 tileCenterX = (static_cast<f32>(tx) + 0.5f) * tileSize;
+                const f32 tileCenterZ = (static_cast<f32>(tz) + 0.5f) * tileSize;
+
+                const f32 dxCam = tileCenterX - localCameraPosition.x;
+                const f32 dzCam = tileCenterZ - localCameraPosition.z;
+                const f32 distSq = dxCam * dxCam + dzCam * dzCam;
+
+                if (distSq > cullDist * cullDist)
+                {
+                    continue;
+                }
+
+                ProceduralGrassTileKey key{ glm::ivec2(tx, tz) };
+                neededTiles.insert(key);
+
+                auto it = tiles.find(key);
+                if (it == tiles.end())
+                {
+                    ProceduralGrassTile newTile;
+                    newTile.coord = key.coord;
+                    newTile.dirty = true;
+                    newTile.visible = true;
+                    tiles[key] = std::move(newTile);
+                    it = tiles.find(key);
+                }
+
+                auto& tile = it->second;
+
+                if (hasFrustum)
+                {
+                    AABB tileBounds;
+                    tileBounds.min = Vec3(terrainOriginX + static_cast<f32>(tx) * tileSize, foliageType.minHeight, terrainOriginZ + static_cast<f32>(tz) * tileSize);
+                    tileBounds.max = Vec3(terrainOriginX + static_cast<f32>(tx + 1) * tileSize, foliageType.maxHeight, terrainOriginZ + static_cast<f32>(tz + 1) * tileSize);
+                    const AABB worldTileBounds = TransformBoundsToWorld(tileBounds, terrainWorldMatrix);
+
+                    bool inside = true;
+                    for (int p = 0; p < 6; ++p)
+                    {
+                        const f32 px = frustumPlanes[p][0] > 0.0f ? worldTileBounds.max.x : worldTileBounds.min.x;
+                        const f32 py = frustumPlanes[p][1] > 0.0f ? worldTileBounds.max.y : worldTileBounds.min.y;
+                        const f32 pz = frustumPlanes[p][2] > 0.0f ? worldTileBounds.max.z : worldTileBounds.min.z;
+                        const f32 d = frustumPlanes[p][0] * px + frustumPlanes[p][1] * py + frustumPlanes[p][2] * pz + frustumPlanes[p][3];
+                        if (d < 0.0f)
+                        {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    tile.visible = inside;
+                }
+                else
+                {
+                    tile.visible = true;
+                }
+
+                if (tile.dirty && tile.visible)
+                {
+                    GenerateProceduralGrassTileInstances(tile, foliageType, densityMap, terrain, terrainOriginX, terrainOriginZ);
+                }
+            }
+        }
+
+        for (auto it = tiles.begin(); it != tiles.end(); )
+        {
+            if (neededTiles.find(ProceduralGrassTileKey{ it->first.coord }) == neededTiles.end())
+            {
+                it = tiles.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        u64 visibleTileHash = 0xcbf29ce484222325ull;
+        u32 visibleTileCount = 0u;
+        for (const auto& [visibleKey, tile] : tiles)
+        {
+            if (!tile.visible)
+            {
+                continue;
+            }
+
+            u64 tileHash = 0xcbf29ce484222325ull;
+            tileHash = HashCombineLocal(tileHash, static_cast<u64>(static_cast<u32>(visibleKey.coord.x)));
+            tileHash = HashCombineLocal(tileHash, static_cast<u64>(static_cast<u32>(visibleKey.coord.y)));
+            tileHash = HashCombineLocal(tileHash, tile.uploadRevision);
+            visibleTileHash ^= tileHash;
+            ++visibleTileCount;
+        }
+        visibleTileHash = HashCombineLocal(visibleTileHash, static_cast<u64>(visibleTileCount));
+
+        const u64 renderStateHash = BuildProceduralGrassRenderStateHash(foliageType, typeIdx);
+        if (renderGroupCache.dirty
+            || renderGroupCache.visibleTileHash != visibleTileHash
+            || renderGroupCache.renderStateHash != renderStateHash)
+        {
+            renderGroupCache.visibleTileHash = visibleTileHash;
+            renderGroupCache.renderStateHash = renderStateHash;
+            renderGroupCache.dirty = true;
+            RebuildProceduralGrassRenderGroups(foliage, typeIdx);
+        }
+
+        foliage.proceduralGrassStats.activeTiles += static_cast<u32>(tiles.size());
+        for (const auto& [_, tile] : tiles)
+        {
+            if (tile.visible)
+            {
+                foliage.proceduralGrassStats.visibleTiles++;
+            }
+            if (tile.dirty)
+            {
+                foliage.proceduralGrassStats.dirtyTiles++;
+            }
+            foliage.proceduralGrassStats.generatedInstances += tile.instanceCount;
+        }
+        foliage.proceduralGrassStats.renderGroups += static_cast<u32>(renderGroupCache.orderedKeys.size());
+    }
+
+    const auto endTime = std::chrono::high_resolution_clock::now();
+    foliage.proceduralGrassStats.generationCpuMs = std::chrono::duration<f32, std::milli>(endTime - startTime).count();
+
+    foliage.stats.proceduralActiveTiles = foliage.proceduralGrassStats.activeTiles;
+    foliage.stats.proceduralVisibleTiles = foliage.proceduralGrassStats.visibleTiles;
+    foliage.stats.proceduralDirtyTiles = foliage.proceduralGrassStats.dirtyTiles;
+    foliage.stats.proceduralGeneratedInstances = foliage.proceduralGrassStats.generatedInstances;
+    foliage.stats.proceduralRenderGroups = foliage.proceduralGrassStats.renderGroups;
+    foliage.stats.proceduralDrawCalls = foliage.proceduralGrassStats.drawCalls;
+    foliage.stats.proceduralInstancedDrawCalls = foliage.proceduralGrassStats.instancedDrawCalls;
+    foliage.stats.proceduralSubmittedInstances = foliage.proceduralGrassStats.submittedInstances;
+    foliage.stats.proceduralInstanceBufferUploads = foliage.proceduralGrassStats.instanceBufferUploads;
+    foliage.stats.proceduralUploadBytes = foliage.proceduralGrassStats.uploadedBytes;
+    foliage.stats.proceduralAverageInstancesPerDraw = foliage.proceduralGrassStats.averageInstancesPerDraw;
+    foliage.stats.proceduralGenerationCpuMs = foliage.proceduralGrassStats.generationCpuMs;
+    foliage.stats.proceduralRenderSubmissionCpuMs = foliage.proceduralGrassStats.renderSubmissionCpuMs;
 }
 
 } // namespace Genesis::Scene

@@ -855,6 +855,8 @@ struct Renderer::Impl
     // ── Bindless quad resources (Phase 8) ─────────────────────────────────
     ShaderModule    bindlessVert{};
     ShaderModule    bindlessSkinnedVert{};
+    ShaderModule    grassBindlessVert{};   ///< Grass main + gbuffer vertex shader (instance buffer path).
+    ShaderModule    grassShadowVert{};     ///< Grass shadow vertex shader (instance buffer path).
     ShaderModule    bindlessFrag{};
     ShaderModule    terrainVert{};
     ShaderModule    terrainFrag{};
@@ -869,6 +871,9 @@ struct Renderer::Impl
     ShaderModule    gbufferFrag{};
     CachedPipeline  gbufferPipeline{};
     CachedPipeline  gbufferSkinnedPipeline{};
+    CachedPipeline  grassBindlessPipeline{};   ///< Grass main-pass pipeline (instance buffer path).
+    CachedPipeline  grassShadowPipeline{};     ///< Grass shadow pipeline  (instance buffer path).
+    CachedPipeline  grassGbufferPipeline{};    ///< Grass GBuffer pipeline  (instance buffer path).
     ShaderModule    deferredLightingFrag{};
     CachedPipeline  deferredLightingPipeline{};
     ShaderModule    deferredMsaaResolveFrag{};
@@ -3535,6 +3540,10 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    // Grass instance-buffer vertex shaders (load as non-fatal — grass falls back gracefully if absent).
+    m_impl->grassBindlessVert = shader.LoadShader("Shaders/BindlessGrass.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    m_impl->grassShadowVert   = shader.LoadShader("Shaders/BindlessGrassShadow.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+
     m_impl->bindlessFrag = shader.LoadShader("Shaders/LightingPass.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     if (m_impl->bindlessFrag.module == VK_NULL_HANDLE)
     {
@@ -3719,6 +3728,39 @@ bool Renderer::SetupBindlessDemo()
     {
         GEN_LOG_ERROR(Core::Log::Category::Renderer, "Failed to create skinned GBuffer pipeline");
         return false;
+    }
+
+    // ── Create grass instance-buffer pipelines ───────────────────────────────
+    // These use the same fragment shaders as the regular bindless pipelines but
+    // pair them with the grass-specific vertex shaders that read model matrices
+    // from per-instance vertex attributes (binding 1) instead of the SSBO.
+    // Only created when the grass shaders are available.
+
+    static constexpr u32 kGrassInstanceStride = 64u; // sizeof(Mat4x4)
+
+    if (m_impl->grassBindlessVert.module != VK_NULL_HANDLE)
+    {
+        GraphicsPipelineDesc grassMainDesc = pipeDesc;
+        grassMainDesc.vertexShader               = &m_impl->grassBindlessVert;
+        grassMainDesc.vertexBindingStride         = kBindlessVertexStride;
+        grassMainDesc.instanceVertexBindingStride = kGrassInstanceStride;
+        grassMainDesc.instanceVertexFirstLocation = 4u;
+        m_impl->grassBindlessPipeline = pipeline.CreateGraphicsPipeline(grassMainDesc);
+        if (m_impl->grassBindlessPipeline.pipeline == VK_NULL_HANDLE)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to create grass main pipeline — grass will render on old path");
+        }
+
+        GraphicsPipelineDesc grassGbufferDesc = gbufferPipeDesc;
+        grassGbufferDesc.vertexShader               = &m_impl->grassBindlessVert;
+        grassGbufferDesc.vertexBindingStride         = kBindlessVertexStride;
+        grassGbufferDesc.instanceVertexBindingStride = kGrassInstanceStride;
+        grassGbufferDesc.instanceVertexFirstLocation = 4u;
+        m_impl->grassGbufferPipeline = pipeline.CreateGraphicsPipeline(grassGbufferDesc);
+        if (m_impl->grassGbufferPipeline.pipeline == VK_NULL_HANDLE)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to create grass GBuffer pipeline — grass will render on old path");
+        }
     }
 
     m_impl->selectionIdFrag = shader.LoadShader("Shaders/EditorSelectionId.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -4551,6 +4593,17 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->bindlessSkinnedVert);
     m_impl->shader.DestroyShader(m_impl->bindlessFrag);
     m_impl->shader.DestroyShader(m_impl->bindlessVert);
+    m_impl->shader.DestroyShader(m_impl->grassBindlessVert);
+    m_impl->shader.DestroyShader(m_impl->grassShadowVert);
+
+    if (m_impl->grassBindlessPipeline.pipeline != VK_NULL_HANDLE)
+    {
+        m_impl->pipeline.DestroyPipeline(m_impl->grassBindlessPipeline);
+    }
+    if (m_impl->grassGbufferPipeline.pipeline != VK_NULL_HANDLE)
+    {
+        m_impl->pipeline.DestroyPipeline(m_impl->grassGbufferPipeline);
+    }
 }
 
 bool Renderer::RegisterRuntimeTextureRgba8(Span<const u8> rgbaPixels,
@@ -5168,6 +5221,22 @@ bool Renderer::SetupShadowMapping()
         return false;
     }
 
+    // Create grass shadow pipeline (instance buffer path).
+    if (impl.grassShadowVert.module != VK_NULL_HANDLE)
+    {
+        static constexpr u32 kGrassInstanceStride = 64u; // sizeof(Mat4x4)
+        GraphicsPipelineDesc grassShadowDesc = shadowDesc;
+        grassShadowDesc.vertexShader               = &impl.grassShadowVert;
+        grassShadowDesc.vertexBindingStride         = kBindlessVertexStride;
+        grassShadowDesc.instanceVertexBindingStride = kGrassInstanceStride;
+        grassShadowDesc.instanceVertexFirstLocation = 4u;
+        impl.grassShadowPipeline = impl.pipeline.CreateGraphicsPipeline(grassShadowDesc);
+        if (impl.grassShadowPipeline.pipeline == VK_NULL_HANDLE)
+        {
+            GEN_LOG_WARN(Core::Log::Category::Renderer, "Failed to create grass shadow pipeline — grass shadows will use old path");
+        }
+    }
+
     impl.shadowReady = true;
     impl.shadowAtlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -5202,6 +5271,11 @@ void Renderer::TeardownShadowMapping()
     if (impl.shadowSkinnedPipeline.pipeline != VK_NULL_HANDLE)
     {
         impl.pipeline.DestroyPipeline(impl.shadowSkinnedPipeline);
+    }
+
+    if (impl.grassShadowPipeline.pipeline != VK_NULL_HANDLE)
+    {
+        impl.pipeline.DestroyPipeline(impl.grassShadowPipeline);
     }
 
     if (impl.shadowFrag.module != VK_NULL_HANDLE)
@@ -6990,6 +7064,7 @@ void Renderer::SubmitBindlessFoliageDraw(const BindlessMeshDrawDesc& draw)
 
 void Renderer::SubmitBindlessGrassDraw(const BindlessMeshDrawDesc& draw)
 {
+    const Mat4x4 instanceTransform = draw.model;
     GrassRenderBatchDesc batch{};
     batch.meshKey = draw.meshKey;
     batch.vertexData = draw.vertexData;
@@ -7031,7 +7106,7 @@ void Renderer::SubmitBindlessGrassDraw(const BindlessMeshDrawDesc& draw)
     batch.firstIndex = draw.indexOffset;
     batch.vertexOffset = 0;
     batch.castShadows = draw.castShadows;
-    batch.instances.push_back(draw.model);
+    batch.instances = Span<const Mat4x4>(&instanceTransform, 1u);
     SubmitGrassBatch(batch);
 }
 
@@ -7039,9 +7114,11 @@ void Renderer::SubmitGrassBatch(const GrassRenderBatchDesc& batch)
 {
     FoliageHismDrawDesc hismDraw{};
     const u64 compatBatchKey = BuildGrassCompatBatchKey(batch);
-    hismDraw.batchKey = compatBatchKey;
-    const Span<const Mat4x4> batchInstances(batch.instances.data(), batch.instances.size());
-    hismDraw.uploadRevision = BuildGrassInstanceRevision(batchInstances, compatBatchKey);
+    hismDraw.batchKey = (batch.batchKey != 0ull) ? batch.batchKey : compatBatchKey;
+    const Span<const Mat4x4> batchInstances = batch.instances;
+    hismDraw.uploadRevision = (batch.uploadRevision != 0ull)
+        ? batch.uploadRevision
+        : BuildGrassInstanceRevision(batchInstances, hismDraw.batchKey);
     hismDraw.meshHandle = batch.meshHandle;
     hismDraw.materialHandle = batch.materialHandle;
     hismDraw.shaderHandle = batch.shaderHandle;
@@ -7353,9 +7430,25 @@ void Renderer::DrawSubmittedGrassBatches()
             return;
         }
 
-        const CachedPipeline* mainPipeline = &m_impl->bindlessPipeline;
-        const CachedPipeline* shadowPipeline = &m_impl->shadowPipeline;
+        const CachedPipeline* mainPipeline    = &m_impl->bindlessPipeline;
+        const CachedPipeline* shadowPipeline  = &m_impl->shadowPipeline;
         const CachedPipeline* gbufferPipeline = &m_impl->gbufferPipeline;
+
+        // Prefer the dedicated grass instance-buffer pipelines when available.
+        // These read the model matrix from vertex binding 1 (per-instance, stride=64)
+        // so only one SSBO entry per batch is needed instead of one per instance.
+        if (m_impl->grassBindlessPipeline.pipeline != VK_NULL_HANDLE)
+        {
+            mainPipeline = &m_impl->grassBindlessPipeline;
+        }
+        if (m_impl->grassGbufferPipeline.pipeline != VK_NULL_HANDLE)
+        {
+            gbufferPipeline = &m_impl->grassGbufferPipeline;
+        }
+        if (m_impl->grassShadowPipeline.pipeline != VK_NULL_HANDLE)
+        {
+            shadowPipeline = &m_impl->grassShadowPipeline;
+        }
 
         if (mesh.vertexStride != kBindlessVertexStride)
         {
@@ -7467,17 +7560,21 @@ void Renderer::DrawSubmittedGrassBatches()
     static thread_local std::vector<GpuMaterial> s_grassMaterials{};
     static thread_local std::vector<GpuDrawParameters> s_grassDrawParameters{};
 
-    usize totalGrassInstances = 0;
+    // ── Count non-empty batches for SSBO reservation ────────────────────────
+    // With the instance-buffer grass path one SSBO entry is written per BATCH
+    // (not per instance), so dense grass fields no longer exhaust the shared
+    // kMaxSceneDrawsPerFrame record budget.
+
+    u32 totalGrassBatches = 0u;
     for (const Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
     {
-        if (batch == nullptr)
+        if (batch != nullptr && batch->instanceCount > 0u)
         {
-            continue;
+            ++totalGrassBatches;
         }
-        totalGrassInstances += batch->instances.size();
     }
 
-    if (totalGrassInstances == 0)
+    if (totalGrassBatches == 0u)
     {
         return;
     }
@@ -7487,25 +7584,26 @@ void Renderer::DrawSubmittedGrassBatches()
         m_impl->sceneDrawCount + m_impl->foliageDrawCount);
     const u32 availableGrassRecords = kMaxSceneDrawsPerFrame - reservedGenericRecords;
 
-    if (totalGrassInstances > availableGrassRecords)
+    if (totalGrassBatches > availableGrassRecords)
     {
         GEN_LOG_WARN(
             Core::Log::Category::Renderer,
-            "Grass batch records exceed remaining frame draw capacity (%u instances); clamping dedicated grass batches",
+            "Grass batch records exceed remaining frame draw capacity (%u batches vs %u available); clamping",
+            totalGrassBatches,
             availableGrassRecords);
-        totalGrassInstances = availableGrassRecords;
+        totalGrassBatches = availableGrassRecords;
     }
 
-    if (totalGrassInstances == 0)
+    if (totalGrassBatches == 0u)
     {
         return;
     }
 
-    const u32 grassRecordBaseIndex = kMaxSceneDrawsPerFrame - static_cast<u32>(totalGrassInstances);
+    const u32 grassRecordBaseIndex = kMaxSceneDrawsPerFrame - totalGrassBatches;
 
-    s_grassTransforms.resize(totalGrassInstances);
-    s_grassMaterials.resize(totalGrassInstances);
-    s_grassDrawParameters.resize(totalGrassInstances);
+    s_grassTransforms.resize(totalGrassBatches);
+    s_grassMaterials.resize(totalGrassBatches);
+    s_grassDrawParameters.resize(totalGrassBatches);
 
     const bool taaModeActive = IsTaaMode(m_impl->postProcessSettings.antiAliasingMode) &&
         m_impl->offscreenEnabled &&
@@ -7546,97 +7644,104 @@ void Renderer::DrawSubmittedGrassBatches()
         m_impl->windTimeSeconds += windDeltaTime;
     }
 
-    u32 drawIndex = 0u;
+    // Column-major identity matrix written into GpuTransform.model for grass batch entries.
+    static constexpr f32 kIdentityMatrix[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+    };
+
+    u32 batchDrawIndex = 0u;
     {
         ZoneScopedN("GrassDrawCalls");
         for (Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
         {
-            if (batch == nullptr)
+            if (batch == nullptr || batch->instanceCount == 0u)
             {
                 continue;
             }
 
-            batch->firstDrawIndex = grassRecordBaseIndex + drawIndex;
-            batch->instanceCount = 0u;
-            for (const Mat4x4& model : batch->instances)
+            if (batchDrawIndex >= totalGrassBatches)
             {
-                if (drawIndex >= totalGrassInstances)
-                {
-                    break;
-                }
+                break;
+            }
+
+            // One SSBO slot per batch.  The grass vertex shader reads the
+            // view-projection from transforms[batchIndex].mvp and per-instance
+            // model matrices from vertex binding 1.
+            batch->firstDrawIndex = grassRecordBaseIndex + batchDrawIndex;
 
             const auto& draw = batch->templateDraw;
-            const Mat4x4 mvp = Mat4x4(rasterViewProj * model);
-            std::memcpy(s_grassTransforms[drawIndex].mvp, mvp.Data(), 64);
-            std::memcpy(s_grassTransforms[drawIndex].model, model.Data(), 64);
-            s_grassTransforms[drawIndex].skinning[0] = 0u;
-            s_grassTransforms[drawIndex].skinning[1] = 0u;
-            s_grassTransforms[drawIndex].skinning[2] = 0u;
-            s_grassTransforms[drawIndex].skinning[3] = 0u;
 
-            const u64 meshKey = m_impl->sceneMeshCache[draw.meshCacheIndex].meshKey;
-            const u32 meshSeedA = static_cast<u32>(meshKey & 0xFFFFFFFFull);
-            const u32 meshSeedB = static_cast<u32>((meshKey >> 32u) & 0xFFFFFFFFull);
-            const u32 drawSeed = HashU32(meshSeedA ^ HashU32(meshSeedB) ^ HashU32(drawIndex + 1u));
+            // ── GpuTransform: store viewProj in .mvp; wind globals in remaining fields ─
+            std::memcpy(s_grassTransforms[batchDrawIndex].mvp,   rasterViewProj.Data(), 64);
+            std::memcpy(s_grassTransforms[batchDrawIndex].model, kIdentityMatrix,        64);
+            s_grassTransforms[batchDrawIndex].skinning[0] = 0u;
+            s_grassTransforms[batchDrawIndex].skinning[1] = 0u;
+            s_grassTransforms[batchDrawIndex].skinning[2] = 0u;
+            s_grassTransforms[batchDrawIndex].skinning[3] = 0u;
+            // Per-instance variation is computed in the shader via gl_InstanceIndex hash.
+            s_grassTransforms[batchDrawIndex].windPhase     = 0.0f;
+            s_grassTransforms[batchDrawIndex].windStrength  = 1.0f;
+            s_grassTransforms[batchDrawIndex].windDirOffset = 0.0f;
+            s_grassTransforms[batchDrawIndex].windPad0      = 0.0f;
+            s_grassTransforms[batchDrawIndex].windTime          = m_impl->windTimeSeconds;
+            s_grassTransforms[batchDrawIndex].windSpeed         = m_impl->windSettings.speed;
+            s_grassTransforms[batchDrawIndex].windGlobalStrength = m_impl->windSettings.strength;
+            s_grassTransforms[batchDrawIndex].windEnabled       = m_impl->windSettings.enabled ? 1.0f : 0.0f;
+            s_grassTransforms[batchDrawIndex].windDirection[0]  = m_impl->windSettings.direction.x;
+            s_grassTransforms[batchDrawIndex].windDirection[1]  = m_impl->windSettings.direction.y;
+            s_grassTransforms[batchDrawIndex].windPad1[0]       = 0.0f;
+            s_grassTransforms[batchDrawIndex].windPad1[1]       = 0.0f;
 
-            s_grassTransforms[drawIndex].windPhase = HashToRange(drawSeed ^ 0x13579BDFu, 0.0f, 100.0f);
-            s_grassTransforms[drawIndex].windStrength = HashToRange(drawSeed ^ 0x2468ACE1u, 0.8f, 1.2f);
-            s_grassTransforms[drawIndex].windDirOffset = HashToRange(drawSeed ^ 0xA5A5A5A5u, -0.35f, 0.35f);
-            s_grassTransforms[drawIndex].windPad0 = 0.0f;
-            s_grassTransforms[drawIndex].windTime = m_impl->windTimeSeconds;
-            s_grassTransforms[drawIndex].windSpeed = m_impl->windSettings.speed;
-            s_grassTransforms[drawIndex].windGlobalStrength = m_impl->windSettings.strength;
-            s_grassTransforms[drawIndex].windEnabled = m_impl->windSettings.enabled ? 1.0f : 0.0f;
-            s_grassTransforms[drawIndex].windDirection[0] = m_impl->windSettings.direction.x;
-            s_grassTransforms[drawIndex].windDirection[1] = m_impl->windSettings.direction.y;
-            s_grassTransforms[drawIndex].windPad1[0] = 0.0f;
-            s_grassTransforms[drawIndex].windPad1[1] = 0.0f;
-
-            auto& material = s_grassMaterials[drawIndex];
+            // ── GpuMaterial ──────────────────────────────────────────────────
+            auto& material = s_grassMaterials[batchDrawIndex];
             material.textureIndex = draw.textureIndex;
             material.materialType = draw.materialType;
-            material.alphaType = draw.alphaType;
-            material.pad0 = 0u;
+            material.alphaType    = draw.alphaType;
+            material.pad0         = 0u;
             material.baseColor[0] = draw.baseColor.x;
             material.baseColor[1] = draw.baseColor.y;
             material.baseColor[2] = draw.baseColor.z;
             material.baseColor[3] = draw.baseColor.w;
-            material.roughness = draw.roughness;
-            material.specular = draw.specular;
-            material.metallic = draw.metallic;
-            material.alphaCutoff = draw.alphaCutoff;
-            material.uvType = draw.uvType;
-            material.pad1 = 0u;
-            material.uvTiling[0] = draw.uvTiling.x;
-            material.uvTiling[1] = draw.uvTiling.y;
-            material.uvOffset[0] = draw.uvOffset.x + draw.uvScrollSpeed.x * uvTimeSeconds;
-            material.uvOffset[1] = draw.uvOffset.y + draw.uvScrollSpeed.y * uvTimeSeconds;
-            material.uvScrollSpeed[0] = draw.uvScrollSpeed.x;
-            material.uvScrollSpeed[1] = draw.uvScrollSpeed.y;
-            material.uvRotationSpeed = draw.uvRotationSpeed * uvTimeSeconds;
-            material.windAmplitude = draw.windAmplitude;
-            material.windFrequency = draw.windFrequency;
-            material.windStiffness = draw.windStiffness;
-            material.emissiveColor[0] = draw.emissiveColor.x;
-            material.emissiveColor[1] = draw.emissiveColor.y;
-            material.emissiveColor[2] = draw.emissiveColor.z;
-            material.emissiveColor[3] = draw.emissiveIntensity;
-            material.emissiveTextureIndex = draw.emissiveTextureIndex;
-            material.windEnabled = draw.windEnabled ? 1u : 0u;
-            material.windDistributionType = draw.windDistributionType;
-            material.windGustStrength = draw.windGustStrength;
+            material.roughness    = draw.roughness;
+            material.specular     = draw.specular;
+            material.metallic     = draw.metallic;
+            material.alphaCutoff  = draw.alphaCutoff;
+            material.uvType       = draw.uvType;
+            material.pad1         = 0u;
+            material.uvTiling[0]  = draw.uvTiling.x;
+            material.uvTiling[1]  = draw.uvTiling.y;
+            material.uvOffset[0]  = draw.uvOffset.x + draw.uvScrollSpeed.x * uvTimeSeconds;
+            material.uvOffset[1]  = draw.uvOffset.y + draw.uvScrollSpeed.y * uvTimeSeconds;
+            material.uvScrollSpeed[0]  = draw.uvScrollSpeed.x;
+            material.uvScrollSpeed[1]  = draw.uvScrollSpeed.y;
+            material.uvRotationSpeed   = draw.uvRotationSpeed * uvTimeSeconds;
+            material.windAmplitude     = draw.windAmplitude;
+            material.windFrequency     = draw.windFrequency;
+            material.windStiffness     = draw.windStiffness;
+            material.emissiveColor[0]  = draw.emissiveColor.x;
+            material.emissiveColor[1]  = draw.emissiveColor.y;
+            material.emissiveColor[2]  = draw.emissiveColor.z;
+            material.emissiveColor[3]  = draw.emissiveIntensity;
+            material.emissiveTextureIndex   = draw.emissiveTextureIndex;
+            material.windEnabled            = draw.windEnabled ? 1u : 0u;
+            material.windDistributionType   = draw.windDistributionType;
+            material.windGustStrength       = draw.windGustStrength;
 
-            auto& drawParameters = s_grassDrawParameters[drawIndex];
+            // ── GpuDrawParameters ────────────────────────────────────────────
+            auto& drawParameters = s_grassDrawParameters[batchDrawIndex];
             drawParameters = {};
-            drawParameters.materialIndex = drawIndex;
-            drawParameters.selectionIndex = 0u;
+            drawParameters.materialIndex     = batchDrawIndex;  // materials[batchDrawIndex]
+            drawParameters.selectionIndex    = 0u;
             drawParameters.grassRenderEnabled = 1u;
             drawParameters.grassShaderAssetHigh = draw.grassShaderAssetHigh;
-            drawParameters.grassShaderAssetLow = draw.grassShaderAssetLow;
-            drawParameters.grassFloatCount = std::min(draw.grassFloatCount, BindlessMeshDrawDesc::kMaxGrassFloatParameters);
-            drawParameters.grassVectorCount = std::min(draw.grassVectorCount, BindlessMeshDrawDesc::kMaxGrassVectorParameters);
+            drawParameters.grassShaderAssetLow  = draw.grassShaderAssetLow;
+            drawParameters.grassFloatCount   = std::min(draw.grassFloatCount, BindlessMeshDrawDesc::kMaxGrassFloatParameters);
+            drawParameters.grassVectorCount  = std::min(draw.grassVectorCount, BindlessMeshDrawDesc::kMaxGrassVectorParameters);
             drawParameters.grassTextureCount = std::min(draw.grassTextureCount, BindlessMeshDrawDesc::kMaxGrassTextureParameters);
-            std::memcpy(drawParameters.grassFloatValues, draw.grassFloatValues, sizeof(drawParameters.grassFloatValues));
+            std::memcpy(drawParameters.grassFloatValues,    draw.grassFloatValues,    sizeof(drawParameters.grassFloatValues));
             std::memcpy(drawParameters.grassTextureIndices, draw.grassTextureIndices, sizeof(drawParameters.grassTextureIndices));
             for (u32 vectorIndex = 0u; vectorIndex < BindlessMeshDrawDesc::kMaxGrassVectorParameters; ++vectorIndex)
             {
@@ -7646,21 +7751,21 @@ void Renderer::DrawSubmittedGrassBatches()
                 drawParameters.grassVectorValues[vectorIndex][3] = draw.grassVectorValues[vectorIndex].w;
             }
 
-                ++drawIndex;
-                ++batch->instanceCount;
-            }
-
-            batch->resolvedState.instanceCount = batch->instanceCount;
-            batch->resolvedState.firstIndex = batch->firstIndex;
-            batch->resolvedState.indexCount = batch->indexCount;
+            // resolvedState instance count / geometry was already set by resolveBatchState;
+            // keep it consistent with what SubmitFoliageHismDraw set.
+            batch->resolvedState.instanceCount     = batch->instanceCount;
+            batch->resolvedState.firstIndex        = batch->firstIndex;
+            batch->resolvedState.indexCount        = batch->indexCount;
             batch->resolvedState.vertexOffsetIndex = batch->vertexOffset;
+
+            ++batchDrawIndex;
         }
     }
 
-    m_impl->bindless.UpdateTransformsRange(m_currentFrame, grassRecordBaseIndex, s_grassTransforms.data(), drawIndex);
-    m_impl->bindless.UpdateMaterialsRange(m_currentFrame, grassRecordBaseIndex, s_grassMaterials.data(), drawIndex);
-    m_impl->bindless.UpdateDrawParametersRange(m_currentFrame, grassRecordBaseIndex, s_grassDrawParameters.data(), drawIndex);
-    m_impl->grassBatchDrawRecordCount = drawIndex;
+    m_impl->bindless.UpdateTransformsRange(m_currentFrame, grassRecordBaseIndex, s_grassTransforms.data(), batchDrawIndex);
+    m_impl->bindless.UpdateMaterialsRange(m_currentFrame, grassRecordBaseIndex, s_grassMaterials.data(), batchDrawIndex);
+    m_impl->bindless.UpdateDrawParametersRange(m_currentFrame, grassRecordBaseIndex, s_grassDrawParameters.data(), batchDrawIndex);
+    m_impl->grassBatchDrawRecordCount = batchDrawIndex;
     m_impl->grassBatchesPrepared = true;
 }
 

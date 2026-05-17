@@ -296,7 +296,9 @@ struct GrassRenderBatchDesc
     u32             grassTextureCount = 0u;
     u32             grassTextureIndices[BindlessMeshDrawDesc::kMaxGrassTextureParameters] = {};
 
-    std::vector<Mat4x4> instances{};
+    u64             batchKey = 0ull;
+    u64             uploadRevision = 0ull;
+    Span<const Mat4x4> instances{};
 
     u32             indexCount = 0;
     u32             firstIndex = 0;

@@ -1,4 +1,4 @@
-## TODO - Grass Render State Resolve + Submission Hotpath Optimization (2026-05-17)
+﻿## TODO - Grass Render State Resolve + Submission Hotpath Optimization (2026-05-17)
 
 ### Plan
 - [x] Add renderer-side `GrassResolvedRenderState` cache on HISM grass batches and mark it dirty only on mesh/material/shader/pipeline/instance/LOD-affecting changes.
@@ -8219,3 +8219,25 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - Extended foliage stats surfaces (`TerrainComponent`, `RenderSettingsComponent`, `RenderSettingsPanel`) with cluster/buffer/submit/CPU time counters requested by v2.
 - Updated feature mapping doc with FoliageWorld v2 ownership (`Docs/FEATURE_LOCATIONS.md`) and added anti-regression contract to `tasks/lessons.md`.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+## TODO - Procedural Grass v1 Finalization (2026-05-17)
+
+### Plan
+- [x] Route authored `Grass` foliage behavior through the procedural tile system so grass painting updates density masks instead of creating foliage instances; keep legacy `ProceduralGrass` scenes compatible.
+- [x] Persist procedural grass authored settings and painted density maps in scene serialization so painted grass survives save/load.
+- [x] Tighten procedural tile generation/submission: terrain-normal alignment, tile dirtying, stable per-tile upload revisions, and clean-tile instance buffer reuse.
+- [x] Unify editor/runtime procedural grass submission and stats so grass stays off HISM/generic mesh queues and exposes the requested debug counters.
+- [x] Update terrain foliage UI/docs/lessons as needed and validate with a focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Grass painting now routes `Grass` and legacy `ProceduralGrass` foliage types through density-map authoring instead of per-instance brush placement.
+- Procedural grass tiles now keep stable per-tile upload revisions and renderer batch keys, align spawned transforms to terrain normals, and reuse clean-tile instance buffers across frames.
+- Scene serialization now round-trips procedural grass tuning, layer masks, and quantized density-map payloads through new `TFP` / `TFL` / `TFD` records.
+- Procedural grass submission in runtime and editor now resolves authored materials, shader parameters, and grass texture parameters instead of relying on placeholder defaults.
+- Validation: `cmake --build build --config Debug --target GenesisEditor -- /m:1` succeeded.
+## TODO - Procedural Grass Grouped Instancing Restore (2026-05-17)
+
+### Plan
+- [x] Add cached procedural grass render-group data keyed by authored grass state so visible tiles merge into shared instance sets instead of one draw per tile.
+- [x] Rebuild procedural grass groups only when visible-tile membership, tile upload revisions, or authored render state changes.
+- [x] Switch runtime and editor procedural grass submission to consume merged groups, preserve per-submesh mesh/material layout, and report grouped instancing stats.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor -- /m:1`.

@@ -301,37 +301,70 @@ CachedPipeline VulkanPipeline::CreateGraphicsPipeline(const GraphicsPipelineDesc
     // ── Vertex Input ────────────────────────────────────────────────────────
 
     VkVertexInputAttributeDescription vertexAttribs[ShaderReflectionData::kMaxVertexAttributes]{};
-    u32 totalStride = 0;
+    u32 totalStride    = 0;
+    u32 instanceOffset = 0;
+
+    const bool hasInstanceBinding = (desc.instanceVertexBindingStride > 0);
 
     for (u32 i = 0; i < mergedReflection.vertexAttributeCount; ++i)
     {
-        vertexAttribs[i].binding  = 0;
-        vertexAttribs[i].location = mergedReflection.vertexAttributes[i].location;
-        vertexAttribs[i].format   = mergedReflection.vertexAttributes[i].format;
-        vertexAttribs[i].offset   = mergedReflection.vertexAttributes[i].offset;
+        const u32 attrLocation = mergedReflection.vertexAttributes[i].location;
+        const VkFormat attrFmt = mergedReflection.vertexAttributes[i].format;
 
-        // Accumulate stride
-        switch (mergedReflection.vertexAttributes[i].format)
+        u32 fmtSize = 4u;
+        switch (attrFmt)
         {
-        case VK_FORMAT_R32_SFLOAT:          totalStride += 4;  break;
-        case VK_FORMAT_R32G32_SFLOAT:       totalStride += 8;  break;
-        case VK_FORMAT_R32G32B32_SFLOAT:    totalStride += 12; break;
-        case VK_FORMAT_R32G32B32A32_SFLOAT: totalStride += 16; break;
-        default:                            totalStride += 4;  break;
+        case VK_FORMAT_R32_SFLOAT:          fmtSize = 4;  break;
+        case VK_FORMAT_R32G32_SFLOAT:       fmtSize = 8;  break;
+        case VK_FORMAT_R32G32B32_SFLOAT:    fmtSize = 12; break;
+        case VK_FORMAT_R32G32B32A32_SFLOAT: fmtSize = 16; break;
+        default:                            fmtSize = 4;  break;
+        }
+
+        vertexAttribs[i].location = attrLocation;
+        vertexAttribs[i].format   = attrFmt;
+
+        if (hasInstanceBinding && attrLocation >= desc.instanceVertexFirstLocation)
+        {
+            // Assign to per-instance binding (binding 1).
+            // Offsets are recomputed from zero so they are relative to the
+            // start of the instance buffer stride (not the whole vertex stride).
+            vertexAttribs[i].binding = 1;
+            vertexAttribs[i].offset  = instanceOffset;
+            instanceOffset += fmtSize;
+        }
+        else
+        {
+            // Assign to per-vertex binding (binding 0).
+            vertexAttribs[i].binding = 0;
+            vertexAttribs[i].offset  = mergedReflection.vertexAttributes[i].offset;
+            totalStride += fmtSize;
         }
     }
 
-    VkVertexInputBindingDescription vertexBinding{};
-    vertexBinding.binding   = 0;
-    vertexBinding.stride    = (desc.vertexBindingStride > 0)
-        ? desc.vertexBindingStride
-        : totalStride;
-    vertexBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputBindingDescription vertexBindings[2]{};
+    u32 bindingCount = 0u;
+
+    if (mergedReflection.vertexAttributeCount > 0)
+    {
+        vertexBindings[0].binding   = 0;
+        vertexBindings[0].stride    = (desc.vertexBindingStride > 0) ? desc.vertexBindingStride : totalStride;
+        vertexBindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        ++bindingCount;
+
+        if (hasInstanceBinding)
+        {
+            vertexBindings[1].binding   = 1;
+            vertexBindings[1].stride    = desc.instanceVertexBindingStride;
+            vertexBindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+            ++bindingCount;
+        }
+    }
 
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     vertexInput.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInput.vertexBindingDescriptionCount   = (mergedReflection.vertexAttributeCount > 0) ? 1u : 0u;
-    vertexInput.pVertexBindingDescriptions      = &vertexBinding;
+    vertexInput.vertexBindingDescriptionCount   = bindingCount;
+    vertexInput.pVertexBindingDescriptions      = vertexBindings;
     vertexInput.vertexAttributeDescriptionCount = mergedReflection.vertexAttributeCount;
     vertexInput.pVertexAttributeDescriptions    = vertexAttribs;
 

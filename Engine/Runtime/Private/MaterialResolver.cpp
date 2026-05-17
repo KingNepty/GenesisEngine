@@ -361,4 +361,37 @@ void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& mater
     ioDraw.windGustStrength = material.windGustStrength;
 }
 
+void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& material,
+                                           u32 albedoTextureIndex,
+                                           u32 emissiveTextureIndex,
+                                           Render::GrassRenderBatchDesc& ioDraw)
+{
+    ioDraw.textureIndex = albedoTextureIndex;
+    ioDraw.baseColor = material.baseColor;
+    ioDraw.materialType = static_cast<Render::GrassRenderBatchDesc::MaterialType>(
+        static_cast<u32>(material.materialType));
+    ioDraw.roughness = material.roughness;
+    ioDraw.specular = material.specular;
+    ioDraw.metallic = material.metallic;
+    ioDraw.alphaType = static_cast<Render::GrassRenderBatchDesc::AlphaType>(
+        static_cast<u32>(material.alphaType));
+    ioDraw.alphaCutoff = material.alphaCutoff;
+    ioDraw.uvType = static_cast<Render::GrassRenderBatchDesc::UVType>(
+        static_cast<u32>(material.uvType));
+    ioDraw.uvTiling = material.uvTiling;
+    ioDraw.uvOffset = material.uvOffset;
+    ioDraw.uvScrollSpeed = material.uvScrollSpeed;
+    ioDraw.uvRotationSpeed = material.uvRotationSpeed;
+    ioDraw.emissiveColor = material.emissiveColor;
+    ioDraw.emissiveIntensity = material.emissiveIntensity;
+    ioDraw.emissiveTextureIndex = emissiveTextureIndex;
+    ioDraw.windEnabled = material.windEnabled;
+    ioDraw.windDistributionType = static_cast<Render::GrassRenderBatchDesc::WindDistributionType>(
+        static_cast<u32>(material.windDistributionType));
+    ioDraw.windAmplitude = material.windAmplitude;
+    ioDraw.windFrequency = material.windFrequency;
+    ioDraw.windStiffness = material.windStiffness;
+    ioDraw.windGustStrength = material.windGustStrength;
+}
+
 } // namespace Genesis::Runtime

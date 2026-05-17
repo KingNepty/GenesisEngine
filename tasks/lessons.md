@@ -2,8 +2,83 @@
 
 ---
 
-### Runtime/Foliage - HISM Per-Type Render State Must Be Cached, Not Recomputed Per Frame
+### SceneSerializer/Foliage - New FoliageRenderType Values Must Be Added to the TFT Deserializer Switch
 
+WRONG:
+Adding `ProceduralGrass` (2) to the `FoliageRenderType` enum but not adding it to the TFT block deserializer switch statement. Scenes saved with `renderType=2` fail to load with `SceneSerializerError::InvalidFormat` because the switch only accepts `Mesh` (0) and `Grass` (1).
+
+CORRECT:
+When adding a new `FoliageRenderType` value, add it to the TFT deserializer switch AND update the `castShadows` default condition if needed. Also initialize any runtime data (like density maps) that the new type depends on in the post-processing section.
+
+RULE:
+Every `FoliageRenderType` value must have a corresponding case in the TFT serialization switch. Adding an enum value without updating the deserializer will silently corrupt scene load for any saved scene containing the new type.
+
+---
+
+### SceneSerializer/Foliage - Density Maps Must Be Initialized After Load for Procedural Grass
+
+WRONG:
+Loading a procedural grass type from a scene file leaves `proceduralDensityMaps` empty because density maps are not serialized. `UpdateProceduralGrassTiles` skips tile generation when the density map is empty, resulting in no grass appearing after scene load.
+
+CORRECT:
+In the post-processing section after loading all foliage types, initialize density maps to full density (all 1.0f) for any `ProceduralGrass` type that doesn't have an existing density map. This ensures grass appears everywhere on load, matching the "paint to erase" workflow.
+
+RULE:
+Runtime-generated data that is required for a feature to function must be initialized after deserialization, either by serializing it or by generating sensible defaults.
+
+---
+
+### Runtime/ProceduralGrass - Renderer Batch Keys Must Be Unique Per Tile
+
+WRONG:
+Submitting every visible procedural-grass tile through the renderer with the same state-only grass batch key. The renderer cache reuses one batch slot, so later tiles overwrite earlier ones and only the last compatible tile survives with correct instance data.
+
+CORRECT:
+Procedural grass must submit a stable per-tile batch key plus a stable tile upload revision. Shared mesh/material/shader state can still be sorted together, but renderer cache ownership stays tile-local so clean tiles keep their own instance buffers.
+
+RULE:
+Any renderer cache key that owns per-tile instance data must encode tile identity, not just render state. State grouping and cache identity are separate concerns.
+
+---
+
+### Runtime/ProceduralGrass - Procedural Submission Must Preserve Mesh Submesh And Material-Slot Layout
+
+WRONG:
+Submitting a procedural grass mesh as one whole-mesh draw using `indexCount = meshView.indexCount`, `firstIndex = 0`, and only `materialSlots[0]`. Meshes that rely on submesh index ranges or imported material-slot mapping render with the wrong section layout and can appear distorted or unlike the authored asset.
+
+CORRECT:
+Procedural grass submission must mirror the normal foliage mesh contract: iterate submeshes when metadata exists, use each submesh's `indexOffset` / `indexCount`, honor imported `materialIndex`, resolve the effective material per submesh, and submit one instanced grass batch per tile × submesh.
+
+RULE:
+Any rendering path that consumes imported mesh geometry must preserve the mesh's submesh/material-slot contract. Whole-mesh fallback is only valid when the asset has no submesh metadata.
+
+---
+
+### Runtime/ProceduralGrass - Visible Tiles Must Merge Into Stable Render Groups
+
+WRONG:
+Submitting one procedural-grass draw batch per visible tile. Even though each draw is instanced, draw count and instance-buffer churn still scale with tile count, so batching collapses as painted grass area grows.
+
+CORRECT:
+Merge visible procedural-grass tiles into cached render groups keyed by compatible authored grass state, rebuild those groups only when visible-tile membership/content or render state changes, and submit renderer grass draws from the merged groups instead of directly from tiles.
+
+RULE:
+Procedural grass batching is measured at the render-group level, not the tile level. Tiles are a generation/culling unit; render groups are the submission unit.
+
+---
+
+### SceneSerializer/ProceduralGrass - Authored Density Masks And Tuning Must Be Serialized
+
+WRONG:
+Keeping procedural grass density maps and tile-generation settings as runtime-only state. Grass appears while the editor session is alive, but save/load drops the painted mask or reverts generation settings.
+
+CORRECT:
+Serialize procedural grass tuning (seed, tile size, cull distance, patch settings, layer masks, density map resolution) and the authored density mask itself. Legacy scenes without density-map records may still need a compatibility default.
+
+RULE:
+If a terrain authoring workflow changes visual output through painted procedural data, that authored data must round-trip through scene serialization.
+
+---
 WRONG:
 Calling `TryResolveSubmissionMaterial`, `BuildSubmissionMaterialKey`, and `BuildHismRenderStateHash` inside the per-type loop on every frame. For scenes with many foliage types this costs several ms of CPU time per frame even when nothing has changed.
 
@@ -4278,4 +4353,60 @@ Always initialize foliage cell keys with explicit `{x, y, z}` values and keep `y
 RULE:
 When spatial lookup keys are aggregate structs, never rely on positional shorthand that can misalign axes; explicit axis assignment is required for hot-path culling keys.
 
+---
+
+### Runtime/ProceduralGrass - Render Submission Must Actually Submit to Renderer
+
+WRONG:
+`RenderProceduralGrass` only counted instances and updated stats without calling `renderer.SubmitGrassBatch()`. Procedural grass tiles were generated correctly but never submitted for rendering.
+
+CORRECT:
+`RenderProceduralGrass` must resolve the foliage type's mesh handle, get the cached mesh view, build a `GrassRenderBatchDesc` for each visible tile with instances, and call `renderer.SubmitGrassBatch(batch)` before `DrawSubmittedGrassBatches()` is invoked.
+
+RULE:
+Any render function that prepares draw data must actually submit it to the renderer. Counting/stats-only render functions are stubs and will produce invisible results.
+
+---
+
+### SceneSerializer/Foliage - New FoliageRenderType Values Must Be Added to the TFT Deserializer Switch
+
+WRONG:
+Adding `ProceduralGrass` (2) to the `FoliageRenderType` enum but not adding it to the TFT block deserializer switch statement. Scenes saved with `renderType=2` fail to load with `SceneSerializerError::InvalidFormat` because the switch only accepts `Mesh` (0) and `Grass` (1).
+
+CORRECT:
+When adding a new `FoliageRenderType` value, add it to the TFT deserializer switch AND update the `castShadows` default condition if needed. Also initialize any runtime data (like density maps) that the new type depends on in the post-processing section.
+
+RULE:
+Every `FoliageRenderType` value must have a corresponding case in the TFT serialization switch. Adding an enum value without updating the deserializer will silently corrupt scene load for any saved scene containing the new type.
+
+---
+
+### SceneSerializer/Foliage - Density Maps Must Be Initialized After Load for Procedural Grass
+
+WRONG:
+Loading a procedural grass type from a scene file leaves `proceduralDensityMaps` empty because density maps are not serialized. `UpdateProceduralGrassTiles` skips tile generation when the density map is empty, resulting in no grass appearing after scene load.
+
+CORRECT:
+In the post-processing section after loading all foliage types, initialize density maps to full density (all 1.0f) for any `ProceduralGrass` type that doesn't have an existing density map. This ensures grass appears everywhere on load, matching the "paint to erase" workflow.
+
+RULE:
+Runtime-generated data that is required for a feature to function must be initialized after deserialization, either by serializing it or by generating sensible defaults.
+
+---
+
+### Scene/Foliage - AABB-Frustum Test Must Use p-Vertex, Not Only Max Corner
+
+WRONG:
+Testing only `tileBounds.max` (the max-corner of the AABB) against each frustum plane in `UpdateProceduralGrassTiles`. With default `maxHeight = 100000`, the max corner's Y value is always above the top frustum plane, causing `d < 0` and marking every tile invisible. No tiles pass the frustum test, so no procedural grass is generated or rendered.
+
+CORRECT:
+For each frustum plane, select the p-vertex (the corner most inside the plane's positive half-space) based on the plane normal sign:
+- `px = normal.x > 0 ? bounds.max.x : bounds.min.x`
+- `py = normal.y > 0 ? bounds.max.y : bounds.min.y`
+- `pz = normal.z > 0 ? bounds.max.z : bounds.min.z`
+
+This gives a conservative AABB-frustum intersection that won't falsely cull visible tiles with extreme `minHeight`/`maxHeight` values.
+
+RULE:
+AABB-frustum tests must use the p-vertex (positive vertex per plane) to avoid false culling. Always testing only one corner (especially the max corner) is incorrect for AABBs where any extent can be arbitrarily large.
 ---
