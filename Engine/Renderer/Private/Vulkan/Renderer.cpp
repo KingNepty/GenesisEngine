@@ -284,6 +284,67 @@ inline void HashAppendValue(u64& ioHash, const T& value)
     return HashU64(hash);
 }
 
+struct ProceduralGrassComputeCounterGPU
+{
+    u32 instanceCount = 0u;
+    u32 droppedCount = 0u;
+};
+
+struct ProceduralGrassComputePushConstants
+{
+    f32 terrainWorld[16] = {};
+    f32 terrainWidth = 1.0f;
+    f32 terrainLength = 1.0f;
+    f32 terrainMaxHeight = 1.0f;
+    u32 tileCount = 0u;
+    u32 maxGeneratedInstances = 0u;
+    u32 terrainHeightTextureIndex = kInvalidIndex;
+    u32 terrainWeightTextureIndex = kInvalidIndex;
+};
+
+[[nodiscard]] u64 BuildProceduralGrassDispatchRevision(const ProceduralGrassGpuBatchDesc& batch)
+{
+    u64 hash = 1469598103934665603ull;
+    HashAppendValue(hash, batch.generationRevision);
+    HashAppendValue(hash, batch.maxGeneratedInstances);
+    HashAppendValue(hash, batch.terrainHeightTextureIndex);
+    HashAppendValue(hash, batch.terrainWeightTextureIndex);
+    HashAppendValue(hash, batch.terrainWidth);
+    HashAppendValue(hash, batch.terrainLength);
+    HashAppendValue(hash, batch.terrainMaxHeight);
+    HashAppendBytes(hash, batch.terrainWorld.Data(), sizeof(f32) * 16u);
+    HashAppendValue(hash, batch.type.seed);
+    HashAppendValue(hash, batch.type.candidatesPerTile);
+    HashAppendValue(hash, batch.type.densityMapTextureIndex);
+    HashAppendValue(hash, batch.type.terrainLayerMaskCount);
+    HashAppendValue(hash, batch.type.tileSize);
+    HashAppendValue(hash, batch.type.density);
+    HashAppendValue(hash, batch.type.patchScale);
+    HashAppendValue(hash, batch.type.patchThreshold);
+    HashAppendValue(hash, batch.type.minScale);
+    HashAppendValue(hash, batch.type.maxScale);
+    HashAppendValue(hash, batch.type.minHeight);
+    HashAppendValue(hash, batch.type.maxHeight);
+    HashAppendValue(hash, batch.type.minSlope);
+    HashAppendValue(hash, batch.type.maxSlope);
+    HashAppendValue(hash, batch.type.layerBlendMode);
+    HashAppendBytes(hash, batch.type.terrainLayerIndices, sizeof(batch.type.terrainLayerIndices));
+    HashAppendBytes(hash, batch.type.terrainLayerMinWeights, sizeof(batch.type.terrainLayerMinWeights));
+    HashAppendBytes(hash, batch.type.terrainLayerInfluences, sizeof(batch.type.terrainLayerInfluences));
+
+    const u32 dispatchCount = static_cast<u32>(batch.dispatchTiles.Size());
+    HashAppendValue(hash, dispatchCount);
+    if (!batch.dispatchTiles.IsEmpty())
+    {
+        HashAppendBytes(
+            hash,
+            batch.dispatchTiles.Data(),
+            sizeof(ProceduralGrassTileDispatchGPU) * static_cast<usize>(batch.dispatchTiles.Size()));
+    }
+
+    return HashU64(hash);
+}
+
 [[nodiscard]] f32 HashToUnitFloat(u32 seed)
 {
     return static_cast<f32>(HashU32(seed) & 0x00FFFFFFu) / 16777216.0f;
@@ -744,6 +805,21 @@ struct Renderer::Impl
 
     struct GrassRenderBatch
     {
+        struct ProceduralGrassGpuPayload
+        {
+            std::vector<ProceduralGrassTileDispatchGPU> dispatchTiles{};
+            ProceduralGrassTypeGPU type{};
+            Mat4x4 terrainWorld = Mat4x4::Identity();
+            f32 terrainWidth = 1.0f;
+            f32 terrainLength = 1.0f;
+            f32 terrainMaxHeight = 1.0f;
+            u32 terrainHeightTextureIndex = kInvalidIndex;
+            u32 terrainWeightTextureIndex = kInvalidIndex;
+            u32 maxGeneratedInstances = 0u;
+            u64 generationRevision = 0ull;
+            u64 dispatchRevision = 0ull;
+        };
+
         struct GrassResolvedRenderState
         {
             VkPipeline pipeline = VK_NULL_HANDLE;
@@ -788,6 +864,17 @@ struct Renderer::Impl
         SceneDrawItem templateDraw{};
         bool grassRenderEnabled = false;
         std::vector<Mat4x4> instances{};
+        bool gpuProcedural = false;
+        ProceduralGrassGpuPayload gpuPayload{};
+        VulkanBuffer gpuTileDispatchBuffer{};
+        VulkanBuffer gpuTypeBuffer{};
+        VulkanBuffer gpuCounterBuffer{};
+        VulkanBuffer gpuIndirectBuffer{};
+        VkDescriptorSet gpuComputeSet = VK_NULL_HANDLE;
+        u64 gpuResourceRevision = 0ull;
+        u32 gpuGeneratedCount = 0u;
+        u32 gpuDroppedCount = 0u;
+        bool gpuGenerationRecordedThisFrame = false;
         GrassResolvedRenderState resolvedState{};
         u64 resolvedStateRevision = 0ull;
         bool resolvedStateDirty = true;
@@ -857,6 +944,7 @@ struct Renderer::Impl
     ShaderModule    bindlessSkinnedVert{};
     ShaderModule    grassBindlessVert{};   ///< Grass main + gbuffer vertex shader (instance buffer path).
     ShaderModule    grassShadowVert{};     ///< Grass shadow vertex shader (instance buffer path).
+    ShaderModule    proceduralGrassGenerateComp{};
     ShaderModule    bindlessFrag{};
     ShaderModule    terrainVert{};
     ShaderModule    terrainFrag{};
@@ -874,6 +962,10 @@ struct Renderer::Impl
     CachedPipeline  grassBindlessPipeline{};   ///< Grass main-pass pipeline (instance buffer path).
     CachedPipeline  grassShadowPipeline{};     ///< Grass shadow pipeline  (instance buffer path).
     CachedPipeline  grassGbufferPipeline{};    ///< Grass GBuffer pipeline  (instance buffer path).
+    VkDescriptorSetLayout proceduralGrassComputeSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout proceduralGrassComputePipelineLayout = VK_NULL_HANDLE;
+    VkPipeline proceduralGrassComputePipeline = VK_NULL_HANDLE;
+    VulkanDescriptorPool proceduralGrassComputeDescriptorPool{};
     ShaderModule    deferredLightingFrag{};
     CachedPipeline  deferredLightingPipeline{};
     ShaderModule    deferredMsaaResolveFrag{};
@@ -2696,6 +2788,12 @@ bool Renderer::BeginFrame()
     m_impl->grassDrawCount = 0;
     m_impl->submittedFoliageHismBatchKeys.clear();
     m_impl->submittedGrassBatchList.clear();
+    for (auto& [_, grassBatch] : m_impl->foliageHismBatchCache)
+    {
+        grassBatch.gpuGenerationRecordedThisFrame = false;
+        grassBatch.gpuGeneratedCount = 0u;
+        grassBatch.gpuDroppedCount = 0u;
+    }
     m_impl->grassBatchDrawRecordCount = 0;
     m_impl->grassBatchesPrepared = false;
     m_impl->sceneIndirectCommandCount = 0;
@@ -3543,6 +3641,7 @@ bool Renderer::SetupBindlessDemo()
     // Grass instance-buffer vertex shaders (load as non-fatal — grass falls back gracefully if absent).
     m_impl->grassBindlessVert = shader.LoadShader("Shaders/BindlessGrass.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
     m_impl->grassShadowVert   = shader.LoadShader("Shaders/BindlessGrassShadow.vert.spv", VK_SHADER_STAGE_VERTEX_BIT);
+    m_impl->proceduralGrassGenerateComp = shader.LoadShader("Shaders/ProceduralGrassGenerate.comp.spv", VK_SHADER_STAGE_COMPUTE_BIT);
 
     m_impl->bindlessFrag = shader.LoadShader("Shaders/LightingPass.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
     if (m_impl->bindlessFrag.module == VK_NULL_HANDLE)
@@ -4289,6 +4388,75 @@ bool Renderer::SetupBindlessDemo()
         return false;
     }
 
+    if (m_impl->proceduralGrassGenerateComp.module != VK_NULL_HANDLE)
+    {
+        DescriptorLayoutBinding computeBindings[5]{};
+        for (u32 bindingIndex = 0u; bindingIndex < 5u; ++bindingIndex)
+        {
+            computeBindings[bindingIndex].binding = bindingIndex;
+            computeBindings[bindingIndex].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            computeBindings[bindingIndex].count = 1u;
+            computeBindings[bindingIndex].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+
+        m_impl->proceduralGrassComputeSetLayout = CreateDescriptorSetLayout(
+            device.Device(),
+            computeBindings,
+            5u);
+
+        if (m_impl->proceduralGrassComputeSetLayout != VK_NULL_HANDLE)
+        {
+            VkPushConstantRange pushRange{};
+            pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            pushRange.offset = 0u;
+            pushRange.size = sizeof(ProceduralGrassComputePushConstants);
+
+            VkDescriptorSetLayout setLayouts[2] = {
+                bindless.Set0Layout(),
+                m_impl->proceduralGrassComputeSetLayout,
+            };
+
+            VkPipelineLayoutCreateInfo layoutInfo{};
+            layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            layoutInfo.setLayoutCount = 2u;
+            layoutInfo.pSetLayouts = setLayouts;
+            layoutInfo.pushConstantRangeCount = 1u;
+            layoutInfo.pPushConstantRanges = &pushRange;
+
+            if (vkCreatePipelineLayout(
+                device.Device(),
+                &layoutInfo,
+                nullptr,
+                &m_impl->proceduralGrassComputePipelineLayout) == VK_SUCCESS)
+            {
+                VkComputePipelineCreateInfo computeInfo{};
+                computeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+                computeInfo.layout = m_impl->proceduralGrassComputePipelineLayout;
+                computeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                computeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                computeInfo.stage.module = m_impl->proceduralGrassGenerateComp.module;
+                computeInfo.stage.pName = "main";
+
+                if (vkCreateComputePipelines(
+                    device.Device(),
+                    VK_NULL_HANDLE,
+                    1u,
+                    &computeInfo,
+                    nullptr,
+                    &m_impl->proceduralGrassComputePipeline) != VK_SUCCESS)
+                {
+                    vkDestroyPipelineLayout(device.Device(), m_impl->proceduralGrassComputePipelineLayout, nullptr);
+                    m_impl->proceduralGrassComputePipelineLayout = VK_NULL_HANDLE;
+                }
+            }
+            else
+            {
+                vkDestroyDescriptorSetLayout(device.Device(), m_impl->proceduralGrassComputeSetLayout, nullptr);
+                m_impl->proceduralGrassComputeSetLayout = VK_NULL_HANDLE;
+            }
+        }
+    }
+
     // ── Register test texture in bindless system ─────────────────────────────
 
     const u32 texSlot = bindless.RegisterTexture(
@@ -4563,6 +4731,23 @@ void Renderer::TeardownBindlessDemo()
     }
     m_impl->deferredMsaaResolveReady = false;
 
+    if (m_impl->proceduralGrassComputePipeline != VK_NULL_HANDLE)
+    {
+        vkDestroyPipeline(m_impl->device.Device(), m_impl->proceduralGrassComputePipeline, nullptr);
+        m_impl->proceduralGrassComputePipeline = VK_NULL_HANDLE;
+    }
+    if (m_impl->proceduralGrassComputePipelineLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyPipelineLayout(m_impl->device.Device(), m_impl->proceduralGrassComputePipelineLayout, nullptr);
+        m_impl->proceduralGrassComputePipelineLayout = VK_NULL_HANDLE;
+    }
+    m_impl->proceduralGrassComputeDescriptorPool.Shutdown();
+    if (m_impl->proceduralGrassComputeSetLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorSetLayout(m_impl->device.Device(), m_impl->proceduralGrassComputeSetLayout, nullptr);
+        m_impl->proceduralGrassComputeSetLayout = VK_NULL_HANDLE;
+    }
+
     m_impl->shader.DestroyShader(m_impl->editorBoundsFrag);
     m_impl->shader.DestroyShader(m_impl->editorBoundsVert);
     m_impl->shader.DestroyShader(m_impl->selectionCompositeFrag);
@@ -4595,6 +4780,7 @@ void Renderer::TeardownBindlessDemo()
     m_impl->shader.DestroyShader(m_impl->bindlessVert);
     m_impl->shader.DestroyShader(m_impl->grassBindlessVert);
     m_impl->shader.DestroyShader(m_impl->grassShadowVert);
+    m_impl->shader.DestroyShader(m_impl->proceduralGrassGenerateComp);
 
     if (m_impl->grassBindlessPipeline.pipeline != VK_NULL_HANDLE)
     {
@@ -5700,7 +5886,125 @@ void Renderer::RecordShadowPass()
         VkBuffer lastGrassIndexBuffer = VK_NULL_HANDLE;
         VkBuffer lastGrassInstanceBuffer = VK_NULL_HANDLE;
 
-        for (const Impl::GrassRenderBatch* batch : impl.submittedGrassBatchList)
+        auto recordProceduralGrassCompute = [&](Impl::GrassRenderBatch& batch)
+        {
+            if (!batch.gpuProcedural || batch.gpuGenerationRecordedThisFrame)
+            {
+                return;
+            }
+
+            if (impl.proceduralGrassComputePipeline == VK_NULL_HANDLE
+                || impl.proceduralGrassComputePipelineLayout == VK_NULL_HANDLE
+                || batch.gpuComputeSet == VK_NULL_HANDLE
+                || batch.gpuTileDispatchBuffer.buffer == VK_NULL_HANDLE
+                || batch.gpuTypeBuffer.buffer == VK_NULL_HANDLE
+                || batch.gpuCounterBuffer.buffer == VK_NULL_HANDLE
+                || batch.gpuIndirectBuffer.buffer == VK_NULL_HANDLE
+                || batch.instanceBuffer.buffer == VK_NULL_HANDLE)
+            {
+                return;
+            }
+
+            if (batch.gpuCounterBuffer.mappedData != nullptr)
+            {
+                const ProceduralGrassComputeCounterGPU counterReset{};
+                std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+            }
+            if (batch.gpuIndirectBuffer.mappedData != nullptr)
+            {
+                VkDrawIndexedIndirectCommand cmdReset{};
+                cmdReset.indexCount = batch.indexCount;
+                cmdReset.instanceCount = 0u;
+                cmdReset.firstIndex = batch.firstIndex;
+                cmdReset.vertexOffset = batch.vertexOffset;
+                cmdReset.firstInstance = 0u;
+                std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+            }
+
+            VkBufferMemoryBarrier2 preBarriers[3]{};
+            auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+            {
+                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+                barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                barrier.buffer = buffer;
+                barrier.offset = 0;
+                barrier.size = VK_WHOLE_SIZE;
+            };
+            fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
+            fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
+            fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+
+            VkDependencyInfo preDep{};
+            preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            preDep.bufferMemoryBarrierCount = 3u;
+            preDep.pBufferMemoryBarriers = preBarriers;
+            vkCmdPipelineBarrier2(cmd, &preDep);
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl.proceduralGrassComputePipeline);
+            VkDescriptorSet sets[2] = { impl.bindless.Set0(), batch.gpuComputeSet };
+            vkCmdBindDescriptorSets(
+                cmd,
+                VK_PIPELINE_BIND_POINT_COMPUTE,
+                impl.proceduralGrassComputePipelineLayout,
+                0,
+                2,
+                sets,
+                0,
+                nullptr);
+
+            ProceduralGrassComputePushConstants pc{};
+            std::memcpy(pc.terrainWorld, batch.gpuPayload.terrainWorld.Data(), sizeof(pc.terrainWorld));
+            pc.terrainWidth = batch.gpuPayload.terrainWidth;
+            pc.terrainLength = batch.gpuPayload.terrainLength;
+            pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
+            pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+            pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
+            pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
+            pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+
+            vkCmdPushConstants(
+                cmd,
+                impl.proceduralGrassComputePipelineLayout,
+                VK_SHADER_STAGE_COMPUTE_BIT,
+                0,
+                sizeof(pc),
+                &pc);
+
+            const u32 tileCount = std::max(pc.tileCount, 1u);
+            const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
+            const u32 groupX = (tileCount + 7u) / 8u;
+            const u32 groupY = (candidateCount + 7u) / 8u;
+            vkCmdDispatch(cmd, groupX, groupY, 1u);
+
+            VkBufferMemoryBarrier2 postBarriers[3]{};
+            auto fillPostBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+            {
+                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+                barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+                barrier.buffer = buffer;
+                barrier.offset = 0;
+                barrier.size = VK_WHOLE_SIZE;
+            };
+            fillPostBarrier(postBarriers[0], batch.instanceBuffer.buffer);
+            fillPostBarrier(postBarriers[1], batch.gpuCounterBuffer.buffer);
+            fillPostBarrier(postBarriers[2], batch.gpuIndirectBuffer.buffer);
+
+            VkDependencyInfo postDep{};
+            postDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            postDep.bufferMemoryBarrierCount = 3u;
+            postDep.pBufferMemoryBarriers = postBarriers;
+            vkCmdPipelineBarrier2(cmd, &postDep);
+
+            batch.gpuGenerationRecordedThisFrame = true;
+        };
+
+        for (Impl::GrassRenderBatch* batch : impl.submittedGrassBatchList)
         {
             if (batch == nullptr)
             {
@@ -5769,15 +6073,24 @@ void Renderer::RecordShadowPass()
                 lastGrassInstanceBuffer = resolved.instanceBuffer;
             }
 
-            impl.RecordSceneDrawCommand(batch->instanceCount);
+            recordProceduralGrassCompute(*batch);
+
+            impl.RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
             GPU_SCOPED_TIMER(cmd, "Grass shadow pass");
-            vkCmdDrawIndexed(
-                cmd,
-                resolved.indexCount,
-                resolved.instanceCount,
-                resolved.firstIndex,
-                resolved.vertexOffsetIndex,
-                0);
+            if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+            {
+                vkCmdDrawIndexedIndirect(cmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+            }
+            else
+            {
+                vkCmdDrawIndexed(
+                    cmd,
+                    resolved.indexCount,
+                    resolved.instanceCount,
+                    resolved.firstIndex,
+                    resolved.vertexOffsetIndex,
+                    0);
+            }
         }
 
         vkCmdEndRendering(cmd);
@@ -7165,6 +7478,226 @@ void Renderer::SubmitGrassBatch(const GrassRenderBatchDesc& batch)
     hismDraw.vertexOffset = batch.vertexOffset;
     hismDraw.castShadows = batch.castShadows;
     SubmitFoliageHismDraw(hismDraw);
+}
+
+void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& batch)
+{
+    if (!m_isInitialized || !m_impl->bindlessReady)
+    {
+        return;
+    }
+
+    // Reuse the existing grass batch residency/material path, but do not upload dense CPU instances.
+    Mat4x4 identity = Mat4x4::Identity();
+    GrassRenderBatchDesc compat = batch.draw;
+    compat.instances = Span<const Mat4x4>(&identity, 1u);
+    compat.uploadRevision = batch.generationRevision;
+    SubmitGrassBatch(compat);
+
+    const u64 compatBatchKey = (compat.batchKey != 0ull) ? compat.batchKey : BuildGrassCompatBatchKey(compat);
+    auto storedIt = m_impl->foliageHismBatchCache.find(compatBatchKey);
+    if (storedIt == m_impl->foliageHismBatchCache.end())
+    {
+        return;
+    }
+
+    Impl::GrassRenderBatch& storedBatch = storedIt->second;
+    storedBatch.gpuProcedural = true;
+    storedBatch.gpuPayload.dispatchTiles.assign(batch.dispatchTiles.begin(), batch.dispatchTiles.end());
+    storedBatch.gpuPayload.type = batch.type;
+    storedBatch.gpuPayload.terrainWorld = batch.terrainWorld;
+    storedBatch.gpuPayload.terrainWidth = batch.terrainWidth;
+    storedBatch.gpuPayload.terrainLength = batch.terrainLength;
+    storedBatch.gpuPayload.terrainMaxHeight = batch.terrainMaxHeight;
+    storedBatch.gpuPayload.terrainHeightTextureIndex = batch.terrainHeightTextureIndex;
+    storedBatch.gpuPayload.terrainWeightTextureIndex = batch.terrainWeightTextureIndex;
+    storedBatch.gpuPayload.maxGeneratedInstances = batch.maxGeneratedInstances;
+    storedBatch.gpuPayload.generationRevision = batch.generationRevision;
+
+    const u64 resourceRevision = BuildProceduralGrassDispatchRevision(batch);
+    const bool resourcesDirty = storedBatch.gpuResourceRevision != resourceRevision;
+    if (!resourcesDirty)
+    {
+        return;
+    }
+    storedBatch.gpuResourceRevision = resourceRevision;
+
+    const VkDeviceSize dispatchBytes = std::max<VkDeviceSize>(
+        sizeof(ProceduralGrassTileDispatchGPU),
+        sizeof(ProceduralGrassTileDispatchGPU) * static_cast<VkDeviceSize>(storedBatch.gpuPayload.dispatchTiles.size()));
+    const VkDeviceSize typeBytes = sizeof(ProceduralGrassTypeGPU);
+    const VkDeviceSize counterBytes = sizeof(ProceduralGrassComputeCounterGPU);
+    const VkDeviceSize instanceBytes = sizeof(Mat4x4) * static_cast<VkDeviceSize>(std::max(batch.maxGeneratedInstances, 1u));
+    const VkDeviceSize indirectBytes = sizeof(VkDrawIndexedIndirectCommand);
+
+    auto ensureBuffer = [this](VulkanBuffer& buffer, VkDeviceSize bytes, VkBufferUsageFlags usage)
+    {
+        if (buffer.buffer != VK_NULL_HANDLE && buffer.size >= bytes)
+        {
+            return;
+        }
+
+        if (buffer.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->RetireBuffer(m_currentFrame, buffer);
+        }
+
+        buffer = m_impl->memory.CreateBuffer(bytes, usage, MemoryLocation::HostCoherent);
+    };
+
+    ensureBuffer(
+        storedBatch.gpuTileDispatchBuffer,
+        dispatchBytes,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    ensureBuffer(
+        storedBatch.gpuTypeBuffer,
+        typeBytes,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    ensureBuffer(
+        storedBatch.gpuCounterBuffer,
+        counterBytes,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    ensureBuffer(
+        storedBatch.instanceBuffer,
+        instanceBytes,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    ensureBuffer(
+        storedBatch.gpuIndirectBuffer,
+        indirectBytes,
+        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+
+    if (storedBatch.gpuTileDispatchBuffer.mappedData != nullptr)
+    {
+        if (!storedBatch.gpuPayload.dispatchTiles.empty())
+        {
+            std::memcpy(
+                storedBatch.gpuTileDispatchBuffer.mappedData,
+                storedBatch.gpuPayload.dispatchTiles.data(),
+                sizeof(ProceduralGrassTileDispatchGPU) * storedBatch.gpuPayload.dispatchTiles.size());
+        }
+        else
+        {
+            ProceduralGrassTileDispatchGPU dummy{};
+            std::memcpy(storedBatch.gpuTileDispatchBuffer.mappedData, &dummy, sizeof(dummy));
+        }
+    }
+
+    if (storedBatch.gpuTypeBuffer.mappedData != nullptr)
+    {
+        std::memcpy(storedBatch.gpuTypeBuffer.mappedData, &storedBatch.gpuPayload.type, sizeof(storedBatch.gpuPayload.type));
+    }
+
+    if (storedBatch.gpuCounterBuffer.mappedData != nullptr)
+    {
+        const ProceduralGrassComputeCounterGPU resetCounter{};
+        std::memcpy(storedBatch.gpuCounterBuffer.mappedData, &resetCounter, sizeof(resetCounter));
+    }
+
+    if (storedBatch.gpuIndirectBuffer.mappedData != nullptr)
+    {
+        VkDrawIndexedIndirectCommand cmd{};
+        cmd.indexCount = storedBatch.indexCount;
+        cmd.instanceCount = 0u;
+        cmd.firstIndex = storedBatch.firstIndex;
+        cmd.vertexOffset = storedBatch.vertexOffset;
+        cmd.firstInstance = 0u;
+        std::memcpy(storedBatch.gpuIndirectBuffer.mappedData, &cmd, sizeof(cmd));
+    }
+
+    storedBatch.resolvedState.instanceBuffer = storedBatch.instanceBuffer.buffer;
+    storedBatch.resolvedStateDirty = true;
+
+    if (m_impl->proceduralGrassComputeSetLayout == VK_NULL_HANDLE
+        || m_impl->proceduralGrassComputePipelineLayout == VK_NULL_HANDLE
+        || m_impl->proceduralGrassComputePipeline == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    if (!m_impl->proceduralGrassComputeDescriptorPool.IsInitialized())
+    {
+        DescriptorPoolConfig poolConfig{};
+        poolConfig.maxSets = 1024u;
+        poolConfig.maxStorageBuffers = 8192u;
+        if (!m_impl->proceduralGrassComputeDescriptorPool.Initialize(&m_impl->device, poolConfig))
+        {
+            return;
+        }
+    }
+
+    if (storedBatch.gpuComputeSet == VK_NULL_HANDLE)
+    {
+        storedBatch.gpuComputeSet = m_impl->proceduralGrassComputeDescriptorPool.AllocateSet(
+            m_impl->proceduralGrassComputeSetLayout);
+    }
+    if (storedBatch.gpuComputeSet == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    VkDescriptorBufferInfo tileInfo{};
+    tileInfo.buffer = storedBatch.gpuTileDispatchBuffer.buffer;
+    tileInfo.offset = 0;
+    tileInfo.range = dispatchBytes;
+
+    VkDescriptorBufferInfo typeInfo{};
+    typeInfo.buffer = storedBatch.gpuTypeBuffer.buffer;
+    typeInfo.offset = 0;
+    typeInfo.range = typeBytes;
+
+    VkDescriptorBufferInfo instanceInfo{};
+    instanceInfo.buffer = storedBatch.instanceBuffer.buffer;
+    instanceInfo.offset = 0;
+    instanceInfo.range = instanceBytes;
+
+    VkDescriptorBufferInfo counterInfo{};
+    counterInfo.buffer = storedBatch.gpuCounterBuffer.buffer;
+    counterInfo.offset = 0;
+    counterInfo.range = counterBytes;
+
+    VkDescriptorBufferInfo indirectInfo{};
+    indirectInfo.buffer = storedBatch.gpuIndirectBuffer.buffer;
+    indirectInfo.offset = 0;
+    indirectInfo.range = indirectBytes;
+
+    VkWriteDescriptorSet writes[5]{};
+
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = storedBatch.gpuComputeSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[0].pBufferInfo = &tileInfo;
+
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = storedBatch.gpuComputeSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &typeInfo;
+
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = storedBatch.gpuComputeSet;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[2].pBufferInfo = &instanceInfo;
+
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = storedBatch.gpuComputeSet;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &counterInfo;
+
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = storedBatch.gpuComputeSet;
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &indirectInfo;
+
+    vkUpdateDescriptorSets(m_impl->device.Device(), 5u, writes, 0u, nullptr);
 }
 
 void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
@@ -8994,7 +9527,125 @@ void Renderer::DrawSubmittedBindlessMeshes()
             VkBuffer lastGrassIndexBuffer = VK_NULL_HANDLE;
             VkBuffer lastGrassInstanceBuffer = VK_NULL_HANDLE;
 
-            for (const Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
+            auto recordProceduralGrassCompute = [&](Impl::GrassRenderBatch& batch)
+            {
+                if (!batch.gpuProcedural || batch.gpuGenerationRecordedThisFrame)
+                {
+                    return;
+                }
+
+                if (m_impl->proceduralGrassComputePipeline == VK_NULL_HANDLE
+                    || m_impl->proceduralGrassComputePipelineLayout == VK_NULL_HANDLE
+                    || batch.gpuComputeSet == VK_NULL_HANDLE
+                    || batch.gpuTileDispatchBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuTypeBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuCounterBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuIndirectBuffer.buffer == VK_NULL_HANDLE
+                    || batch.instanceBuffer.buffer == VK_NULL_HANDLE)
+                {
+                    return;
+                }
+
+                if (batch.gpuCounterBuffer.mappedData != nullptr)
+                {
+                    const ProceduralGrassComputeCounterGPU counterReset{};
+                    std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+                }
+                if (batch.gpuIndirectBuffer.mappedData != nullptr)
+                {
+                    VkDrawIndexedIndirectCommand cmdReset{};
+                    cmdReset.indexCount = batch.indexCount;
+                    cmdReset.instanceCount = 0u;
+                    cmdReset.firstIndex = batch.firstIndex;
+                    cmdReset.vertexOffset = batch.vertexOffset;
+                    cmdReset.firstInstance = 0u;
+                    std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+                }
+
+                VkBufferMemoryBarrier2 preBarriers[3]{};
+                auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+                {
+                    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    barrier.buffer = buffer;
+                    barrier.offset = 0;
+                    barrier.size = VK_WHOLE_SIZE;
+                };
+                fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
+                fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
+                fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+
+                VkDependencyInfo preDep{};
+                preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                preDep.bufferMemoryBarrierCount = 3u;
+                preDep.pBufferMemoryBarriers = preBarriers;
+                vkCmdPipelineBarrier2(vkCmd, &preDep);
+
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->proceduralGrassComputePipeline);
+                VkDescriptorSet sets[2] = { m_impl->bindless.Set0(), batch.gpuComputeSet };
+                vkCmdBindDescriptorSets(
+                    vkCmd,
+                    VK_PIPELINE_BIND_POINT_COMPUTE,
+                    m_impl->proceduralGrassComputePipelineLayout,
+                    0,
+                    2,
+                    sets,
+                    0,
+                    nullptr);
+
+                ProceduralGrassComputePushConstants pc{};
+                std::memcpy(pc.terrainWorld, batch.gpuPayload.terrainWorld.Data(), sizeof(pc.terrainWorld));
+                pc.terrainWidth = batch.gpuPayload.terrainWidth;
+                pc.terrainLength = batch.gpuPayload.terrainLength;
+                pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
+                pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+                pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
+                pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
+                pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->proceduralGrassComputePipelineLayout,
+                    VK_SHADER_STAGE_COMPUTE_BIT,
+                    0,
+                    sizeof(pc),
+                    &pc);
+
+                const u32 tileCount = std::max(pc.tileCount, 1u);
+                const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
+                const u32 groupX = (tileCount + 7u) / 8u;
+                const u32 groupY = (candidateCount + 7u) / 8u;
+                vkCmdDispatch(vkCmd, groupX, groupY, 1u);
+
+                VkBufferMemoryBarrier2 postBarriers[3]{};
+                auto fillPostBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+                {
+                    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+                    barrier.buffer = buffer;
+                    barrier.offset = 0;
+                    barrier.size = VK_WHOLE_SIZE;
+                };
+                fillPostBarrier(postBarriers[0], batch.instanceBuffer.buffer);
+                fillPostBarrier(postBarriers[1], batch.gpuCounterBuffer.buffer);
+                fillPostBarrier(postBarriers[2], batch.gpuIndirectBuffer.buffer);
+
+                VkDependencyInfo postDep{};
+                postDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                postDep.bufferMemoryBarrierCount = 3u;
+                postDep.pBufferMemoryBarriers = postBarriers;
+                vkCmdPipelineBarrier2(vkCmd, &postDep);
+
+                batch.gpuGenerationRecordedThisFrame = true;
+            };
+
+            for (Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
             {
                 if (batch == nullptr)
                 {
@@ -9075,17 +9726,26 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     lastGrassInstanceBuffer = resolved.instanceBuffer;
                 }
 
-                m_impl->RecordSceneDrawCommand(batch->instanceCount);
+                recordProceduralGrassCompute(*batch);
+
+                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
                 GPU_SCOPED_TIMER(vkCmd, "Grass main pass");
                 {
                     ZoneScopedN("GrassDrawCalls");
-                    vkCmdDrawIndexed(
-                        vkCmd,
-                        resolved.indexCount,
-                        resolved.instanceCount,
-                        resolved.firstIndex,
-                        resolved.vertexOffsetIndex,
-                        0);
+                    if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+                    {
+                        vkCmdDrawIndexedIndirect(vkCmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+                    }
+                    else
+                    {
+                        vkCmdDrawIndexed(
+                            vkCmd,
+                            resolved.indexCount,
+                            resolved.instanceCount,
+                            resolved.firstIndex,
+                            resolved.vertexOffsetIndex,
+                            0);
+                    }
                 }
             }
 
@@ -9813,7 +10473,125 @@ void Renderer::DrawSubmittedBindlessMeshes()
             VkBuffer lastGrassIndexBuffer = VK_NULL_HANDLE;
             VkBuffer lastGrassInstanceBuffer = VK_NULL_HANDLE;
 
-            for (const Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
+            auto recordProceduralGrassCompute = [&](Impl::GrassRenderBatch& batch)
+            {
+                if (!batch.gpuProcedural || batch.gpuGenerationRecordedThisFrame)
+                {
+                    return;
+                }
+
+                if (m_impl->proceduralGrassComputePipeline == VK_NULL_HANDLE
+                    || m_impl->proceduralGrassComputePipelineLayout == VK_NULL_HANDLE
+                    || batch.gpuComputeSet == VK_NULL_HANDLE
+                    || batch.gpuTileDispatchBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuTypeBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuCounterBuffer.buffer == VK_NULL_HANDLE
+                    || batch.gpuIndirectBuffer.buffer == VK_NULL_HANDLE
+                    || batch.instanceBuffer.buffer == VK_NULL_HANDLE)
+                {
+                    return;
+                }
+
+                if (batch.gpuCounterBuffer.mappedData != nullptr)
+                {
+                    const ProceduralGrassComputeCounterGPU counterReset{};
+                    std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+                }
+                if (batch.gpuIndirectBuffer.mappedData != nullptr)
+                {
+                    VkDrawIndexedIndirectCommand cmdReset{};
+                    cmdReset.indexCount = batch.indexCount;
+                    cmdReset.instanceCount = 0u;
+                    cmdReset.firstIndex = batch.firstIndex;
+                    cmdReset.vertexOffset = batch.vertexOffset;
+                    cmdReset.firstInstance = 0u;
+                    std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+                }
+
+                VkBufferMemoryBarrier2 preBarriers[3]{};
+                auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+                {
+                    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    barrier.buffer = buffer;
+                    barrier.offset = 0;
+                    barrier.size = VK_WHOLE_SIZE;
+                };
+                fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
+                fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
+                fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+
+                VkDependencyInfo preDep{};
+                preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                preDep.bufferMemoryBarrierCount = 3u;
+                preDep.pBufferMemoryBarriers = preBarriers;
+                vkCmdPipelineBarrier2(vkCmd, &preDep);
+
+                vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->proceduralGrassComputePipeline);
+                VkDescriptorSet sets[2] = { m_impl->bindless.Set0(), batch.gpuComputeSet };
+                vkCmdBindDescriptorSets(
+                    vkCmd,
+                    VK_PIPELINE_BIND_POINT_COMPUTE,
+                    m_impl->proceduralGrassComputePipelineLayout,
+                    0,
+                    2,
+                    sets,
+                    0,
+                    nullptr);
+
+                ProceduralGrassComputePushConstants pc{};
+                std::memcpy(pc.terrainWorld, batch.gpuPayload.terrainWorld.Data(), sizeof(pc.terrainWorld));
+                pc.terrainWidth = batch.gpuPayload.terrainWidth;
+                pc.terrainLength = batch.gpuPayload.terrainLength;
+                pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
+                pc.tileCount = static_cast<u32>(batch.gpuPayload.dispatchTiles.size());
+                pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
+                pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
+                pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+
+                vkCmdPushConstants(
+                    vkCmd,
+                    m_impl->proceduralGrassComputePipelineLayout,
+                    VK_SHADER_STAGE_COMPUTE_BIT,
+                    0,
+                    sizeof(pc),
+                    &pc);
+
+                const u32 tileCount = std::max(pc.tileCount, 1u);
+                const u32 candidateCount = std::max(batch.gpuPayload.type.candidatesPerTile, 1u);
+                const u32 groupX = (tileCount + 7u) / 8u;
+                const u32 groupY = (candidateCount + 7u) / 8u;
+                vkCmdDispatch(vkCmd, groupX, groupY, 1u);
+
+                VkBufferMemoryBarrier2 postBarriers[3]{};
+                auto fillPostBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
+                {
+                    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+                    barrier.buffer = buffer;
+                    barrier.offset = 0;
+                    barrier.size = VK_WHOLE_SIZE;
+                };
+                fillPostBarrier(postBarriers[0], batch.instanceBuffer.buffer);
+                fillPostBarrier(postBarriers[1], batch.gpuCounterBuffer.buffer);
+                fillPostBarrier(postBarriers[2], batch.gpuIndirectBuffer.buffer);
+
+                VkDependencyInfo postDep{};
+                postDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                postDep.bufferMemoryBarrierCount = 3u;
+                postDep.pBufferMemoryBarriers = postBarriers;
+                vkCmdPipelineBarrier2(vkCmd, &postDep);
+
+                batch.gpuGenerationRecordedThisFrame = true;
+            };
+
+            for (Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
             {
                 if (batch == nullptr)
                 {
@@ -9889,15 +10667,24 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     lastGrassInstanceBuffer = resolved.instanceBuffer;
                 }
 
-                m_impl->RecordSceneDrawCommand(batch->instanceCount);
+                recordProceduralGrassCompute(*batch);
+
+                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
                 GPU_SCOPED_TIMER(vkCmd, "Grass gbuffer pass");
-                vkCmdDrawIndexed(
-                    vkCmd,
-                    resolved.indexCount,
-                    resolved.instanceCount,
-                    resolved.firstIndex,
-                    resolved.vertexOffsetIndex,
-                    0);
+                if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+                {
+                    vkCmdDrawIndexedIndirect(vkCmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+                }
+                else
+                {
+                    vkCmdDrawIndexed(
+                        vkCmd,
+                        resolved.indexCount,
+                        resolved.instanceCount,
+                        resolved.firstIndex,
+                        resolved.vertexOffsetIndex,
+                        0);
+                }
             }
 
             vkCmdEndRendering(vkCmd);

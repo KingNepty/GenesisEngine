@@ -143,6 +143,12 @@ enum class GrassLayerBlendMode : u32
     WeightedSum
 };
 
+enum class GrassGenerationMode : u32
+{
+    CPU = 0u,
+    GPUCompute = 1u,
+};
+
 struct GrassLayerMask
 {
     int layerIndex = -1;
@@ -305,6 +311,59 @@ struct GrassInstanceGPU
     float pad[3] = {};
 };
 
+struct GrassTileDispatchGPU
+{
+    i32 tileX = 0;
+    i32 tileZ = 0;
+    u32 grassTypeIndex = 0u;
+    u32 seed = 0u;
+};
+
+struct GrassTypeGPU
+{
+    u32 seed = 0u;
+    u32 candidatesPerTile = 0u;
+    u32 densityMapTextureIndex = kInvalidIndex;
+    u32 terrainLayerMaskCount = 0u;
+
+    f32 tileSize = 1.0f;
+    f32 density = 1.0f;
+    f32 cullDistance = 0.0f;
+    f32 patchScale = 0.0f;
+
+    f32 patchThreshold = 0.0f;
+    f32 minScale = 1.0f;
+    f32 maxScale = 1.0f;
+    f32 minHeight = -1000.0f;
+
+    f32 maxHeight = 1000.0f;
+    f32 minSlope = 0.0f;
+    f32 maxSlope = 90.0f;
+    f32 padding0 = 0.0f;
+
+    i32 terrainLayerIndices[4] = { -1, -1, -1, -1 };
+    f32 terrainLayerMinWeights[4] = {};
+    f32 terrainLayerInfluences[4] = {};
+
+    u32 layerBlendMode = 0u;
+};
+
+struct GrassGenerationCounterGPU
+{
+    u32 instanceCount = 0u;
+    u32 droppedCount = 0u;
+};
+
+struct ProceduralGrassGpuTypeState
+{
+    std::vector<GrassTileDispatchGPU> dispatchTiles{};
+    u64 dispatchHash = 0ull;
+    u64 dispatchRevision = 0ull;
+    u64 lastSubmittedDispatchRevision = 0ull;
+    Asset::AssetHandleBase densityTexture = Asset::AssetHandleBase::Invalid();
+    u64 densityTextureRevision = 0ull;
+};
+
 struct GrassTileGenerationJob
 {
     TerrainHandle terrain = ECS::Entity::Invalid();
@@ -360,6 +419,7 @@ struct ProceduralGrassTile
     u64 lastSubmittedUploadRevision = 0ull;
     u32 lastSubmittedInstanceCapacity = 0u;
     u64 tileRevision = 1ull;
+    u32 lastTouchedFrame = 0u;
 
     bool dirty = true;
     bool visible = false;
@@ -842,6 +902,13 @@ struct TerrainFoliageComponent
         f32 proceduralAverageInstancesPerDraw = 0.0f;
         f32 proceduralGenerationCpuMs = 0.0f;
         f32 proceduralRenderSubmissionCpuMs = 0.0f;
+        u32 proceduralGrassDispatchCount = 0u;
+        u32 proceduralGrassComputeDispatchCount = 0u;
+        u32 proceduralGrassDroppedInstances = 0u;
+        u32 proceduralGrassGpuInstanceCapacity = 0u;
+        u32 proceduralGrassIndirectInstanceCount = 0u;
+        f32 proceduralGrassComputeGpuMs = 0.0f;
+        f32 proceduralGrassRenderGpuMs = 0.0f;
     };
 
     // FoliageWorld v2 logical layout:
@@ -877,6 +944,7 @@ struct TerrainFoliageComponent
 
     std::unordered_map<u32, std::unordered_map<ProceduralGrassTileKey, ProceduralGrassTile, ProceduralGrassTileKeyHasher>> proceduralTiles{};
     std::unordered_map<u32, std::vector<float>> proceduralDensityMaps{};
+    std::unordered_map<u32, ProceduralGrassGpuTypeState> proceduralGpuTypes{};
     std::unordered_map<u32, ProceduralGrassRenderGroupCache> proceduralRenderGroupCaches{};
     std::deque<GrassTileGenerationResult> proceduralQueuedTileResults{};
     std::unordered_set<ProceduralGrassQueuedResultKey, ProceduralGrassQueuedResultKeyHasher> proceduralQueuedResultSet{};
@@ -889,7 +957,12 @@ struct TerrainFoliageComponent
     u64 terrainPaintRevision = 1ull;
     u64 lastObservedTerrainHeightHash = 0ull;
     u64 lastObservedTerrainPaintHash = 0ull;
+    u64 lastObservedTerrainHeightDirtySignalHash = 0ull;
+    u64 lastObservedTerrainPaintDirtySignalHash = 0ull;
+    u32 proceduralTileUpdateFrame = 0u;
     ProceduralGrassStats proceduralGrassStats{};
+    GrassGenerationMode grassGenerationMode = GrassGenerationMode::GPUCompute;
+    u32 maxGeneratedGrassInstances = 262144u;
 
     PerformanceStats stats{};
 };
@@ -984,6 +1057,8 @@ struct TerrainComponent
     int                    selectedPaintLayer = -1;
     u32                    splatMapResolution = 512;
     std::vector<TerrainWeightmap> weightmaps{};
+    Asset::AssetHandleBase heightmapGpuTexture = Asset::AssetHandleBase::Invalid();
+    u64 heightmapGpuTextureRevision = 0ull;
     TerrainFoliageComponent foliage{};
 
     [[nodiscard]] u32 GetSampleCount() const

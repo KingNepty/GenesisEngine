@@ -1,4 +1,19 @@
-﻿## TODO - Grass Render State Resolve + Submission Hotpath Optimization (2026-05-17)
+﻿## TODO - Procedural Grass Tile Update CPU Hotspot (2026-05-17)
+
+### Plan
+- [x] Remove frame-global terrain height/paint full-buffer hashing from `UpdateProceduralGrassTiles` and replace with lightweight dirty-signal hashing over chunk/weightmap dirtiness metadata.
+- [x] Remove per-type `neededTiles` unordered-set churn and switch tile membership to frame-touch marking (`lastTouchedFrame`) plus erase-on-untouched sweep.
+- [x] Move procedural tile frustum tests into terrain-local space by transforming frustum planes once per update instead of transforming each tile bounds to world space.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added procedural dirty-signal tracking fields and tile frame-touch markers in foliage state.
+- `UpdateProceduralGrassTiles` now uses chunk/weightmap dirty signals to gate terrain/paint revision bumps, avoiding per-frame full `heightData` and weightmap payload hashing.
+- Replaced per-type `neededTiles` allocations/lookups with tile touch-frame marking and a single erase sweep.
+- Replaced per-tile `TransformBoundsToWorld` frustum checks with one-time world->local frustum plane transform and local AABB plane tests.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Grass Render State Resolve + Submission Hotpath Optimization (2026-05-17)
 
 ### Plan
 - [x] Add renderer-side `GrassResolvedRenderState` cache on HISM grass batches and mark it dirty only on mesh/material/shader/pipeline/instance/LOD-affecting changes.
@@ -12,6 +27,28 @@
 - `DrawSubmittedGrassBatches()` now builds a submitted-batch pointer list once, resolves state only when dirty, and sorts only when batch membership/order or render-state revisions change.
 - Grass loops in shadow/main/gbuffer passes now consume the resolved batch list and skip redundant binds by tracking last-bound pipeline/descriptors/vertex/index/instance buffers.
 - Compatibility `SubmitGrassBatch(...)` now uses deterministic state-based batch keys and hashed instance revisions, enabling stable batch reuse and reducing redundant draw splitting.
+
+# TODO - Procedural Grass v2 GPU Compute + Indirect Rendering (2026-05-17)
+
+## Plan
+- [x] Add procedural grass generation mode contract (`CPU`, `GPUCompute`) with default `GPUCompute`, plus shared GPU input structs (tile dispatch, grass type params, generation counter).
+- [x] Extend terrain/foliage runtime state with GPU-visible dispatch lists, per-type generation settings hashes, and debug counters (dispatch count, generated count, dropped count, indirect instance count, CPU/GPU times).
+- [x] Keep CPU responsibility to visible-tile selection + dispatch-list build/upload gating; remove CPU dense candidate transform generation in GPU mode.
+- [x] Add renderer-side procedural grass GPU pipeline: compute shader, descriptor set/layout/pipeline, persistent buffers (tile dispatch, type params, instance output, counter, indirect command).
+- [x] Add compute dispatch orchestration with explicit buffer barriers (reset -> compute write -> draw indirect/vertex read).
+- [x] Render GPU-generated grass through dedicated grass path using `vkCmdDrawIndexedIndirect` and GPU-written `instanceCount`.
+- [x] Keep existing CPU procedural path as fallback/debug comparison mode.
+- [x] Add terrain heightmap GPU sampling input for compute path and hook terrain weightmap + density map sampling for spawn rejection.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor` and ensure no Vulkan lifetime/sync regressions.
+
+## Review
+- Added `GrassGenerationMode` (`CPU` / `GPUCompute`) and defaulted foliage to `GPUCompute` with retained CPU fallback code path.
+- Added shared procedural grass GPU contracts in scene + renderer (`GrassTileDispatchGPU`, `GrassTypeGPU`, counter payloads, per-type GPU dispatch state).
+- Refactored `UpdateProceduralGrassTiles(...)` to keep CPU-only tile visibility/dispatch building in GPU mode while skipping CPU candidate transform generation.
+- Added runtime upload seams for terrain height and per-type procedural density textures (runtime bindless texture indices reused across updates).
+- Added renderer API `SubmitProceduralGrassGpuBatch(...)`, persistent GPU buffers (dispatch/type/instance/counter/indirect), compute descriptor wiring, and compute pipeline setup/teardown.
+- Added compute shader `ProceduralGrassGenerate.comp.glsl` and integrated shader compilation in renderer CMake.
+- Added compute dispatch + buffer barriers in shadow/main/gbuffer grass draw paths and switched GPU procedural grass draws to `vkCmdDrawIndexedIndirect`.
 - Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
 
 ## TODO - HISM Foliage CPU Cache Optimization (2026-05-17)

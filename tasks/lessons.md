@@ -2,6 +2,19 @@
 
 ---
 
+### Scene/ProceduralGrass - Tile Update Must Not Hash Full Terrain Payload Every Frame
+
+WRONG:
+Computing full-buffer hashes of `terrain.heightData` and all terrain weightmap payloads every frame inside `UpdateProceduralGrassTiles` to detect edits. On large terrains this alone can consume multi-millisecond CPU time even when the scene is steady.
+
+CORRECT:
+Gate procedural grass terrain/paint invalidation using lightweight dirty-signal hashes derived from existing chunk and weightmap dirty metadata, and update tile dirtiness/revisions from those signals.
+
+RULE:
+Per-frame procedural grass update paths must never scan/hash full terrain height or paint buffers in steady state; change detection must be metadata-driven.
+
+---
+
 ### SceneSerializer/Foliage - New FoliageRenderType Values Must Be Added to the TFT Deserializer Switch
 
 WRONG:

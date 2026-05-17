@@ -306,6 +306,60 @@ struct GrassRenderBatchDesc
     bool            castShadows = false;
 };
 
+struct ProceduralGrassTileDispatchGPU
+{
+    i32 tileX = 0;
+    i32 tileZ = 0;
+    u32 grassTypeIndex = 0u;
+    u32 seed = 0u;
+};
+
+struct ProceduralGrassTypeGPU
+{
+    u32 seed = 0u;
+    u32 candidatesPerTile = 0u;
+    u32 densityMapTextureIndex = Genesis::kInvalidIndex;
+    u32 terrainLayerMaskCount = 0u;
+
+    f32 tileSize = 1.0f;
+    f32 density = 1.0f;
+    f32 cullDistance = 0.0f;
+    f32 patchScale = 0.0f;
+
+    f32 patchThreshold = 0.0f;
+    f32 minScale = 1.0f;
+    f32 maxScale = 1.0f;
+    f32 minHeight = -1000.0f;
+
+    f32 maxHeight = 1000.0f;
+    f32 minSlope = 0.0f;
+    f32 maxSlope = 90.0f;
+    f32 padding0 = 0.0f;
+
+    i32 terrainLayerIndices[4] = { -1, -1, -1, -1 };
+    f32 terrainLayerMinWeights[4] = {};
+    f32 terrainLayerInfluences[4] = {};
+
+    u32 layerBlendMode = 0u;
+};
+
+struct ProceduralGrassGpuBatchDesc
+{
+    GrassRenderBatchDesc draw{};
+    Span<const ProceduralGrassTileDispatchGPU> dispatchTiles{};
+    ProceduralGrassTypeGPU type{};
+
+    Mat4x4 terrainWorld = Mat4x4::Identity();
+    f32 terrainWidth = 1.0f;
+    f32 terrainLength = 1.0f;
+    f32 terrainMaxHeight = 1.0f;
+
+    u32 terrainHeightTextureIndex = Genesis::kInvalidIndex;
+    u32 terrainWeightTextureIndex = Genesis::kInvalidIndex;
+    u32 maxGeneratedInstances = 0u;
+    u64 generationRevision = 0ull;
+};
+
 struct FoliageHismDrawDesc
 {
     using MaterialType = BindlessMeshDrawDesc::MaterialType;
@@ -693,6 +747,9 @@ public:
     /// @brief Queues a batched grass draw for the current frame.
     /// @details One submitted batch represents many grass instances sharing mesh/material/shader state.
     void SubmitGrassBatch(const GrassRenderBatchDesc& batch);
+
+    /// @brief Queues GPU-generated procedural grass (compute generation + indirect rendering).
+    void SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& batch);
 
     /// @brief Queues one HISM foliage leaf draw for the current frame.
     /// @details Renderer-owned cluster buffers are only re-uploaded when `uploadRevision` changes.

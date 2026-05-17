@@ -71,6 +71,8 @@ set(SHADER_SOURCES
     Triangle.frag.glsl
     Bindless.vert.glsl
     BindlessSkinned.vert.glsl
+    BindlessGrass.vert.glsl
+    BindlessGrassShadow.vert.glsl
     Bindless.frag.glsl
     Terrain.vert.glsl
     Terrain.frag.glsl
@@ -103,6 +105,7 @@ set(SHADER_SOURCES
     RTShadow.comp.glsl
     ShadowTemporalAccum.comp.glsl
     ShadowSpatialDenoise.comp.glsl
+    ProceduralGrassGenerate.comp.glsl
 )
 
 set(SHADER_SPV_OUTPUTS "")
