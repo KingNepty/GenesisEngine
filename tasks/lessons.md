@@ -2,6 +2,24 @@
 
 ---
 
+### Editor/Viewport - Image Item Owns Mouse Input And Gizmo Clip Contract
+
+WRONG:
+Using viewport window hover/focus as mouse ownership for camera wheel/pan/look, or drawing ImGuizmo after
+popping the visible viewport image clip rect. Hovered editor panels can leak wheel input into viewport camera movement,
+and centered/cropped viewport modes can let gizmos draw over neighboring panels.
+
+CORRECT:
+Source viewport mouse ownership from a real input item covering the rendered viewport image, claim wheel keys on that
+item, keep camera mouse controls gated by that ownership with an active-drag latch, and draw ImGuizmo while the
+image-space clip rect is active.
+
+RULE:
+Viewport mouse input and viewport overlays must be image-rect owned. Window focus may gate keyboard camera input, but
+wheel/mouse camera controls and ImGuizmo visibility must stay scoped to the rendered viewport image.
+
+---
+
 ### Rendering/ProceduralGrass - Terrain Layer Exclusions Must Be Evaluated Before Inclusion Density
 
 WRONG:

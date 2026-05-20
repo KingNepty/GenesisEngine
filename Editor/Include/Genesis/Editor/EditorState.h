@@ -64,9 +64,10 @@ struct EditorState
     f32             rotateSnapIncrementDegrees = 15.0f;
     f32             scaleSnapIncrement = 0.1f;
 
-    bool viewportHovered  = false;
-    bool viewportFocused  = false;
-    bool sceneDirty       = false;
+    bool viewportHovered    = false;
+    bool viewportMouseOwned = false;
+    bool viewportFocused    = false;
+    bool sceneDirty         = false;
     f32  viewportScreenX  = 0.0f;
     f32  viewportScreenY  = 0.0f;
     f32  viewportWidth    = 800.0f;

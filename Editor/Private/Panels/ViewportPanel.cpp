@@ -1401,34 +1401,55 @@ void ViewportPanel::Draw(EditorState& state,
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::Begin("Viewport", pOpen);
 
-    // Track hover / focus for input routing.
-    state.viewportHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+    // Track focus here; mouse ownership is sourced from the rendered viewport image item below.
+    state.viewportHovered = false;
+    state.viewportMouseOwned = false;
     state.viewportFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
-    const ImVec4 toolbarBg(0.15f, 0.16f, 0.18f, 1.0f);
-    const ImVec4 buttonBg(0.20f, 0.22f, 0.25f, 1.0f);
-    const ImVec4 buttonHover(0.27f, 0.30f, 0.34f, 1.0f);
-    const ImVec4 buttonActive(0.23f, 0.45f, 0.72f, 1.0f);
-    const ImVec4 toolbarBorder(0.30f, 0.32f, 0.36f, 1.0f);
+    const ImVec4 toolbarBg(0.105f, 0.112f, 0.122f, 1.0f);
+    const ImVec4 buttonBg(0.145f, 0.155f, 0.170f, 1.0f);
+    const ImVec4 buttonHover(0.205f, 0.225f, 0.250f, 1.0f);
+    const ImVec4 buttonActive(0.18f, 0.39f, 0.68f, 1.0f);
+    const ImVec4 buttonActiveHover(0.22f, 0.47f, 0.78f, 1.0f);
+    const ImVec4 toolbarBorder(0.20f, 0.22f, 0.25f, 1.0f);
+    const f32 toolbarButtonHeight = 28.0f;
 
     const auto drawToolbarButton = [&](const char* label,
                                        bool active,
                                        ImVec2 size = ImVec2(0.0f, 0.0f)) -> bool
     {
+        if (size.y <= 0.0f)
+        {
+            size.y = toolbarButtonHeight;
+        }
         ImGui::PushStyleColor(ImGuiCol_Button, active ? buttonActive : buttonBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? buttonActive : buttonHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? buttonActiveHover : buttonHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, buttonActive);
         const bool pressed = ImGui::Button(label, size);
         ImGui::PopStyleColor(3);
         return pressed;
     };
 
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    const auto drawToolbarGroupGap = [&]()
+    {
+        ImGui::SameLine(0.0f, 10.0f);
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(
+            ImVec2(cursor.x, cursor.y + 4.0f),
+            ImVec2(cursor.x, cursor.y + toolbarButtonHeight - 4.0f),
+            ImGui::GetColorU32(ImVec4(0.30f, 0.32f, 0.35f, 0.55f)),
+            1.0f);
+        ImGui::Dummy(ImVec2(1.0f, toolbarButtonHeight));
+        ImGui::SameLine(0.0f, 10.0f);
+    };
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, toolbarBorder);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, toolbarBg);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
-    const f32 toolbarHeight = ImGui::GetFrameHeight() + 10.0f;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
+    const f32 toolbarHeight = toolbarButtonHeight + 12.0f;
     ImGui::BeginChild("##ViewportToolbar",
                       ImVec2(0.0f, toolbarHeight),
                       true,
@@ -1455,7 +1476,7 @@ void ViewportPanel::Draw(EditorState& state,
         ImGui::EndPopup();
     }
 
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, 5.0f);
 
     const char* spaceLabel = (state.gizmoSpace == GizmoSpace::World)
         ? ICON_TEXT(ICON_FA_GLOBE, "Global") " " ICON_FA_CHEVRON_DOWN
@@ -1477,40 +1498,36 @@ void ViewportPanel::Draw(EditorState& state,
         ImGui::EndPopup();
     }
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
+    drawToolbarGroupGap();
 
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_ARROWS, "Move"), state.gizmoOp == GizmoOperation::Translate, ImVec2(58.0f, 0.0f)))
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_ARROWS, "Move"), state.gizmoOp == GizmoOperation::Translate, ImVec2(62.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Translate;
     }
-    ImGui::SameLine();
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_ROTATE_RIGHT, "Rotate"), state.gizmoOp == GizmoOperation::Rotate, ImVec2(62.0f, 0.0f)))
+    ImGui::SameLine(0.0f, 5.0f);
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_ROTATE_RIGHT, "Rotate"), state.gizmoOp == GizmoOperation::Rotate, ImVec2(70.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Rotate;
     }
-    ImGui::SameLine();
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_EXPAND, "Scale"), state.gizmoOp == GizmoOperation::Scale, ImVec2(58.0f, 0.0f)))
+    ImGui::SameLine(0.0f, 5.0f);
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_EXPAND, "Scale"), state.gizmoOp == GizmoOperation::Scale, ImVec2(62.0f, 0.0f)))
     {
         state.gizmoOp = GizmoOperation::Scale;
     }
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
+    drawToolbarGroupGap();
 
     if (drawToolbarButton(ICON_TEXT(ICON_FA_GRID, "Grid"), preferences.showGrid, ImVec2(55.0f, 0.0f)))
     {
         preferences.showGrid = !preferences.showGrid;
     }
-    ImGui::SameLine();
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_MAGNET, "Snap"), state.gizmoSnapEnabled, ImVec2(55.0f, 0.0f)))
+    ImGui::SameLine(0.0f, 5.0f);
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_MAGNET, "Snap"), state.gizmoSnapEnabled, ImVec2(58.0f, 0.0f)))
     {
         state.gizmoSnapEnabled = !state.gizmoSnapEnabled;
     }
-    ImGui::SameLine();
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_FORWARD_STEP, "Step") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(64.0f, 0.0f)))
+    ImGui::SameLine(0.0f, 5.0f);
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_FORWARD_STEP, "Step") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(74.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportSnapPopup");
     }
@@ -1540,8 +1557,8 @@ void ViewportPanel::Draw(EditorState& state,
         ImGui::EndPopup();
     }
 
-    ImGui::SameLine();
-    if (drawToolbarButton(ICON_TEXT(ICON_FA_GEAR, "Settings") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(88.0f, 0.0f)))
+    drawToolbarGroupGap();
+    if (drawToolbarButton(ICON_TEXT(ICON_FA_GEAR, "Settings") " " ICON_FA_CHEVRON_DOWN, false, ImVec2(98.0f, 0.0f)))
     {
         ImGui::OpenPopup("##ViewportSettingsPopup");
     }
@@ -1566,7 +1583,7 @@ void ViewportPanel::Draw(EditorState& state,
     }
 
     ImGui::EndChild();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
 
     const ImVec2 viewportRegionMin = ImGui::GetCursorScreenPos();
@@ -1756,6 +1773,17 @@ void ViewportPanel::Draw(EditorState& state,
     const ImVec2 imageMin = ImGui::GetItemRectMin();
     const ImVec2 imageMax = ImGui::GetItemRectMax();
 
+    ImGui::SetCursorScreenPos(imageMin);
+    ImGui::InvisibleButton("##ViewportMouseOwner", ImVec2(viewportWidth, viewportHeight));
+    const bool viewportItemHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    state.viewportHovered = viewportItemHovered;
+    state.viewportMouseOwned = viewportItemHovered;
+    if (viewportItemHovered)
+    {
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+    }
+
     state.viewportScreenX = imageMin.x;
     state.viewportScreenY = imageMin.y;
 
@@ -1901,7 +1929,6 @@ void ViewportPanel::Draw(EditorState& state,
         selectionSystem.CancelPointerDrag();
     }
 
-    const bool viewportItemHovered = ImGui::IsItemHovered();
     if (viewportItemHovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
     {
         ImGui::SetWindowFocus();
@@ -1913,8 +1940,8 @@ void ViewportPanel::Draw(EditorState& state,
             const f32 localX = mousePos.x - imageMin.x;
             const f32 localY = mousePos.y - imageMin.y;
 
-            const bool insideImage = mousePos.x >= imageMin.x && mousePos.x <= imageMax.x &&
-                                     mousePos.y >= imageMin.y && mousePos.y <= imageMax.y;
+            const bool insideImage = mousePos.x >= imageMin.x && mousePos.x <= imageMax.x
+                                  && mousePos.y >= imageMin.y && mousePos.y <= imageMax.y;
 
             if (insideImage)
             {
@@ -1934,8 +1961,8 @@ void ViewportPanel::Draw(EditorState& state,
         if (!selectionSystem.FinishPointerDrag(camera.GetCamera(), state))
         {
             const ImVec2 mousePos = ImGui::GetMousePos();
-            const bool insideImage = mousePos.x >= imageMin.x && mousePos.x <= imageMax.x &&
-                                     mousePos.y >= imageMin.y && mousePos.y <= imageMax.y;
+            const bool insideImage = mousePos.x >= imageMin.x && mousePos.x <= imageMax.x
+                                  && mousePos.y >= imageMin.y && mousePos.y <= imageMax.y;
             if (insideImage)
             {
                 u32 pickX = static_cast<u32>(mousePos.x - imageMin.x);
@@ -2010,8 +2037,6 @@ void ViewportPanel::Draw(EditorState& state,
             viewportHeight);
     }
 
-            overlayDrawList->PopClipRect();
-
     if (registry != nullptr)
     {
         gizmos.Draw(state,
@@ -2027,6 +2052,8 @@ void ViewportPanel::Draw(EditorState& state,
                     gizmoRectWidth,
                     gizmoRectHeight);
     }
+
+    overlayDrawList->PopClipRect();
 
     ImGui::End();
     ImGui::PopStyleVar();

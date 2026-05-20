@@ -8651,6 +8651,21 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - [x] Validate with focused build: cmake --build build --config Debug --target GenesisEditor.
 
 
+## TODO - Viewport Input Ownership And Gizmo Clipping Fix (2026-05-20)
+
+### Plan
+- [x] Add explicit viewport mouse ownership sourced from the rendered viewport image item.
+- [x] Gate editor camera mouse controls by viewport mouse ownership while preserving keyboard focus behavior.
+- [x] Clip ImGuizmo drawing to the visible viewport image rect, including `Original Centered`.
+- [x] Add regression-prevention lesson and validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Root cause: viewport camera input was gated by viewport window hover/focus instead of ownership of the rendered image item, so focused viewport state could consume global scroll while another panel was under the cursor.
+- Added `EditorState::viewportMouseOwned`, sourced from a transparent input item over the viewport image, and claimed wheel key ownership on that item.
+- Camera wheel/pan/look now require viewport mouse ownership, while keyboard movement still follows viewport focus. RMB/MMB drags that start over the viewport continue until release.
+- Kept ImGuizmo inside the viewport image clip rect while preserving the existing virtual full-render rect for `Original Centered` projection/crop alignment.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 ## TODO - Foliage HISM Transform Space Fix (2026-05-17)
 
 ### Plan

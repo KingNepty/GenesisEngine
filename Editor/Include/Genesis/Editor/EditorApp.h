@@ -10,6 +10,7 @@
 #include <Genesis/Editor/EditorSelectionSystem.h>
 #include <Genesis/Editor/EditorCamera.h>
 #include <Genesis/Editor/EditorIconManager.h>
+#include <Genesis/Editor/PreviewRenderer.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/Gizmos.h>
 #include <Genesis/Editor/GizmoRenderer.h>
@@ -382,6 +383,7 @@ private:
     void DrawBrushSettings();
     void DrawTerrainPreview();
     void RenderTerrainBrushPreview(const TerrainBrushPreview& preview);
+    void DrawTerrainBrushHud();
     void BeginTerrainBrushStroke(ECS::Entity terrainEntity);
     void RecordTerrainSampleBeforeEdit(Scene::TerrainComponent& terrain, u32 index, f32 currentHeight);
     void EndTerrainBrushStroke();
@@ -499,6 +501,7 @@ private:
     SubMeshProxyStore m_subMeshProxyStore;
     EditorPreferences m_preferences;
     EditorIconManager m_toolbarIconManager;
+    PreviewRenderer   m_terrainPreviewRenderer;
 
     // ── Panels ───────────────────────────────────────────────────────────
     HierarchyPanel      m_hierarchyPanel;

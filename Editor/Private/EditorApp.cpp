@@ -1232,6 +1232,163 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
         ioSelectedAssetId);
 }
 
+[[nodiscard]] const char* GetTerrainAssetDisplayName(const Asset::AssetDatabase* assetDatabase,
+                                                     Asset::AssetID assetId,
+                                                     char* buffer,
+                                                     usize bufferSize)
+{
+    if (buffer == nullptr || bufferSize == 0u)
+    {
+        return "None";
+    }
+
+    std::snprintf(buffer, bufferSize, "None");
+    if (assetDatabase == nullptr || !assetId.IsValid())
+    {
+        return buffer;
+    }
+
+    const Asset::AssetDescriptor* descriptor = assetDatabase->FindByID(assetId);
+    if (descriptor == nullptr || descriptor->sourcePath[0] == '\0')
+    {
+        return buffer;
+    }
+
+    std::filesystem::path sourcePath(descriptor->sourcePath);
+    const std::string fileName = sourcePath.filename().string();
+    std::snprintf(buffer, bufferSize, "%s", fileName.empty() ? descriptor->sourcePath : fileName.c_str());
+    return buffer;
+}
+
+struct TerrainPanelCardStyle
+{
+    ImVec4 background = ImVec4(0.125f, 0.13f, 0.14f, 1.0f);
+    ImVec4 border = ImVec4(0.22f, 0.24f, 0.26f, 1.0f);
+};
+
+void BeginTerrainPanelCard(const char* id,
+                           const char* title,
+                           bool accent = false,
+                           ImVec2 size = ImVec2(0.0f, 0.0f))
+{
+    const TerrainPanelCardStyle cardStyle{
+        accent ? ImVec4(0.12f, 0.18f, 0.14f, 1.0f) : ImVec4(0.125f, 0.13f, 0.14f, 1.0f),
+        accent ? ImVec4(0.22f, 0.58f, 0.34f, 1.0f) : ImVec4(0.22f, 0.24f, 0.26f, 1.0f)
+    };
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, cardStyle.background);
+    ImGui::PushStyleColor(ImGuiCol_Border, cardStyle.border);
+    ImGui::BeginChild(id, size, true, ImGuiWindowFlags_AlwaysUseWindowPadding);
+
+    if (accent)
+    {
+        const ImVec2 min = ImGui::GetWindowPos();
+        const ImVec2 max(min.x + 3.0f, min.y + ImGui::GetWindowHeight());
+        ImGui::GetWindowDrawList()->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4(0.20f, 0.72f, 0.38f, 1.0f)), 7.0f);
+    }
+
+    ImGui::TextUnformatted(title);
+    ImGui::Separator();
+    ImGui::Spacing();
+}
+
+void EndTerrainPanelCard()
+{
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+    ImGui::Spacing();
+}
+
+[[nodiscard]] bool DrawTerrainSegmentButton(const char* label,
+                                            bool selected,
+                                            ImVec2 size,
+                                            ImVec4 accent = ImVec4(0.17f, 0.48f, 0.27f, 1.0f))
+{
+    const ImVec4 buttonBg = selected ? accent : ImVec4(0.15f, 0.15f, 0.15f, 1.0f);
+    const ImVec4 buttonHover = selected ? ImVec4(0.20f, 0.57f, 0.33f, 1.0f) : ImVec4(0.20f, 0.21f, 0.22f, 1.0f);
+    const ImVec4 buttonActive = selected ? ImVec4(0.13f, 0.39f, 0.23f, 1.0f) : ImVec4(0.24f, 0.25f, 0.27f, 1.0f);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 8.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, buttonBg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, buttonHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, buttonActive);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
+    return pressed;
+}
+
+[[nodiscard]] bool DrawTerrainToggleChip(const char* label, bool selected, ImVec2 size = ImVec2(0.0f, 0.0f))
+{
+    const ImVec4 active = ImVec4(0.18f, 0.42f, 0.72f, 1.0f);
+    const ImVec4 inactive = ImVec4(0.16f, 0.17f, 0.18f, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 6.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? active : inactive);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? ImVec4(0.22f, 0.50f, 0.82f, 1.0f) : ImVec4(0.22f, 0.23f, 0.25f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, active);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
+    return pressed;
+}
+
+[[nodiscard]] bool DrawTerrainPropertySlider(const char* label,
+                                             float& value,
+                                             float minValue,
+                                             float maxValue,
+                                             const char* format)
+{
+    bool changed = false;
+    const float valueWidth = 56.0f;
+    const float labelWidth = 86.0f;
+    const float sliderWidth = std::max(90.0f, ImGui::GetContentRegionAvail().x - labelWidth - valueWidth - ImGui::GetStyle().ItemSpacing.x * 2.0f);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", label);
+    ImGui::SameLine(labelWidth);
+    ImGui::SetNextItemWidth(sliderWidth);
+    ImGui::PushID(label);
+    changed = ImGui::SliderFloat("##Slider", &value, minValue, maxValue, format);
+    ImGui::PopID();
+    ImGui::SameLine();
+    char valueLabel[32] = {};
+    std::snprintf(valueLabel, sizeof(valueLabel), format, value);
+    ImGui::TextDisabled("%s", valueLabel);
+    return changed;
+}
+
+void DrawTerrainMaterialPreview(void* textureId, Asset::AssetID material, ImVec2 size)
+{
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 max(min.x + size.x, min.y + size.y);
+    ImGui::InvisibleButton("##TerrainMaterialPreview", size);
+
+    if (textureId != nullptr)
+    {
+        drawList->AddImage(reinterpret_cast<ImTextureID>(textureId), min, max);
+    }
+    else
+    {
+        const u32 seed = static_cast<u32>(material.high ^ material.low);
+        const float r = 0.18f + static_cast<float>((seed >> 0u) & 0x3Fu) / 255.0f;
+        const float g = 0.18f + static_cast<float>((seed >> 6u) & 0x3Fu) / 255.0f;
+        const float b = 0.18f + static_cast<float>((seed >> 12u) & 0x3Fu) / 255.0f;
+        drawList->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4(r, g, b, 1.0f)), 5.0f);
+        drawList->AddText(ImVec2(min.x + 8.0f, min.y + (size.y - ImGui::GetFontSize()) * 0.5f),
+                          ImGui::GetColorU32(ImVec4(0.72f, 0.76f, 0.78f, 1.0f)),
+                          "MAT");
+    }
+
+    drawList->AddRect(min, max, ImGui::GetColorU32(ImVec4(0.32f, 0.35f, 0.36f, 1.0f)), 5.0f);
+}
+
 [[nodiscard]] static Asset::AssetID ResolveFoliageSubMeshMaterialSlot(
     const std::vector<Asset::AssetID>& materialSlots,
     u32 importedSlotIndex,
@@ -6460,7 +6617,7 @@ void EditorApp::RunFrame()
     m_camera.SetMoveSpeed(m_preferences.cameraSpeed);
     m_camera.SetLookSensitivity(m_preferences.cameraSensitivity);
     m_camera.Update(dtF,
-                    m_state.viewportHovered,
+                    m_state.viewportMouseOwned,
                     m_state.viewportFocused,
                     allowCameraKeyboardInput);
 
@@ -11000,10 +11157,12 @@ void EditorApp::RunFrame()
                 {
                     m_gizmoRenderer.Draw(*ctx.registry, activeRenderCameraViewProjection, m_state);
                 }
+                DrawTerrainBrushHud();
             }
             else
             {
                 m_state.viewportHovered = false;
+                m_state.viewportMouseOwned = false;
                 m_state.viewportFocused = false;
             }
 
@@ -14469,38 +14628,24 @@ void EditorApp::DrawSelectedTerrainUI(ECS::Entity terrainEntity)
 
     SyncTerrainEntityPresentation(terrainEntity);
 
+    ImGui::TextUnformatted("Terrain Paint");
+    ImGui::TextDisabled("Paint terrain layers on your landscape.");
     if (const auto* name = registry.TryGetComponent<Scene::NameComponent>(terrainEntity))
     {
-        ImGui::TextDisabled("Selected Terrain");
-        ImGui::TextUnformatted(name->name);
+        ImGui::TextDisabled("Selected: %s", name->name);
     }
-    ImGui::TextWrapped("The terrain transform origin stays pinned to the lower-left terrain corner, so the gizmo origin and world-space footprint start at the same point.");
     ImGui::Spacing();
 
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float tabWidth = (availableWidth - spacing * 2.0f) / 3.0f;
+    const float tabWidth = std::max(48.0f, (availableWidth - spacing * 2.0f) / 3.0f);
     const auto drawTabButton = [&](const char* label, TerrainEditorState::Tab tab)
     {
         const bool selected = (m_terrainEditorState.activeTab == tab);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 10.0f));
-        if (selected)
-        {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.46f, 0.27f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.54f, 0.31f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.40f, 0.24f, 1.0f));
-        }
-
-        if (ImGui::Button(label, ImVec2(tabWidth, 0.0f)))
+        if (DrawTerrainSegmentButton(label, selected, ImVec2(tabWidth, 0.0f)))
         {
             m_terrainEditorState.activeTab = tab;
         }
-
-        if (selected)
-        {
-            ImGui::PopStyleColor(3);
-        }
-        ImGui::PopStyleVar();
     };
 
     drawTabButton("Build", TerrainEditorState::Tab::Build);
@@ -14509,8 +14654,6 @@ void EditorApp::DrawSelectedTerrainUI(ECS::Entity terrainEntity)
     ImGui::SameLine();
     drawTabButton("Manage", TerrainEditorState::Tab::Manage);
 
-    ImGui::Spacing();
-    ImGui::Separator();
     ImGui::Spacing();
 
     switch (m_terrainEditorState.activeTab)
@@ -14730,13 +14873,27 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
 
     bool changed = false;
 
-    if (ImGui::CollapsingHeader("Brush Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    if (m_ctx != nullptr && m_ctx->renderer != nullptr)
     {
-        ImGui::DragFloat("Brush Size", &m_terrainEditorState.brushSize, 0.25f, 0.1f, 100000.0f, "%.2f");
-        m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
-        ImGui::SliderFloat("Brush Strength", &m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f");
+        m_terrainPreviewRenderer.Configure(m_ctx->renderer, m_assetDatabase, m_cachedProjectRootStr.c_str());
+    }
 
-        if (ImGui::BeginCombo("Brush Falloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
+    BeginTerrainPanelCard("##TerrainPaintBrushCard", "Brush", false, ImVec2(0.0f, 184.0f));
+    {
+        float brushSize = m_terrainEditorState.brushSize;
+        if (DrawTerrainPropertySlider("Size", brushSize, 0.1f, 100000.0f, "%.1f"))
+        {
+            m_terrainEditorState.brushSize = brushSize;
+        }
+        m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
+        static_cast<void>(DrawTerrainPropertySlider("Strength", m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f"));
+        m_terrainEditorState.brushStrength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Falloff");
+        ImGui::SameLine(86.0f);
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##TerrainBrushFalloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
         {
             for (u32 i = 0; i < 3u; ++i)
             {
@@ -14754,22 +14911,20 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             ImGui::EndCombo();
         }
 
-        if (ImGui::BeginCombo("Brush Shape", GetTerrainBrushShapeLabel(m_terrainEditorState.brushShape)))
+        ImGui::Spacing();
+        ImGui::TextDisabled("Brush Shape");
+        for (u32 i = 0; i < 3u; ++i)
         {
-            for (u32 i = 0; i < 3u; ++i)
+            const TerrainBrushShape shape = static_cast<TerrainBrushShape>(i);
+            const bool selected = (m_terrainEditorState.brushShape == shape);
+            if (i > 0u)
             {
-                const TerrainBrushShape shape = static_cast<TerrainBrushShape>(i);
-                const bool selected = (m_terrainEditorState.brushShape == shape);
-                if (ImGui::Selectable(GetTerrainBrushShapeLabel(shape), selected))
-                {
-                    m_terrainEditorState.brushShape = shape;
-                }
-                if (selected)
-                {
-                    ImGui::SetItemDefaultFocus();
-                }
+                ImGui::SameLine();
             }
-            ImGui::EndCombo();
+            if (DrawTerrainToggleChip(GetTerrainBrushShapeLabel(shape), selected))
+            {
+                m_terrainEditorState.brushShape = shape;
+            }
         }
 
         if (terrain.selectedPaintLayer >= 0
@@ -14777,22 +14932,43 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             && terrain.paintLayerUsed[static_cast<usize>(terrain.selectedPaintLayer)])
         {
             const Scene::TerrainMaterialLayer& selectedLayer = terrain.paintLayers[static_cast<usize>(terrain.selectedPaintLayer)];
-            ImGui::Text("Selected Layer: %s", selectedLayer.name.c_str());
+            ImGui::TextDisabled("Painting: %s", selectedLayer.name.c_str());
         }
         else
         {
-            ImGui::TextDisabled("Selected Layer: None");
+            ImGui::TextDisabled("Painting: None");
         }
     }
+    EndTerrainPanelCard();
 
-    if (ImGui::CollapsingHeader("Selected Layer Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    const int selectedLayerIndex = terrain.selectedPaintLayer;
+    const bool hasSelectedLayer = selectedLayerIndex >= 0
+        && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
+        && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)];
+
+    BeginTerrainPanelCard("##TerrainPaintActiveLayerCard", "Active Layer", hasSelectedLayer, ImVec2(0.0f, 292.0f));
     {
-        const int selectedLayerIndex = terrain.selectedPaintLayer;
-        if (selectedLayerIndex >= 0
-            && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
-            && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)])
+        if (hasSelectedLayer)
         {
             Scene::TerrainMaterialLayer& layer = terrain.paintLayers[static_cast<usize>(selectedLayerIndex)];
+            char materialName[128] = {};
+            static_cast<void>(GetTerrainAssetDisplayName(m_assetDatabase, layer.material, materialName, sizeof(materialName)));
+            void* previewTexture = (layer.material.IsValid() && m_terrainPreviewRenderer.IsConfigured())
+                ? m_terrainPreviewRenderer.GetMaterialPreviewTexture(layer.material, 96u)
+                : nullptr;
+
+            ImGui::BeginGroup();
+            DrawTerrainMaterialPreview(previewTexture, layer.material, ImVec2(82.0f, 82.0f));
+            ImGui::EndGroup();
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            ImGui::TextUnformatted(layer.name.c_str());
+            ImGui::TextDisabled("%s", materialName);
+            ImGui::TextColored(ImVec4(0.32f, 0.82f, 0.45f, 1.0f), "Currently painting this layer");
+            changed |= ImGui::Checkbox("Visible", &layer.visible);
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox("Locked", &layer.locked);
+            ImGui::EndGroup();
 
             char nameBuffer[128] = {};
             std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", layer.name.c_str());
@@ -14805,20 +14981,30 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             char materialPopupId[64] = {};
             std::snprintf(materialPopupId, sizeof(materialPopupId), "PickTerrainPaintMaterial%d", selectedLayerIndex);
             changed |= DrawTerrainAssetPicker("Material", materialPopupId, m_assetDatabase, Asset::GenaAssetType::Material, layer.material);
-            changed |= ImGui::Checkbox("Visible", &layer.visible);
-            changed |= ImGui::Checkbox("Locked", &layer.locked);
+            changed |= ImGui::DragFloat("Tiling", &layer.tiling, 0.05f, 0.001f, 10000.0f, "%.2f");
+            changed |= ImGui::SliderFloat("Normal Strength", &layer.normalStrength, 0.0f, 4.0f, "%.2f");
+            changed |= ImGui::SliderFloat("Roughness", &layer.roughness, 0.0f, 1.0f, "%.2f");
+            changed |= ImGui::SliderFloat("Metallic", &layer.metallic, 0.0f, 1.0f, "%.2f");
+            layer.tiling = std::max(layer.tiling, 0.001f);
+            layer.normalStrength = std::max(layer.normalStrength, 0.0f);
+            layer.roughness = std::clamp(layer.roughness, 0.0f, 1.0f);
+            layer.metallic = std::clamp(layer.metallic, 0.0f, 1.0f);
+
+            const u32 debugChannel = std::min(layer.channelIndex, Scene::kMaxTerrainPaintLayers - 1u);
+            ImGui::TextDisabled("Blend Channel: Weight %s | Weightmap %u", kLayerChannelLabels[debugChannel], layer.weightmapIndex);
         }
         else
         {
             ImGui::TextDisabled("No paint layer selected.");
         }
     }
+    EndTerrainPanelCard();
 
-    if (ImGui::CollapsingHeader("Paint Layers", ImGuiTreeNodeFlags_DefaultOpen))
+    BeginTerrainPanelCard("##TerrainPaintLayersCard", "Layers", false, ImVec2(0.0f, 384.0f));
     {
         ImGui::TextDisabled("%u / %u slots used", activeLayerCount, Scene::kMaxTerrainPaintLayers);
 
-        if (ImGui::BeginChild("TerrainPaintLayersScroll", ImVec2(0.0f, 260.0f), true))
+        if (ImGui::BeginChild("TerrainPaintLayersScroll", ImVec2(0.0f, 212.0f), false))
         {
             bool removedLayer = false;
             for (u32 layerIndex = 0; layerIndex < Scene::kMaxTerrainPaintLayers; ++layerIndex)
@@ -14830,44 +15016,57 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                 ImGui::PushID(static_cast<int>(layerIndex));
                 if (selected)
                 {
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.13f, 0.27f, 0.18f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.13f, 0.22f, 0.16f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.63f, 0.38f, 1.0f));
                 }
-
-                if (ImGui::BeginChild("LayerRow", ImVec2(0.0f, 78.0f), true))
+                else
                 {
-                    char materialName[128] = "None";
-                    if (slotUsed && m_assetDatabase != nullptr && layer.material.IsValid())
-                    {
-                        if (const Asset::AssetDescriptor* materialDescriptor = m_assetDatabase->FindByID(layer.material))
-                        {
-                            std::snprintf(materialName, sizeof(materialName), "%s", materialDescriptor->sourcePath);
-                        }
-                    }
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.105f, 0.11f, 0.12f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.18f, 0.19f, 0.20f, 1.0f));
+                }
 
-                    ImGui::Text("Slot %u (%s)", layerIndex + 1u, kLayerChannelLabels[layerIndex]);
-                    ImGui::Text("Layer: %s", slotUsed ? layer.name.c_str() : "Empty");
-                    ImGui::Text("Material: %s", slotUsed ? materialName : "None");
+                if (ImGui::BeginChild("LayerRow", ImVec2(0.0f, 64.0f), true, ImGuiWindowFlags_NoScrollbar))
+                {
+                    char materialName[128] = {};
+                    static_cast<void>(GetTerrainAssetDisplayName(m_assetDatabase, layer.material, materialName, sizeof(materialName)));
+                    void* previewTexture = (slotUsed && layer.material.IsValid() && m_terrainPreviewRenderer.IsConfigured())
+                        ? m_terrainPreviewRenderer.GetMaterialPreviewTexture(layer.material, 64u)
+                        : nullptr;
+
+                    DrawTerrainMaterialPreview(previewTexture, layer.material, ImVec2(44.0f, 44.0f));
+                    ImGui::SameLine();
+                    ImGui::BeginGroup();
+                    ImGui::Text("%s", slotUsed ? layer.name.c_str() : "Empty Slot");
+                    ImGui::TextDisabled("%s", slotUsed ? materialName : "No material assigned");
                     if (slotUsed)
                     {
                         const u32 debugChannel = std::min(layer.channelIndex, Scene::kMaxTerrainPaintLayers - 1u);
-                        ImGui::Text("Weightmap %u | Channel %s", layer.weightmapIndex, kLayerChannelLabels[debugChannel]);
+                        ImGui::TextDisabled("Slot %u | Channel %s | Weightmap %u",
+                                            layerIndex + 1u,
+                                            kLayerChannelLabels[debugChannel],
+                                            layer.weightmapIndex);
                     }
                     else
                     {
-                        ImGui::TextDisabled("Weightmap -- | Channel --");
+                        ImGui::TextDisabled("Slot %u | Channel --", layerIndex + 1u);
                     }
+                    ImGui::EndGroup();
 
+                    const float controlsX = ImGui::GetWindowContentRegionMax().x - 220.0f;
+                    if (controlsX > ImGui::GetCursorPosX())
+                    {
+                        ImGui::SameLine(controlsX);
+                    }
                     if (!slotUsed)
                     {
                         ImGui::BeginDisabled();
                     }
-                    if (ImGui::Checkbox("Visible", &layer.visible))
+                    if (ImGui::Checkbox("V", &layer.visible))
                     {
                         changed = true;
                     }
                     ImGui::SameLine();
-                    if (ImGui::Checkbox("Locked", &layer.locked))
+                    if (ImGui::Checkbox("L", &layer.locked))
                     {
                         changed = true;
                     }
@@ -14876,6 +15075,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                         ImGui::EndDisabled();
                     }
 
+                    ImGui::SameLine();
                     const float buttonWidth = 64.0f;
                     if (!slotUsed)
                     {
@@ -14916,10 +15116,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                 }
                 ImGui::EndChild();
 
-                if (selected)
-                {
-                    ImGui::PopStyleColor(2);
-                }
+                ImGui::PopStyleColor(2);
                 ImGui::PopID();
 
                 if (removedLayer)
@@ -14929,12 +15126,11 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             }
         }
         ImGui::EndChild();
-    }
 
-    if (ImGui::CollapsingHeader("Add Layer##TerrainPaintAddLayerSection", ImGuiTreeNodeFlags_DefaultOpen))
-    {
         static char s_newLayerName[128] = "Layer";
         static Asset::AssetID s_newMaterial = Asset::AssetID::Invalid();
+        ImGui::Separator();
+        ImGui::TextDisabled("Add Layer");
         ImGui::InputText("Layer Name", s_newLayerName, sizeof(s_newLayerName));
         static_cast<void>(DrawTerrainAssetPicker("Material", "PickTerrainAddPaintMaterial", m_assetDatabase, Asset::GenaAssetType::Material, s_newMaterial));
 
@@ -14943,7 +15139,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         {
             ImGui::BeginDisabled();
         }
-        if (ImGui::Button("Add Layer##TerrainPaintAddLayerButton", ImVec2(-1.0f, 0.0f)))
+        if (ImGui::Button("+ Add Layer##TerrainPaintAddLayerButton", ImVec2(-1.0f, 0.0f)))
         {
             Scene::TerrainMaterialLayer layer{};
             layer.name = s_newLayerName[0] != '\0' ? s_newLayerName : "Layer";
@@ -14962,14 +15158,10 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             ImGui::TextDisabled("Terrain paint supports up to %u layers.", Scene::kMaxTerrainPaintLayers);
         }
     }
+    EndTerrainPanelCard();
 
-    if (ImGui::CollapsingHeader("Debug Tools"))
+    if (ImGui::CollapsingHeader("Debug"))
     {
-        const int selectedLayerIndex = terrain.selectedPaintLayer;
-        const bool hasSelectedLayer = selectedLayerIndex >= 0
-            && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
-            && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)];
-
         bool selectedLockedOrHidden = false;
         if (hasSelectedLayer)
         {
@@ -15726,17 +15918,21 @@ void EditorApp::RenderTerrainBrushPreview(const TerrainBrushPreview& preview)
     const Vec3 previewPosition = preview.position + previewNormal * 0.03f;
     const f32 outerRadius = std::max(preview.radius, 0.1f);
     const f32 innerRadius = std::max(preview.radius * (0.45f + 0.35f * std::clamp(preview.strength, 0.0f, 1.0f)), 0.05f);
+    const bool terrainPaintActive = m_activeToolbarTool == EditorToolbarTool::Terrain
+        && m_terrainEditorState.activeTab == TerrainEditorState::Tab::Paint;
+    const Vec3 outerColor = terrainPaintActive ? Vec3(0.28f, 0.92f, 0.48f) : Vec3(0.98f, 0.84f, 0.30f);
+    const Vec3 innerColor = terrainPaintActive ? Vec3(0.72f, 0.98f, 0.78f) : Vec3(0.38f, 0.92f, 0.55f);
 
     renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
         .primitive = Render::EditorWirePrimitive::TerrainBrush,
         .transform = Mat4x4::TRS(previewPosition, previewRotation, Vec3(outerRadius, 1.0f, outerRadius)),
-        .color = Vec3(0.98f, 0.84f, 0.30f),
+        .color = outerColor,
     });
 
     renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
         .primitive = Render::EditorWirePrimitive::TerrainBrush,
         .transform = Mat4x4::TRS(previewPosition + previewNormal * 0.01f, previewRotation, Vec3(innerRadius, 1.0f, innerRadius)),
-        .color = Vec3(0.38f, 0.92f, 0.55f),
+        .color = innerColor,
     });
 
     renderer.SubmitEditorWireDraw(Render::EditorWireDrawDesc{
@@ -15744,6 +15940,72 @@ void EditorApp::RenderTerrainBrushPreview(const TerrainBrushPreview& preview)
         .transform = Mat4x4::TRS(previewPosition + previewNormal * 0.015f, Quat::Identity(), Vec3(std::max(outerRadius * 0.05f, 0.05f))),
         .color = Vec3(0.96f, 0.96f, 0.98f),
     });
+}
+
+void EditorApp::DrawTerrainBrushHud()
+{
+    if (m_ctx == nullptr
+        || m_ctx->registry == nullptr
+        || !m_showTerrainPanel
+        || m_activeToolbarTool != EditorToolbarTool::Terrain
+        || m_terrainEditorState.activeTab != TerrainEditorState::Tab::Paint
+        || !m_terrainBrushPreview.visible
+        || !m_terrainBrushHitValid
+        || !m_state.selectedEntity.IsValid())
+    {
+        return;
+    }
+
+    const Scene::TerrainComponent* terrain = m_ctx->registry->TryGetComponent<Scene::TerrainComponent>(m_state.selectedEntity);
+    if (terrain == nullptr
+        || terrain->selectedPaintLayer < 0
+        || static_cast<u32>(terrain->selectedPaintLayer) >= Scene::kMaxTerrainPaintLayers
+        || !terrain->paintLayerUsed[static_cast<usize>(terrain->selectedPaintLayer)])
+    {
+        return;
+    }
+
+    const Scene::TerrainMaterialLayer& layer = terrain->paintLayers[static_cast<usize>(terrain->selectedPaintLayer)];
+    const float viewportX = m_state.viewportScreenX;
+    const float viewportY = m_state.viewportScreenY;
+    const float viewportW = std::max(m_state.viewportWidth, 1.0f);
+    const float viewportH = std::max(m_state.viewportHeight, 1.0f);
+
+    ImVec2 pos = ImGui::GetMousePos();
+    pos.x = std::clamp(pos.x + 22.0f, viewportX + 12.0f, viewportX + viewportW - 210.0f);
+    pos.y = std::clamp(pos.y + 22.0f, viewportY + 52.0f, viewportY + viewportH - 124.0f);
+
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.86f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration
+        | ImGuiWindowFlags_NoDocking
+        | ImGuiWindowFlags_AlwaysAutoResize
+        | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_NoFocusOnAppearing
+        | ImGuiWindowFlags_NoNav
+        | ImGuiWindowFlags_NoInputs;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 7.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.09f, 0.09f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.58f, 0.34f, 0.85f));
+    if (ImGui::Begin("##TerrainBrushHud", nullptr, flags))
+    {
+        ImGui::TextColored(ImVec4(0.28f, 0.86f, 0.44f, 1.0f), "%s", layer.name.c_str());
+        ImGui::Separator();
+        ImGui::TextDisabled("Size");
+        ImGui::SameLine(90.0f);
+        ImGui::Text("%.1f", m_terrainEditorState.brushSize);
+        ImGui::TextDisabled("Strength");
+        ImGui::SameLine(90.0f);
+        ImGui::Text("%.2f", std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f));
+        ImGui::TextDisabled("Falloff");
+        ImGui::SameLine(90.0f);
+        ImGui::TextUnformatted(GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff));
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
 }
 
 void EditorApp::BeginTerrainBrushStroke(ECS::Entity terrainEntity)
@@ -16299,7 +16561,7 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
         }
 
         // Brush edits are allowed only while the viewport window actively owns pointer interaction.
-        const bool viewportOwnsMouseInput = m_state.viewportHovered && m_state.viewportFocused;
+        const bool viewportOwnsMouseInput = m_state.viewportMouseOwned && m_state.viewportFocused;
 
         Ray terrainRay{};
         if (!BuildViewportPickRay(

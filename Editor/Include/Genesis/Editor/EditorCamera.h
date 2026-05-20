@@ -41,10 +41,10 @@ public:
 
     /// @brief Updates camera from input. Call once per frame.
     /// @param deltaTime Frame delta time in seconds.
-    /// @param viewportHovered Whether the mouse is over the viewport.
+    /// @param viewportMouseOwned Whether the mouse is over the viewport image or a viewport mouse drag is held.
     /// @param viewportFocused Whether the viewport panel is focused.
     /// @param allowKeyboardInput Whether camera keyboard movement is currently allowed.
-    void Update(f32 deltaTime, bool viewportHovered, bool viewportFocused, bool allowKeyboardInput);
+    void Update(f32 deltaTime, bool viewportMouseOwned, bool viewportFocused, bool allowKeyboardInput);
 
     /// @brief Returns a reference to the underlying camera.
     [[nodiscard]] Scene::Camera& GetCamera() { return m_camera; }
@@ -80,8 +80,8 @@ public:
     [[nodiscard]] bool IsInitialized() const { return m_isInitialized; }
 
 private:
-    void UpdateFlyMode(f32 dt, bool allowKeyboardInput);
-    void UpdateOrbitMode(f32 dt);
+    void UpdateFlyMode(f32 dt, bool allowKeyboardInput, bool allowMouseInput, bool allowScrollInput);
+    void UpdateOrbitMode(f32 dt, bool allowMouseInput, bool allowScrollInput);
     void UpdateFocusTransition(f32 dt);
     void CancelFocusTransition();
     void ApplyFocusPose(const Vec3& target, f32 distance, f32 yaw, f32 pitch);
@@ -110,6 +110,7 @@ private:
     f32 m_focusTransitionDuration = 0.28f;
 
     bool m_focusTransitionActive = false;
+    bool m_mouseNavigationActive = false;
     f32  m_focusTransitionElapsed = 0.0f;
     Vec3 m_focusTransitionStartPoint = Vec3::Zero();
     Vec3 m_focusTransitionTargetPoint = Vec3::Zero();

@@ -67,7 +67,7 @@ void EditorCamera::Shutdown()
 }
 
 void EditorCamera::Update(f32 deltaTime,
-                          bool viewportHovered,
+                          bool viewportMouseOwned,
                           bool viewportFocused,
                           bool allowKeyboardInput)
 {
@@ -76,7 +76,23 @@ void EditorCamera::Update(f32 deltaTime,
         return;
     }
 
-    if (!viewportHovered && !viewportFocused)
+    using Genesis::Platform::MouseButton;
+
+    const bool rightMouseDown = m_input->IsMouseButtonDown(MouseButton::Right);
+    const bool middleMouseDown = m_input->IsMouseButtonDown(MouseButton::Middle);
+    if (viewportMouseOwned && (rightMouseDown || middleMouseDown))
+    {
+        m_mouseNavigationActive = true;
+    }
+    else if (!rightMouseDown && !middleMouseDown)
+    {
+        m_mouseNavigationActive = false;
+    }
+
+    const bool allowMouseInput = viewportMouseOwned || m_mouseNavigationActive;
+    const bool allowScrollInput = viewportMouseOwned;
+
+    if (!allowMouseInput && !viewportFocused)
     {
         return;
     }
@@ -84,17 +100,17 @@ void EditorCamera::Update(f32 deltaTime,
     switch (m_mode)
     {
     case CameraMode::Fly:
-        UpdateFlyMode(deltaTime, allowKeyboardInput);
+        UpdateFlyMode(deltaTime, allowKeyboardInput, allowMouseInput, allowScrollInput);
         break;
     case CameraMode::Orbit:
-        UpdateOrbitMode(deltaTime);
+        UpdateOrbitMode(deltaTime, allowMouseInput, allowScrollInput);
         break;
     }
 
     UpdateFocusTransition(deltaTime);
 }
 
-void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
+void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput, bool allowMouseInput, bool allowScrollInput)
 {
     using Genesis::Platform::Key;
     using Genesis::Platform::MouseButton;
@@ -106,15 +122,16 @@ void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
 
     // Scroll wheel zooms forward/backward in fly mode.
     f64 scrollY = m_input->ScrollDeltaY();
-    if (scrollY != 0.0)
+    if (allowScrollInput && scrollY != 0.0)
     {
         CancelFocusTransition();
-        m_camera.position = m_camera.position + m_camera.Forward() * (static_cast<f32>(scrollY) * ComputeZoomStep(flyReferenceDistance));
+        m_camera.position = m_camera.position
+            + m_camera.Forward() * (static_cast<f32>(scrollY) * ComputeZoomStep(flyReferenceDistance));
     }
 
     bool middleMouseDown = m_input->IsMouseButtonDown(MouseButton::Middle);
 
-    if (middleMouseDown)
+    if (allowMouseInput && middleMouseDown)
     {
         const f64 dx = m_input->MouseDeltaX();
         const f64 dy = m_input->MouseDeltaY();
@@ -132,7 +149,7 @@ void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
 
     // Mouse look (right mouse button held).
     bool rightMouseDown = m_input->IsMouseButtonDown(MouseButton::Right);
-    if (rightMouseDown && !middleMouseDown)
+    if (allowMouseInput && rightMouseDown && !middleMouseDown)
     {
         f64 dx = m_input->MouseDeltaX();
         f64 dy = m_input->MouseDeltaY();
@@ -179,7 +196,7 @@ void EditorCamera::UpdateFlyMode(f32 dt, bool allowKeyboardInput)
     }
 }
 
-void EditorCamera::UpdateOrbitMode(f32 dt)
+void EditorCamera::UpdateOrbitMode(f32 dt, bool allowMouseInput, bool allowScrollInput)
 {
     (void)dt;
 
@@ -188,7 +205,7 @@ void EditorCamera::UpdateOrbitMode(f32 dt)
 
     // Scroll wheel adjusts orbit distance.
     f64 scrollY = m_input->ScrollDeltaY();
-    if (scrollY != 0.0)
+    if (allowScrollInput && scrollY != 0.0)
     {
         m_orbitDistance -= static_cast<f32>(scrollY) * m_scrollSpeedStep;
         m_orbitDistance = Genesis::Clamp(m_orbitDistance, 0.5f, 500.0f);
@@ -197,7 +214,7 @@ void EditorCamera::UpdateOrbitMode(f32 dt)
     bool middleMouseDown = m_input->IsMouseButtonDown(MouseButton::Middle);
     bool altHeld = m_input->IsPhysicalKeyDown(Key::LeftAlt) || m_input->IsPhysicalKeyDown(Key::RightAlt);
 
-    if (middleMouseDown && altHeld)
+    if (allowMouseInput && middleMouseDown && altHeld)
     {
         // Alt + middle mouse: orbit around focus point.
         f64 dx = m_input->MouseDeltaX();
@@ -213,7 +230,7 @@ void EditorCamera::UpdateOrbitMode(f32 dt)
         m_pitch -= static_cast<f32>(dy) * m_lookSensitivity;
         m_pitch  = Genesis::Clamp(m_pitch, kMinPitch, kMaxPitch);
     }
-    else if (middleMouseDown)
+    else if (allowMouseInput && middleMouseDown)
     {
         // Middle mouse drag: pan in the camera plane.
         f64 dx = m_input->MouseDeltaX();
