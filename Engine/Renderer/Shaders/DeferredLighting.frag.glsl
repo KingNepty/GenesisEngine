@@ -344,16 +344,21 @@ vec3 EvaluateBRDF(
     vec3 radiance,
     vec3 albedo,
     float metallic,
-    float roughness)
+    float roughness,
+    bool twoSidedFoliage)
 {
-    float NdotL = max(dot(normal, lightDir), 0.0);
+    float NdotL = twoSidedFoliage
+        ? clamp(abs(dot(normal, lightDir)) * 0.75 + 0.25, 0.0, 1.0)
+        : max(dot(normal, lightDir), 0.0);
     if (NdotL <= 0.0)
     {
         return vec3(0.0);
     }
 
     vec3 halfDir = normalize(viewDir + lightDir);
-    float NdotV = max(dot(normal, viewDir), 0.001);
+    float NdotV = twoSidedFoliage
+        ? max(abs(dot(normal, viewDir)), 0.001)
+        : max(dot(normal, viewDir), 0.001);
     float NdotH = max(dot(normal, halfDir), 0.0);
     float HdotV = max(dot(halfDir, viewDir), 0.0);
 
@@ -375,7 +380,14 @@ vec3 EvaluateBRDF(
     return (diffuse + specular) * radiance * NdotL * kLegacyLightUnitScale;
 }
 
-vec3 ComputeLocalLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, float metallic, float roughness)
+vec3 ComputeLocalLights(
+    vec3 worldPos,
+    vec3 normal,
+    vec3 viewDir,
+    vec3 albedo,
+    float metallic,
+    float roughness,
+    bool twoSidedFoliage)
 {
     vec3 accum = vec3(0.0);
 
@@ -421,7 +433,7 @@ vec3 ComputeLocalLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, f
         vec3 lightDir = normalize(toLight);
         float attenuation = ComputeDistanceAttenuation(distSq, 1.0 / radiusSq);
         vec3 radiance = scene.pointColorIntensity[i].rgb * scene.pointColorIntensity[i].a * attenuation;
-        accum += EvaluateBRDF(normal, viewDir, lightDir, radiance, albedo, metallic, roughness);
+        accum += EvaluateBRDF(normal, viewDir, lightDir, radiance, albedo, metallic, roughness, twoSidedFoliage);
     }
 
     while (spotMask != 0u)
@@ -451,7 +463,7 @@ vec3 ComputeLocalLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, f
         float attenuation = ComputeDistanceAttenuation(distSq, 1.0 / rangeSq);
         float shapedCone = cone * cone;
         vec3 radiance = scene.spotColorIntensity[i].rgb * scene.spotColorIntensity[i].a * attenuation * shapedCone;
-        accum += EvaluateBRDF(normal, viewDir, lightDir, radiance, albedo, metallic, roughness);
+        accum += EvaluateBRDF(normal, viewDir, lightDir, radiance, albedo, metallic, roughness, twoSidedFoliage);
     }
 
     return accum;
@@ -484,6 +496,7 @@ void main()
     vec4 normalSample = texture(textures[nonuniformEXT(normalIndex)], uv);
     vec3 normal = normalSample.xyz * 2.0 - 1.0;
     normal = normalize(normal);
+    bool twoSidedFoliage = normalSample.a > 0.5;
     vec2 materialMeta = texture(textures[nonuniformEXT(materialMetaIndex)], uv).rg;
     uint alphaType = uint(round(clamp(materialMeta.x, 0.0, 1.0) * 255.0));
 
@@ -498,6 +511,10 @@ void main()
 
     vec3 worldPos = ReconstructWorldPos(uv, depth);
     vec3 viewDir = normalize(scene.cameraPosition.xyz - worldPos);
+    if (twoSidedFoliage && dot(normal, viewDir) < 0.0)
+    {
+        normal = -normal;
+    }
 
     vec3 rawLightDir = scene.lightDirection.xyz;
     float lightLen = length(rawLightDir);
@@ -509,6 +526,10 @@ void main()
     float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));
     float emissiveBypass = smoothstep(0.02, 0.10, emissivePeak);
     shadow = mix(shadow, 1.0, emissiveBypass);
+    if (twoSidedFoliage)
+    {
+        shadow = max(shadow, 0.45);
+    }
     vec3 directional = EvaluateBRDF(
         normal,
         viewDir,
@@ -516,9 +537,10 @@ void main()
         directionalRadiance * shadow,
         albedo,
         metallic,
-        roughness);
+        roughness,
+        twoSidedFoliage);
 
-    vec3 localLights = ComputeLocalLights(worldPos, normal, viewDir, albedo, metallic, roughness);
+    vec3 localLights = ComputeLocalLights(worldPos, normal, viewDir, albedo, metallic, roughness, twoSidedFoliage);
 
     vec3 ambient = albedo * scene.skylightColorIntensity.rgb * scene.skylightColorIntensity.a * ao;
     vec3 iblDiffuse = vec3(0.0);

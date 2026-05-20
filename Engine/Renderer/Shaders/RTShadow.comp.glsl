@@ -481,7 +481,7 @@ bool ConfirmCandidateIntersection(rayQueryEXT rayQuery, vec3 rayOrigin, vec3 ray
     {
         if (meta.albedoTextureIndex >= 1024u)
         {
-            return true;
+            return meta.baseColorAlpha >= meta.alphaCutoff;
         }
 
         uint uvOffsetFloats = meta.uvOffsetBytes / 4u;

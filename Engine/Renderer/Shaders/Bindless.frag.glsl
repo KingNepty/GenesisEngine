@@ -23,6 +23,7 @@
 
 const uint kInvalidTextureIndex = 0xFFFFFFFFu;
 const uint kTerrainPaintLayerCount = 4u;
+const uint kMaterialFlagTwoSided = 1u;
 
 // ── Bindless texture array (set 0, binding 0) ────────────────────────────────
 
@@ -102,6 +103,7 @@ layout(location = 1) in flat uint fragMaterialIndex;
 layout(location = 2) in vec3      fragWorldPos;
 layout(location = 3) in vec3      fragWorldNormal;
 layout(location = 5) in flat uint fragDrawIndex;
+layout(location = 6) in vec4      fragWorldTangent;
 
 // ── Fragment output ───────────────────────────────────────────────────────────
 
@@ -273,6 +275,10 @@ vec3 SampleEmissive(GpuMaterial mat, vec2 uv)
     if (texIdx == 0xFFFFFFFFu)
     {
         texIdx = mat.textureIndex;
+    }
+    if (texIdx == kInvalidTextureIndex)
+    {
+        return mat.emissiveColor.rgb * mat.emissiveColor.w;
     }
     vec3 emissiveTex = texture(textures[nonuniformEXT(texIdx)], uv).rgb;
     return emissiveTex * mat.emissiveColor.rgb * mat.emissiveColor.w;
@@ -450,6 +456,40 @@ bool SampleTerrainLayerAlbedo(const GpuDrawParameters drawMeta, uint layerIndex,
     return true;
 }
 
+vec3 OrientGrassNormalForView(vec3 normal, vec3 viewDir, bool twoSidedGrass)
+{
+    if (twoSidedGrass && dot(normal, viewDir) < 0.0)
+    {
+        return -normal;
+    }
+    return normal;
+}
+
+vec3 BuildTwoSidedBlueNormalWorld(vec3 worldNormal, vec4 worldTangent)
+{
+    vec3 n = normalize(worldNormal);
+    vec3 t = worldTangent.xyz - n * dot(worldTangent.xyz, n);
+    float tLenSq = dot(t, t);
+    if (tLenSq <= 1e-6)
+    {
+        return n * (gl_FrontFacing ? 1.0 : -1.0);
+    }
+
+    t = t * inversesqrt(tLenSq);
+    vec3 b = normalize(cross(n, t) * worldTangent.w);
+    float twoSidedSign = gl_FrontFacing ? 1.0 : -1.0;
+    return normalize(mat3(t, b, n) * vec3(0.0, 0.0, twoSidedSign));
+}
+
+float ComputeGrassAwareNdotL(vec3 normal, vec3 lightDir, bool twoSidedGrass)
+{
+    if (twoSidedGrass)
+    {
+        return clamp(abs(dot(normal, lightDir)) * 0.75 + 0.25, 0.0, 1.0);
+    }
+    return max(dot(normal, lightDir), 0.0);
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 void main()
@@ -457,8 +497,14 @@ void main()
     GpuMaterial mat = materials[fragMaterialIndex];
     GpuDrawParameters drawMeta = drawParams[fragDrawIndex];
     vec2 uv         = ComputeMaterialUv(mat, fragTexCoord);
-    vec4 texColor   = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
-    vec4 albedo     = texColor * mat.baseColor;
+    vec4 texColor   = vec4(1.0);
+    if (mat.textureIndex != kInvalidTextureIndex)
+    {
+        texColor = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
+    }
+    float foliageAlbedoInfluence = clamp(mat.foliageAlbedoInfluence, 0.0, 1.0);
+    vec3 textureRgb = mix(vec3(1.0), texColor.rgb, foliageAlbedoInfluence);
+    vec4 albedo     = vec4(textureRgb * mat.baseColor.rgb, texColor.a * mat.baseColor.a);
     float opacity   = ResolveMaterialOpacity(mat, texColor.a);
     bool usedTerrainBranch = false;
     vec4 terrainDebugWeights = vec4(0.0);
@@ -544,6 +590,14 @@ void main()
         }
     }
 
+    if (mat.foliageGradientEnabled != 0u)
+    {
+        float bladeHeight01 = clamp(fragTexCoord.y, 0.0, 1.0);
+        vec3 gradientTint = mix(mat.foliageRootColor.rgb, mat.foliageTipColor.rgb, bladeHeight01);
+        gradientTint = mix(vec3(1.0), gradientTint, clamp(mat.foliageGradientStrength, 0.0, 1.0));
+        albedo.rgb *= gradientTint;
+    }
+
     if (mat.alphaType == ALPHA_TYPE_MASKED && opacity < mat.alphaCutoff)
     {
         discard;
@@ -558,7 +612,13 @@ void main()
 
     bool isTranslucent = (mat.materialType == MATERIAL_TYPE_TRANSLUCENT);
 
-    vec3 normal   = normalize(fragWorldNormal);
+    bool twoSidedGrass = drawMeta.grassRenderEnabled != 0u
+        || (mat.materialFlags & kMaterialFlagTwoSided) != 0u;
+    vec3 viewDir = normalize(scene.cameraPosition.xyz - fragWorldPos);
+    vec3 normal = twoSidedGrass
+        ? BuildTwoSidedBlueNormalWorld(fragWorldNormal, fragWorldTangent)
+        : normalize(fragWorldNormal);
+    normal = OrientGrassNormalForView(normal, viewDir, twoSidedGrass);
     vec3 rawLightDir = scene.lightDirection.xyz;
     float lightLen = length(rawLightDir);
     vec3 lightDir = (lightLen > 0.001) ? normalize(-rawLightDir) : vec3(0.0, 1.0, 0.0);
@@ -566,9 +626,8 @@ void main()
     vec3 lightCol = scene.lightColor.rgb;
 
     // Lambertian diffuse
-    float NdotL = max(dot(normal, lightDir), 0.0);
+    float NdotL = ComputeGrassAwareNdotL(normal, lightDir, twoSidedGrass);
 
-    vec3 viewDir = normalize(scene.cameraPosition.xyz - fragWorldPos);
     vec3 halfDir = normalize(lightDir + viewDir);
     float roughness = (grassRoughnessOverride >= 0.0)
         ? grassRoughnessOverride
@@ -589,6 +648,10 @@ void main()
     float emissivePeak = max(emissive.r, max(emissive.g, emissive.b));
     float emissiveBypass = smoothstep(0.02, 0.10, emissivePeak);
     shadow = mix(shadow, 1.0, emissiveBypass);
+    if (twoSidedGrass)
+    {
+        shadow = max(shadow, 0.45);
+    }
 
     // Final lighting
     vec3 diffuse = NdotL * lightCol * intensity * shadow * albedo.rgb;
@@ -647,8 +710,8 @@ void main()
         float invDist = inversesqrt(max(distSq, 1e-4));
         vec3 localLightDir = toLight * invDist;
         float atten = ComputeDistanceAttenuation(distSq, 1.0 / radiusSq);
-        float localNdotL = max(dot(normal, localLightDir), 0.0);
-        if (localNdotL <= 0.0)
+        float localNdotL = ComputeGrassAwareNdotL(normal, localLightDir, twoSidedGrass);
+        if (!twoSidedGrass && localNdotL <= 0.0)
         {
             continue;
         }
@@ -689,8 +752,8 @@ void main()
             continue;
         }
 
-        float localNdotL = max(dot(normal, localLightDir), 0.0);
-        if (localNdotL <= 0.0)
+        float localNdotL = ComputeGrassAwareNdotL(normal, localLightDir, twoSidedGrass);
+        if (!twoSidedGrass && localNdotL <= 0.0)
         {
             continue;
         }

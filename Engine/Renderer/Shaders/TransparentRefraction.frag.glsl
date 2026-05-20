@@ -8,6 +8,7 @@ layout(set = 0, binding = 0) uniform sampler2D textures[1024];
 #define ALPHA_TYPE_OPAQUE 0u
 #define ALPHA_TYPE_MASKED 1u
 #define ALPHA_TYPE_TRANSPARENT 2u
+const uint kInvalidTextureIndex = 0xFFFFFFFFu;
 
 layout(set = 1, binding = 2) readonly buffer SceneDataBuffer
 {
@@ -105,7 +106,11 @@ void main()
 
     GpuMaterial mat = materials[fragMaterialIndex];
     vec2 materialUv = ComputeMaterialUv(mat, fragTexCoord);
-    vec4 sampled = texture(textures[nonuniformEXT(mat.textureIndex)], materialUv);
+    vec4 sampled = vec4(1.0);
+    if (mat.textureIndex != kInvalidTextureIndex)
+    {
+        sampled = texture(textures[nonuniformEXT(mat.textureIndex)], materialUv);
+    }
     vec4 albedo = sampled * mat.baseColor;
     float opacity = ResolveMaterialOpacity(mat, sampled.a);
 

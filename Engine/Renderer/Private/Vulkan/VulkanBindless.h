@@ -86,7 +86,7 @@ struct GpuMaterial
     u32 textureIndex;   ///< Index into the bindless texture array.
     u32 materialType;   ///< 0 = Lit, 1 = Unlit.
     u32 alphaType;      ///< 0 = Opaque, 1 = Masked, 2 = Transparent.
-    u32 pad0;
+    u32 materialFlags;  ///< bit 0 = two-sided lighting.
     f32 baseColor[4];   ///< RGBA multiplier applied to sampled texture color.
     f32 roughness;      ///< [0,1]
     f32 specular;       ///< [0,1]
@@ -106,12 +106,19 @@ struct GpuMaterial
     u32 windEnabled;
     u32 windDistributionType;
     f32 windGustStrength;
+    u32 foliageGradientEnabled;
+    f32 foliageAlbedoInfluence;
+    u32 foliageGradientPadding[2];
+    f32 foliageRootColor[4];
+    f32 foliageTipColor[4];
+    f32 foliageGradientStrength;
+    f32 foliageGradientPad[3];
 };
-static_assert(sizeof(GpuMaterial) == 128, "GpuMaterial ABI must match GLSL std430 (128 bytes)");
+static_assert(sizeof(GpuMaterial) == 192, "GpuMaterial ABI must match GLSL std430 (192 bytes)");
 static_assert(offsetof(GpuMaterial, textureIndex) == 0, "GpuMaterial.textureIndex ABI drift");
 static_assert(offsetof(GpuMaterial, materialType) == 4, "GpuMaterial.materialType ABI drift");
 static_assert(offsetof(GpuMaterial, alphaType) == 8, "GpuMaterial.alphaType ABI drift");
-static_assert(offsetof(GpuMaterial, pad0) == 12, "GpuMaterial.pad0 ABI drift");
+static_assert(offsetof(GpuMaterial, materialFlags) == 12, "GpuMaterial.materialFlags ABI drift");
 static_assert(offsetof(GpuMaterial, baseColor) == 16, "GpuMaterial.baseColor ABI drift");
 static_assert(offsetof(GpuMaterial, roughness) == 32, "GpuMaterial.roughness ABI drift");
 static_assert(offsetof(GpuMaterial, specular) == 36, "GpuMaterial.specular ABI drift");
@@ -131,6 +138,13 @@ static_assert(offsetof(GpuMaterial, emissiveTextureIndex) == 112, "GpuMaterial.e
 static_assert(offsetof(GpuMaterial, windEnabled) == 116, "GpuMaterial.windEnabled ABI drift");
 static_assert(offsetof(GpuMaterial, windDistributionType) == 120, "GpuMaterial.windDistributionType ABI drift");
 static_assert(offsetof(GpuMaterial, windGustStrength) == 124, "GpuMaterial.windGustStrength ABI drift");
+static_assert(offsetof(GpuMaterial, foliageGradientEnabled) == 128, "GpuMaterial.foliageGradientEnabled ABI drift");
+static_assert(offsetof(GpuMaterial, foliageAlbedoInfluence) == 132, "GpuMaterial.foliageAlbedoInfluence ABI drift");
+static_assert(offsetof(GpuMaterial, foliageGradientPadding) == 136, "GpuMaterial.foliageGradientPadding ABI drift");
+static_assert(offsetof(GpuMaterial, foliageRootColor) == 144, "GpuMaterial.foliageRootColor ABI drift");
+static_assert(offsetof(GpuMaterial, foliageTipColor) == 160, "GpuMaterial.foliageTipColor ABI drift");
+static_assert(offsetof(GpuMaterial, foliageGradientStrength) == 176, "GpuMaterial.foliageGradientStrength ABI drift");
+static_assert(offsetof(GpuMaterial, foliageGradientPad) == 180, "GpuMaterial.foliageGradientPad ABI drift");
 
 /// @brief Per-draw editor selection metadata stored in the selection SSBO.
 struct GpuSelectionMetadata

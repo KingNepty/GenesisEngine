@@ -163,11 +163,34 @@ enum class GrassMaskPaintMode : u32
     Exclusion = 1u,
 };
 
+enum class GrassLayerMaskMode : u32
+{
+    Include = 0u,
+    Exclude = 1u,
+};
+
 struct GrassLayerMask
 {
     int layerIndex = -1;
     float minWeight = 0.25f;
     float influence = 1.0f;
+    GrassLayerMaskMode mode = GrassLayerMaskMode::Include;
+};
+
+struct ProceduralGrassLODLevel
+{
+    std::string name = "LOD";
+    float startDistance = 0.0f;
+    AssetHandle mesh = AssetHandle::Invalid();
+    AssetHandle material = AssetHandle::Invalid();
+    std::vector<AssetHandle> materialSlots{};
+    u32 candidatesPerAxis = 8u;
+    float densityMultiplier = 1.0f;
+    float jitterMultiplier = 1.0f;
+    float minScale = 0.0f;
+    float maxScale = 0.0f;
+    u32 maxInstancesPerChunk = 4096u;
+    bool enabled = true;
 };
 
 enum class FoliageSurfaceType : u8
@@ -287,12 +310,26 @@ struct FoliageType
     uint32_t proceduralSeed = 12345;
     float proceduralCellSize = 8.0f;
     float proceduralCullDistance = 80.0f;
+    float proceduralFadeDistance = 24.0f;
     float proceduralPatchScale = 0.05f;
     float proceduralPatchThreshold = 0.25f;
     uint32_t proceduralCandidatesPerAxis = 8;
     float proceduralJitterStrength = 0.35f;
+    uint32_t cellsPerRenderChunk = 4u;
+    bool enableChunkFrustumCulling = true;
+    bool enableChunkLOD = true;
+    float proceduralGenerationRadiusExtra = 16.0f;
+    float proceduralChunkUnloadHysteresis = 12.0f;
+    float proceduralChunkBoundsPadding = 2.0f;
+    uint32_t maxTotalGpuGrassInstances = 250000u;
+    float cellRandomOffsetStrength = 0.5f;
+    float proceduralSurfaceOffset = 0.0f;
+    float cellRotationRangeDegrees = 180.0f;
+    float densityVariationScale = 0.035f;
+    float densityVariationStrength = 0.35f;
     uint32_t proceduralDensityMapResolution = 512;
     GrassLayerBlendMode proceduralLayerBlendMode = GrassLayerBlendMode::WeightedSum;
+    std::vector<ProceduralGrassLODLevel> lodLevels{};
     std::vector<GrassLayerMask> proceduralAllowedTerrainLayers{};
     std::vector<float> proceduralInclusionMask{};
     std::vector<float> proceduralExclusionMask{};
@@ -334,12 +371,56 @@ struct GrassInstanceGPU
     float pad[3] = {};
 };
 
-struct GrassGridCellDispatchGPU
+struct ProceduralGrassChunkKey
 {
-    i32 cellX = 0;
-    i32 cellZ = 0;
+    i32 x = 0;
+    i32 z = 0;
+
+    [[nodiscard]] bool operator==(const ProceduralGrassChunkKey& other) const = default;
+};
+
+struct ProceduralGrassChunkKeyHasher
+{
+    [[nodiscard]] size_t operator()(const ProceduralGrassChunkKey& key) const noexcept
+    {
+        size_t hash = 0xcbf29ce484222325ull;
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(static_cast<u32>(key.x));
+        hash = (hash * 16777619ull) ^ static_cast<size_t>(static_cast<u32>(key.z));
+        return hash;
+    }
+};
+
+struct ProceduralGrassRenderChunk
+{
+    ProceduralGrassChunkKey key{};
+    AABB worldBounds{};
+    AABB expandedWorldBounds{};
+    float distanceToCamera = 0.0f;
+    int selectedLOD = -1;
+    bool visible = false;
+    bool active = false;
+    bool toggledActiveThisFrame = false;
+    bool toggledInactiveThisFrame = false;
+    bool insideFrustum = false;
+    u32 visibleCellCount = 0u;
+    u32 candidateCount = 0u;
+    u32 generatedInstanceBudget = 0u;
+};
+
+struct ProceduralGrassChunkDispatchGPU
+{
+    i32 chunkX = 0;
+    i32 chunkZ = 0;
     u32 grassTypeIndex = 0u;
-    u32 seed = 0u;
+    u32 lodIndex = 0u;
+    u32 cellsPerChunk = 0u;
+    u32 candidatesPerAxis = 0u;
+    f32 densityMultiplier = 1.0f;
+    f32 jitterMultiplier = 1.0f;
+    f32 minScale = 1.0f;
+    f32 maxScale = 1.0f;
+    u32 maxInstancesForChunk = 0u;
+    u32 chunkInstanceBaseOffset = 0u;
 };
 
 struct GrassTypeGPU
@@ -368,11 +449,18 @@ struct GrassTypeGPU
     i32 terrainLayerIndices[4] = { -1, -1, -1, -1 };
     f32 terrainLayerMinWeights[4] = {};
     f32 terrainLayerInfluences[4] = {};
+    u32 terrainLayerModes[4] = {};
 
     u32 layerBlendMode = 0u;
     u32 spawnMode = 0u;
     u32 inclusionMaskTextureIndex = kInvalidIndex;
     u32 exclusionMaskTextureIndex = kInvalidIndex;
+    u32 alignToSurface = 1u;
+    u32 randomYaw = 1u;
+    f32 cellRandomOffsetStrength = 0.5f;
+    f32 cellRotationRangeDegrees = 180.0f;
+    f32 densityVariationScale = 0.035f;
+    f32 densityVariationStrength = 0.35f;
 };
 
 struct GrassGenerationCounterGPU
@@ -383,10 +471,21 @@ struct GrassGenerationCounterGPU
 
 struct ProceduralGrassGpuTypeState
 {
-    std::vector<GrassGridCellDispatchGPU> dispatchCells{};
+    std::vector<ProceduralGrassChunkDispatchGPU> dispatchChunks{};
+    std::vector<ProceduralGrassRenderChunk> renderChunks{};
+    std::vector<u32> lodChunkCounts{};
+    std::unordered_map<ProceduralGrassChunkKey, bool, ProceduralGrassChunkKeyHasher> chunkActiveStates{};
     u64 dispatchHash = 0ull;
     u64 dispatchRevision = 0ull;
     u64 lastSubmittedDispatchRevision = 0ull;
+    u32 visibleChunkCount = 0u;
+    u32 frustumCulledChunkCount = 0u;
+    u32 distanceCulledChunkCount = 0u;
+    u32 activeChunkCount = 0u;
+    u32 activatedChunkCount = 0u;
+    u32 deactivatedChunkCount = 0u;
+    u32 totalReservedInstanceBudget = 0u;
+    u32 activeIndirectDrawCount = 0u;
     Asset::AssetHandleBase inclusionMaskTexture = Asset::AssetHandleBase::Invalid();
     Asset::AssetHandleBase exclusionMaskTexture = Asset::AssetHandleBase::Invalid();
     u64 inclusionMaskTextureRevision = 0ull;
@@ -480,6 +579,7 @@ struct ProceduralGrassStats
     u32 activeTiles = 0;
     u32 visibleTiles = 0;
     u32 dirtyTiles = 0;
+    u32 candidateCount = 0;
     u32 generatedInstances = 0;
     u32 renderGroups = 0;
     u32 drawCalls = 0;
@@ -567,6 +667,7 @@ struct ProceduralGrassRenderGroupKeyHasher
 struct ProceduralGrassRenderGroupCache
 {
     u64 visibleTileHash = 0ull;
+    u64 lodSelectionHash = 0ull;
     u64 renderStateHash = 0ull;
     bool dirty = true;
     std::unordered_map<ProceduralGrassRenderGroupKey,
@@ -738,6 +839,7 @@ struct HISMRenderGroupCache
     u64 visibilityRevision = 0ull;
     u64 foliageRevision = 0ull;
     u64 renderStateHash = 0ull;
+    u64 terrainTransformHash = 0ull;
     std::vector<HISMRenderGroup> groups{};
     bool dirty = true;
     // Shared instance buffer: all submesh groups for a given visibility revision share one
@@ -933,9 +1035,26 @@ struct TerrainFoliageComponent
         f32 proceduralRenderSubmissionCpuMs = 0.0f;
         u32 proceduralGrassDispatchCount = 0u;
         u32 proceduralGrassComputeDispatchCount = 0u;
+        u32 proceduralGrassCandidateCount = 0u;
+        u32 proceduralGrassAcceptedCount = 0u;
         u32 proceduralGrassDroppedInstances = 0u;
+        std::vector<u32> proceduralGrassDroppedInstancesPerChunk{};
         u32 proceduralGrassGpuInstanceCapacity = 0u;
+        u32 proceduralGrassMaxCandidateCapacity = 0u;
+        u32 proceduralGrassCandidateRenderChunks = 0u;
+        u32 proceduralGrassVisibleRenderChunks = 0u;
+        u32 proceduralGrassFrustumCulledChunks = 0u;
+        u32 proceduralGrassDistanceCulledChunks = 0u;
+        u32 proceduralGrassActiveRenderChunks = 0u;
+        u32 proceduralGrassChunkActivatedCount = 0u;
+        u32 proceduralGrassChunkDeactivatedCount = 0u;
+        u32 proceduralGrassTotalGpuReservedInstanceBudget = 0u;
+        u32 proceduralGrassMaxTotalGpuGrassInstances = 0u;
+        u32 proceduralGrassActiveIndirectDrawCount = 0u;
+        std::vector<u32> proceduralGrassLodChunkCounts{};
         u32 proceduralGrassIndirectInstanceCount = 0u;
+        u32 proceduralGrassBufferOverflowFlag = 0u;
+        u32 proceduralGrassCounterOverflowFlag = 0u;
         u32 proceduralGrassRejectOutOfBounds = 0u;
         u32 proceduralGrassRejectInclusion = 0u;
         u32 proceduralGrassRejectExclusion = 0u;
@@ -944,6 +1063,15 @@ struct TerrainFoliageComponent
         u32 proceduralGrassRejectHeight = 0u;
         u32 proceduralGrassRejectSlope = 0u;
         u32 proceduralGrassRejectDensity = 0u;
+        f32 proceduralGrassJitterStrengthUploaded = 0.0f;
+        f32 proceduralGrassJitterStrengthGpu = 0.0f;
+        f32 proceduralGrassCellRandomOffsetStrengthUploaded = 0.0f;
+        f32 proceduralGrassCellRotationRangeUploaded = 0.0f;
+        u32 proceduralGrassWindEnabledUploaded = 0u;
+        f32 proceduralGrassWindAmplitudeUploaded = 0.0f;
+        f32 proceduralGrassWindFrequencyUploaded = 0.0f;
+        f32 proceduralGrassWindStiffnessUploaded = 0.0f;
+        f32 proceduralGrassWindGustStrengthUploaded = 0.0f;
         f32 proceduralGrassComputeGpuMs = 0.0f;
         f32 proceduralGrassRenderGpuMs = 0.0f;
     };
@@ -1003,6 +1131,7 @@ struct TerrainFoliageComponent
     ProceduralGrassStats proceduralGrassStats{};
     GrassGenerationMode grassGenerationMode = GrassGenerationMode::GPUCompute;
     u32 maxGeneratedGrassInstances = 262144u;
+    u32 maxGrassCandidatesPerFrame = 1048576u;
 
     PerformanceStats stats{};
 };
@@ -1010,6 +1139,7 @@ struct TerrainFoliageComponent
 void RebuildFoliageBatches(TerrainComponent& terrain);
 u32 RebuildFoliageCellBatches(TerrainComponent& terrain, const FoliageCellKey& cellKey);
 void ApplyFoliageTypeDefaults(FoliageType& type);
+int SelectProceduralGrassChunkLOD(const FoliageType& grassType, float chunkDistance);
 void CullFoliageTree(const FoliageHISMTree& tree,
                      const FoliageTypeRuntime& typeRuntime,
                      const Frustum& frustum,

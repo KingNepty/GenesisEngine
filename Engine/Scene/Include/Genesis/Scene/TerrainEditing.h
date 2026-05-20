@@ -136,6 +136,7 @@ struct FoliageBrushContext
     uint32_t selectedFoliageType = std::numeric_limits<uint32_t>::max();
 
     float deltaTime = 1.0f / 60.0f;
+    u64 strokeId = 0ull;
 
     RecordInstanceFn recordInstanceAdded = nullptr;
     RecordInstanceFn recordInstanceRemoved = nullptr;

@@ -205,6 +205,7 @@ struct BindlessMeshDrawDesc
     f32             roughness = 0.5f;
     f32             specular = 0.5f;
     f32             metallic = 0.0f;
+    bool            twoSided = false;
     AlphaType       alphaType = AlphaType::Opaque;
     f32             alphaCutoff = 0.5f;
     UVType          uvType = UVType::Repeat;
@@ -221,6 +222,11 @@ struct BindlessMeshDrawDesc
     f32             windFrequency = 1.0f;
     f32             windStiffness = 0.35f;
     f32             windGustStrength = 0.20f;
+    bool            foliageGradientEnabled = false;
+    Vec3            foliageRootColor = Vec3(0.20f, 0.25f, 0.05f);
+    Vec3            foliageTipColor = Vec3(0.55f, 0.65f, 0.12f);
+    f32             foliageGradientStrength = 1.0f;
+    f32             foliageAlbedoInfluence = 1.0f;
     bool            useTerrainPipeline = false;
     u32             terrainPaintLayerCount = 0;
     u32             terrainSplatMapCount = 0;
@@ -270,6 +276,7 @@ struct GrassRenderBatchDesc
     f32             roughness = 0.5f;
     f32             specular = 0.5f;
     f32             metallic = 0.0f;
+    bool            twoSided = false;
     AlphaType       alphaType = AlphaType::Opaque;
     f32             alphaCutoff = 0.5f;
     UVType          uvType = UVType::Repeat;
@@ -286,6 +293,13 @@ struct GrassRenderBatchDesc
     f32             windFrequency = 1.0f;
     f32             windStiffness = 0.35f;
     f32             windGustStrength = 0.20f;
+    bool            foliageGradientEnabled = false;
+    Vec3            foliageRootColor = Vec3(0.20f, 0.25f, 0.05f);
+    Vec3            foliageTipColor = Vec3(0.55f, 0.65f, 0.12f);
+    f32             foliageGradientStrength = 1.0f;
+    f32             foliageAlbedoInfluence = 1.0f;
+    bool            debugDisableWind = false;
+    bool            debugForceSimpleWind = false;
 
     u32             grassShaderAssetHigh = 0u;
     u32             grassShaderAssetLow = 0u;
@@ -306,12 +320,20 @@ struct GrassRenderBatchDesc
     bool            castShadows = false;
 };
 
-struct ProceduralGrassGridCellDispatchGPU
+struct ProceduralGrassChunkDispatchGPU
 {
-    i32 cellX = 0;
-    i32 cellZ = 0;
+    i32 chunkX = 0;
+    i32 chunkZ = 0;
     u32 grassTypeIndex = 0u;
-    u32 seed = 0u;
+    u32 lodIndex = 0u;
+    u32 cellsPerChunk = 0u;
+    u32 candidatesPerAxis = 0u;
+    f32 densityMultiplier = 1.0f;
+    f32 jitterMultiplier = 1.0f;
+    f32 minScale = 1.0f;
+    f32 maxScale = 1.0f;
+    u32 maxInstancesForChunk = 0u;
+    u32 chunkInstanceBaseOffset = 0u;
 };
 
 struct ProceduralGrassTypeGPU
@@ -335,28 +357,40 @@ struct ProceduralGrassTypeGPU
     f32 maxHeight = 1000.0f;
     f32 minSlope = 0.0f;
     f32 maxSlope = 90.0f;
-    f32 padding0 = 0.0f;
+    f32 surfaceOffset = 0.0f;
 
     i32 terrainLayerIndices[4] = { -1, -1, -1, -1 };
     f32 terrainLayerMinWeights[4] = {};
     f32 terrainLayerInfluences[4] = {};
+    u32 terrainLayerModes[4] = {};
 
     u32 layerBlendMode = 0u;
     u32 spawnMode = 0u;
     u32 inclusionMaskTextureIndex = Genesis::kInvalidIndex;
     u32 exclusionMaskTextureIndex = Genesis::kInvalidIndex;
+    u32 alignToSurface = 1u;
+    u32 randomYaw = 1u;
+    f32 cellRandomOffsetStrength = 0.5f;
+    f32 cellRotationRangeDegrees = 180.0f;
+    f32 densityVariationScale = 0.035f;
+    f32 densityVariationStrength = 0.35f;
 };
 
 struct ProceduralGrassGpuBatchDesc
 {
     GrassRenderBatchDesc draw{};
-    Span<const ProceduralGrassGridCellDispatchGPU> dispatchCells{};
+    Span<const ProceduralGrassChunkDispatchGPU> dispatchChunks{};
     ProceduralGrassTypeGPU type{};
 
     Mat4x4 terrainWorld = Mat4x4::Identity();
     f32 terrainWidth = 1.0f;
     f32 terrainLength = 1.0f;
     f32 terrainMaxHeight = 1.0f;
+    f32 cameraLocalX = 0.0f;
+    f32 cameraLocalZ = 0.0f;
+    f32 fadeDistance = 0.0f;
+    f32 lodStartDistance = 0.0f;
+    f32 lodEndDistance = 0.0f;
 
     u32 terrainHeightTextureIndex = Genesis::kInvalidIndex;
     u32 terrainWeightTextureIndex = Genesis::kInvalidIndex;
@@ -391,6 +425,7 @@ struct FoliageHismDrawDesc
     f32             roughness = 0.5f;
     f32             specular = 0.5f;
     f32             metallic = 0.0f;
+    bool            twoSided = false;
     AlphaType       alphaType = AlphaType::Opaque;
     f32             alphaCutoff = 0.5f;
     UVType          uvType = UVType::Repeat;
@@ -407,6 +442,13 @@ struct FoliageHismDrawDesc
     f32             windFrequency = 1.0f;
     f32             windStiffness = 0.35f;
     f32             windGustStrength = 0.20f;
+    bool            foliageGradientEnabled = false;
+    Vec3            foliageRootColor = Vec3(0.20f, 0.25f, 0.05f);
+    Vec3            foliageTipColor = Vec3(0.55f, 0.65f, 0.12f);
+    f32             foliageGradientStrength = 1.0f;
+    f32             foliageAlbedoInfluence = 1.0f;
+    bool            debugDisableWind = false;
+    bool            debugForceSimpleWind = false;
 
     bool            grassRenderEnabled = false;
     u32             grassShaderAssetHigh = 0u;
@@ -476,9 +518,18 @@ struct BindlessMeshStats
 struct ProceduralGrassGpuDebugStats
 {
     u32 gpuBatchCount = 0u;
+    u32 candidateRenderChunkCount = 0u;
+    u32 candidateCount = 0u;
+    u32 acceptedInstanceCount = 0u;
     u32 generatedInstanceCount = 0u;
     u32 droppedInstanceCount = 0u;
+    std::vector<u32> droppedInstancesPerChunk{};
+    u32 maxInstanceCapacity = 0u;
+    u32 totalReservedInstanceBudget = 0u;
+    u32 activeIndirectDrawCount = 0u;
     u32 indirectInstanceCount = 0u;
+    u32 bufferOverflowFlag = 0u;
+    u32 counterOverflowFlag = 0u;
     u32 rejectOutOfBoundsCount = 0u;
     u32 rejectInclusionCount = 0u;
     u32 rejectExclusionCount = 0u;
@@ -487,6 +538,15 @@ struct ProceduralGrassGpuDebugStats
     u32 rejectHeightCount = 0u;
     u32 rejectSlopeCount = 0u;
     u32 rejectDensityCount = 0u;
+    u32 computeDispatchCount = 0u;
+    f32 jitterStrengthGpu = 0.0f;
+    f32 cellRandomOffsetStrengthGpu = 0.0f;
+    f32 cellRotationRangeGpu = 0.0f;
+    u32 windEnabledGpu = 0u;
+    f32 windAmplitudeGpu = 0.0f;
+    f32 windFrequencyGpu = 0.0f;
+    f32 windStiffnessGpu = 0.0f;
+    f32 windGustStrengthGpu = 0.0f;
 };
 
 struct RendererFrameDiagnostics
@@ -832,6 +892,45 @@ public:
                                                        u32 y,
                                                        u32 width,
                                                        u32 height);
+
+    /// @brief Registers a single-channel R16_SNORM texture in the bindless texture array.
+    /// @param snormPixels R16_SNORM pixel data (width*height elements).
+    /// @param width       Texture width in pixels.
+    /// @param height      Texture height in pixels.
+    /// @param outTextureIndex Receives bindless texture slot on success.
+    /// @return true if uploaded and registered, false otherwise.
+    [[nodiscard]] bool RegisterRuntimeTextureR16Snorm(Span<const i16> snormPixels,
+                                                      u32 width,
+                                                      u32 height,
+                                                      u32& outTextureIndex);
+
+    /// @brief Updates pixel contents for an existing runtime R16_SNORM texture slot.
+    /// @details Reuses the existing bindless texture index; the slot must come from RegisterRuntimeTextureR16Snorm.
+    /// @param textureIndex Existing runtime bindless texture slot.
+    /// @param snormPixels  R16_SNORM pixel data (width*height elements).
+    /// @param width        Texture width in pixels.
+    /// @param height       Texture height in pixels.
+    /// @return true if the texture payload was updated, false otherwise.
+    [[nodiscard]] bool UpdateRuntimeTextureR16Snorm(u32 textureIndex,
+                                                    Span<const i16> snormPixels,
+                                                    u32 width,
+                                                    u32 height);
+
+    /// @brief Updates a sub-rectangle for an existing runtime R16_SNORM texture slot.
+    /// @details Reuses the existing bindless texture index; the slot must come from RegisterRuntimeTextureR16Snorm.
+    /// @param textureIndex Existing runtime bindless texture slot.
+    /// @param snormPixels  R16_SNORM pixel data (width*height elements) for the region.
+    /// @param x            Destination X offset in pixels.
+    /// @param y            Destination Y offset in pixels.
+    /// @param width        Region width in pixels.
+    /// @param height       Region height in pixels.
+    /// @return true if the texture region payload was updated, false otherwise.
+    [[nodiscard]] bool UpdateRuntimeTextureRegionR16Snorm(u32 textureIndex,
+                                                          Span<const i16> snormPixels,
+                                                          u32 x,
+                                                          u32 y,
+                                                          u32 width,
+                                                          u32 height);
 
     /// @brief Registers an RGBA8 texture and creates an ImGui texture ID for overlay usage.
     /// @details Requires initialized ImGui backend and editor viewport sampler.

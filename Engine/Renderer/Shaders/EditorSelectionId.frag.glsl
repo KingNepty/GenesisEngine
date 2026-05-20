@@ -44,7 +44,11 @@ vec4 EncodeUint(uint value)
 void main()
 {
     GpuMaterial mat = materials[fragMaterialIndex];
-    vec4 texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+    vec4 texColor = vec4(1.0);
+    if (mat.textureIndex != 0xFFFFFFFFu)
+    {
+        texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+    }
     vec4 albedo = texColor * mat.baseColor;
     if (mat.alphaType == 1u && albedo.a < mat.alphaCutoff)
     {

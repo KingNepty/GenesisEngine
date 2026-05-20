@@ -51,6 +51,7 @@ struct MaterialComponent
     f32          roughness    = 0.5f;
     f32          specular     = 0.5f;
     f32          metallic     = 0.0f;
+    bool         twoSided     = false;
     AlphaType    alphaType    = AlphaType::Opaque;
     f32          alphaCutoff  = 0.5f;
     Vec4         baseColor    = Vec4::One();
@@ -72,6 +73,12 @@ struct MaterialComponent
     f32          windFrequency = 1.0f;
     f32          windStiffness = 0.35f;
     f32          windGustStrength = 0.20f;
+
+    bool         foliageGradientEnabled = false;
+    Vec3         foliageRootColor = Vec3(0.20f, 0.25f, 0.05f);
+    Vec3         foliageTipColor = Vec3(0.55f, 0.65f, 0.12f);
+    f32          foliageGradientStrength = 1.0f;
+    f32          foliageAlbedoInfluence = 1.0f;
 };
 
 } // namespace Genesis::Scene

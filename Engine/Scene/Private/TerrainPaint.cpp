@@ -3,6 +3,7 @@
 
 #include <Genesis/Scene/TerrainEditing.h>
 
+#include <Genesis/Core/Log/Log.h>
 #include <Genesis/ECS/Registry.h>
 
 #include <algorithm>
@@ -65,6 +66,7 @@ void ClearWeightmapDirtyRegion(TerrainWeightmap& weightmap)
 
 namespace
 {
+static constexpr auto kLogCategory = Core::Log::Category::Scene;
 
 constexpr f32 kMinWeightSum = 1e-6f;
 
@@ -620,6 +622,21 @@ void RemoveFoliageInstanceSwapBack(TerrainFoliageComponent& foliage, u64 instanc
     }
 
     return std::min(count, 1024u);
+}
+
+[[nodiscard]] f32 ComputeMeshPaintAttemptDensity(const FoliageBrushContext& context,
+                                                 const FoliageType& foliageType)
+{
+    return std::max(context.density, 0.0f) * std::max(foliageType.density, 0.0f);
+}
+
+[[nodiscard]] bool IsWithinTerrainLocalFoliageBounds(const TerrainComponent& foliageOwner,
+                                                     const glm::vec3& localPosition)
+{
+    return localPosition.x >= 0.0f
+        && localPosition.x <= foliageOwner.width
+        && localPosition.z >= 0.0f
+        && localPosition.z <= foliageOwner.length;
 }
 
 void RecordPaintPixelBeforeEdit(const TerrainPaintBrushContext& context,
@@ -1246,7 +1263,10 @@ void ApplyFoliageBrush(ECS::Registry& scene,
     const f32 paintRadius = std::max(context.brushRadius, 0.0f);
 
     static thread_local std::mt19937 s_rng{std::random_device{}()};
+    static thread_local const TerrainComponent* s_lastLoggedPlacementOwner = nullptr;
+    static thread_local u64 s_lastLoggedPlacementStrokeId = 0ull;
     bool changed = false;
+    bool loggedPlacementDebugThisCall = false;
 
     const auto tryPlaceAtRay = [&](const Ray& projectionRay)
     {
@@ -1270,9 +1290,22 @@ void ApplyFoliageBrush(ECS::Registry& scene,
         const glm::quat alignRotation = foliageType.alignToSurface
             ? BuildSurfaceAlignmentRotation(hitNormal)
             : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        const glm::vec3 localPosition = foliageOwnerInverseWorld.TransformPoint(Vec3(surfaceHit.position)).Glm();
+        if (!IsWithinTerrainLocalFoliageBounds(foliageOwner, localPosition))
+        {
+            GEN_LOG_WARN(
+                kLogCategory,
+                "[FoliagePaint] Instance position outside terrain local bounds. local=(%.3f, %.3f, %.3f) boundsX=[0, %.3f] boundsZ=[0, %.3f]",
+                localPosition.x,
+                localPosition.y,
+                localPosition.z,
+                foliageOwner.width,
+                foliageOwner.length);
+            return;
+        }
 
         FoliageInstance instance{};
-        instance.position = foliageOwnerInverseWorld.TransformPoint(Vec3(surfaceHit.position)).Glm();
+        instance.position = localPosition;
         instance.normal = hitNormal;
         instance.rotation = glm::normalize(alignRotation * yawRotation);
         instance.scale = glm::vec3(RandomRange(s_rng, minScale, maxScale));
@@ -1282,6 +1315,41 @@ void ApplyFoliageBrush(ECS::Registry& scene,
         instance.sourceSurfaceType = surfaceHit.surfaceType;
 
         instance.id = AddFoliageInstance(foliageOwner, instance);
+
+        const bool shouldLogPlacementDebug = (context.strokeId != 0ull)
+            ? (s_lastLoggedPlacementOwner != &foliageOwner
+                || s_lastLoggedPlacementStrokeId != context.strokeId)
+            : !loggedPlacementDebugThisCall;
+        if (shouldLogPlacementDebug)
+        {
+            const Vec3 terrainWorldTranslation = foliageOwnerWorldMatrix.GetTranslation();
+            GEN_LOG_INFO(
+                kLogCategory,
+                "[FoliagePaint] hit world position=(%.3f, %.3f, %.3f) converted local position=(%.3f, %.3f, %.3f) terrain world translation=(%.3f, %.3f, %.3f) stored instance position=(%.3f, %.3f, %.3f)",
+                surfaceHit.position.x,
+                surfaceHit.position.y,
+                surfaceHit.position.z,
+                localPosition.x,
+                localPosition.y,
+                localPosition.z,
+                terrainWorldTranslation.x,
+                terrainWorldTranslation.y,
+                terrainWorldTranslation.z,
+                instance.position.x,
+                instance.position.y,
+                instance.position.z);
+
+            if (context.strokeId != 0ull)
+            {
+                s_lastLoggedPlacementOwner = &foliageOwner;
+                s_lastLoggedPlacementStrokeId = context.strokeId;
+            }
+            else
+            {
+                loggedPlacementDebugThisCall = true;
+            }
+        }
+
         if (context.recordInstanceAdded != nullptr)
         {
             context.recordInstanceAdded(context.recordInstanceUserData, instance);
@@ -1301,7 +1369,9 @@ void ApplyFoliageBrush(ECS::Registry& scene,
     }
     else if (context.mode == FoliagePlacementMode::Paint && paintRadius > 0.0f)
     {
-        const u32 candidateCount = ComputePaintCandidateCount(context);
+        FoliageBrushContext densityContext = context;
+        densityContext.density = ComputeMeshPaintAttemptDensity(context, foliageType);
+        const u32 candidateCount = ComputePaintCandidateCount(densityContext);
         constexpr f32 kProjectionEpsilon = 1e-6f;
         Vec3 projectedDirection = context.surfaceRay.direction.NormalizedSafe();
         if (projectedDirection.LengthSquared() <= kProjectionEpsilon * kProjectionEpsilon)

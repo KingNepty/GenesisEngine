@@ -56,6 +56,13 @@ genesis_add_module(
         imgui_impl
 )
 
+if(MSVC)
+    # Renderer.cpp is a very large TU; limiting Debug parallel CL workers avoids
+    # intermittent compiler/pagefile exhaustion on constrained machines.
+    target_compile_options(GenesisRenderer PRIVATE "$<$<CONFIG:Debug>:/MP1>")
+    target_compile_options(GenesisRenderer PRIVATE "$<$<CONFIG:Debug>:/bigobj;/Zm300>")
+endif()
+
 # ── Shared GLSL -> SPIR-V compilation for runtime consumers ──────────────────
 find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin")
 

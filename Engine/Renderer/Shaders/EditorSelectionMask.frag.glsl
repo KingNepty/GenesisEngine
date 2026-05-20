@@ -41,7 +41,11 @@ void main()
     if (mat.alphaType == 1u)
     {
         // Alpha-mask clip only needs sampling for masked materials.
-        vec4 texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+        vec4 texColor = vec4(1.0);
+        if (mat.textureIndex != 0xFFFFFFFFu)
+        {
+            texColor = texture(textures[nonuniformEXT(mat.textureIndex)], fragTexCoord);
+        }
         vec4 albedo = texColor * mat.baseColor;
         if (albedo.a < mat.alphaCutoff)
         {

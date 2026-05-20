@@ -64,12 +64,32 @@ const uint kWindDistributionRandom      = 3u;
 
 // ── Per-instance wind variation ───────────────────────────────────────────────
 
+uint HashUint(uint x)
+{
+    x ^= x >> 16u;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15u;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+uint BuildStableInstanceSeed(mat4 model)
+{
+    uvec3 posBits = floatBitsToUint(model[3].xyz);
+    uint seed = HashUint(posBits.x ^ 0x13579BDFu);
+    seed ^= HashUint(posBits.y ^ 0x2468ACE1u);
+    seed ^= HashUint(posBits.z ^ 0xA5A5A5A5u);
+    return HashUint(seed);
+}
+
 void ComputeInstanceWindVariation(
+    mat4 model,
     out float windPhase,
     out float windStrength,
     out float windDirOffset)
 {
-    uint seed = pc.transformIndex ^ uint(gl_InstanceIndex + 1u);
+    uint seed = BuildStableInstanceSeed(model);
 
     uint hA = (seed ^ 0x13579BDFu) * 1664525u + 1013904223u;
     uint hB = (seed ^ 0x2468ACE1u) * 1664525u + 1013904223u;
@@ -94,7 +114,7 @@ vec3 ApplyWindToLocalPosition(vec3 localPos, mat4 model, float vertexWindMask)
     }
 
     float instanceWindPhase, instanceWindStrength, instanceWindDirOffset;
-    ComputeInstanceWindVariation(instanceWindPhase, instanceWindStrength, instanceWindDirOffset);
+    ComputeInstanceWindVariation(model, instanceWindPhase, instanceWindStrength, instanceWindDirOffset);
 
     vec2 dir = tr.windDirection;
     float dirLenSq = dot(dir, dir);
@@ -117,19 +137,21 @@ vec3 ApplyWindToLocalPosition(vec3 localPos, mat4 model, float vertexWindMask)
     vec3 localDir3 = normalize(invModel3 * vec3(dirRot.x, 0.0, dirRot.y));
     vec2 localDir  = normalize(localDir3.xz);
 
-    float phase   = tr.windTime * tr.windSpeed * max(mat.windFrequency, 0.0) + instanceWindPhase;
-    float wave1   = sin(phase + localPos.x * 0.30);
-    float wave2   = sin(phase * 1.70 + localPos.z * 0.50);
-    float windWave = wave1 * 0.7 + wave2 * 0.3;
-
-    float gust      = sin(tr.windTime * 0.27 + float(gl_InstanceIndex) * 0.13);
-    float gustScale = 1.0 + (gust * 0.5 + 0.5) * max(mat.windGustStrength, 0.0);
+    float phase = tr.windTime * tr.windSpeed * max(mat.windFrequency, 0.0) + instanceWindPhase;
+    float windWave = sin(phase + localPos.x * 0.12 + localPos.z * 0.08);
+    float gustScale = 1.0;
+    if (tr.windPhase >= 0.0)
+    {
+        float wave2 = sin(phase * 1.35 + localPos.z * 0.20 + localPos.x * 0.05);
+        windWave = windWave * 0.75 + wave2 * 0.25;
+        float gust = sin(phase * 0.35 + instanceWindDirOffset * 3.0);
+        gustScale = 1.0 + (gust * 0.5 + 0.5) * max(mat.windGustStrength, 0.0);
+    }
 
     float heightFactor = smoothstep(0.0, 1.0, max(localPos.y, 0.0));
     float vertexMask   = clamp(vertexWindMask, 0.0, 1.0);
 
-    uint rSeed     = pc.transformIndex ^ uint(gl_InstanceIndex * 7u + 3u);
-    rSeed          = rSeed * 1664525u + 1013904223u;
+    uint rSeed = BuildStableInstanceSeed(model) ^ 0x3C6EF372u;
     float randomMask = float(rSeed & 0xFFFFu) * (1.0 / 65535.0);
 
     float maskSource = vertexMask;

@@ -40,6 +40,7 @@ layout(location = 2) out vec3      fragWorldPos;
 layout(location = 3) out vec3      fragWorldNormal;
 layout(location = 4) out flat uint fragSelectionIndex;
 layout(location = 5) out flat uint fragDrawIndex;
+layout(location = 6) out vec4      fragWorldTangent;
 
 const uint kWindDistributionVertexColor = 0u;
 const uint kWindDistributionUniform = 1u;
@@ -146,4 +147,5 @@ void main()
     fragWorldNormal   = normalize(mat3(model) * inNormal);
     fragSelectionIndex = drawParamsData.selectionIndex;
     fragDrawIndex = drawIndex;
+    fragWorldTangent = vec4(normalize(mat3(model) * inTangent.xyz), inTangent.w);
 }

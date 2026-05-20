@@ -3,7 +3,7 @@ struct GpuMaterial
     uint textureIndex;
     uint materialType;
     uint alphaType;
-    uint pad0;
+    uint materialFlags;
     vec4 baseColor;
     float roughness;
     float specular;
@@ -23,6 +23,13 @@ struct GpuMaterial
     uint windEnabled;
     uint windDistributionType;
     float windGustStrength;
+    uint foliageGradientEnabled;
+    float foliageAlbedoInfluence;
+    uint foliageGradientPadding[2];
+    vec4 foliageRootColor;
+    vec4 foliageTipColor;
+    float foliageGradientStrength;
+    float foliageGradientPad[3];
 };
 
 layout(set = 1, binding = 1) readonly buffer MaterialBuffer

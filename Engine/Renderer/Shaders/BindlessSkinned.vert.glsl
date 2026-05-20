@@ -33,6 +33,7 @@ layout(location = 2) out vec3      fragWorldPos;
 layout(location = 3) out vec3      fragWorldNormal;
 layout(location = 4) out flat uint fragSelectionIndex;
 layout(location = 5) out flat uint fragDrawIndex;
+layout(location = 6) out vec4      fragWorldTangent;
 
 const uint kWindDistributionVertexColor = 0u;
 const uint kWindDistributionUniform = 1u;
@@ -159,6 +160,7 @@ void main()
 
     vec4 skinnedPos = vec4(inPosition, 1.0);
     vec3 skinnedNormal = inNormal;
+    vec3 skinnedTangent = inTangent.xyz;
 
     if (transformData.skinning.z != 0u && transformData.skinning.y > 0u)
     {
@@ -169,6 +171,7 @@ void main()
             inBoneWeights);
         skinnedPos = skin * vec4(inPosition, 1.0);
         skinnedNormal = normalize(mat3(skin) * inNormal);
+        skinnedTangent = normalize(mat3(skin) * inTangent.xyz);
     }
 
     skinnedPos.xyz = ApplyWindToLocalPosition(drawIndex, skinnedPos.xyz, model, inTangent.w);
@@ -183,4 +186,5 @@ void main()
     fragWorldNormal   = normalize(mat3(model) * skinnedNormal);
     fragSelectionIndex = drawParamsData.selectionIndex;
     fragDrawIndex = drawIndex;
+    fragWorldTangent = vec4(normalize(mat3(model) * skinnedTangent), inTangent.w);
 }

@@ -353,6 +353,8 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
                 ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
             }
 
+            ImGui::Checkbox("Two Sided", &material.twoSided);
+
             i32 alphaType = static_cast<i32>(material.alphaType);
             if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
             {
@@ -409,6 +411,29 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
             ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
             ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
             ImGui::SliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
+            ImGui::TreePop();
+        }
+
+        if (ImGui::TreeNodeEx("Foliage Shading", kSectionFlags))
+        {
+            ImGui::SliderFloat("Albedo Texture Influence", &material.foliageAlbedoInfluence, 0.0f, 1.0f, "%.3f");
+            ImGui::SameLine();
+            ImGui::TextDisabled("(?)");
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    "Controls how strongly the albedo texture RGB affects foliage color.\n"
+                    "Alpha remains fully used for masking.\n"
+                    "Use low values for grass card LODs that should match procedural grass tinting.");
+            }
+
+            ImGui::Checkbox("Enable Gradient", &material.foliageGradientEnabled);
+            if (material.foliageGradientEnabled)
+            {
+                ImGui::ColorEdit3("Root Color", &material.foliageRootColor.x);
+                ImGui::ColorEdit3("Tip Color", &material.foliageTipColor.x);
+                ImGui::SliderFloat("Gradient Strength", &material.foliageGradientStrength, 0.0f, 1.0f, "%.3f");
+            }
             ImGui::TreePop();
         }
     };

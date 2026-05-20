@@ -377,6 +377,10 @@ VulkanImage VulkanMemory::CreateImageWithData(
 
     if (canGenerateMips)
     {
+        const VkPipelineStageFlags2 shaderReadStages =
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+            | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         i32 mipWidth = static_cast<i32>(extent.width);
         i32 mipHeight = static_cast<i32>(extent.height);
 
@@ -425,7 +429,7 @@ VulkanImage VulkanMemory::CreateImageWithData(
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_BLIT_BIT,
                 VK_ACCESS_2_TRANSFER_READ_BIT,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                shaderReadStages,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT,
                 i - 1,
@@ -441,7 +445,7 @@ VulkanImage VulkanMemory::CreateImageWithData(
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            shaderReadStages,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
             imageMipLevels - 1,
@@ -449,6 +453,10 @@ VulkanImage VulkanMemory::CreateImageWithData(
     }
     else
     {
+        const VkPipelineStageFlags2 shaderReadStages =
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+            | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         // TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL
         TransitionImageLayout(
             cmd, result.image,
@@ -456,7 +464,7 @@ VulkanImage VulkanMemory::CreateImageWithData(
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            shaderReadStages,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
 

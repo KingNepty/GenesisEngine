@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <algorithm>
 
 namespace Genesis::Scene
 {
@@ -345,6 +346,14 @@ bool LoadMaterialFromGmat(const char* absolutePath,
         {
             static_cast<void>(ParseF32(value, parsed.metallic));
         }
+        else if (std::strcmp(key, "twoSided") == 0 || std::strcmp(key, "twoSidedLighting") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw))
+            {
+                parsed.twoSided = (raw != 0u);
+            }
+        }
         else if (std::strcmp(key, "alphaCutoff") == 0)
         {
             static_cast<void>(ParseF32(value, parsed.alphaCutoff));
@@ -504,6 +513,48 @@ bool LoadMaterialFromGmat(const char* absolutePath,
         {
             static_cast<void>(ParseF32(value, parsed.windGustStrength));
         }
+        else if (std::strcmp(key, "foliageGradientEnabled") == 0)
+        {
+            u32 raw = 0;
+            if (ParseU32(value, raw))
+            {
+                parsed.foliageGradientEnabled = (raw != 0u);
+            }
+        }
+        else if (std::strcmp(key, "foliageRootColor") == 0)
+        {
+            float x = parsed.foliageRootColor.x;
+            float y = parsed.foliageRootColor.y;
+            float z = parsed.foliageRootColor.z;
+            if (std::sscanf(value, "%f %f %f", &x, &y, &z) == 3)
+            {
+                parsed.foliageRootColor.x = x;
+                parsed.foliageRootColor.y = y;
+                parsed.foliageRootColor.z = z;
+            }
+        }
+        else if (std::strcmp(key, "foliageTipColor") == 0)
+        {
+            float x = parsed.foliageTipColor.x;
+            float y = parsed.foliageTipColor.y;
+            float z = parsed.foliageTipColor.z;
+            if (std::sscanf(value, "%f %f %f", &x, &y, &z) == 3)
+            {
+                parsed.foliageTipColor.x = x;
+                parsed.foliageTipColor.y = y;
+                parsed.foliageTipColor.z = z;
+            }
+        }
+        else if (std::strcmp(key, "foliageGradientStrength") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.foliageGradientStrength));
+            parsed.foliageGradientStrength = std::clamp(parsed.foliageGradientStrength, 0.0f, 1.0f);
+        }
+        else if (std::strcmp(key, "foliageAlbedoInfluence") == 0)
+        {
+            static_cast<void>(ParseF32(value, parsed.foliageAlbedoInfluence));
+            parsed.foliageAlbedoInfluence = std::clamp(parsed.foliageAlbedoInfluence, 0.0f, 1.0f);
+        }
     }
 
     std::fclose(file);
@@ -651,6 +702,7 @@ bool SaveMaterialToGmat(const char* absolutePath,
     std::fprintf(file, "roughness=%.9g\n", material.roughness);
     std::fprintf(file, "specular=%.9g\n", material.specular);
     std::fprintf(file, "metallic=%.9g\n", material.metallic);
+    std::fprintf(file, "twoSided=%u\n", material.twoSided ? 1u : 0u);
     std::fprintf(file, "alphaCutoff=%.9g\n", material.alphaCutoff);
     std::fprintf(file,
                  "baseColor=%.9g %.9g %.9g %.9g\n",
@@ -695,6 +747,23 @@ bool SaveMaterialToGmat(const char* absolutePath,
     std::fprintf(file, "windFrequency=%.9g\n", material.windFrequency);
     std::fprintf(file, "windStiffness=%.9g\n", material.windStiffness);
     std::fprintf(file, "windGustStrength=%.9g\n", material.windGustStrength);
+    std::fprintf(file, "foliageGradientEnabled=%u\n", material.foliageGradientEnabled ? 1u : 0u);
+    std::fprintf(file,
+                 "foliageRootColor=%.9g %.9g %.9g\n",
+                 material.foliageRootColor.x,
+                 material.foliageRootColor.y,
+                 material.foliageRootColor.z);
+    std::fprintf(file,
+                 "foliageTipColor=%.9g %.9g %.9g\n",
+                 material.foliageTipColor.x,
+                 material.foliageTipColor.y,
+                 material.foliageTipColor.z);
+    std::fprintf(file,
+                 "foliageGradientStrength=%.9g\n",
+                 std::clamp(material.foliageGradientStrength, 0.0f, 1.0f));
+    std::fprintf(file,
+                 "foliageAlbedoInfluence=%.9g\n",
+                 std::clamp(material.foliageAlbedoInfluence, 0.0f, 1.0f));
 
     const int closeResult = std::fclose(file);
     return closeResult == 0;

@@ -340,6 +340,7 @@ void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& mater
     ioDraw.roughness = material.roughness;
     ioDraw.specular = material.specular;
     ioDraw.metallic = material.metallic;
+    ioDraw.twoSided = material.twoSided;
     ioDraw.alphaType = static_cast<Render::BindlessMeshDrawDesc::AlphaType>(
         static_cast<u32>(material.alphaType));
     ioDraw.alphaCutoff = material.alphaCutoff;
@@ -359,6 +360,11 @@ void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& mater
     ioDraw.windFrequency = material.windFrequency;
     ioDraw.windStiffness = material.windStiffness;
     ioDraw.windGustStrength = material.windGustStrength;
+    ioDraw.foliageGradientEnabled = material.foliageGradientEnabled;
+    ioDraw.foliageRootColor = material.foliageRootColor;
+    ioDraw.foliageTipColor = material.foliageTipColor;
+    ioDraw.foliageGradientStrength = material.foliageGradientStrength;
+    ioDraw.foliageAlbedoInfluence = material.foliageAlbedoInfluence;
 }
 
 void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& material,
@@ -373,6 +379,7 @@ void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& mater
     ioDraw.roughness = material.roughness;
     ioDraw.specular = material.specular;
     ioDraw.metallic = material.metallic;
+    ioDraw.twoSided = material.twoSided;
     ioDraw.alphaType = static_cast<Render::GrassRenderBatchDesc::AlphaType>(
         static_cast<u32>(material.alphaType));
     ioDraw.alphaCutoff = material.alphaCutoff;
@@ -392,6 +399,11 @@ void MaterialResolver::ApplyMaterialToDraw(const Scene::MaterialComponent& mater
     ioDraw.windFrequency = material.windFrequency;
     ioDraw.windStiffness = material.windStiffness;
     ioDraw.windGustStrength = material.windGustStrength;
+    ioDraw.foliageGradientEnabled = material.foliageGradientEnabled;
+    ioDraw.foliageRootColor = material.foliageRootColor;
+    ioDraw.foliageTipColor = material.foliageTipColor;
+    ioDraw.foliageGradientStrength = material.foliageGradientStrength;
+    ioDraw.foliageAlbedoInfluence = material.foliageAlbedoInfluence;
 }
 
 } // namespace Genesis::Runtime

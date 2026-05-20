@@ -197,6 +197,7 @@ inline void HashAppendValue(u64& ioHash, const T& value)
     HashAppendValue(hash, batch.roughness);
     HashAppendValue(hash, batch.specular);
     HashAppendValue(hash, batch.metallic);
+    HashAppendValue(hash, batch.twoSided);
     HashAppendValue(hash, batch.alphaCutoff);
     HashAppendValue(hash, batch.uvType);
     HashAppendValue(hash, batch.uvTiling);
@@ -212,6 +213,11 @@ inline void HashAppendValue(u64& ioHash, const T& value)
     HashAppendValue(hash, batch.windFrequency);
     HashAppendValue(hash, batch.windStiffness);
     HashAppendValue(hash, batch.windGustStrength);
+    HashAppendValue(hash, batch.foliageGradientEnabled);
+    HashAppendValue(hash, batch.foliageRootColor);
+    HashAppendValue(hash, batch.foliageTipColor);
+    HashAppendValue(hash, batch.foliageGradientStrength);
+    HashAppendValue(hash, batch.foliageAlbedoInfluence);
     HashAppendValue(hash, batch.grassShaderAssetHigh);
     HashAppendValue(hash, batch.grassShaderAssetLow);
     HashAppendValue(hash, batch.grassFloatCount);
@@ -256,6 +262,7 @@ inline void HashAppendValue(u64& ioHash, const T& value)
     HashAppendValue(hash, draw.roughness);
     HashAppendValue(hash, draw.specular);
     HashAppendValue(hash, draw.metallic);
+    HashAppendValue(hash, draw.twoSided);
     HashAppendValue(hash, draw.alphaType);
     HashAppendValue(hash, draw.alphaCutoff);
     HashAppendValue(hash, draw.uvType);
@@ -272,6 +279,11 @@ inline void HashAppendValue(u64& ioHash, const T& value)
     HashAppendValue(hash, draw.windFrequency);
     HashAppendValue(hash, draw.windStiffness);
     HashAppendValue(hash, draw.windGustStrength);
+    HashAppendValue(hash, draw.foliageGradientEnabled);
+    HashAppendValue(hash, draw.foliageRootColor);
+    HashAppendValue(hash, draw.foliageTipColor);
+    HashAppendValue(hash, draw.foliageGradientStrength);
+    HashAppendValue(hash, draw.foliageAlbedoInfluence);
     HashAppendValue(hash, draw.grassRenderEnabled);
     HashAppendValue(hash, draw.grassShaderAssetHigh);
     HashAppendValue(hash, draw.grassShaderAssetLow);
@@ -286,8 +298,12 @@ inline void HashAppendValue(u64& ioHash, const T& value)
 
 struct ProceduralGrassComputeCounterGPU
 {
-    u32 instanceCount = 0u;
+    u32 candidateCount = 0u;
+    u32 acceptedInstanceCount = 0u;
+    u32 generatedInstanceCount = 0u;
     u32 droppedCount = 0u;
+    u32 bufferOverflowFlag = 0u;
+    u32 counterOverflowFlag = 0u;
     u32 rejectOutOfBoundsCount = 0u;
     u32 rejectInclusionCount = 0u;
     u32 rejectExclusionCount = 0u;
@@ -296,6 +312,13 @@ struct ProceduralGrassComputeCounterGPU
     u32 rejectHeightCount = 0u;
     u32 rejectSlopeCount = 0u;
     u32 rejectDensityCount = 0u;
+    u32 chunkCount = 0u;
+};
+
+struct ProceduralGrassComputeChunkCounterGPU
+{
+    u32 acceptedCount = 0u;
+    u32 droppedCount = 0u;
 };
 
 struct ProceduralGrassComputePushConstants
@@ -304,10 +327,17 @@ struct ProceduralGrassComputePushConstants
     f32 terrainWidth = 1.0f;
     f32 terrainLength = 1.0f;
     f32 terrainMaxHeight = 1.0f;
-    u32 cellCount = 0u;
+    u32 chunkCount = 0u;
     u32 maxGeneratedInstances = 0u;
     u32 terrainHeightTextureIndex = kInvalidIndex;
     u32 terrainWeightTextureIndex = kInvalidIndex;
+    f32 cameraLocalX = 0.0f;
+    f32 cameraLocalZ = 0.0f;
+    f32 fadeDistance = 0.0f;
+    f32 lodStartDistance = 0.0f;
+    f32 lodEndDistance = 0.0f;
+    f32 padding0 = 0.0f;
+    f32 padding1 = 0.0f;
 };
 
 [[nodiscard]] u64 BuildProceduralGrassDispatchRevision(const ProceduralGrassGpuBatchDesc& batch)
@@ -320,6 +350,8 @@ struct ProceduralGrassComputePushConstants
     HashAppendValue(hash, batch.terrainWidth);
     HashAppendValue(hash, batch.terrainLength);
     HashAppendValue(hash, batch.terrainMaxHeight);
+    HashAppendValue(hash, batch.lodStartDistance);
+    HashAppendValue(hash, batch.lodEndDistance);
     HashAppendBytes(hash, batch.terrainWorld.Data(), sizeof(f32) * 16u);
     HashAppendValue(hash, batch.type.seed);
     HashAppendValue(hash, batch.type.candidatesPerAxis);
@@ -337,19 +369,26 @@ struct ProceduralGrassComputePushConstants
     HashAppendValue(hash, batch.type.maxHeight);
     HashAppendValue(hash, batch.type.minSlope);
     HashAppendValue(hash, batch.type.maxSlope);
+    HashAppendValue(hash, batch.type.surfaceOffset);
     HashAppendValue(hash, batch.type.layerBlendMode);
     HashAppendBytes(hash, batch.type.terrainLayerIndices, sizeof(batch.type.terrainLayerIndices));
     HashAppendBytes(hash, batch.type.terrainLayerMinWeights, sizeof(batch.type.terrainLayerMinWeights));
     HashAppendBytes(hash, batch.type.terrainLayerInfluences, sizeof(batch.type.terrainLayerInfluences));
+    HashAppendValue(hash, batch.type.alignToSurface);
+    HashAppendValue(hash, batch.type.randomYaw);
+    HashAppendValue(hash, batch.type.cellRandomOffsetStrength);
+    HashAppendValue(hash, batch.type.cellRotationRangeDegrees);
+    HashAppendValue(hash, batch.type.densityVariationScale);
+    HashAppendValue(hash, batch.type.densityVariationStrength);
 
-    const u32 dispatchCount = static_cast<u32>(batch.dispatchCells.Size());
+    const u32 dispatchCount = static_cast<u32>(batch.dispatchChunks.Size());
     HashAppendValue(hash, dispatchCount);
-    if (!batch.dispatchCells.IsEmpty())
+    if (!batch.dispatchChunks.IsEmpty())
     {
         HashAppendBytes(
             hash,
-            batch.dispatchCells.Data(),
-            sizeof(ProceduralGrassGridCellDispatchGPU) * static_cast<usize>(batch.dispatchCells.Size()));
+            batch.dispatchChunks.Data(),
+            sizeof(ProceduralGrassChunkDispatchGPU) * static_cast<usize>(batch.dispatchChunks.Size()));
     }
 
     return HashU64(hash);
@@ -774,6 +813,7 @@ struct Renderer::Impl
         f32   roughness = 0.5f;
         f32   specular = 0.5f;
         f32   metallic = 0.0f;
+        bool  twoSided = false;
         u32   alphaType = 0;
         f32   alphaCutoff = 0.5f;
         u32   uvType = 0;
@@ -790,6 +830,11 @@ struct Renderer::Impl
         f32   windFrequency = 1.0f;
         f32   windStiffness = 0.35f;
         f32   windGustStrength = 0.20f;
+        bool  foliageGradientEnabled = false;
+        Vec3  foliageRootColor = Vec3(0.20f, 0.25f, 0.05f);
+        Vec3  foliageTipColor = Vec3(0.55f, 0.65f, 0.12f);
+        f32   foliageGradientStrength = 1.0f;
+        f32   foliageAlbedoInfluence = 1.0f;
         bool  useTerrainPipeline = false;
         u32   terrainPaintLayerCount = 0;
         u32   terrainSplatMapCount = 0;
@@ -817,12 +862,17 @@ struct Renderer::Impl
     {
         struct ProceduralGrassGpuPayload
         {
-            std::vector<ProceduralGrassGridCellDispatchGPU> dispatchCells{};
+            std::vector<ProceduralGrassChunkDispatchGPU> dispatchChunks{};
             ProceduralGrassTypeGPU type{};
             Mat4x4 terrainWorld = Mat4x4::Identity();
             f32 terrainWidth = 1.0f;
             f32 terrainLength = 1.0f;
             f32 terrainMaxHeight = 1.0f;
+            f32 cameraLocalX = 0.0f;
+            f32 cameraLocalZ = 0.0f;
+            f32 fadeDistance = 0.0f;
+            f32 lodStartDistance = 0.0f;
+            f32 lodEndDistance = 0.0f;
             u32 terrainHeightTextureIndex = kInvalidIndex;
             u32 terrainWeightTextureIndex = kInvalidIndex;
             u32 maxGeneratedInstances = 0u;
@@ -882,8 +932,12 @@ struct Renderer::Impl
         VulkanBuffer gpuIndirectBuffer{};
         VkDescriptorSet gpuComputeSet = VK_NULL_HANDLE;
         u64 gpuResourceRevision = 0ull;
+        u32 gpuIndirectDrawCount = 0u;
         u32 gpuGeneratedCount = 0u;
+        u32 gpuAcceptedCount = 0u;
         u32 gpuDroppedCount = 0u;
+        bool debugDisableWind = false;
+        bool debugForceSimpleWind = false;
         bool gpuGenerationRecordedThisFrame = false;
         GrassResolvedRenderState resolvedState{};
         u64 resolvedStateRevision = 0ull;
@@ -1127,6 +1181,12 @@ struct Renderer::Impl
     VkImageLayout   shadowAtlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     StridePipelineEntry shadowStridePipelines[kMaxStridePipelineVariants]{};
     u32                 shadowStridePipelineCount = 0;
+    StridePipelineEntry grassBindlessStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 grassBindlessStridePipelineCount = 0;
+    StridePipelineEntry grassGbufferStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 grassGbufferStridePipelineCount = 0;
+    StridePipelineEntry grassShadowStridePipelines[kMaxStridePipelineVariants]{};
+    u32                 grassShadowStridePipelineCount = 0;
 
     // Directional light params (set per frame)
     Vec3 lightDirection  = Vec3(0.3f, -1.0f, 0.2f).NormalizedSafe();
@@ -1985,13 +2045,25 @@ void Renderer::Impl::RefreshOwnedBindlessTextureSlotsForCurrentLayouts()
         VkSampler sampler,
         VkImageLayout currentLayout)
     {
-        const bool shaderReadable = currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        const VkImageView boundView = shaderReadable ? imageView : testTexture.view;
-        const VkSampler boundSampler = shaderReadable ? sampler : bindless.DefaultSampler();
+        if (currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        {
+            if (textureSlot == kInvalidIndex)
+            {
+                const bool fallbackUpdated = RegisterOrUpdateBindlessTextureSlot(
+                    textureSlot,
+                    testTexture.view,
+                    bindless.DefaultSampler(),
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    debugName);
+                (void)fallbackUpdated;
+            }
+            return;
+        }
+
         const bool updated = RegisterOrUpdateBindlessTextureSlot(
             textureSlot,
-            boundView,
-            boundSampler,
+            imageView,
+            sampler,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             debugName);
         (void)updated;
@@ -2337,6 +2409,35 @@ void Renderer::Impl::DestroyOffscreenViewportResources(bool releaseBindlessSlots
 }
 
 // ── Renderer Lifecycle ──────────────────────────────────────────────────────
+
+template <typename TGrassRenderBatch>
+[[nodiscard]] bool HasProceduralGrassDispatchPayload(const TGrassRenderBatch& batch)
+{
+    return !batch.gpuPayload.dispatchChunks.empty()
+        && batch.gpuPayload.maxGeneratedInstances > 0u;
+}
+
+template <typename TGrassRenderBatch>
+[[nodiscard]] bool HasLiveGrassSubmissionPayload(const TGrassRenderBatch& batch)
+{
+    if (batch.gpuProcedural)
+    {
+        return HasProceduralGrassDispatchPayload(batch);
+    }
+
+    return batch.instanceCount > 0u && !batch.instances.empty();
+}
+
+template <typename TGrassRenderBatch>
+[[nodiscard]] bool HasProceduralGrassDrawResources(const TGrassRenderBatch& batch)
+{
+    return batch.gpuComputeSet != VK_NULL_HANDLE
+        && batch.gpuTileDispatchBuffer.buffer != VK_NULL_HANDLE
+        && batch.gpuTypeBuffer.buffer != VK_NULL_HANDLE
+        && batch.gpuCounterBuffer.buffer != VK_NULL_HANDLE
+        && batch.gpuIndirectBuffer.buffer != VK_NULL_HANDLE
+        && batch.instanceBuffer.buffer != VK_NULL_HANDLE;
+}
 
 Renderer::~Renderer()
 {
@@ -3403,6 +3504,16 @@ void Renderer::SetPostProcessSettings(const PostProcessStageSettings& settings)
         }
     }
     m_impl->gbufferStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->grassGbufferStridePipelineCount; ++i)
+    {
+        if (m_impl->grassGbufferStridePipelines[i].valid)
+        {
+            m_impl->pipeline.DestroyPipeline(m_impl->grassGbufferStridePipelines[i].pipeline);
+            m_impl->grassGbufferStridePipelines[i] = {};
+        }
+    }
+    m_impl->grassGbufferStridePipelineCount = 0;
     m_impl->gbufferSampleCount = resolvedSamples;
     if (m_impl->offscreenEnabled && m_impl->viewportWidth > 0 && m_impl->viewportHeight > 0)
     {
@@ -4606,6 +4717,22 @@ bool Renderer::SetupBindlessDemo()
     mat.windEnabled = 0u;
     mat.windDistributionType = 0u;
     mat.windGustStrength = 0.20f;
+    mat.foliageGradientEnabled = 0u;
+    mat.foliageAlbedoInfluence = 1.0f;
+    mat.foliageGradientPadding[0] = 0u;
+    mat.foliageGradientPadding[1] = 0u;
+    mat.foliageRootColor[0] = 0.20f;
+    mat.foliageRootColor[1] = 0.25f;
+    mat.foliageRootColor[2] = 0.05f;
+    mat.foliageRootColor[3] = 1.0f;
+    mat.foliageTipColor[0] = 0.55f;
+    mat.foliageTipColor[1] = 0.65f;
+    mat.foliageTipColor[2] = 0.12f;
+    mat.foliageTipColor[3] = 1.0f;
+    mat.foliageGradientStrength = 1.0f;
+    mat.foliageGradientPad[0] = 0.0f;
+    mat.foliageGradientPad[1] = 0.0f;
+    mat.foliageGradientPad[2] = 0.0f;
 
     for (u32 i = 0; i < kMaxFramesInFlight; ++i)
     {
@@ -4662,6 +4789,45 @@ void Renderer::TeardownBindlessDemo()
         entry = {};
     }
     m_impl->gbufferStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->grassBindlessStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->grassBindlessStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->grassBindlessStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->grassGbufferStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->grassGbufferStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->grassGbufferStridePipelineCount = 0;
+
+    for (u32 i = 0; i < m_impl->grassShadowStridePipelineCount; ++i)
+    {
+        auto& entry = m_impl->grassShadowStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        m_impl->pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    m_impl->grassShadowStridePipelineCount = 0;
 
     for (u32 i = 0; i < m_impl->selectionIdStridePipelineCount; ++i)
     {
@@ -5081,12 +5247,17 @@ bool Renderer::UpdateRuntimeTextureRegionRgba8(u32 textureIndex,
         return false;
     }
 
+    const VkPipelineStageFlags2 shaderReadStages =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
     VulkanMemory::TransitionImageLayout(
         uploadCmd,
         entry->image.image,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        shaderReadStages,
         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
         VK_PIPELINE_STAGE_2_COPY_BIT,
         VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -5122,7 +5293,7 @@ bool Renderer::UpdateRuntimeTextureRegionRgba8(u32 textureIndex,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_2_COPY_BIT,
         VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        shaderReadStages,
         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
@@ -5250,6 +5421,445 @@ bool Renderer::UpdateRuntimeTextureRgba8(u32 textureIndex,
     }
 
     m_impl->WarnQueueWaitIdleDuringFrame("UpdateRuntimeTextureRgba8");
+    vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+    m_impl->memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (image.image == VK_NULL_HANDLE || image.view == VK_NULL_HANDLE)
+    {
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    m_impl->bindless.UpdateTexture(
+        textureIndex,
+        image.view,
+        VK_NULL_HANDLE,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (entry->imguiDesc != VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_RemoveTexture(entry->imguiDesc);
+        entry->imguiDesc = VK_NULL_HANDLE;
+
+        if (m_impl->imguiInitialized && m_impl->viewportSampler != VK_NULL_HANDLE)
+        {
+            entry->imguiDesc = ImGui_ImplVulkan_AddTexture(
+                m_impl->viewportSampler,
+                image.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (entry->imguiDesc == VK_NULL_HANDLE)
+            {
+                GEN_LOG_WARN(
+                    Core::Log::Category::Renderer,
+                    "[RuntimeTexture] Failed to refresh ImGui descriptor for texture index %u",
+                    textureIndex);
+            }
+        }
+    }
+
+    if (entry->image.image != VK_NULL_HANDLE)
+    {
+        m_impl->memory.DestroyImage(entry->image);
+    }
+
+    entry->image = image;
+    entry->textureIndex = textureIndex;
+    entry->valid = true;
+    return true;
+}
+
+bool Renderer::RegisterRuntimeTextureR16Snorm(Span<const i16> snormPixels,
+                                              u32 width,
+                                              u32 height,
+                                              u32& outTextureIndex)
+{
+    outTextureIndex = 0;
+
+    if (m_impl == nullptr || !m_impl->bindlessReady || width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    const usize requiredElements = static_cast<usize>(width) * static_cast<usize>(height);
+    if (snormPixels.Size() < requiredElements)
+    {
+        return false;
+    }
+
+    if (m_impl->runtimeTextureCount >= kMaxRuntimeTextures)
+    {
+        GEN_LOG_WARN(Core::Log::Category::Renderer,
+                     "Runtime texture limit reached (%u)",
+                     kMaxRuntimeTextures);
+        return false;
+    }
+
+    vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        return false;
+    }
+
+    const VkDeviceSize requiredBytes = static_cast<VkDeviceSize>(requiredElements * sizeof(i16));
+    VulkanImage image = m_impl->memory.CreateImageWithData(
+        snormPixels.Data(),
+        requiredBytes,
+        { width, height, 1 },
+        VK_FORMAT_R16_SNORM,
+        0,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    m_impl->WarnQueueWaitIdleDuringFrame("CreateRuntimeTextureR16Snorm");
+    vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+    m_impl->memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+
+    if (image.image == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    const u32 textureSlot = m_impl->bindless.RegisterTexture(
+        image.view,
+        VK_NULL_HANDLE,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    if (textureSlot == kInvalidIndex)
+    {
+        m_impl->memory.DestroyImage(image);
+        return false;
+    }
+
+    auto& entry = m_impl->runtimeTextures[m_impl->runtimeTextureCount++];
+    entry.image = image;
+    entry.textureIndex = textureSlot;
+    entry.valid = true;
+
+    outTextureIndex = textureSlot;
+    return true;
+}
+
+bool Renderer::UpdateRuntimeTextureRegionR16Snorm(u32 textureIndex,
+                                                  Span<const i16> snormPixels,
+                                                  u32 x,
+                                                  u32 y,
+                                                  u32 width,
+                                                  u32 height)
+{
+    if (m_impl == nullptr
+        || !m_impl->bindlessReady
+        || textureIndex == kInvalidIndex
+        || width == 0
+        || height == 0)
+    {
+        return false;
+    }
+
+    const usize requiredElements = static_cast<usize>(width) * static_cast<usize>(height);
+    if (snormPixels.Size() < requiredElements)
+    {
+        return false;
+    }
+
+    Impl::RuntimeTextureEntry* entry = nullptr;
+    for (u32 i = 0; i < m_impl->runtimeTextureCount; ++i)
+    {
+        Impl::RuntimeTextureEntry& candidate = m_impl->runtimeTextures[i];
+        if (candidate.valid && candidate.textureIndex == textureIndex)
+        {
+            entry = &candidate;
+            break;
+        }
+    }
+
+    if (entry == nullptr)
+    {
+        return false;
+    }
+
+    if (entry->image.image == VK_NULL_HANDLE || entry->image.view == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+
+    if (entry->image.format != VK_FORMAT_R16_SNORM)
+    {
+        return false;
+    }
+
+    const u32 textureWidth = entry->image.extent.width;
+    const u32 textureHeight = entry->image.extent.height;
+    if (x >= textureWidth
+        || y >= textureHeight
+        || width > (textureWidth - x)
+        || height > (textureHeight - y))
+    {
+        return false;
+    }
+
+    const VkDeviceSize requiredBytes = static_cast<VkDeviceSize>(requiredElements * sizeof(i16));
+    VulkanBuffer staging = m_impl->memory.CreateBuffer(
+        requiredBytes,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        MemoryLocation::HostVisible);
+    if (staging.buffer == VK_NULL_HANDLE || staging.mappedData == nullptr)
+    {
+        if (staging.buffer != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyBuffer(staging);
+        }
+        return false;
+    }
+    std::memcpy(staging.mappedData, snormPixels.Data(), static_cast<usize>(requiredBytes));
+
+    vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        m_impl->memory.DestroyBuffer(staging);
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        m_impl->memory.DestroyBuffer(staging);
+        return false;
+    }
+
+    const VkPipelineStageFlags2 shaderReadStages =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+        | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+    VulkanMemory::TransitionImageLayout(
+        uploadCmd,
+        entry->image.image,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        shaderReadStages,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_PIPELINE_STAGE_2_COPY_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = 0;
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.mipLevel = 0;
+    region.imageSubresource.baseArrayLayer = 0;
+    region.imageSubresource.layerCount = 1;
+    region.imageOffset =
+    {
+        static_cast<i32>(x),
+        static_cast<i32>(y),
+        0
+    };
+    region.imageExtent = { width, height, 1u };
+
+    vkCmdCopyBufferToImage(
+        uploadCmd,
+        staging.buffer,
+        entry->image.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region);
+
+    VulkanMemory::TransitionImageLayout(
+        uploadCmd,
+        entry->image.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COPY_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        shaderReadStages,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        m_impl->memory.DestroyBuffer(staging);
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        m_impl->memory.DestroyBuffer(staging);
+        return false;
+    }
+
+    m_impl->WarnQueueWaitIdleDuringFrame("UpdateRuntimeTextureRegionR16Snorm");
+    vkQueueWaitIdle(m_impl->device.GraphicsQueue());
+    m_impl->memory.FlushDeferredBufferDestroys();
+    vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+    m_impl->memory.DestroyBuffer(staging);
+    return true;
+}
+
+bool Renderer::UpdateRuntimeTextureR16Snorm(u32 textureIndex,
+                                            Span<const i16> snormPixels,
+                                            u32 width,
+                                            u32 height)
+{
+    if (m_impl == nullptr
+        || !m_impl->bindlessReady
+        || textureIndex == kInvalidIndex
+        || width == 0
+        || height == 0)
+    {
+        return false;
+    }
+
+    const usize requiredElements = static_cast<usize>(width) * static_cast<usize>(height);
+    if (snormPixels.Size() < requiredElements)
+    {
+        return false;
+    }
+
+    Impl::RuntimeTextureEntry* entry = nullptr;
+    for (u32 i = 0; i < m_impl->runtimeTextureCount; ++i)
+    {
+        Impl::RuntimeTextureEntry& candidate = m_impl->runtimeTextures[i];
+        if (candidate.valid && candidate.textureIndex == textureIndex)
+        {
+            entry = &candidate;
+            break;
+        }
+    }
+
+    if (entry == nullptr)
+    {
+        return false;
+    }
+
+    if (entry->image.format != VK_FORMAT_R16_SNORM)
+    {
+        return false;
+    }
+
+    if (entry->image.extent.width == width && entry->image.extent.height == height)
+    {
+        return UpdateRuntimeTextureRegionR16Snorm(textureIndex, snormPixels, 0u, 0u, width, height);
+    }
+
+    vkResetCommandPool(m_impl->device.Device(), m_impl->uploadCommandPool, 0);
+
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool        = m_impl->uploadCommandPool;
+    allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_impl->device.Device(), &allocInfo, &uploadCmd) != VK_SUCCESS)
+    {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(uploadCmd, &beginInfo) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        return false;
+    }
+
+    const VkDeviceSize requiredBytes = static_cast<VkDeviceSize>(requiredElements * sizeof(i16));
+    VulkanImage image = m_impl->memory.CreateImageWithData(
+        snormPixels.Data(),
+        requiredBytes,
+        { width, height, 1 },
+        VK_FORMAT_R16_SNORM,
+        0,
+        uploadCmd);
+
+    if (vkEndCommandBuffer(uploadCmd) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers    = &uploadCmd;
+    if (vkQueueSubmit(m_impl->device.GraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
+        if (image.image != VK_NULL_HANDLE)
+        {
+            m_impl->memory.DestroyImage(image);
+        }
+        return false;
+    }
+
+    m_impl->WarnQueueWaitIdleDuringFrame("UpdateRuntimeTextureR16Snorm");
     vkQueueWaitIdle(m_impl->device.GraphicsQueue());
     m_impl->memory.FlushDeferredBufferDestroys();
     vkFreeCommandBuffers(m_impl->device.Device(), m_impl->uploadCommandPool, 1, &uploadCmd);
@@ -5531,6 +6141,19 @@ void Renderer::TeardownShadowMapping()
         entry = {};
     }
     impl.shadowStridePipelineCount = 0;
+
+    for (u32 i = 0; i < impl.grassShadowStridePipelineCount; ++i)
+    {
+        auto& entry = impl.grassShadowStridePipelines[i];
+        if (!entry.valid)
+        {
+            continue;
+        }
+
+        impl.pipeline.DestroyPipeline(entry.pipeline);
+        entry = {};
+    }
+    impl.grassShadowStridePipelineCount = 0;
 
     if (impl.shadowPipeline.pipeline != VK_NULL_HANDLE)
     {
@@ -5991,21 +6614,33 @@ void Renderer::RecordShadowPass()
 
             if (batch.gpuCounterBuffer.mappedData != nullptr)
             {
-                const ProceduralGrassComputeCounterGPU counterReset{};
-                std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+                const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                const size_t counterBytes =
+                    sizeof(ProceduralGrassComputeCounterGPU)
+                    + sizeof(ProceduralGrassComputeChunkCounterGPU) * static_cast<size_t>(std::max(drawCount, 1u));
+                std::memset(batch.gpuCounterBuffer.mappedData, 0, counterBytes);
+                auto* counterReset = static_cast<ProceduralGrassComputeCounterGPU*>(batch.gpuCounterBuffer.mappedData);
+                counterReset->chunkCount = drawCount;
             }
             if (batch.gpuIndirectBuffer.mappedData != nullptr)
             {
-                VkDrawIndexedIndirectCommand cmdReset{};
-                cmdReset.indexCount = batch.indexCount;
-                cmdReset.instanceCount = 0u;
-                cmdReset.firstIndex = batch.firstIndex;
-                cmdReset.vertexOffset = batch.vertexOffset;
-                cmdReset.firstInstance = 0u;
-                std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+                auto* commandReset = static_cast<VkDrawIndexedIndirectCommand*>(batch.gpuIndirectBuffer.mappedData);
+                const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                for (u32 drawIndex = 0u; drawIndex < std::max(drawCount, 1u); ++drawIndex)
+                {
+                    VkDrawIndexedIndirectCommand cmdReset{};
+                    cmdReset.indexCount = batch.indexCount;
+                    cmdReset.instanceCount = 0u;
+                    cmdReset.firstIndex = batch.firstIndex;
+                    cmdReset.vertexOffset = batch.vertexOffset;
+                    cmdReset.firstInstance = (drawIndex < drawCount)
+                        ? batch.gpuPayload.dispatchChunks[drawIndex].chunkInstanceBaseOffset
+                        : 0u;
+                    commandReset[drawIndex] = cmdReset;
+                }
             }
 
-            VkBufferMemoryBarrier2 preBarriers[3]{};
+            VkBufferMemoryBarrier2 preBarriers[4]{};
             auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
             {
                 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
@@ -6020,10 +6655,11 @@ void Renderer::RecordShadowPass()
             fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
             fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
             fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+            fillPreBarrier(preBarriers[3], batch.gpuIndirectBuffer.buffer);
 
             VkDependencyInfo preDep{};
             preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-            preDep.bufferMemoryBarrierCount = 3u;
+            preDep.bufferMemoryBarrierCount = 4u;
             preDep.pBufferMemoryBarriers = preBarriers;
             vkCmdPipelineBarrier2(cmd, &preDep);
 
@@ -6043,10 +6679,15 @@ void Renderer::RecordShadowPass()
             pc.terrainWidth = batch.gpuPayload.terrainWidth;
             pc.terrainLength = batch.gpuPayload.terrainLength;
             pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-            pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
+            pc.chunkCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
             pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
             pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
             pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+            pc.cameraLocalX = batch.gpuPayload.cameraLocalX;
+            pc.cameraLocalZ = batch.gpuPayload.cameraLocalZ;
+            pc.fadeDistance = std::max(batch.gpuPayload.fadeDistance, 0.0f);
+            pc.lodStartDistance = std::max(batch.gpuPayload.lodStartDistance, 0.0f);
+            pc.lodEndDistance = std::max(batch.gpuPayload.lodEndDistance, pc.lodStartDistance);
 
             vkCmdPushConstants(
                 cmd,
@@ -6056,11 +6697,16 @@ void Renderer::RecordShadowPass()
                 sizeof(pc),
                 &pc);
 
-            const u32 cellCount = std::max(pc.cellCount, 1u);
-            const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
-            const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
-            const u32 groupX = (cellCount + 7u) / 8u;
-            const u32 groupY = (candidateCount + 7u) / 8u;
+            u32 maxCandidateCount = 1u;
+            for (const ProceduralGrassChunkDispatchGPU& dispatchChunk : batch.gpuPayload.dispatchChunks)
+            {
+                const u32 cellsPerChunk = std::max(dispatchChunk.cellsPerChunk, 1u);
+                const u32 candidatesPerAxis = std::max(dispatchChunk.candidatesPerAxis, 1u);
+                const u32 candidateCount = cellsPerChunk * cellsPerChunk * candidatesPerAxis * candidatesPerAxis;
+                maxCandidateCount = std::max(maxCandidateCount, candidateCount);
+            }
+            const u32 groupX = (std::max(pc.chunkCount, 1u) + 7u) / 8u;
+            const u32 groupY = (maxCandidateCount + 7u) / 8u;
             vkCmdDispatch(cmd, groupX, groupY, 1u);
 
             VkBufferMemoryBarrier2 postBarriers[3]{};
@@ -6095,7 +6741,12 @@ void Renderer::RecordShadowPass()
                 continue;
             }
 
-            if (!batch->castShadows || batch->instanceCount == 0u)
+            if (!batch->castShadows || !HasLiveGrassSubmissionPayload(*batch))
+            {
+                continue;
+            }
+
+            if (batch->gpuProcedural && !HasProceduralGrassDrawResources(*batch))
             {
                 continue;
             }
@@ -6159,11 +6810,16 @@ void Renderer::RecordShadowPass()
 
             recordProceduralGrassCompute(*batch);
 
-            impl.RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
+            impl.RecordSceneDrawCommand(batch->gpuProcedural ? std::max(batch->gpuIndirectDrawCount, 1u) : batch->instanceCount);
             GPU_SCOPED_TIMER(cmd, "Grass shadow pass");
-            if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+            if (batch->gpuProcedural)
             {
-                vkCmdDrawIndexedIndirect(cmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+                vkCmdDrawIndexedIndirect(
+                    cmd,
+                    batch->gpuIndirectBuffer.buffer,
+                    0,
+                    std::max(batch->gpuIndirectDrawCount, 1u),
+                    sizeof(VkDrawIndexedIndirectCommand));
             }
             else
             {
@@ -7348,6 +8004,7 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.roughness = draw.roughness;
     queued.specular = draw.specular;
     queued.metallic = draw.metallic;
+    queued.twoSided = draw.twoSided;
     queued.alphaType = static_cast<u32>(draw.alphaType);
     queued.alphaCutoff = draw.alphaCutoff;
     queued.uvType = static_cast<u32>(draw.uvType);
@@ -7364,6 +8021,11 @@ void Renderer::SubmitBindlessMeshDraw(const BindlessMeshDrawDesc& draw)
     queued.windFrequency = draw.windFrequency;
     queued.windStiffness = draw.windStiffness;
     queued.windGustStrength = draw.windGustStrength;
+    queued.foliageGradientEnabled = draw.foliageGradientEnabled;
+    queued.foliageRootColor = draw.foliageRootColor;
+    queued.foliageTipColor = draw.foliageTipColor;
+    queued.foliageGradientStrength = draw.foliageGradientStrength;
+    queued.foliageAlbedoInfluence = draw.foliageAlbedoInfluence;
     queued.useTerrainPipeline = draw.useTerrainPipeline;
     queued.terrainPaintLayerCount = std::min(draw.terrainPaintLayerCount, BindlessMeshDrawDesc::kMaxTerrainPaintLayers);
     queued.terrainSplatMapCount = std::min(draw.terrainSplatMapCount, BindlessMeshDrawDesc::kMaxTerrainSplatMaps);
@@ -7476,6 +8138,7 @@ void Renderer::SubmitBindlessGrassDraw(const BindlessMeshDrawDesc& draw)
     batch.roughness = draw.roughness;
     batch.specular = draw.specular;
     batch.metallic = draw.metallic;
+    batch.twoSided = draw.twoSided;
     batch.alphaType = draw.alphaType;
     batch.alphaCutoff = draw.alphaCutoff;
     batch.uvType = draw.uvType;
@@ -7492,6 +8155,11 @@ void Renderer::SubmitBindlessGrassDraw(const BindlessMeshDrawDesc& draw)
     batch.windFrequency = draw.windFrequency;
     batch.windStiffness = draw.windStiffness;
     batch.windGustStrength = draw.windGustStrength;
+    batch.foliageGradientEnabled = draw.foliageGradientEnabled;
+    batch.foliageRootColor = draw.foliageRootColor;
+    batch.foliageTipColor = draw.foliageTipColor;
+    batch.foliageGradientStrength = draw.foliageGradientStrength;
+    batch.foliageAlbedoInfluence = draw.foliageAlbedoInfluence;
     batch.grassShaderAssetHigh = draw.grassShaderAssetHigh;
     batch.grassShaderAssetLow = draw.grassShaderAssetLow;
     batch.grassFloatCount = draw.grassFloatCount;
@@ -7532,6 +8200,7 @@ void Renderer::SubmitGrassBatch(const GrassRenderBatchDesc& batch)
     hismDraw.roughness = batch.roughness;
     hismDraw.specular = batch.specular;
     hismDraw.metallic = batch.metallic;
+    hismDraw.twoSided = batch.twoSided;
     hismDraw.alphaType = batch.alphaType;
     hismDraw.alphaCutoff = batch.alphaCutoff;
     hismDraw.uvType = batch.uvType;
@@ -7548,6 +8217,13 @@ void Renderer::SubmitGrassBatch(const GrassRenderBatchDesc& batch)
     hismDraw.windFrequency = batch.windFrequency;
     hismDraw.windStiffness = batch.windStiffness;
     hismDraw.windGustStrength = batch.windGustStrength;
+    hismDraw.foliageGradientEnabled = batch.foliageGradientEnabled;
+    hismDraw.foliageRootColor = batch.foliageRootColor;
+    hismDraw.foliageTipColor = batch.foliageTipColor;
+    hismDraw.foliageGradientStrength = batch.foliageGradientStrength;
+    hismDraw.foliageAlbedoInfluence = batch.foliageAlbedoInfluence;
+    hismDraw.debugDisableWind = batch.debugDisableWind;
+    hismDraw.debugForceSimpleWind = batch.debugForceSimpleWind;
     hismDraw.grassRenderEnabled = true;
     hismDraw.grassShaderAssetHigh = batch.grassShaderAssetHigh;
     hismDraw.grassShaderAssetLow = batch.grassShaderAssetLow;
@@ -7588,12 +8264,19 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     Impl::GrassRenderBatch& storedBatch = storedIt->second;
     storedBatch.gpuProcedural = true;
-    storedBatch.gpuPayload.dispatchCells.assign(batch.dispatchCells.begin(), batch.dispatchCells.end());
+    storedBatch.debugDisableWind = batch.draw.debugDisableWind;
+    storedBatch.debugForceSimpleWind = batch.draw.debugForceSimpleWind;
+    storedBatch.gpuPayload.dispatchChunks.assign(batch.dispatchChunks.begin(), batch.dispatchChunks.end());
     storedBatch.gpuPayload.type = batch.type;
     storedBatch.gpuPayload.terrainWorld = batch.terrainWorld;
     storedBatch.gpuPayload.terrainWidth = batch.terrainWidth;
     storedBatch.gpuPayload.terrainLength = batch.terrainLength;
     storedBatch.gpuPayload.terrainMaxHeight = batch.terrainMaxHeight;
+    storedBatch.gpuPayload.cameraLocalX = batch.cameraLocalX;
+    storedBatch.gpuPayload.cameraLocalZ = batch.cameraLocalZ;
+    storedBatch.gpuPayload.fadeDistance = batch.fadeDistance;
+    storedBatch.gpuPayload.lodStartDistance = batch.lodStartDistance;
+    storedBatch.gpuPayload.lodEndDistance = batch.lodEndDistance;
     storedBatch.gpuPayload.terrainHeightTextureIndex = batch.terrainHeightTextureIndex;
     storedBatch.gpuPayload.terrainWeightTextureIndex = batch.terrainWeightTextureIndex;
     storedBatch.gpuPayload.maxGeneratedInstances = batch.maxGeneratedInstances;
@@ -7608,12 +8291,15 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
     storedBatch.gpuResourceRevision = resourceRevision;
 
     const VkDeviceSize dispatchBytes = std::max<VkDeviceSize>(
-        sizeof(ProceduralGrassGridCellDispatchGPU),
-        sizeof(ProceduralGrassGridCellDispatchGPU) * static_cast<VkDeviceSize>(storedBatch.gpuPayload.dispatchCells.size()));
+        sizeof(ProceduralGrassChunkDispatchGPU),
+        sizeof(ProceduralGrassChunkDispatchGPU) * static_cast<VkDeviceSize>(storedBatch.gpuPayload.dispatchChunks.size()));
     const VkDeviceSize typeBytes = sizeof(ProceduralGrassTypeGPU);
-    const VkDeviceSize counterBytes = sizeof(ProceduralGrassComputeCounterGPU);
+    const VkDeviceSize chunkCount = static_cast<VkDeviceSize>(std::max<usize>(storedBatch.gpuPayload.dispatchChunks.size(), 1u));
+    const VkDeviceSize counterBytes =
+        sizeof(ProceduralGrassComputeCounterGPU)
+        + sizeof(ProceduralGrassComputeChunkCounterGPU) * chunkCount;
     const VkDeviceSize instanceBytes = sizeof(Mat4x4) * static_cast<VkDeviceSize>(std::max(batch.maxGeneratedInstances, 1u));
-    const VkDeviceSize indirectBytes = sizeof(VkDrawIndexedIndirectCommand);
+    const VkDeviceSize indirectBytes = sizeof(VkDrawIndexedIndirectCommand) * chunkCount;
 
     auto ensureBuffer = [this](VulkanBuffer& buffer, VkDeviceSize bytes, VkBufferUsageFlags usage)
     {
@@ -7705,16 +8391,16 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     if (storedBatch.gpuTileDispatchBuffer.mappedData != nullptr)
     {
-        if (!storedBatch.gpuPayload.dispatchCells.empty())
+        if (!storedBatch.gpuPayload.dispatchChunks.empty())
         {
             std::memcpy(
                 storedBatch.gpuTileDispatchBuffer.mappedData,
-                storedBatch.gpuPayload.dispatchCells.data(),
-                sizeof(ProceduralGrassGridCellDispatchGPU) * storedBatch.gpuPayload.dispatchCells.size());
+                storedBatch.gpuPayload.dispatchChunks.data(),
+                sizeof(ProceduralGrassChunkDispatchGPU) * storedBatch.gpuPayload.dispatchChunks.size());
         }
         else
         {
-            ProceduralGrassGridCellDispatchGPU dummy{};
+            ProceduralGrassChunkDispatchGPU dummy{};
             std::memcpy(storedBatch.gpuTileDispatchBuffer.mappedData, &dummy, sizeof(dummy));
         }
     }
@@ -7726,20 +8412,30 @@ void Renderer::SubmitProceduralGrassGpuBatch(const ProceduralGrassGpuBatchDesc& 
 
     if (storedBatch.gpuCounterBuffer.mappedData != nullptr)
     {
-        const ProceduralGrassComputeCounterGPU resetCounter{};
-        std::memcpy(storedBatch.gpuCounterBuffer.mappedData, &resetCounter, sizeof(resetCounter));
+        std::memset(storedBatch.gpuCounterBuffer.mappedData, 0, static_cast<size_t>(counterBytes));
+        auto* summary = static_cast<ProceduralGrassComputeCounterGPU*>(storedBatch.gpuCounterBuffer.mappedData);
+        summary->chunkCount = static_cast<u32>(storedBatch.gpuPayload.dispatchChunks.size());
     }
 
     if (storedBatch.gpuIndirectBuffer.mappedData != nullptr)
     {
-        VkDrawIndexedIndirectCommand cmd{};
-        cmd.indexCount = storedBatch.indexCount;
-        cmd.instanceCount = 0u;
-        cmd.firstIndex = storedBatch.firstIndex;
-        cmd.vertexOffset = storedBatch.vertexOffset;
-        cmd.firstInstance = 0u;
-        std::memcpy(storedBatch.gpuIndirectBuffer.mappedData, &cmd, sizeof(cmd));
+        auto* commands = static_cast<VkDrawIndexedIndirectCommand*>(storedBatch.gpuIndirectBuffer.mappedData);
+        const u32 drawCount = static_cast<u32>(storedBatch.gpuPayload.dispatchChunks.size());
+        for (u32 drawIndex = 0u; drawIndex < std::max(drawCount, 1u); ++drawIndex)
+        {
+            VkDrawIndexedIndirectCommand cmd{};
+            cmd.indexCount = storedBatch.indexCount;
+            cmd.instanceCount = 0u;
+            cmd.firstIndex = storedBatch.firstIndex;
+            cmd.vertexOffset = storedBatch.vertexOffset;
+            cmd.firstInstance = (drawIndex < drawCount)
+                ? storedBatch.gpuPayload.dispatchChunks[drawIndex].chunkInstanceBaseOffset
+                : 0u;
+            commands[drawIndex] = cmd;
+        }
     }
+
+    storedBatch.gpuIndirectDrawCount = static_cast<u32>(storedBatch.gpuPayload.dispatchChunks.size());
 
     storedBatch.resolvedState.instanceBuffer = storedBatch.instanceBuffer.buffer;
     storedBatch.resolvedStateDirty = true;
@@ -7901,6 +8597,21 @@ void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
         return;
     }
 
+    if (cacheIndex < m_impl->sceneMeshCacheCount)
+    {
+        const auto& entry = m_impl->sceneMeshCache[cacheIndex];
+        if (entry.valid && entry.vertexStride != kBindlessVertexStride)
+        {
+            static_cast<void>(EnsureBindlessStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureBindlessRefractionStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureBindlessTransparentStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureGBufferStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureShadowStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureSelectionIdStridePipeline(entry.vertexStride));
+            static_cast<void>(EnsureSelectionMaskStridePipeline(entry.vertexStride));
+        }
+    }
+
     const u64 batchKey = (draw.batchKey != 0ull)
         ? draw.batchKey
         : (draw.meshKey ^ (static_cast<u64>(draw.firstIndex) << 32ull) ^ static_cast<u64>(draw.indexCount));
@@ -7922,6 +8633,8 @@ void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
     storedBatch.castShadows = draw.castShadows;
     storedBatch.meshCacheIndex = cacheIndex;
     storedBatch.grassRenderEnabled = draw.grassRenderEnabled;
+    storedBatch.debugDisableWind = draw.debugDisableWind;
+    storedBatch.debugForceSimpleWind = draw.debugForceSimpleWind;
 
     storedBatch.templateDraw = {};
     storedBatch.templateDraw.meshCacheIndex = cacheIndex;
@@ -7935,6 +8648,7 @@ void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
     storedBatch.templateDraw.roughness = draw.roughness;
     storedBatch.templateDraw.specular = draw.specular;
     storedBatch.templateDraw.metallic = draw.metallic;
+    storedBatch.templateDraw.twoSided = draw.twoSided;
     storedBatch.templateDraw.alphaType = static_cast<u32>(draw.alphaType);
     storedBatch.templateDraw.alphaCutoff = draw.alphaCutoff;
     storedBatch.templateDraw.uvType = static_cast<u32>(draw.uvType);
@@ -7951,6 +8665,11 @@ void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
     storedBatch.templateDraw.windFrequency = draw.windFrequency;
     storedBatch.templateDraw.windStiffness = draw.windStiffness;
     storedBatch.templateDraw.windGustStrength = draw.windGustStrength;
+    storedBatch.templateDraw.foliageGradientEnabled = draw.foliageGradientEnabled;
+    storedBatch.templateDraw.foliageRootColor = draw.foliageRootColor;
+    storedBatch.templateDraw.foliageTipColor = draw.foliageTipColor;
+    storedBatch.templateDraw.foliageGradientStrength = draw.foliageGradientStrength;
+    storedBatch.templateDraw.foliageAlbedoInfluence = draw.foliageAlbedoInfluence;
     storedBatch.templateDraw.grassRenderEnabled = draw.grassRenderEnabled;
     storedBatch.templateDraw.grassShaderAssetHigh = draw.grassShaderAssetHigh;
     storedBatch.templateDraw.grassShaderAssetLow = draw.grassShaderAssetLow;
@@ -7998,7 +8717,7 @@ void Renderer::SubmitFoliageHismDraw(const FoliageHismDrawDesc& draw)
 
             storedBatch.instanceBuffer = m_impl->memory.CreateBuffer(
                 newCapacityBytes,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 MemoryLocation::HostCoherent);
         }
 
@@ -8084,6 +8803,11 @@ void Renderer::DrawSubmittedGrassBatches()
     m_impl->submittedGrassBatchList.clear();
     m_impl->submittedGrassBatchList.reserve(m_impl->submittedFoliageHismBatchKeys.size());
 
+    const auto hasLiveSubmissionPayload = [](const Impl::GrassRenderBatch& batch) -> bool
+    {
+        return HasLiveGrassSubmissionPayload(batch);
+    };
+
     u64 submittedOrderHash = 1469598103934665603ull;
     bool hasDirtyResolvedState = false;
     for (u64 batchKey : m_impl->submittedFoliageHismBatchKeys)
@@ -8095,7 +8819,7 @@ void Renderer::DrawSubmittedGrassBatches()
         }
 
         Impl::GrassRenderBatch& batch = batchIt->second;
-        if (batch.instances.empty())
+        if (!hasLiveSubmissionPayload(batch))
         {
             continue;
         }
@@ -8120,14 +8844,31 @@ void Renderer::DrawSubmittedGrassBatches()
         }
 
         ++proceduralGpuStats.gpuBatchCount;
+        ++proceduralGpuStats.computeDispatchCount;
+        proceduralGpuStats.candidateRenderChunkCount += static_cast<u32>(batch->gpuPayload.dispatchChunks.size());
+        proceduralGpuStats.maxInstanceCapacity += std::max(batch->gpuPayload.maxGeneratedInstances, 1u);
+        proceduralGpuStats.totalReservedInstanceBudget += std::max(batch->gpuPayload.maxGeneratedInstances, 1u);
+        proceduralGpuStats.jitterStrengthGpu = batch->gpuPayload.type.jitterStrength;
+        proceduralGpuStats.cellRandomOffsetStrengthGpu = batch->gpuPayload.type.cellRandomOffsetStrength;
+        proceduralGpuStats.cellRotationRangeGpu = batch->gpuPayload.type.cellRotationRangeDegrees;
+        proceduralGpuStats.windEnabledGpu = batch->templateDraw.windEnabled ? 1u : 0u;
+        proceduralGpuStats.windAmplitudeGpu = batch->templateDraw.windAmplitude;
+        proceduralGpuStats.windFrequencyGpu = batch->templateDraw.windFrequency;
+        proceduralGpuStats.windStiffnessGpu = batch->templateDraw.windStiffness;
+        proceduralGpuStats.windGustStrengthGpu = batch->templateDraw.windGustStrength;
 
         if (batch->gpuCounterBuffer.mappedData != nullptr)
         {
             const auto* counter = static_cast<const ProceduralGrassComputeCounterGPU*>(batch->gpuCounterBuffer.mappedData);
-            batch->gpuGeneratedCount = counter->instanceCount;
+            batch->gpuAcceptedCount = counter->acceptedInstanceCount;
+            batch->gpuGeneratedCount = counter->generatedInstanceCount;
             batch->gpuDroppedCount = counter->droppedCount;
-            proceduralGpuStats.generatedInstanceCount += counter->instanceCount;
+            proceduralGpuStats.candidateCount += counter->candidateCount;
+            proceduralGpuStats.acceptedInstanceCount += counter->acceptedInstanceCount;
+            proceduralGpuStats.generatedInstanceCount += counter->generatedInstanceCount;
             proceduralGpuStats.droppedInstanceCount += counter->droppedCount;
+            proceduralGpuStats.bufferOverflowFlag |= counter->bufferOverflowFlag;
+            proceduralGpuStats.counterOverflowFlag |= counter->counterOverflowFlag;
             proceduralGpuStats.rejectOutOfBoundsCount += counter->rejectOutOfBoundsCount;
             proceduralGpuStats.rejectInclusionCount += counter->rejectInclusionCount;
             proceduralGpuStats.rejectExclusionCount += counter->rejectExclusionCount;
@@ -8136,12 +8877,23 @@ void Renderer::DrawSubmittedGrassBatches()
             proceduralGpuStats.rejectHeightCount += counter->rejectHeightCount;
             proceduralGpuStats.rejectSlopeCount += counter->rejectSlopeCount;
             proceduralGpuStats.rejectDensityCount += counter->rejectDensityCount;
+
+            const auto* chunkCounters = reinterpret_cast<const ProceduralGrassComputeChunkCounterGPU*>(counter + 1);
+            for (u32 chunkIndex = 0u; chunkIndex < counter->chunkCount; ++chunkIndex)
+            {
+                proceduralGpuStats.droppedInstancesPerChunk.push_back(chunkCounters[chunkIndex].droppedCount);
+            }
         }
 
         if (batch->gpuIndirectBuffer.mappedData != nullptr)
         {
             const auto* indirect = static_cast<const VkDrawIndexedIndirectCommand*>(batch->gpuIndirectBuffer.mappedData);
-            proceduralGpuStats.indirectInstanceCount += indirect->instanceCount;
+            const u32 drawCount = std::max(batch->gpuIndirectDrawCount, 1u);
+            proceduralGpuStats.activeIndirectDrawCount += batch->gpuIndirectDrawCount;
+            for (u32 drawIndex = 0u; drawIndex < drawCount; ++drawIndex)
+            {
+                proceduralGpuStats.indirectInstanceCount += indirect[drawIndex].instanceCount;
+            }
         }
     }
     m_impl->lastFrameProceduralGrassGpuDebugStats = proceduralGpuStats;
@@ -8193,35 +8945,146 @@ void Renderer::DrawSubmittedGrassBatches()
             shadowPipeline = &m_impl->grassShadowPipeline;
         }
 
+        auto findGrassStridePipeline = [](Impl::StridePipelineEntry* entries,
+                                          u32 count,
+                                          u32 vertexStride) -> const CachedPipeline*
+        {
+            for (u32 i = 0; i < count; ++i)
+            {
+                const Impl::StridePipelineEntry& entry = entries[i];
+                if (entry.valid && entry.vertexStride == vertexStride)
+                {
+                    return &entry.pipeline;
+                }
+            }
+
+            return nullptr;
+        };
+
+        auto createGrassStridePipeline = [this, &findGrassStridePipeline](Impl::StridePipelineEntry* entries,
+                                                                          u32& count,
+                                                                          u32 vertexStride,
+                                                                          const GraphicsPipelineDesc& desc,
+                                                                          const char* label) -> const CachedPipeline*
+        {
+            if (vertexStride == 0u || vertexStride == kBindlessVertexStride)
+            {
+                return nullptr;
+            }
+
+            if (const CachedPipeline* existing = findGrassStridePipeline(entries, count, vertexStride))
+            {
+                return existing;
+            }
+
+            if (count >= kMaxStridePipelineVariants)
+            {
+                GEN_LOG_WARN(
+                    Core::Log::Category::Renderer,
+                    "%s grass stride pipeline cache full (%u variants)",
+                    label,
+                    kMaxStridePipelineVariants);
+                return nullptr;
+            }
+
+            GraphicsPipelineDesc strideDesc = desc;
+            strideDesc.vertexBindingStride = vertexStride;
+            strideDesc.instanceVertexBindingStride = sizeof(Mat4x4);
+            strideDesc.instanceVertexFirstLocation = 4u;
+            strideDesc.overridePipelineLayout = m_impl->bindless.PipelineLayout();
+
+            CachedPipeline pipeline = m_impl->pipeline.CreateGraphicsPipeline(strideDesc);
+            if (pipeline.pipeline == VK_NULL_HANDLE)
+            {
+                GEN_LOG_WARN(
+                    Core::Log::Category::Renderer,
+                    "Failed to create %s grass instance-buffer pipeline variant for stride %u",
+                    label,
+                    vertexStride);
+                return nullptr;
+            }
+
+            Impl::StridePipelineEntry& slot = entries[count++];
+            slot.vertexStride = vertexStride;
+            slot.pipeline = pipeline;
+            slot.valid = true;
+            return &slot.pipeline;
+        };
+
         if (mesh.vertexStride != kBindlessVertexStride)
         {
-            for (u32 i = 0; i < m_impl->bindlessStridePipelineCount; ++i)
+            GraphicsPipelineDesc grassMainDesc{};
+            grassMainDesc.vertexShader = &m_impl->grassBindlessVert;
+            grassMainDesc.fragmentShader = &m_impl->bindlessFrag;
+            grassMainDesc.topology = PrimitiveTopology::TriangleList;
+            grassMainDesc.raster.cullMode = CullMode::None;
+            grassMainDesc.raster.frontFace = FrontFace::CounterClockwise;
+            grassMainDesc.depthStencil.depthTestEnable = true;
+            grassMainDesc.depthStencil.depthWriteEnable = true;
+            grassMainDesc.depthStencil.depthCompareOp = CompareOp::GreaterOrEqual;
+            grassMainDesc.blend.blendEnable = false;
+            grassMainDesc.colorFormat = kSceneHdrFormat;
+            grassMainDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+
+            if (m_impl->grassBindlessVert.module != VK_NULL_HANDLE)
             {
-                const auto& variant = m_impl->bindlessStridePipelines[i];
-                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                if (const CachedPipeline* pipeline = createGrassStridePipeline(
+                        m_impl->grassBindlessStridePipelines,
+                        m_impl->grassBindlessStridePipelineCount,
+                        mesh.vertexStride,
+                        grassMainDesc,
+                        "main"))
                 {
-                    mainPipeline = &variant.pipeline;
-                    break;
+                    mainPipeline = pipeline;
                 }
             }
 
-            for (u32 i = 0; i < m_impl->shadowStridePipelineCount; ++i)
+            GraphicsPipelineDesc grassShadowDesc{};
+            grassShadowDesc.vertexShader = &m_impl->grassShadowVert;
+            grassShadowDesc.fragmentShader = &m_impl->shadowFrag;
+            grassShadowDesc.colorFormat = VK_FORMAT_UNDEFINED;
+            grassShadowDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+            grassShadowDesc.raster.cullMode = CullMode::Front;
+            grassShadowDesc.raster.depthBias = true;
+            grassShadowDesc.depthStencil.depthTestEnable = true;
+            grassShadowDesc.depthStencil.depthWriteEnable = true;
+            grassShadowDesc.depthStencil.depthCompareOp = CompareOp::LessOrEqual;
+
+            if (m_impl->grassShadowVert.module != VK_NULL_HANDLE)
             {
-                const auto& variant = m_impl->shadowStridePipelines[i];
-                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                if (const CachedPipeline* pipeline = createGrassStridePipeline(
+                        m_impl->grassShadowStridePipelines,
+                        m_impl->grassShadowStridePipelineCount,
+                        mesh.vertexStride,
+                        grassShadowDesc,
+                        "shadow"))
                 {
-                    shadowPipeline = &variant.pipeline;
-                    break;
+                    shadowPipeline = pipeline;
                 }
             }
 
-            for (u32 i = 0; i < m_impl->gbufferStridePipelineCount; ++i)
+            GraphicsPipelineDesc grassGbufferDesc = grassMainDesc;
+            grassGbufferDesc.fragmentShader = &m_impl->gbufferFrag;
+            grassGbufferDesc.colorAttachmentCount = 6;
+            grassGbufferDesc.colorFormats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+            grassGbufferDesc.colorFormats[1] = VK_FORMAT_R8G8B8A8_UNORM;
+            grassGbufferDesc.colorFormats[2] = VK_FORMAT_R8_UNORM;
+            grassGbufferDesc.colorFormats[3] = VK_FORMAT_R8_UNORM;
+            grassGbufferDesc.colorFormats[4] = VK_FORMAT_R8G8B8A8_UNORM;
+            grassGbufferDesc.colorFormats[5] = VK_FORMAT_R8G8_UNORM;
+            grassGbufferDesc.depthFormat = VK_FORMAT_D32_SFLOAT;
+            grassGbufferDesc.sampleCount = m_impl->gbufferSampleCount;
+
+            if (m_impl->grassBindlessVert.module != VK_NULL_HANDLE)
             {
-                const auto& variant = m_impl->gbufferStridePipelines[i];
-                if (variant.valid && variant.vertexStride == mesh.vertexStride)
+                if (const CachedPipeline* pipeline = createGrassStridePipeline(
+                        m_impl->grassGbufferStridePipelines,
+                        m_impl->grassGbufferStridePipelineCount,
+                        mesh.vertexStride,
+                        grassGbufferDesc,
+                        "gbuffer"))
                 {
-                    gbufferPipeline = &variant.pipeline;
-                    break;
+                    gbufferPipeline = pipeline;
                 }
             }
         }
@@ -8311,7 +9174,7 @@ void Renderer::DrawSubmittedGrassBatches()
     u32 totalGrassBatches = 0u;
     for (const Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
     {
-        if (batch != nullptr && batch->instanceCount > 0u)
+        if (batch != nullptr && hasLiveSubmissionPayload(*batch))
         {
             ++totalGrassBatches;
         }
@@ -8400,7 +9263,7 @@ void Renderer::DrawSubmittedGrassBatches()
         ZoneScopedN("GrassDrawCalls");
         for (Impl::GrassRenderBatch* batch : m_impl->submittedGrassBatchList)
         {
-            if (batch == nullptr || batch->instanceCount == 0u)
+            if (batch == nullptr || !hasLiveSubmissionPayload(*batch))
             {
                 continue;
             }
@@ -8424,15 +9287,16 @@ void Renderer::DrawSubmittedGrassBatches()
             s_grassTransforms[batchDrawIndex].skinning[1] = 0u;
             s_grassTransforms[batchDrawIndex].skinning[2] = 0u;
             s_grassTransforms[batchDrawIndex].skinning[3] = 0u;
-            // Per-instance variation is computed in the shader via gl_InstanceIndex hash.
-            s_grassTransforms[batchDrawIndex].windPhase     = 0.0f;
+            // Grass shaders derive stable per-instance variation from the instance matrix.
+            s_grassTransforms[batchDrawIndex].windPhase     = batch->debugForceSimpleWind ? -1.0f : 0.0f;
             s_grassTransforms[batchDrawIndex].windStrength  = 1.0f;
             s_grassTransforms[batchDrawIndex].windDirOffset = 0.0f;
             s_grassTransforms[batchDrawIndex].windPad0      = 0.0f;
             s_grassTransforms[batchDrawIndex].windTime          = m_impl->windTimeSeconds;
             s_grassTransforms[batchDrawIndex].windSpeed         = m_impl->windSettings.speed;
             s_grassTransforms[batchDrawIndex].windGlobalStrength = m_impl->windSettings.strength;
-            s_grassTransforms[batchDrawIndex].windEnabled       = m_impl->windSettings.enabled ? 1.0f : 0.0f;
+            s_grassTransforms[batchDrawIndex].windEnabled       =
+                (m_impl->windSettings.enabled && !batch->debugDisableWind) ? 1.0f : 0.0f;
             s_grassTransforms[batchDrawIndex].windDirection[0]  = m_impl->windSettings.direction.x;
             s_grassTransforms[batchDrawIndex].windDirection[1]  = m_impl->windSettings.direction.y;
             s_grassTransforms[batchDrawIndex].windPad1[0]       = 0.0f;
@@ -8443,7 +9307,7 @@ void Renderer::DrawSubmittedGrassBatches()
             material.textureIndex = draw.textureIndex;
             material.materialType = draw.materialType;
             material.alphaType    = draw.alphaType;
-            material.pad0         = 0u;
+            material.materialFlags = (draw.twoSided || draw.grassRenderEnabled) ? 1u : 0u;
             material.baseColor[0] = draw.baseColor.x;
             material.baseColor[1] = draw.baseColor.y;
             material.baseColor[2] = draw.baseColor.z;
@@ -8472,6 +9336,22 @@ void Renderer::DrawSubmittedGrassBatches()
             material.windEnabled            = draw.windEnabled ? 1u : 0u;
             material.windDistributionType   = draw.windDistributionType;
             material.windGustStrength       = draw.windGustStrength;
+            material.foliageGradientEnabled = draw.foliageGradientEnabled ? 1u : 0u;
+            material.foliageAlbedoInfluence = std::clamp(draw.foliageAlbedoInfluence, 0.0f, 1.0f);
+            material.foliageGradientPadding[0] = 0u;
+            material.foliageGradientPadding[1] = 0u;
+            material.foliageRootColor[0] = draw.foliageRootColor.x;
+            material.foliageRootColor[1] = draw.foliageRootColor.y;
+            material.foliageRootColor[2] = draw.foliageRootColor.z;
+            material.foliageRootColor[3] = 1.0f;
+            material.foliageTipColor[0] = draw.foliageTipColor.x;
+            material.foliageTipColor[1] = draw.foliageTipColor.y;
+            material.foliageTipColor[2] = draw.foliageTipColor.z;
+            material.foliageTipColor[3] = 1.0f;
+            material.foliageGradientStrength = std::clamp(draw.foliageGradientStrength, 0.0f, 1.0f);
+            material.foliageGradientPad[0] = 0.0f;
+            material.foliageGradientPad[1] = 0.0f;
+            material.foliageGradientPad[2] = 0.0f;
 
             // ── GpuDrawParameters ────────────────────────────────────────────
             auto& drawParameters = s_grassDrawParameters[batchDrawIndex];
@@ -8624,6 +9504,10 @@ void Renderer::DrawSubmittedBindlessMeshes()
         {
             return PackFloatBits(lhs.metallic) < PackFloatBits(rhs.metallic) ? -1 : 1;
         }
+        if (lhs.twoSided != rhs.twoSided)
+        {
+            return lhs.twoSided ? 1 : -1;
+        }
         if (lhs.alphaType != rhs.alphaType)
         {
             return lhs.alphaType < rhs.alphaType ? -1 : 1;
@@ -8707,6 +9591,42 @@ void Renderer::DrawSubmittedBindlessMeshes()
         if (lhs.windGustStrength != rhs.windGustStrength)
         {
             return PackFloatBits(lhs.windGustStrength) < PackFloatBits(rhs.windGustStrength) ? -1 : 1;
+        }
+        if (lhs.foliageGradientEnabled != rhs.foliageGradientEnabled)
+        {
+            return lhs.foliageGradientEnabled ? 1 : -1;
+        }
+        if (lhs.foliageRootColor.x != rhs.foliageRootColor.x)
+        {
+            return PackFloatBits(lhs.foliageRootColor.x) < PackFloatBits(rhs.foliageRootColor.x) ? -1 : 1;
+        }
+        if (lhs.foliageRootColor.y != rhs.foliageRootColor.y)
+        {
+            return PackFloatBits(lhs.foliageRootColor.y) < PackFloatBits(rhs.foliageRootColor.y) ? -1 : 1;
+        }
+        if (lhs.foliageRootColor.z != rhs.foliageRootColor.z)
+        {
+            return PackFloatBits(lhs.foliageRootColor.z) < PackFloatBits(rhs.foliageRootColor.z) ? -1 : 1;
+        }
+        if (lhs.foliageTipColor.x != rhs.foliageTipColor.x)
+        {
+            return PackFloatBits(lhs.foliageTipColor.x) < PackFloatBits(rhs.foliageTipColor.x) ? -1 : 1;
+        }
+        if (lhs.foliageTipColor.y != rhs.foliageTipColor.y)
+        {
+            return PackFloatBits(lhs.foliageTipColor.y) < PackFloatBits(rhs.foliageTipColor.y) ? -1 : 1;
+        }
+        if (lhs.foliageTipColor.z != rhs.foliageTipColor.z)
+        {
+            return PackFloatBits(lhs.foliageTipColor.z) < PackFloatBits(rhs.foliageTipColor.z) ? -1 : 1;
+        }
+        if (lhs.foliageGradientStrength != rhs.foliageGradientStrength)
+        {
+            return PackFloatBits(lhs.foliageGradientStrength) < PackFloatBits(rhs.foliageGradientStrength) ? -1 : 1;
+        }
+        if (lhs.foliageAlbedoInfluence != rhs.foliageAlbedoInfluence)
+        {
+            return PackFloatBits(lhs.foliageAlbedoInfluence) < PackFloatBits(rhs.foliageAlbedoInfluence) ? -1 : 1;
         }
 
         if (lhs.grassRenderEnabled != rhs.grassRenderEnabled)
@@ -9115,6 +10035,7 @@ void Renderer::DrawSubmittedBindlessMeshes()
         mat.baseColor[2] = draw.baseColor.z;
         mat.baseColor[3] = draw.baseColor.w;
         mat.materialType = draw.materialType;
+        mat.materialFlags = (draw.twoSided || draw.grassRenderEnabled) ? 1u : 0u;
         mat.roughness = draw.roughness;
         mat.specular = draw.specular;
         mat.metallic = draw.metallic;
@@ -9139,6 +10060,22 @@ void Renderer::DrawSubmittedBindlessMeshes()
         mat.windEnabled = draw.windEnabled ? 1u : 0u;
         mat.windDistributionType = draw.windDistributionType;
         mat.windGustStrength = draw.windGustStrength;
+        mat.foliageGradientEnabled = draw.foliageGradientEnabled ? 1u : 0u;
+        mat.foliageAlbedoInfluence = std::clamp(draw.foliageAlbedoInfluence, 0.0f, 1.0f);
+        mat.foliageGradientPadding[0] = 0u;
+        mat.foliageGradientPadding[1] = 0u;
+        mat.foliageRootColor[0] = draw.foliageRootColor.x;
+        mat.foliageRootColor[1] = draw.foliageRootColor.y;
+        mat.foliageRootColor[2] = draw.foliageRootColor.z;
+        mat.foliageRootColor[3] = 1.0f;
+        mat.foliageTipColor[0] = draw.foliageTipColor.x;
+        mat.foliageTipColor[1] = draw.foliageTipColor.y;
+        mat.foliageTipColor[2] = draw.foliageTipColor.z;
+        mat.foliageTipColor[3] = 1.0f;
+        mat.foliageGradientStrength = std::clamp(draw.foliageGradientStrength, 0.0f, 1.0f);
+        mat.foliageGradientPad[0] = 0.0f;
+        mat.foliageGradientPad[1] = 0.0f;
+        mat.foliageGradientPad[2] = 0.0f;
 
         auto& selection = m_impl->sceneGpuSelection[i];
         selection.objectId = draw.editorSelectionObjectId;
@@ -9762,21 +10699,33 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
                 if (batch.gpuCounterBuffer.mappedData != nullptr)
                 {
-                    const ProceduralGrassComputeCounterGPU counterReset{};
-                    std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+                    const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                    const size_t counterBytes =
+                        sizeof(ProceduralGrassComputeCounterGPU)
+                        + sizeof(ProceduralGrassComputeChunkCounterGPU) * static_cast<size_t>(std::max(drawCount, 1u));
+                    std::memset(batch.gpuCounterBuffer.mappedData, 0, counterBytes);
+                    auto* counterReset = static_cast<ProceduralGrassComputeCounterGPU*>(batch.gpuCounterBuffer.mappedData);
+                    counterReset->chunkCount = drawCount;
                 }
                 if (batch.gpuIndirectBuffer.mappedData != nullptr)
                 {
-                    VkDrawIndexedIndirectCommand cmdReset{};
-                    cmdReset.indexCount = batch.indexCount;
-                    cmdReset.instanceCount = 0u;
-                    cmdReset.firstIndex = batch.firstIndex;
-                    cmdReset.vertexOffset = batch.vertexOffset;
-                    cmdReset.firstInstance = 0u;
-                    std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+                    auto* commandReset = static_cast<VkDrawIndexedIndirectCommand*>(batch.gpuIndirectBuffer.mappedData);
+                    const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                    for (u32 drawIndex = 0u; drawIndex < std::max(drawCount, 1u); ++drawIndex)
+                    {
+                        VkDrawIndexedIndirectCommand cmdReset{};
+                        cmdReset.indexCount = batch.indexCount;
+                        cmdReset.instanceCount = 0u;
+                        cmdReset.firstIndex = batch.firstIndex;
+                        cmdReset.vertexOffset = batch.vertexOffset;
+                        cmdReset.firstInstance = (drawIndex < drawCount)
+                            ? batch.gpuPayload.dispatchChunks[drawIndex].chunkInstanceBaseOffset
+                            : 0u;
+                        commandReset[drawIndex] = cmdReset;
+                    }
                 }
 
-                VkBufferMemoryBarrier2 preBarriers[3]{};
+                VkBufferMemoryBarrier2 preBarriers[4]{};
                 auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
                 {
                     barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
@@ -9791,10 +10740,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
                 fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
                 fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+                fillPreBarrier(preBarriers[3], batch.gpuIndirectBuffer.buffer);
 
                 VkDependencyInfo preDep{};
                 preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-                preDep.bufferMemoryBarrierCount = 3u;
+                preDep.bufferMemoryBarrierCount = 4u;
                 preDep.pBufferMemoryBarriers = preBarriers;
                 vkCmdPipelineBarrier2(vkCmd, &preDep);
 
@@ -9814,10 +10764,15 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 pc.terrainWidth = batch.gpuPayload.terrainWidth;
                 pc.terrainLength = batch.gpuPayload.terrainLength;
                 pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-                pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
+                pc.chunkCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
                 pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
                 pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
                 pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+                pc.cameraLocalX = batch.gpuPayload.cameraLocalX;
+                pc.cameraLocalZ = batch.gpuPayload.cameraLocalZ;
+                pc.fadeDistance = std::max(batch.gpuPayload.fadeDistance, 0.0f);
+                pc.lodStartDistance = std::max(batch.gpuPayload.lodStartDistance, 0.0f);
+                pc.lodEndDistance = std::max(batch.gpuPayload.lodEndDistance, pc.lodStartDistance);
 
                 vkCmdPushConstants(
                     vkCmd,
@@ -9827,11 +10782,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     sizeof(pc),
                     &pc);
 
-                const u32 cellCount = std::max(pc.cellCount, 1u);
-                const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
-                const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
-                const u32 groupX = (cellCount + 7u) / 8u;
-                const u32 groupY = (candidateCount + 7u) / 8u;
+                u32 maxCandidateCount = 1u;
+                for (const ProceduralGrassChunkDispatchGPU& dispatchChunk : batch.gpuPayload.dispatchChunks)
+                {
+                    const u32 cellsPerChunk = std::max(dispatchChunk.cellsPerChunk, 1u);
+                    const u32 candidatesPerAxis = std::max(dispatchChunk.candidatesPerAxis, 1u);
+                    const u32 candidateCount = cellsPerChunk * cellsPerChunk * candidatesPerAxis * candidatesPerAxis;
+                    maxCandidateCount = std::max(maxCandidateCount, candidateCount);
+                }
+                const u32 groupX = (std::max(pc.chunkCount, 1u) + 7u) / 8u;
+                const u32 groupY = (maxCandidateCount + 7u) / 8u;
                 vkCmdDispatch(vkCmd, groupX, groupY, 1u);
 
                 VkBufferMemoryBarrier2 postBarriers[3]{};
@@ -9866,7 +10826,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     continue;
                 }
 
-                if (batch->instanceCount == 0u)
+                if (!HasLiveGrassSubmissionPayload(*batch))
+                {
+                    continue;
+                }
+
+                if (batch->gpuProcedural && !HasProceduralGrassDrawResources(*batch))
                 {
                     continue;
                 }
@@ -9942,13 +10907,18 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
                 recordProceduralGrassCompute(*batch);
 
-                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
+                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? std::max(batch->gpuIndirectDrawCount, 1u) : batch->instanceCount);
                 GPU_SCOPED_TIMER(vkCmd, "Grass main pass");
                 {
                     ZoneScopedN("GrassDrawCalls");
-                    if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+                    if (batch->gpuProcedural)
                     {
-                        vkCmdDrawIndexedIndirect(vkCmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+                        vkCmdDrawIndexedIndirect(
+                            vkCmd,
+                            batch->gpuIndirectBuffer.buffer,
+                            0,
+                            std::max(batch->gpuIndirectDrawCount, 1u),
+                            sizeof(VkDrawIndexedIndirectCommand));
                     }
                     else
                     {
@@ -10710,21 +11680,33 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
                 if (batch.gpuCounterBuffer.mappedData != nullptr)
                 {
-                    const ProceduralGrassComputeCounterGPU counterReset{};
-                    std::memcpy(batch.gpuCounterBuffer.mappedData, &counterReset, sizeof(counterReset));
+                    const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                    const size_t counterBytes =
+                        sizeof(ProceduralGrassComputeCounterGPU)
+                        + sizeof(ProceduralGrassComputeChunkCounterGPU) * static_cast<size_t>(std::max(drawCount, 1u));
+                    std::memset(batch.gpuCounterBuffer.mappedData, 0, counterBytes);
+                    auto* counterReset = static_cast<ProceduralGrassComputeCounterGPU*>(batch.gpuCounterBuffer.mappedData);
+                    counterReset->chunkCount = drawCount;
                 }
                 if (batch.gpuIndirectBuffer.mappedData != nullptr)
                 {
-                    VkDrawIndexedIndirectCommand cmdReset{};
-                    cmdReset.indexCount = batch.indexCount;
-                    cmdReset.instanceCount = 0u;
-                    cmdReset.firstIndex = batch.firstIndex;
-                    cmdReset.vertexOffset = batch.vertexOffset;
-                    cmdReset.firstInstance = 0u;
-                    std::memcpy(batch.gpuIndirectBuffer.mappedData, &cmdReset, sizeof(cmdReset));
+                    auto* commandReset = static_cast<VkDrawIndexedIndirectCommand*>(batch.gpuIndirectBuffer.mappedData);
+                    const u32 drawCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
+                    for (u32 drawIndex = 0u; drawIndex < std::max(drawCount, 1u); ++drawIndex)
+                    {
+                        VkDrawIndexedIndirectCommand cmdReset{};
+                        cmdReset.indexCount = batch.indexCount;
+                        cmdReset.instanceCount = 0u;
+                        cmdReset.firstIndex = batch.firstIndex;
+                        cmdReset.vertexOffset = batch.vertexOffset;
+                        cmdReset.firstInstance = (drawIndex < drawCount)
+                            ? batch.gpuPayload.dispatchChunks[drawIndex].chunkInstanceBaseOffset
+                            : 0u;
+                        commandReset[drawIndex] = cmdReset;
+                    }
                 }
 
-                VkBufferMemoryBarrier2 preBarriers[3]{};
+                VkBufferMemoryBarrier2 preBarriers[4]{};
                 auto fillPreBarrier = [](VkBufferMemoryBarrier2& barrier, VkBuffer buffer)
                 {
                     barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
@@ -10739,10 +11721,11 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 fillPreBarrier(preBarriers[0], batch.gpuTileDispatchBuffer.buffer);
                 fillPreBarrier(preBarriers[1], batch.gpuTypeBuffer.buffer);
                 fillPreBarrier(preBarriers[2], batch.gpuCounterBuffer.buffer);
+                fillPreBarrier(preBarriers[3], batch.gpuIndirectBuffer.buffer);
 
                 VkDependencyInfo preDep{};
                 preDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-                preDep.bufferMemoryBarrierCount = 3u;
+                preDep.bufferMemoryBarrierCount = 4u;
                 preDep.pBufferMemoryBarriers = preBarriers;
                 vkCmdPipelineBarrier2(vkCmd, &preDep);
 
@@ -10762,10 +11745,15 @@ void Renderer::DrawSubmittedBindlessMeshes()
                 pc.terrainWidth = batch.gpuPayload.terrainWidth;
                 pc.terrainLength = batch.gpuPayload.terrainLength;
                 pc.terrainMaxHeight = batch.gpuPayload.terrainMaxHeight;
-                pc.cellCount = static_cast<u32>(batch.gpuPayload.dispatchCells.size());
+                pc.chunkCount = static_cast<u32>(batch.gpuPayload.dispatchChunks.size());
                 pc.maxGeneratedInstances = std::max(batch.gpuPayload.maxGeneratedInstances, 1u);
                 pc.terrainHeightTextureIndex = batch.gpuPayload.terrainHeightTextureIndex;
                 pc.terrainWeightTextureIndex = batch.gpuPayload.terrainWeightTextureIndex;
+                pc.cameraLocalX = batch.gpuPayload.cameraLocalX;
+                pc.cameraLocalZ = batch.gpuPayload.cameraLocalZ;
+                pc.fadeDistance = std::max(batch.gpuPayload.fadeDistance, 0.0f);
+                pc.lodStartDistance = std::max(batch.gpuPayload.lodStartDistance, 0.0f);
+                pc.lodEndDistance = std::max(batch.gpuPayload.lodEndDistance, pc.lodStartDistance);
 
                 vkCmdPushConstants(
                     vkCmd,
@@ -10775,11 +11763,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     sizeof(pc),
                     &pc);
 
-                const u32 cellCount = std::max(pc.cellCount, 1u);
-                const u32 candidatesPerAxis = std::max(batch.gpuPayload.type.candidatesPerAxis, 1u);
-                const u32 candidateCount = candidatesPerAxis * candidatesPerAxis;
-                const u32 groupX = (cellCount + 7u) / 8u;
-                const u32 groupY = (candidateCount + 7u) / 8u;
+                u32 maxCandidateCount = 1u;
+                for (const ProceduralGrassChunkDispatchGPU& dispatchChunk : batch.gpuPayload.dispatchChunks)
+                {
+                    const u32 cellsPerChunk = std::max(dispatchChunk.cellsPerChunk, 1u);
+                    const u32 candidatesPerAxis = std::max(dispatchChunk.candidatesPerAxis, 1u);
+                    const u32 candidateCount = cellsPerChunk * cellsPerChunk * candidatesPerAxis * candidatesPerAxis;
+                    maxCandidateCount = std::max(maxCandidateCount, candidateCount);
+                }
+                const u32 groupX = (std::max(pc.chunkCount, 1u) + 7u) / 8u;
+                const u32 groupY = (maxCandidateCount + 7u) / 8u;
                 vkCmdDispatch(vkCmd, groupX, groupY, 1u);
 
                 VkBufferMemoryBarrier2 postBarriers[3]{};
@@ -10814,7 +11807,12 @@ void Renderer::DrawSubmittedBindlessMeshes()
                     continue;
                 }
 
-                if (batch->instanceCount == 0u)
+                if (!HasLiveGrassSubmissionPayload(*batch))
+                {
+                    continue;
+                }
+
+                if (batch->gpuProcedural && !HasProceduralGrassDrawResources(*batch))
                 {
                     continue;
                 }
@@ -10885,11 +11883,16 @@ void Renderer::DrawSubmittedBindlessMeshes()
 
                 recordProceduralGrassCompute(*batch);
 
-                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? 1u : batch->instanceCount);
+                m_impl->RecordSceneDrawCommand(batch->gpuProcedural ? std::max(batch->gpuIndirectDrawCount, 1u) : batch->instanceCount);
                 GPU_SCOPED_TIMER(vkCmd, "Grass gbuffer pass");
-                if (batch->gpuProcedural && batch->gpuIndirectBuffer.buffer != VK_NULL_HANDLE)
+                if (batch->gpuProcedural)
                 {
-                    vkCmdDrawIndexedIndirect(vkCmd, batch->gpuIndirectBuffer.buffer, 0, 1u, sizeof(VkDrawIndexedIndirectCommand));
+                    vkCmdDrawIndexedIndirect(
+                        vkCmd,
+                        batch->gpuIndirectBuffer.buffer,
+                        0,
+                        std::max(batch->gpuIndirectDrawCount, 1u),
+                        sizeof(VkDrawIndexedIndirectCommand));
                 }
                 else
                 {

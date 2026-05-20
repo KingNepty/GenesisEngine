@@ -11,6 +11,7 @@ layout(location = 1) in flat uint fragMaterialIndex;
 layout(location = 2) in vec3 fragWorldPos;
 layout(location = 3) in vec3 fragWorldNormal;
 layout(location = 5) in flat uint fragDrawIndex;
+layout(location = 6) in vec4 fragWorldTangent;
 
 layout(location = 0) out vec4 outAlbedoAo;
 layout(location = 1) out vec4 outNormal;
@@ -21,6 +22,7 @@ layout(location = 5) out vec2 outMaterialMeta;
 
 const uint kInvalidTextureIndex = 0xFFFFFFFFu;
 const uint kTerrainPaintLayerCount = 4u;
+const uint kMaterialFlagTwoSided = 1u;
 
 vec2 RotateUvAroundCenter(vec2 uv, float radians)
 {
@@ -39,6 +41,10 @@ vec3 SampleEmissive(GpuMaterial mat, vec2 uv)
     if (texIdx == 0xFFFFFFFFu)
     {
         texIdx = mat.textureIndex;
+    }
+    if (texIdx == kInvalidTextureIndex)
+    {
+        return mat.emissiveColor.rgb * mat.emissiveColor.w;
     }
     vec3 emissiveTex = texture(textures[nonuniformEXT(texIdx)], uv).rgb;
     return emissiveTex * mat.emissiveColor.rgb * mat.emissiveColor.w;
@@ -97,14 +103,36 @@ bool SampleTerrainLayerAlbedo(const GpuDrawParameters drawMeta, uint layerIndex,
     return true;
 }
 
+vec3 BuildTwoSidedBlueNormalWorld(vec3 worldNormal, vec4 worldTangent)
+{
+    vec3 n = normalize(worldNormal);
+    vec3 t = worldTangent.xyz - n * dot(worldTangent.xyz, n);
+    float tLenSq = dot(t, t);
+    if (tLenSq <= 1e-6)
+    {
+        return n * (gl_FrontFacing ? 1.0 : -1.0);
+    }
+
+    t = t * inversesqrt(tLenSq);
+    vec3 b = normalize(cross(n, t) * worldTangent.w);
+    float twoSidedSign = gl_FrontFacing ? 1.0 : -1.0;
+    return normalize(mat3(t, b, n) * vec3(0.0, 0.0, twoSidedSign));
+}
+
 void main()
 {
     GpuMaterial mat = materials[fragMaterialIndex];
     GpuDrawParameters drawMeta = drawParams[fragDrawIndex];
 
     vec2 uv = ComputeMaterialUv(mat, fragTexCoord);
-    vec4 sampled = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
-    vec4 base = sampled * mat.baseColor;
+    vec4 sampled = vec4(1.0);
+    if (mat.textureIndex != kInvalidTextureIndex)
+    {
+        sampled = texture(textures[nonuniformEXT(mat.textureIndex)], uv);
+    }
+    float foliageAlbedoInfluence = clamp(mat.foliageAlbedoInfluence, 0.0, 1.0);
+    vec3 textureRgb = mix(vec3(1.0), sampled.rgb, foliageAlbedoInfluence);
+    vec4 base = vec4(textureRgb * mat.baseColor.rgb, sampled.a * mat.baseColor.a);
 
     if (drawMeta.terrainPaintLayerCount > 0u)
     {
@@ -152,15 +180,28 @@ void main()
         }
     }
 
+    if (mat.foliageGradientEnabled != 0u)
+    {
+        float bladeHeight01 = clamp(fragTexCoord.y, 0.0, 1.0);
+        vec3 gradientTint = mix(mat.foliageRootColor.rgb, mat.foliageTipColor.rgb, bladeHeight01);
+        gradientTint = mix(vec3(1.0), gradientTint, clamp(mat.foliageGradientStrength, 0.0, 1.0));
+        base.rgb *= gradientTint;
+    }
+
     if (mat.alphaType == 1u && base.a < mat.alphaCutoff)
     {
         discard;
     }
 
-    vec3 n = normalize(fragWorldNormal);
+    const bool twoSidedLighting = drawMeta.grassRenderEnabled != 0u
+        || (mat.materialFlags & kMaterialFlagTwoSided) != 0u;
+    vec3 n = twoSidedLighting
+        ? BuildTwoSidedBlueNormalWorld(fragWorldNormal, fragWorldTangent)
+        : normalize(fragWorldNormal);
+    float twoSidedMaterialMask = twoSidedLighting ? 1.0 : 0.0;
     // Pack opacity into albedo alpha for deferred composition.
     outAlbedoAo = vec4(base.rgb, clamp(base.a, 0.0, 1.0));
-    outNormal = vec4(n * 0.5 + 0.5, 1.0);
+    outNormal = vec4(n * 0.5 + 0.5, twoSidedMaterialMask);
     outMetallic = clamp(mat.metallic, 0.0, 1.0);
     outRoughness = clamp(mat.roughness, 0.04, 1.0);
     vec3 emissiveRgb = SampleEmissive(mat, uv);

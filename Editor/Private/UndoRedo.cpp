@@ -1555,12 +1555,32 @@ void EnsureFoliageCounterIncludes(Scene::TerrainFoliageComponent& foliage, const
     }
 }
 
-void AddFoliageInstances(Scene::TerrainFoliageComponent& foliage, const std::vector<Scene::FoliageInstance>& instances)
+[[nodiscard]] bool ContainsFoliageInstance(const Scene::TerrainFoliageComponent& foliage,
+                                           const Scene::FoliageInstance& target)
 {
+    for (const Scene::FoliageInstance& instance : foliage.instances)
+    {
+        if (FoliageIdentityMatches(instance, target))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void AddFoliageInstances(Scene::TerrainComponent& terrain, const std::vector<Scene::FoliageInstance>& instances)
+{
+    Scene::TerrainFoliageComponent& foliage = terrain.foliage;
     for (const Scene::FoliageInstance& instance : instances)
     {
-        foliage.instances.push_back(instance);
-        EnsureFoliageCounterIncludes(foliage, instance);
+        if (ContainsFoliageInstance(foliage, instance))
+        {
+            EnsureFoliageCounterIncludes(foliage, instance);
+            continue;
+        }
+
+        static_cast<void>(Scene::AddFoliageInstance(terrain, instance));
     }
 }
 
@@ -1621,7 +1641,7 @@ void FoliageEditCommand::Execute()
     Scene::TerrainComponent& terrain = registry->GetComponent<Scene::TerrainComponent>(terrainEntity);
     const usize beforeCount = terrain.foliage.instances.size();
 
-    AddFoliageInstances(terrain.foliage, addedInstances);
+    AddFoliageInstances(terrain, addedInstances);
     RemoveFoliageInstances(terrain.foliage, removedInstances);
 
     if (terrain.foliage.instances.size() != beforeCount)
@@ -1643,7 +1663,7 @@ void FoliageEditCommand::Undo()
     const usize beforeCount = terrain.foliage.instances.size();
 
     RemoveFoliageInstances(terrain.foliage, addedInstances);
-    AddFoliageInstances(terrain.foliage, removedInstances);
+    AddFoliageInstances(terrain, removedInstances);
 
     if (terrain.foliage.instances.size() != beforeCount)
     {

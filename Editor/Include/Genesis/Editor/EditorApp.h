@@ -347,6 +347,7 @@ private:
     {
         bool active = false;
         ECS::Entity terrainEntity = ECS::Entity::Invalid();
+        u64 strokeId = 0ull;
 
         std::vector<Scene::FoliageInstance> addedInstances{};
         std::vector<Scene::FoliageInstance> removedInstances{};
@@ -356,6 +357,10 @@ private:
     {
         Scene::FoliagePlacementMode toolMode = Scene::FoliagePlacementMode::Paint;
         Scene::GrassMaskPaintMode grassMaskPaintMode = Scene::GrassMaskPaintMode::Exclusion;
+        bool debugForceMaxGrassJitter = false;
+        bool debugDisableGrassWind = false;
+        bool debugForceSimpleGrassWind = false;
+        bool showGrassRenderChunks = false;
 
         f32 brushSize = 8.0f;
         f32 brushStrength = 1.0f;
@@ -533,6 +538,7 @@ private:
     TerrainBrushStrokeState m_terrainBrushStrokeState{};
     TerrainPaintStrokeState m_terrainPaintStrokeState{};
     FoliageStrokeState m_foliageStrokeState{};
+    u64 m_nextFoliageStrokeId = 1ull;
     FoliageEditorState m_foliageEditorState{};
     bool m_terrainBrushHitValid = false;
     u32 m_terrainBrushSampleX = 0;

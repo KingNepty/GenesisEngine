@@ -41,7 +41,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 63u;
+static constexpr unsigned int kCurrentSceneVersion = 67u;
 
 [[nodiscard]] bool IsTerrainPaintLayerMeaningfullyAssigned(const TerrainMaterialLayer& layer)
 {
@@ -2253,6 +2253,21 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             static_cast<unsigned long long>(m.emissiveTextureAssetId.high),
             static_cast<unsigned long long>(m.emissiveTextureAssetId.low));
 
+        const usize fgStart = std::strlen(line);
+        std::snprintf(
+            line + fgStart,
+            sizeof(line) - fgStart,
+            " FG %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+            m.foliageGradientEnabled ? 1u : 0u,
+            m.foliageRootColor.x,
+            m.foliageRootColor.y,
+            m.foliageRootColor.z,
+            m.foliageTipColor.x,
+            m.foliageTipColor.y,
+            m.foliageTipColor.z,
+            m.foliageGradientStrength,
+            std::clamp(m.foliageAlbedoInfluence, 0.0f, 1.0f));
+
         const usize rwStart = std::strlen(line);
         std::snprintf(
             line + rwStart,
@@ -2674,6 +2689,84 @@ std::snprintf(
                     static_cast<u32>(type.proceduralSpawnMode));
                 AppendLine(output, line);
 
+                std::snprintf(
+                    line,
+                    sizeof(line),
+                    "TFC %u %u %u %u %u %.9g %.9g %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                    static_cast<unsigned int>(i),
+                    foliageTypeIndex,
+                    type.cellsPerRenderChunk,
+                    static_cast<u32>(type.enableChunkFrustumCulling ? 1u : 0u),
+                    static_cast<u32>(type.enableChunkLOD ? 1u : 0u),
+                    type.cellRandomOffsetStrength,
+                    type.cellRotationRangeDegrees,
+                    static_cast<u32>(type.randomYaw ? 1u : 0u),
+                    type.densityVariationScale,
+                    type.densityVariationStrength,
+                    type.proceduralSurfaceOffset,
+                    type.proceduralGenerationRadiusExtra,
+                    type.proceduralChunkUnloadHysteresis,
+                    type.proceduralChunkBoundsPadding,
+                    type.proceduralFadeDistance);
+                AppendLine(output, line);
+
+                std::snprintf(
+                    line,
+                    sizeof(line),
+                    "TFG %u %u %u",
+                    static_cast<unsigned int>(i),
+                    foliageTypeIndex,
+                    type.maxTotalGpuGrassInstances);
+                AppendLine(output, line);
+
+                for (u32 lodIndex = 0u; lodIndex < static_cast<u32>(type.lodLevels.size()); ++lodIndex)
+                {
+                    const ProceduralGrassLODLevel& lod = type.lodLevels[lodIndex];
+                    char lodNameToken[512] = {};
+                    EncodeAnimatorStringToken(lod.name, lodNameToken, sizeof(lodNameToken));
+                    std::snprintf(
+                        line,
+                        sizeof(line),
+                        "TFO %u %u %u %s %.9g %u %.9g %.9g %u %u %.9g %.9g",
+                        static_cast<unsigned int>(i),
+                        foliageTypeIndex,
+                        lodIndex,
+                        lodNameToken,
+                        lod.startDistance,
+                        lod.candidatesPerAxis,
+                        lod.densityMultiplier,
+                        lod.jitterMultiplier,
+                        lod.maxInstancesPerChunk,
+                        static_cast<u32>(lod.enabled ? 1u : 0u),
+                        lod.minScale,
+                        lod.maxScale);
+                    AppendLine(output, line);
+
+                    std::snprintf(
+                        line,
+                        sizeof(line),
+                        "TFR %u %u %u %llu %llu %llu %llu %u",
+                        static_cast<unsigned int>(i),
+                        foliageTypeIndex,
+                        lodIndex,
+                        static_cast<unsigned long long>(lod.mesh.high),
+                        static_cast<unsigned long long>(lod.mesh.low),
+                        static_cast<unsigned long long>(lod.material.high),
+                        static_cast<unsigned long long>(lod.material.low),
+                        static_cast<u32>(lod.materialSlots.size()));
+                    for (const AssetHandle materialSlot : lod.materialSlots)
+                    {
+                        const usize lineLength = std::strlen(line);
+                        std::snprintf(
+                            line + lineLength,
+                            sizeof(line) - lineLength,
+                            " %llu %llu",
+                            static_cast<unsigned long long>(materialSlot.high),
+                            static_cast<unsigned long long>(materialSlot.low));
+                    }
+                    AppendLine(output, line);
+                }
+
                 for (u32 layerMaskIndex = 0u;
                      layerMaskIndex < static_cast<u32>(type.proceduralAllowedTerrainLayers.size());
                      ++layerMaskIndex)
@@ -2682,13 +2775,14 @@ std::snprintf(
                     std::snprintf(
                         line,
                         sizeof(line),
-                        "TFL %u %u %u %d %.9g %.9g",
+                        "TFL %u %u %u %d %.9g %.9g %u",
                         static_cast<unsigned int>(i),
                         foliageTypeIndex,
                         layerMaskIndex,
                         layerMask.layerIndex,
                         layerMask.minWeight,
-                        layerMask.influence);
+                        layerMask.influence,
+                        static_cast<u32>(layerMask.mode));
                     AppendLine(output, line);
                 }
 
@@ -4958,6 +5052,64 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                     static_cast<u64>(emissiveLow)};
             }
         }
+        if (sceneVersion >= 64u)
+        {
+            const char* fgToken = std::strstr(line, " FG ");
+            if (fgToken != nullptr)
+            {
+                unsigned int foliageGradientEnabled = rec.material.foliageGradientEnabled ? 1u : 0u;
+                if (sceneVersion >= 65u)
+                {
+                    if (std::sscanf(
+                            fgToken,
+                            " FG %u %f %f %f %f %f %f %f %f",
+                            &foliageGradientEnabled,
+                            &rec.material.foliageRootColor.x,
+                            &rec.material.foliageRootColor.y,
+                            &rec.material.foliageRootColor.z,
+                            &rec.material.foliageTipColor.x,
+                            &rec.material.foliageTipColor.y,
+                            &rec.material.foliageTipColor.z,
+                            &rec.material.foliageGradientStrength,
+                            &rec.material.foliageAlbedoInfluence) == 9)
+                    {
+                        rec.material.foliageGradientEnabled = (foliageGradientEnabled != 0u);
+                        rec.material.foliageGradientStrength = std::clamp(rec.material.foliageGradientStrength, 0.0f, 1.0f);
+                        rec.material.foliageAlbedoInfluence = std::clamp(rec.material.foliageAlbedoInfluence, 0.0f, 1.0f);
+                    }
+                    else if (std::sscanf(
+                                 fgToken,
+                                 " FG %u %f %f %f %f %f %f %f",
+                                 &foliageGradientEnabled,
+                                 &rec.material.foliageRootColor.x,
+                                 &rec.material.foliageRootColor.y,
+                                 &rec.material.foliageRootColor.z,
+                                 &rec.material.foliageTipColor.x,
+                                 &rec.material.foliageTipColor.y,
+                                 &rec.material.foliageTipColor.z,
+                                 &rec.material.foliageGradientStrength) == 8)
+                    {
+                        rec.material.foliageGradientEnabled = (foliageGradientEnabled != 0u);
+                        rec.material.foliageGradientStrength = std::clamp(rec.material.foliageGradientStrength, 0.0f, 1.0f);
+                    }
+                }
+                else if (std::sscanf(
+                             fgToken,
+                             " FG %u %f %f %f %f %f %f %f",
+                             &foliageGradientEnabled,
+                             &rec.material.foliageRootColor.x,
+                             &rec.material.foliageRootColor.y,
+                             &rec.material.foliageRootColor.z,
+                             &rec.material.foliageTipColor.x,
+                             &rec.material.foliageTipColor.y,
+                             &rec.material.foliageTipColor.z,
+                             &rec.material.foliageGradientStrength) == 8)
+                {
+                    rec.material.foliageGradientEnabled = (foliageGradientEnabled != 0u);
+                    rec.material.foliageGradientStrength = std::clamp(rec.material.foliageGradientStrength, 0.0f, 1.0f);
+                }
+            }
+        }
         rec.renderSettings.enableFrustumCulling = (enableFrustumCulling != 0);
         rec.renderSettings.enableOcclusionCulling = (enableOcclusionCulling != 0);
         if (sceneVersion >= 30u)
@@ -6619,6 +6771,265 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             continue;
         }
 
+        if (std::strncmp(line, "TFC ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int cellsPerRenderChunk = 4u;
+            unsigned int enableChunkFrustumCulling = 1u;
+            unsigned int enableChunkLOD = 1u;
+            float cellRandomOffsetStrength = 0.5f;
+            float cellRotationRangeDegrees = 180.0f;
+            unsigned int randomYaw = 1u;
+            float densityVariationScale = 0.035f;
+            float densityVariationStrength = 0.35f;
+            float proceduralSurfaceOffset = 0.0f;
+            float proceduralGenerationRadiusExtra = 16.0f;
+            float proceduralChunkUnloadHysteresis = 12.0f;
+            float proceduralChunkBoundsPadding = 2.0f;
+            float proceduralFadeDistance = 24.0f;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, cellsPerRenderChunk)
+                || !ParseNextUInt(cursor, enableChunkFrustumCulling)
+                || !ParseNextUInt(cursor, enableChunkLOD)
+                || !ParseNextFloat(cursor, cellRandomOffsetStrength)
+                || !ParseNextFloat(cursor, cellRotationRangeDegrees)
+                || !ParseNextUInt(cursor, randomYaw)
+                || !ParseNextFloat(cursor, densityVariationScale)
+                || !ParseNextFloat(cursor, densityVariationStrength))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            type.cellsPerRenderChunk = std::max(cellsPerRenderChunk, 1u);
+            type.enableChunkFrustumCulling = (enableChunkFrustumCulling != 0u);
+            type.enableChunkLOD = (enableChunkLOD != 0u);
+            type.cellRandomOffsetStrength = std::clamp(cellRandomOffsetStrength, 0.0f, 2.0f);
+            type.cellRotationRangeDegrees = std::clamp(cellRotationRangeDegrees, 0.0f, 360.0f);
+            type.randomYaw = (randomYaw != 0u);
+            type.densityVariationScale = std::max(densityVariationScale, 0.0f);
+            type.densityVariationStrength = std::clamp(densityVariationStrength, 0.0f, 1.0f);
+            const char* optionalCursor = cursor;
+            if (ParseNextFloat(optionalCursor, proceduralSurfaceOffset))
+            {
+                cursor = optionalCursor;
+                optionalCursor = cursor;
+                if (ParseNextFloat(optionalCursor, proceduralGenerationRadiusExtra))
+                {
+                    cursor = optionalCursor;
+                    optionalCursor = cursor;
+                    if (ParseNextFloat(optionalCursor, proceduralChunkUnloadHysteresis))
+                    {
+                        cursor = optionalCursor;
+                        optionalCursor = cursor;
+                        if (ParseNextFloat(optionalCursor, proceduralChunkBoundsPadding))
+                        {
+                            cursor = optionalCursor;
+                            optionalCursor = cursor;
+                            if (ParseNextFloat(optionalCursor, proceduralFadeDistance))
+                            {
+                                cursor = optionalCursor;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor)) != 0)
+                {
+                    ++cursor;
+                }
+                if (*cursor != '\0')
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+            }
+            type.proceduralSurfaceOffset = std::clamp(proceduralSurfaceOffset, 0.0f, 0.05f);
+            type.proceduralGenerationRadiusExtra = std::max(proceduralGenerationRadiusExtra, 0.0f);
+            type.proceduralChunkUnloadHysteresis = std::max(proceduralChunkUnloadHysteresis, 0.0f);
+            type.proceduralChunkBoundsPadding = std::max(proceduralChunkBoundsPadding, 0.0f);
+            type.proceduralFadeDistance = std::max(proceduralFadeDistance, 0.0f);
+            continue;
+        }
+
+        if (std::strncmp(line, "TFG ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int maxTotalGpuGrassInstances = 250000u;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, maxTotalGpuGrassInstances))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            foliage.foliageTypes[foliageTypeIndex].maxTotalGpuGrassInstances = std::max(maxTotalGpuGrassInstances, 1u);
+            continue;
+        }
+
+        if (std::strncmp(line, "TFO ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int lodIndex = 0u;
+            char lodNameToken[512] = {};
+            float startDistance = 0.0f;
+            unsigned int candidatesPerAxis = 8u;
+            float densityMultiplier = 1.0f;
+            float jitterMultiplier = 1.0f;
+            unsigned int maxInstancesPerChunk = 4096u;
+            unsigned int enabled = 1u;
+            float minScale = -1.0f;
+            float maxScale = -1.0f;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, lodIndex)
+                || !ParseNextToken(cursor, lodNameToken, sizeof(lodNameToken))
+                || !ParseNextFloat(cursor, startDistance)
+                || !ParseNextUInt(cursor, candidatesPerAxis)
+                || !ParseNextFloat(cursor, densityMultiplier)
+                || !ParseNextFloat(cursor, jitterMultiplier)
+                || !ParseNextUInt(cursor, maxInstancesPerChunk)
+                || !ParseNextUInt(cursor, enabled))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            if (type.lodLevels.size() <= lodIndex)
+            {
+                type.lodLevels.resize(static_cast<usize>(lodIndex) + 1u);
+            }
+
+            ProceduralGrassLODLevel& lod = type.lodLevels[lodIndex];
+            const char* optionalCursor = cursor;
+            if (ParseNextFloat(optionalCursor, minScale))
+            {
+                cursor = optionalCursor;
+                optionalCursor = cursor;
+                if (ParseNextFloat(optionalCursor, maxScale))
+                {
+                    cursor = optionalCursor;
+                }
+            }
+            lod.name = DecodeAnimatorStringToken(lodNameToken);
+            lod.startDistance = std::max(startDistance, 0.0f);
+            lod.candidatesPerAxis = std::clamp(candidatesPerAxis, 1u, 64u);
+            lod.densityMultiplier = std::max(densityMultiplier, 0.0f);
+            lod.jitterMultiplier = std::clamp(jitterMultiplier, 0.0f, 4.0f);
+            lod.maxInstancesPerChunk = std::max(maxInstancesPerChunk, 1u);
+            lod.enabled = (enabled != 0u);
+            lod.minScale = (minScale >= 0.0f) ? std::max(minScale, 0.0f) : std::max(type.maxScale, 0.0f);
+            lod.maxScale = (maxScale >= 0.0f) ? std::max(maxScale, lod.minScale) : std::max(type.maxScale, lod.minScale);
+            continue;
+        }
+
+        if (std::strncmp(line, "TFR ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int foliageTypeIndex = 0u;
+            unsigned int lodIndex = 0u;
+            unsigned long long meshHigh = 0ull;
+            unsigned long long meshLow = 0ull;
+            unsigned long long materialHigh = 0ull;
+            unsigned long long materialLow = 0ull;
+            unsigned int materialSlotCount = 0u;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, foliageTypeIndex)
+                || !ParseNextUInt(cursor, lodIndex)
+                || !ParseNextUInt64(cursor, meshHigh)
+                || !ParseNextUInt64(cursor, meshLow)
+                || !ParseNextUInt64(cursor, materialHigh)
+                || !ParseNextUInt64(cursor, materialLow)
+                || !ParseNextUInt(cursor, materialSlotCount))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size() || !records[entityIndex].hasTerrain)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainFoliageComponent& foliage = records[entityIndex].terrain.foliage;
+            if (foliage.foliageTypes.size() <= foliageTypeIndex)
+            {
+                foliage.foliageTypes.resize(static_cast<usize>(foliageTypeIndex) + 1u);
+            }
+
+            FoliageType& type = foliage.foliageTypes[foliageTypeIndex];
+            if (type.lodLevels.size() <= lodIndex)
+            {
+                type.lodLevels.resize(static_cast<usize>(lodIndex) + 1u);
+            }
+
+            ProceduralGrassLODLevel& lod = type.lodLevels[lodIndex];
+            lod.mesh = Asset::AssetID{ static_cast<u64>(meshHigh), static_cast<u64>(meshLow) };
+            lod.material = Asset::AssetID{ static_cast<u64>(materialHigh), static_cast<u64>(materialLow) };
+            lod.materialSlots.clear();
+            lod.materialSlots.reserve(static_cast<usize>(materialSlotCount));
+            for (u32 slotIndex = 0u; slotIndex < materialSlotCount; ++slotIndex)
+            {
+                unsigned long long slotHigh = 0ull;
+                unsigned long long slotLow = 0ull;
+                if (!ParseNextUInt64(cursor, slotHigh)
+                    || !ParseNextUInt64(cursor, slotLow))
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+
+                lod.materialSlots.push_back(Asset::AssetID{
+                    static_cast<u64>(slotHigh),
+                    static_cast<u64>(slotLow)});
+            }
+            continue;
+        }
+
         if (std::strncmp(line, "TFL ", 4) == 0)
         {
             const char* cursor = line + 4;
@@ -6628,6 +7039,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             int layerIndex = -1;
             float minWeight = 0.25f;
             float influence = 1.0f;
+            unsigned int mode = static_cast<unsigned int>(GrassLayerMaskMode::Include);
 
             if (!ParseNextUInt(cursor, entityIndex)
                 || !ParseNextUInt(cursor, foliageTypeIndex)
@@ -6635,6 +7047,26 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 || !ParseNextInt(cursor, layerIndex)
                 || !ParseNextFloat(cursor, minWeight)
                 || !ParseNextFloat(cursor, influence))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+            const char* optionalCursor = cursor;
+            if (ParseNextUInt(optionalCursor, mode))
+            {
+                cursor = optionalCursor;
+            }
+            else
+            {
+                while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor)) != 0)
+                {
+                    ++cursor;
+                }
+                if (*cursor != '\0')
+                {
+                    return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+                }
+            }
+            if (mode > static_cast<unsigned int>(GrassLayerMaskMode::Exclude))
             {
                 return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
             }
@@ -6660,6 +7092,7 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             layerMask.layerIndex = layerIndex;
             layerMask.minWeight = std::clamp(minWeight, 0.0f, 1.0f);
             layerMask.influence = std::max(influence, 0.0f);
+            layerMask.mode = static_cast<GrassLayerMaskMode>(mode);
             continue;
         }
 

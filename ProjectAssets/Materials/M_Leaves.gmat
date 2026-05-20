@@ -1,7 +1,7 @@
 GENESIS_GMAT 1
 materialType=0
 alphaType=1
-roughness=0.5
+roughness=1
 specular=0.5
 metallic=0
 alphaCutoff=0.5
@@ -18,7 +18,7 @@ uvRotationSpeed=0
 emissiveColor=0 0 0
 emissiveIntensity=1
 emissiveTextureAsset=0 0
-windEnabled=0
+windEnabled=1
 windUseVertexMask=1
 windDistributionType=0
 windAmplitude=0.0399999991

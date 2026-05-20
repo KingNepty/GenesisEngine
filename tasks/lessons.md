@@ -2,6 +2,304 @@
 
 ---
 
+### Rendering/ProceduralGrass - Terrain Layer Exclusions Must Be Evaluated Before Inclusion Density
+
+WRONG:
+Treating procedural grass terrain layer masks as one include-only list, or applying excluded layers as soft weighted density after include blending. Excluded terrain paint can still spawn grass when an include layer also passes.
+
+CORRECT:
+Each procedural grass terrain layer mask must carry an Include/Exclude mode. Exclude masks hard-reject first when their sampled terrain weight reaches `Min Weight`; only surviving candidates evaluate Include masks through the authored blend mode.
+
+RULE:
+Procedural grass layer exclusions are vetoes, not density modifiers. CPU fallback and GPU compute generation must keep the same exclusion-first semantics.
+
+---
+
+### Rendering/ProceduralGrass - Chunk Activation Needs Hysteresis And Expanded Bounds
+
+WRONG:
+Using the same hard camera radius and tight chunk AABB for procedural grass chunk creation, frustum culling, and dispatch activation. Small camera or frustum changes near chunk edges can make chunks toggle active/inactive every frame.
+
+CORRECT:
+Keep procedural grass chunk records alive inside an expanded generation radius, load chunks at the render radius, unload them only after a hysteresis margin, and frustum-test padded chunk bounds.
+
+RULE:
+Procedural grass chunk activation must use separate generation/load/unload distances and conservative bounds. Do not collapse chunk lifetime, render distance, and culling bounds into one tight threshold.
+
+---
+
+### Rendering/ProceduralGrass - Chunk Culling Alone Cannot Define The Visible Grass Radius
+
+WRONG:
+Using circular chunk activation as the final grass visibility shape. Once a square render chunk is dispatched, GPU generation can still fill the whole square and leave visible square edges.
+
+CORRECT:
+Use chunk culling only as a coarse dispatch optimization, then apply camera-radius reject/fade per generated candidate in the procedural grass compute shader.
+
+RULE:
+Procedural grass must enforce radial visual falloff at candidate generation time. Do not rely on chunk selection alone for circular foliage fade.
+
+---
+
+### Rendering/ProceduralGrass - Legacy GPU Grass Scale Must Not Become Random By Accident
+
+WRONG:
+Treating existing type-level `Min Scale` / `Max Scale` as an automatic random range for GPU procedural grass LODs. Older GPU grass effectively used a fixed max scale, so enabling random scale from legacy values can create isolated oversized cards.
+
+CORRECT:
+Only randomize procedural grass scale when an authored LOD scale range is present. Legacy or unspecified LOD scale should resolve to a fixed value matching the previous max-scale behavior.
+
+RULE:
+Procedural grass LOD scale migration must preserve legacy fixed-size GPU output unless the scene explicitly authors a scale range.
+
+---
+
+### Rendering/ProceduralGrass - LOD Selection Must Use Candidate Distance For Visible Grass
+
+WRONG:
+Selecting one procedural grass LOD for an entire render chunk based on chunk distance. Large chunks can contain near and far blades, so chunk-level LOD creates visible square LOD bands.
+
+CORRECT:
+Use chunk selection only to choose active dispatch regions. Each LOD render batch must filter generated candidates by the candidate's own camera distance.
+
+RULE:
+Visible procedural grass LOD transitions must be candidate-distance based, not chunk-center based.
+
+---
+
+### Rendering/ProceduralGrass - Base Density Above 1 Must Increase Candidate Sampling, Not Just Saturate Acceptance
+
+WRONG:
+Treating procedural base density exclusively as a probability term (`clamp(finalDensity, 0, 1)`), so values above `1.0` only saturate acceptance and stop increasing spawned grass density.
+
+CORRECT:
+Split procedural density behavior into two parts: use base density above `1.0` to increase candidate sampling resolution (`candidatesPerAxis`), while acceptance probability uses only the `[0, 1]` base-density range.
+
+RULE:
+For procedural grass, over-1 base density must scale spatial candidate sampling. Do not rely on clamped probability alone for high-density authoring.
+
+---
+
+### Rendering/ProceduralGrass - Keep Candidate Distribution Axis-Aligned To Avoid Moire Artifacts
+
+WRONG:
+Applying per-cell random rotation to candidate placement coordinates before clamping to cell bounds. Rotated local lattices can interfere into large curved/moire patterns that look like circular bands from top-down views.
+
+CORRECT:
+Keep candidate placement axis-aligned in cell space (base grid + jitter + random offset), and reserve random yaw for instance orientation only.
+
+RULE:
+Procedural grass position randomization should not rotate the local candidate lattice per cell; use yaw randomization for blade orientation and offset/jitter for spatial variation.
+
+---
+
+### Rendering/ProceduralGrass - Terrain Height Sampling Must Be Interpolated
+
+WRONG:
+Sampling terrain height/normal from rounded texel coordinates (or relying on nearest-like sampling state) in procedural grass generation. This introduces quantized contour bands and repeating placement artifacts on sloped terrain.
+
+CORRECT:
+Use the exact terrain-mesh triangle interpolation rule (`v0,v2,v1` and `v1,v2,v3` split) for grass placement height and derive normals from the selected triangle plane in both GPU and CPU fallback paths.
+
+RULE:
+Procedural grass terrain queries must match rendered terrain geometry exactly; do not use rounded texel taps or bilinear approximations that diverge from mesh triangle topology.
+
+---
+
+### Rendering/ProceduralGrass - Terrain Height Texture Precision Must Preserve Signed Height Fidelity
+
+WRONG:
+Uploading procedural grass terrain height maps as replicated 8-bit RGBA grayscale, then decoding in compute. Quantization from 8-bit encoding introduces visible contour-like placement bands and local below-surface artifacts on sloped terrain.
+
+CORRECT:
+Use a single-channel signed normalized 16-bit height texture (`VK_FORMAT_R16_SNORM`) for procedural grass terrain height sampling, and decode sampled values directly as signed normalized height before scaling by terrain max height.
+
+RULE:
+Procedural grass GPU terrain height textures must use at least signed 16-bit normalized precision; do not regress to 8-bit replicated encoding for terrain height placement decisions.
+
+---
+
+### Rendering/Materials - Missing Albedo Must Not Sample Slot 0
+
+WRONG:
+Treating `MaterialComponent.textureIndex` default `0` as a valid albedo fallback when `albedoTextureAssetId` is unset. This silently samples bindless slot `0`, making alpha/masked behavior and perceived two-sided/backface rendering depend on texture assignment.
+
+CORRECT:
+Represent "no albedo texture" explicitly with `kInvalidIndex`, and in shaders treat invalid albedo as a neutral sample (`vec4(1.0)`) so base-color-only materials keep stable alpha/cull behavior. For masked paths without albedo, evaluate cutoff from authored/base alpha instead of arbitrary texture slot data.
+
+RULE:
+Albedo texture presence is an explicit material state. Never infer it from default numeric texture slots, and never let missing albedo fall through to bindless slot `0`.
+
+---
+### Editor/Foliage - LOD Authoring Order Must Stay Stable During Numeric Edits
+
+WRONG:
+Sorting `FoliageType::lodLevels` in-place during normalization while the inspector is actively editing `Start Distance`. Per-keystroke resorting reindexes rows, steals ImGui active-item focus, and interrupts number entry.
+
+CORRECT:
+Keep authored LOD storage order stable during editor interaction. LOD runtime selection should resolve from values (e.g., highest eligible `startDistance`) without mutating vector order during UI edits.
+
+RULE:
+Do not reorder procedural grass LOD arrays from normalization paths that run during inspector edits.
+
+---
+
+### Rendering/ProceduralGrass - LOD Overrides Must Not Drop Base Coverage
+
+WRONG:
+Treating LOD mesh overrides as an all-or-nothing switch and returning no mesh for any selected LOD that has no explicit override. Combined with authored `startDistance` gaps, this can make procedural grass disappear at valid camera ranges.
+
+CORRECT:
+Resolve mesh from the selected LOD override first, then fall back to the foliage type base mesh when that LOD has no override. LOD selection must also return the nearest enabled LOD when no threshold is below distance so close-range chunks still resolve to a valid LOD.
+
+RULE:
+Procedural grass LOD overrides are additive per-LOD customization, not a global disable of base mesh fallback. Missing LOD overrides must inherit base mesh coverage, and LOD selection must always resolve an enabled LOD when one exists.
+
+---
+
+### Rendering/ProceduralGrass - Debug LOD Flattening Must Not Leak Into GPU Dispatch
+
+WRONG:
+Switching GPU procedural grass generation topology per LOD (candidate axis, per-chunk cap, jitter perturbation strength) at chunk boundaries. Even with correct distance-based LOD selection, this creates visible chunk seams, popping, and far-field flicker as neighboring chunks resolve different LODs.
+
+CORRECT:
+Use chunk LOD for render asset grouping/selection, but keep core generation topology stable across LOD boundaries unless hysteresis/blending is implemented. In immediate mode, keep generation inputs invariant across LODs (candidate axis and generation multipliers) to avoid seam instability.
+
+RULE:
+Procedural grass chunk LOD and procedural generation topology are separate contracts; do not change spatial generation topology per chunk LOD without a transition model.
+
+---
+
+### Rendering/Bindless - Owned RT Slot Refresh Must Preserve Last Valid Binding During Write Layouts
+
+WRONG:
+Overwriting renderer-owned render-target bindless slots with `testTexture.view` inside `RefreshOwnedBindlessTextureSlotsForCurrentLayouts()` whenever tracked layout is not `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. During normal pass sequencing this includes transient `COLOR_ATTACHMENT_OPTIMAL`/`DEPTH_ATTACHMENT_OPTIMAL` phases and can flash full-screen fallback textures.
+
+CORRECT:
+If a renderer-owned texture slot is already valid, keep its previous real binding while the tracked image layout is temporarily non-readable. Only write checkerboard fallback when a slot is actually uninitialized (`kInvalidIndex`), and refresh to the real view/sampler once the layout returns to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
+
+RULE:
+Owned bindless render-target refresh must be monotonic across pass layout transitions: never replace a valid slot with debug fallback solely because the texture is in a transient write layout.
+
+---
+
+### Editor/Foliage - Render-Type UI And Mesh Paint Density Contract
+
+WRONG:
+Showing mesh-scatter controls and procedural-grass controls in the same authored foliage section, while leaving mesh `Density` disconnected from brush attempt generation. This makes `Min Spacing` feel like the only density control and forces users to reason about conflicting parameter sets.
+
+CORRECT:
+Render-type authoring UI must be split by behavior: mesh foliage exposes authored scatter/paint controls, procedural grass exposes grid/mask/GPU generation controls, and mesh paint attempt count must scale with authored `Paint Density` independently from `Min Spacing`.
+
+RULE:
+Foliage editor UI and paint semantics must follow the render-type contract. Mesh foliage `Density` is attempt frequency, `Min Spacing` is an acceptance filter, and procedural grass controls must stay isolated from mesh-scatter authoring.
+
+---
+
+### Rendering/ProceduralGrass - GPU Batch Liveness Must Not Depend On CPU Instance Payload
+
+WRONG:
+Filtering procedural grass batches with CPU-instance guards such as `batch.instances.empty()` or `batch->instanceCount == 0u` during submission-list build, per-frame reservation, or draw loops. GPU procedural paths can have stale/placeholder CPU counts while compute-owned indirect draws are still valid, which drops one frame of grass submission.
+
+CORRECT:
+Use procedural-aware liveness checks: GPU procedural batches stay live when dispatch payload is valid (`dispatchChunks` non-empty and positive generation budget), and are skipped only when payload is truly empty or required GPU resources are missing.
+
+RULE:
+For GPU procedural grass, batch liveness must be derived from GPU dispatch/resource contracts, never from CPU instance-vector emptiness or CPU instanceCount.
+
+---
+
+### Rendering/ProceduralGrass - Compute-To-Indirect Safety And Stable Wind Seed Contract
+
+WRONG:
+Letting procedural grass compute reuse stale indirect-buffer state, omitting host-write visibility for indirect resets, or deriving grass wind variation from draw-order-dependent `gl_InstanceIndex` seeds. Under dense grass this can corrupt indirect draws, overflow instance buffers into visual corruption, and make wind tremble whenever batch ordering changes.
+
+CORRECT:
+Reset the procedural grass counter and indirect `instanceCount` every frame while preserving the static indirect draw fields, barrier host-written indirect/counter state before compute, clamp/generated writes against explicit capacities, and derive grass wind variation from stable instance/world data instead of submission order.
+
+RULE:
+GPU procedural grass must treat compute output, counter state, and indirect draw commands as one explicit contract: bounded writes, deterministic reset order, valid compute->draw barriers, and stable per-instance wind seeds that do not depend on batch ordering.
+
+---
+
+### Rendering/ProceduralGrass - Chunk Budgets Must Own Indirect FirstInstance Ranges
+
+WRONG:
+Moving procedural grass to chunked GPU generation while still treating the output as one global append-only instance stream. If chunks reserve space without owning matching indirect `firstInstance` ranges and per-chunk counters, accepted instances can overwrite unrelated chunks or leave indirect draws reading undefined gaps.
+
+CORRECT:
+Chunked procedural grass must reserve explicit per-chunk instance ranges on CPU, reset one indirect command per chunk with the matching `firstInstance`, and let compute write only within that chunk-local budget while updating that command's `instanceCount`.
+
+RULE:
+Any chunked GPU grass path must couple three things together: CPU-reserved chunk ranges, chunk-local atomic budgets, and indirect commands that point at those exact ranges. Never reintroduce a single unbounded global append contract once chunk dispatch owns LOD/culling.
+
+---
+
+### Rendering/HISM - Stride Variants Must Preserve Instance-Buffer Vertex Inputs
+
+WRONG:
+Resolving a foliage/grass HISM batch to the dedicated instance-buffer pipeline, then replacing that pipeline with a normal non-instanced stride variant when the mesh vertex stride is non-default. The normal stride shader reads transforms from the SSBO, where HISM only writes one batch record, so all instances can collapse to the batch identity/origin transform.
+
+CORRECT:
+For HISM/grass batches with non-default mesh vertex strides, create stride variants of the instance-buffer pipelines themselves. Those variants must keep binding 1 as `VK_VERTEX_INPUT_RATE_INSTANCE` for the four model-matrix columns while only changing binding 0's mesh vertex stride.
+
+RULE:
+Any renderer pipeline used for HISM instance-buffer draws must preserve the per-instance model-matrix vertex input contract. Never substitute a regular SSBO-transform stride pipeline for an instance-buffer HISM batch.
+
+---
+
+### Editor/Foliage - Undo Commands Must Not Reapply Live Paint By Raw Vector Mutation
+
+WRONG:
+Recording a foliage paint stroke after instances were already added to the live terrain, then calling `UndoRedoSystem::Execute(...)` on a command whose `Execute()` blindly `push_back`s the same instances into `foliage.instances`. This duplicates instances and bypasses FoliageWorld cell, ID, dirty, and cache bookkeeping.
+
+CORRECT:
+Foliage command replay must be idempotent for already-applied strokes and must route additions through `Scene::AddFoliageInstance(...)`. Raw vector mutation is only safe inside scene-owned rebuild/import code that also rebuilds all derived indices and cells.
+
+RULE:
+Editor undo/redo for foliage must use FoliageWorld mutation APIs or an idempotent replay path. Do not mutate `terrain.foliage.instances` directly from editor commands.
+
+---
+
+### Editor/Runtime/Foliage - HISM Render Groups Must Share The Same World-Instance Contract
+
+WRONG:
+Updating the runtime HISM path to use `HISMRenderGroupCache::sharedInstances` as the world-space instance buffer while leaving the editor path on per-group `HISMRenderGroup::instances`. This lets editor rendering drift from the runtime transform/cache contract and can make newly painted foliage appear stacked at the origin or reuse stale instance buffers.
+
+CORRECT:
+Both runtime and editor HISM aggregation must rebuild `sharedInstances` from `terrainWorld * localInstance` when visibility, foliage content, or terrain transform changes. Per-submesh groups should reference that shared span and use the cache `instanceContentRevision` for upload revision identity.
+
+RULE:
+`HISMRenderGroupCache::sharedInstances` is the authoritative renderer-facing foliage instance buffer in both runtime and editor paths. Do not reintroduce per-group transform ownership unless every path is updated together.
+
+---
+
+### Scene/FoliagePaint - Terrain-Owned Foliage Instance Position Must Be Stored In Terrain Local Space
+
+WRONG:
+Passing world-space foliage hit positions directly into `FoliageInstance.position` for terrain-owned foliage. Cell keys, erase radius checks, and render-time `terrainWorld * localModel` composition then operate on mixed spaces and can collapse painted foliage toward terrain origin.
+
+CORRECT:
+Convert every foliage hit position to the foliage owner's local space inside `ApplyFoliageBrush(...)` before storage (terrain and static-mesh hit surfaces alike), validate local X/Z bounds before add, and keep render composition as `terrainWorldMatrix * TRS(instance.position, ...)`.
+
+RULE:
+`FoliageInstance.position` is terrain-owner local space only. Never store world-space positions in terrain-owned foliage instances.
+
+---
+
+### Runtime/Editor/Renderer - Terrain-Owned Foliage Instance Caches Must Encode Terrain Transform Or Ownership
+
+WRONG:
+Caching terrain foliage HISM world-instance buffers or procedural grass renderer batches without any terrain transform/ownership signal. After foliage stopped using the terrain draw path, cached instance data could be reused with origin-baked transforms or aliased across terrain-owned grass submissions, collapsing foliage back to the terrain origin.
+
+CORRECT:
+When terrain-local foliage data is converted to world-space for renderer submission, the cache that owns those world transforms must invalidate on terrain transform changes, and renderer batch keys for procedural grass must encode terrain ownership before reusing instance buffers.
+
+RULE:
+Any cache or renderer batch that owns terrain-derived world-space foliage instances must include a terrain transform or terrain identity signal in its invalidation/key contract. Terrain-local generation and terrain render-pipeline classification are separate concerns.
+
+---
+
 ### Scene/ProceduralGrass - Tile Update Must Not Hash Full Terrain Payload Every Frame
 
 WRONG:
@@ -4498,3 +4796,69 @@ When preparing instance-buffer HISM/procedural batches, write absolute SSBO indi
 
 RULE:
 Any renderer path that uploads transforms/materials/draw-parameters into subranges of shared SSBOs must store absolute cross-buffer indices, not batch-local offsets. Grass-only shading flags must never be force-enabled for generic HISM foliage.
+
+---
+
+### Rendering/HISM - SubmitFoliageHismDraw Must Ensure Stride Pipeline Existence
+
+WRONG:
+`SubmitFoliageHismDraw` never calls `Ensure*StridePipeline` for meshes with non-standard vertex stride, unlike `SubmitBindlessMeshDraw`. The `resolveBatchState` lambda inside `DrawSubmittedGrassBatches` only looks up existing stride pipelines without creating them. When no regular mesh with the same stride has been drawn first, the wrong default stride-48 pipeline is used, corrupting foliage vertex rendering.
+
+CORRECT:
+Call all applicable `Ensure*StridePipeline` variants from `SubmitFoliageHismDraw` after the mesh becomes resident, matching the pattern in `SubmitBindlessMeshDraw`. This ensures the correct stride-specific pipeline exists before `resolveBatchState` looks it up.
+
+RULE:
+Every render submission path that consumes meshes with potentially non-standard vertex strides must call the stride pipeline Ensure functions. Lookup-only in resolve/sort seams is insufficient when no regular mesh submission has triggered pipeline creation first.
+
+---
+
+### Runtime/Foliage - Resolved Material State Must Not Be Permanently Valid on Failure
+
+WRONG:
+Setting `resolvedState.valid = true` unconditionally in the HISM resolved state build (MainLoop.cpp:2932), even when `TryResolveSubmissionMaterial` returns false for some submeshes. Once valid=true, the stale check (which compares AssetIDs that don't change between frames) never triggers again. Submissions with `hasResolvedMaterial=false` are silently dropped by `PrepareVisibleFoliageSubmissions` forever, even after the material textures finish loading on subsequent frames.
+
+CORRECT:
+Only set `resolvedState.valid = true` after verifying that all submesh materials resolved successfully. If any submesh material failed, leave valid=false so the stale check forces re-resolution on the next frame. This lets material resolution naturally retry until all assets are loaded.
+
+RULE:
+Cached resolved render state must not be marked permanently valid when sub-components of that state failed to resolve. Partial resolution failure must leave the cache invalid so that the resolution path naturally retries on subsequent frames until all dependencies are ready.
+
+---
+
+### Runtime/Editor/Foliage - Per-SubMesh Material Slot Mapping Must Prefer Authored Per-SubMesh Slots
+
+WRONG:
+Always prioritizing imported mesh `materialIndex` when selecting foliage submesh material slots. If imported slot metadata is degenerate or shared across many submeshes, assigning one foliage slot can appear to override all rendered submeshes (including procedural grass paths).
+
+CORRECT:
+When foliage authoring provides per-submesh material slots (slot array sized for the submesh count), resolve by `subMeshIndex` first, then fall back to imported `materialIndex`, then to plain submesh-index fallback.
+
+RULE:
+Foliage material slot resolution must honor authored per-submesh assignments first. Imported slot metadata is a fallback contract, not an override of explicit per-submesh slot authoring.
+
+
+---
+
+### Rendering/Grass - Two-Sided Visibility Must Also Use Two-Sided Lighting
+
+WRONG:
+Relying on no-cull/two-sided material visibility for grass blades while still shading them with one-sided Lambert/BRDF normals. Backfaces render, but their lighting remains dark or harsh because the shader evaluates only the authored front normal.
+
+CORRECT:
+Grass draw paths must carry a grass/two-sided-lighting signal into both forward and deferred lighting. Back-facing grass normals should be oriented toward the viewer for shading, and diffuse response should use a softened two-sided/wrapped N.L term while non-grass materials keep normal one-sided lighting.
+
+RULE:
+Two-sided grass rendering is a visibility plus lighting contract. Any grass path that disables culling must also preserve or reconstruct enough metadata for grass-specific two-sided lighting in the final lighting pass.
+
+---
+
+### Rendering/Materials - Two-Sided Authoring Must Persist And Reach Lighting
+
+WRONG:
+Exposing or relying on a two-sided material checkbox without a persistent `MaterialComponent` field and without carrying that state into GPU material data. The UI can disappear or old `.gmat` keys like `twoSidedLighting` can be ignored, leaving grass/backfaces dark even though the user authored the material as two-sided.
+
+CORRECT:
+Persist material two-sided state in `.gmat`, load legacy `twoSidedLighting` as an alias, show the checkbox in the material editor, and encode the state in the GPU material flags used by forward and deferred lighting.
+
+RULE:
+Two-sided material authoring is an end-to-end contract: UI, source asset, runtime draw packet, GPU material ABI, and lighting shaders must all agree on the same flag.
