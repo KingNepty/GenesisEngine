@@ -305,6 +305,8 @@ private:
         f32 heightmapImportScale = 1.0f;
         f32 heightmapImportOffset = 0.0f;
         Scene::TerrainNoiseSettings heightmapNoiseSettings{};
+        bool autoPlacementRebuildPending = false;
+        double autoPlacementLastEditTime = 0.0;
     };
 
     struct TerrainBrushPreview

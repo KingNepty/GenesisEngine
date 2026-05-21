@@ -48,8 +48,84 @@ void InitializeTerrainChunks(TerrainComponent& terrain);
 void MarkChunksDirty(TerrainComponent& terrain, u32 minX, u32 minZ, u32 maxX, u32 maxZ);
 void MarkAllChunksDirty(TerrainComponent& terrain);
 
+enum class TerrainLayerType : u32
+{
+    ManualPaint = 0u,
+    AutoPlacement = 1u
+};
+
+struct TerrainAutoLayerRule
+{
+    bool enabled = false;
+
+    f32 minWorldHeight = -100000.0f;
+    f32 maxWorldHeight = 100000.0f;
+    f32 heightBlendRange = 10.0f;
+
+    f32 minSlopeDegrees = 0.0f;
+    f32 maxSlopeDegrees = 90.0f;
+    f32 slopeBlendRange = 5.0f;
+
+    f32 noiseScale = 0.0f;
+    f32 noiseStrength = 0.0f;
+
+    f32 weight = 1.0f;
+};
+
+enum class TerrainAutoPaintMode : u32
+{
+    AutomaticOnly = 0u,
+    AutoPlusPaint = 1u,
+    PaintOverridesAuto = 2u,
+    AutoWithPaintExclusion = 3u
+};
+
+struct TerrainAutoLayerMaskValues
+{
+    f32 heightMask = 1.0f;
+    f32 slopeMask = 1.0f;
+    f32 noiseMask = 1.0f;
+    f32 autoWeight = 0.0f;
+};
+
+struct TerrainAutoPlacementMaterialSlot
+{
+    std::string name = "Material";
+
+    AssetHandle material = AssetHandle::Invalid();
+
+    f32 minHeight = -100000.0f;
+    f32 maxHeight = 100000.0f;
+    f32 heightBlendRange = 20.0f;
+
+    f32 minSlopeDegrees = 0.0f;
+    f32 maxSlopeDegrees = 90.0f;
+    f32 slopeBlendRange = 8.0f;
+
+    f32 weight = 1.0f;
+};
+
+struct TerrainAutoPlacementLayer
+{
+    bool enabled = true;
+
+    std::string name = "Auto Placement";
+
+    std::vector<TerrainAutoPlacementMaterialSlot> slots{};
+
+    f32 noiseScale = 0.02f;
+    f32 noiseStrength = 0.2f;
+
+    f32 globalBlendSoftness = 1.0f;
+
+    bool normalizeSlotWeights = true;
+
+    TerrainAutoPaintMode manualInteractionMode = TerrainAutoPaintMode::PaintOverridesAuto;
+};
+
 struct TerrainPaintLayer
 {
+    TerrainLayerType type = TerrainLayerType::ManualPaint;
     std::string name = "Layer";
 
     AssetHandle material = AssetHandle::Invalid();
@@ -70,6 +146,10 @@ struct TerrainPaintLayer
     f32 normalStrength = 1.0f;
     f32 roughness = 1.0f;
     f32 metallic = 0.0f;
+
+    TerrainAutoLayerRule autoRule{};
+    TerrainAutoPaintMode autoPaintMode = TerrainAutoPaintMode::PaintOverridesAuto;
+    TerrainAutoPlacementLayer autoPlacement{};
 };
 
 using TerrainMaterialLayer = TerrainPaintLayer;
@@ -90,10 +170,32 @@ struct TerrainWeightmap
     u32 dirtyMaxZ = 0u;
 };
 
+struct TerrainWeightDirtyRegion
+{
+    u32 x0 = 0u;
+    u32 y0 = 0u;
+    u32 x1 = 0u;
+    u32 y1 = 0u;
+};
+
+struct TerrainEffectiveWeightStats
+{
+    bool autoPlacementRebuildPending = false;
+    f32 autoPlacementRebuildTimeMs = 0.0f;
+    u32 effectiveWeightDirtyRegions = 0u;
+    u32 effectiveWeightPixelsUpdated = 0u;
+    u32 effectiveWeightFullRebuildCount = 0u;
+    u32 effectiveWeightPartialRebuildCount = 0u;
+    u32 grassChunksDirtiedByWeightChange = 0u;
+    bool autoPlacementWorkerBusy = false;
+};
+
 bool AddTerrainPaintLayer(TerrainComponent& terrain, const TerrainPaintLayer& layer);
+bool AddTerrainAutoPlacementLayer(TerrainComponent& terrain, const TerrainAutoPlacementLayer& autoLayer);
 bool RemoveTerrainPaintLayer(TerrainComponent& terrain, u32 layerIndex);
 void MoveTerrainPaintLayer(TerrainComponent& terrain, u32 fromIndex, u32 toIndex);
 void SelectTerrainPaintLayer(TerrainComponent& terrain, int layerIndex);
+void InitializeDefaultTerrainAutoPlacementLayer(TerrainPaintLayer& layer);
 void InitializeTerrainWeightmaps(TerrainComponent& terrain);
 void MarkWeightmapRegionDirty(TerrainWeightmap& weightmap,
                               u32 minX,
@@ -106,6 +208,29 @@ void InitializeTerrainSplatMap(TerrainComponent& terrain);
 void NormalizeTerrainWeightPixel(TerrainComponent& terrain, glm::vec4& pixel);
 void NormalizeSplatWeight(glm::vec4& weight);
 void NormalizeAllSplatWeights(TerrainComponent& terrain);
+void MarkTerrainAutoLayerWeightsDirty(TerrainComponent& terrain);
+void MarkTerrainAutoLayerWeightsDirtyRegion(TerrainComponent& terrain, u32 minX, u32 minZ, u32 maxX, u32 maxZ);
+void MarkTerrainEffectiveWeightsDirty(TerrainComponent& terrain);
+void MarkTerrainEffectiveWeightsDirtyRegion(TerrainComponent& terrain, u32 minX, u32 minZ, u32 maxX, u32 maxZ);
+void RegenerateTerrainEffectiveWeightmaps(TerrainComponent& terrain);
+[[nodiscard]] const TerrainWeightmap* GetTerrainEffectiveWeightmap(const TerrainComponent& terrain, u32 weightmapIndex = 0u);
+[[nodiscard]] TerrainAutoLayerMaskValues EvaluateTerrainAutoLayerMasksAtUv(const TerrainComponent& terrain,
+                                                                            u32 layerIndex,
+                                                                            f32 u,
+                                                                            f32 v);
+[[nodiscard]] TerrainAutoLayerMaskValues EvaluateTerrainAutoPlacementSlotMasksAtUv(const TerrainComponent& terrain,
+                                                                                    u32 layerIndex,
+                                                                                    u32 slotIndex,
+                                                                                    f32 u,
+                                                                                    f32 v);
+[[nodiscard]] f32 SampleTerrainLayerWeight(const TerrainComponent& terrain,
+                                           u32 layerIndex,
+                                           f32 u,
+                                           f32 v,
+                                           bool useEffectiveWeights = true);
+[[nodiscard]] bool IsTerrainRenderChannelUsed(const TerrainComponent& terrain, u32 channelIndex);
+[[nodiscard]] Asset::AssetID ResolveTerrainRenderLayerMaterial(const TerrainComponent& terrain, u32 channelIndex);
+[[nodiscard]] f32 ResolveTerrainRenderLayerTiling(const TerrainComponent& terrain, u32 channelIndex);
 [[nodiscard]] Asset::AssetID ResolveTerrainBaseMaterial(const TerrainComponent& terrain);
 
 enum class TerrainType : u32
@@ -1227,7 +1352,18 @@ struct TerrainComponent
     std::array<bool, MaxPaintLayers> paintLayerUsed = { false, false, false, false };
     int                    selectedPaintLayer = -1;
     u32                    splatMapResolution = 512;
+    // Source user-authored paint weights (ManualWeightMap).
     std::vector<TerrainWeightmap> weightmaps{};
+    // Generated procedural placement weights (AutoWeightMap).
+    std::vector<TerrainWeightmap> autoWeightmaps{};
+    // Logical single-channel manual override mask stored in R (ManualOverrideMask).
+    std::vector<TerrainWeightmap> manualOverrideWeightmaps{};
+    // Renderer-consumed merged/normalized weights (FinalWeightMap).
+    std::vector<TerrainWeightmap> effectiveWeightmaps{};
+    bool                   autoLayerWeightsDirty = true;
+    bool                   effectiveLayerWeightsDirty = true;
+    std::vector<TerrainWeightDirtyRegion> effectiveWeightDirtyRegions{};
+    TerrainEffectiveWeightStats effectiveWeightStats{};
     Asset::AssetHandleBase heightmapGpuTexture = Asset::AssetHandleBase::Invalid();
     u64 heightmapGpuTextureRevision = 0ull;
     TerrainFoliageComponent foliage{};
@@ -1267,6 +1403,7 @@ struct TerrainComponent
 
         heightData[index] = clampedValue;
         MarkChunksDirty(*this, x, z, x, z);
+        MarkTerrainAutoLayerWeightsDirty(*this);
     }
 
     void Initialize(u32 resolution)
@@ -1274,6 +1411,7 @@ struct TerrainComponent
         heightResolution = std::max(resolution, 2u);
         heightData.assign(static_cast<usize>(GetSampleCount()), 0.0f);
         InitializeTerrainChunks(*this);
+        MarkTerrainAutoLayerWeightsDirty(*this);
     }
 
     void SetHeightResolution(u32 resolution)
@@ -1306,6 +1444,7 @@ struct TerrainComponent
         heightResolution = clampedResolution;
         heightData.swap(resizedHeights);
         InitializeTerrainChunks(*this);
+        MarkTerrainAutoLayerWeightsDirty(*this);
     }
 
     void SetChunkResolution(u32 resolution)
@@ -1345,6 +1484,7 @@ struct TerrainComponent
         length = clampedLength;
         maxHeight = clampedMaxHeight;
         MarkAllChunksDirty(*this);
+        MarkTerrainAutoLayerWeightsDirty(*this);
     }
 
     void SetLodDistance(f32 newLodDistance)

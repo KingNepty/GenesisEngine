@@ -387,6 +387,23 @@ void ApplyTerrainBrush(TerrainComponent& terrain,
     if (changed)
     {
         MarkChunksDirty(terrain, region.minX, region.minZ, region.maxX, region.maxZ);
+        const u32 splatResolution = std::max(terrain.splatMapResolution, 1u);
+        const u32 maxSplat = splatResolution - 1u;
+        const f32 heightDenom = static_cast<f32>(std::max(terrain.heightResolution, 2u) - 1u);
+        const auto toSplat = [&](u32 sample)
+        {
+            const f32 uv = static_cast<f32>(sample) / heightDenom;
+            return static_cast<u32>(std::clamp(
+                static_cast<i32>(std::lround(uv * static_cast<f32>(maxSplat))),
+                0,
+                static_cast<i32>(maxSplat)));
+        };
+        MarkTerrainAutoLayerWeightsDirtyRegion(
+            terrain,
+            toSplat(region.minX),
+            toSplat(region.minZ),
+            toSplat(region.maxX),
+            toSplat(region.maxZ));
     }
 }
 

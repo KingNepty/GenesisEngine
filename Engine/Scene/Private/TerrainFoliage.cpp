@@ -1568,6 +1568,28 @@ inline void HashAppendBytesLocal(u64& ioHash, const void* data, usize size)
         }
     }
 
+    for (const TerrainWeightmap& weightmap : terrain.autoWeightmaps)
+    {
+        HashAppendBytesLocal(hash, &weightmap.resolution, sizeof(weightmap.resolution));
+        if (!weightmap.weights.empty())
+        {
+            HashAppendBytesLocal(hash,
+                                 weightmap.weights.data(),
+                                 sizeof(glm::vec4) * weightmap.weights.size());
+        }
+    }
+
+    for (const TerrainWeightmap& weightmap : terrain.manualOverrideWeightmaps)
+    {
+        HashAppendBytesLocal(hash, &weightmap.resolution, sizeof(weightmap.resolution));
+        if (!weightmap.weights.empty())
+        {
+            HashAppendBytesLocal(hash,
+                                 weightmap.weights.data(),
+                                 sizeof(glm::vec4) * weightmap.weights.size());
+        }
+    }
+
     return hash;
 }
 
@@ -1603,23 +1625,40 @@ inline void HashAppendBytesLocal(u64& ioHash, const void* data, usize size)
         const bool used = terrain.paintLayerUsed[layerIndex];
         HashAppendBytesLocal(hash, &used, sizeof(used));
         const TerrainPaintLayer& layer = terrain.paintLayers[layerIndex];
+        HashAppendBytesLocal(hash, &layer.type, sizeof(layer.type));
         HashAppendBytesLocal(hash, &layer.weightmapIndex, sizeof(layer.weightmapIndex));
         HashAppendBytesLocal(hash, &layer.channelIndex, sizeof(layer.channelIndex));
-    }
+        HashAppendBytesLocal(hash, &layer.autoRule.enabled, sizeof(layer.autoRule.enabled));
+        HashAppendBytesLocal(hash, &layer.autoRule.minWorldHeight, sizeof(layer.autoRule.minWorldHeight));
+        HashAppendBytesLocal(hash, &layer.autoRule.maxWorldHeight, sizeof(layer.autoRule.maxWorldHeight));
+        HashAppendBytesLocal(hash, &layer.autoRule.heightBlendRange, sizeof(layer.autoRule.heightBlendRange));
+        HashAppendBytesLocal(hash, &layer.autoRule.minSlopeDegrees, sizeof(layer.autoRule.minSlopeDegrees));
+        HashAppendBytesLocal(hash, &layer.autoRule.maxSlopeDegrees, sizeof(layer.autoRule.maxSlopeDegrees));
+        HashAppendBytesLocal(hash, &layer.autoRule.slopeBlendRange, sizeof(layer.autoRule.slopeBlendRange));
+        HashAppendBytesLocal(hash, &layer.autoRule.noiseScale, sizeof(layer.autoRule.noiseScale));
+        HashAppendBytesLocal(hash, &layer.autoRule.noiseStrength, sizeof(layer.autoRule.noiseStrength));
+        HashAppendBytesLocal(hash, &layer.autoRule.weight, sizeof(layer.autoRule.weight));
+        HashAppendBytesLocal(hash, &layer.autoPaintMode, sizeof(layer.autoPaintMode));
 
-    const u32 weightmapCount = static_cast<u32>(terrain.weightmaps.size());
-    HashAppendBytesLocal(hash, &weightmapCount, sizeof(weightmapCount));
-    for (const TerrainWeightmap& weightmap : terrain.weightmaps)
-    {
-        HashAppendBytesLocal(hash, &weightmap.resolution, sizeof(weightmap.resolution));
-        HashAppendBytesLocal(hash, &weightmap.dirty, sizeof(weightmap.dirty));
-        HashAppendBytesLocal(hash, &weightmap.dirtyRegionValid, sizeof(weightmap.dirtyRegionValid));
-        if (weightmap.dirtyRegionValid)
+        const TerrainAutoPlacementLayer& autoLayer = layer.autoPlacement;
+        HashAppendBytesLocal(hash, &autoLayer.enabled, sizeof(autoLayer.enabled));
+        HashAppendBytesLocal(hash, &autoLayer.noiseScale, sizeof(autoLayer.noiseScale));
+        HashAppendBytesLocal(hash, &autoLayer.noiseStrength, sizeof(autoLayer.noiseStrength));
+        HashAppendBytesLocal(hash, &autoLayer.globalBlendSoftness, sizeof(autoLayer.globalBlendSoftness));
+        HashAppendBytesLocal(hash, &autoLayer.normalizeSlotWeights, sizeof(autoLayer.normalizeSlotWeights));
+        HashAppendBytesLocal(hash, &autoLayer.manualInteractionMode, sizeof(autoLayer.manualInteractionMode));
+        const u32 slotCount = static_cast<u32>(autoLayer.slots.size());
+        HashAppendBytesLocal(hash, &slotCount, sizeof(slotCount));
+        for (const TerrainAutoPlacementMaterialSlot& slot : autoLayer.slots)
         {
-            HashAppendBytesLocal(hash, &weightmap.dirtyMinX, sizeof(weightmap.dirtyMinX));
-            HashAppendBytesLocal(hash, &weightmap.dirtyMinZ, sizeof(weightmap.dirtyMinZ));
-            HashAppendBytesLocal(hash, &weightmap.dirtyMaxX, sizeof(weightmap.dirtyMaxX));
-            HashAppendBytesLocal(hash, &weightmap.dirtyMaxZ, sizeof(weightmap.dirtyMaxZ));
+            HashAppendBytesLocal(hash, &slot.material, sizeof(slot.material));
+            HashAppendBytesLocal(hash, &slot.minHeight, sizeof(slot.minHeight));
+            HashAppendBytesLocal(hash, &slot.maxHeight, sizeof(slot.maxHeight));
+            HashAppendBytesLocal(hash, &slot.heightBlendRange, sizeof(slot.heightBlendRange));
+            HashAppendBytesLocal(hash, &slot.minSlopeDegrees, sizeof(slot.minSlopeDegrees));
+            HashAppendBytesLocal(hash, &slot.maxSlopeDegrees, sizeof(slot.maxSlopeDegrees));
+            HashAppendBytesLocal(hash, &slot.slopeBlendRange, sizeof(slot.slopeBlendRange));
+            HashAppendBytesLocal(hash, &slot.weight, sizeof(slot.weight));
         }
     }
 
@@ -1738,6 +1777,60 @@ void MarkAllProceduralGrassTilesDirty(std::unordered_map<ProceduralGrassTileKey,
     }
 }
 
+[[nodiscard]] u32 MarkProceduralGrassTilesDirtyForWeightRegions(TerrainComponent& terrain)
+{
+    if (terrain.effectiveWeightDirtyRegions.empty() || terrain.splatMapResolution == 0u)
+    {
+        return 0u;
+    }
+
+    u32 dirtiedTiles = 0u;
+    const f32 invMaxCoord = 1.0f / static_cast<f32>(std::max(terrain.splatMapResolution, 1u) - 1u);
+    for (auto& [typeIndex, tiles] : terrain.foliage.proceduralTiles)
+    {
+        if (typeIndex >= terrain.foliage.foliageTypes.size())
+        {
+            continue;
+        }
+
+        const FoliageType& foliageType = terrain.foliage.foliageTypes[typeIndex];
+        if (!IsProceduralGrassRenderType(foliageType.renderType))
+        {
+            continue;
+        }
+
+        const f32 tileSize = std::max(foliageType.proceduralCellSize, 1.0f);
+        for (const TerrainWeightDirtyRegion& region : terrain.effectiveWeightDirtyRegions)
+        {
+            const f32 minLocalX = static_cast<f32>(region.x0) * invMaxCoord * terrain.width;
+            const f32 maxLocalX = static_cast<f32>(region.x1) * invMaxCoord * terrain.width;
+            const f32 minLocalZ = static_cast<f32>(region.y0) * invMaxCoord * terrain.length;
+            const f32 maxLocalZ = static_cast<f32>(region.y1) * invMaxCoord * terrain.length;
+            const i32 tileMinX = static_cast<i32>(std::floor(minLocalX / tileSize));
+            const i32 tileMaxX = static_cast<i32>(std::ceil(maxLocalX / tileSize));
+            const i32 tileMinZ = static_cast<i32>(std::floor(minLocalZ / tileSize));
+            const i32 tileMaxZ = static_cast<i32>(std::ceil(maxLocalZ / tileSize));
+            for (i32 tileZ = tileMinZ; tileZ <= tileMaxZ; ++tileZ)
+            {
+                for (i32 tileX = tileMinX; tileX <= tileMaxX; ++tileX)
+                {
+                    ProceduralGrassTileKey key{ glm::ivec2(tileX, tileZ) };
+                    auto tileIt = tiles.find(key);
+                    if (tileIt == tiles.end())
+                    {
+                        continue;
+                    }
+
+                    MarkProceduralGrassTileDirty(tileIt->second);
+                    ++dirtiedTiles;
+                }
+            }
+        }
+    }
+
+    return dirtiedTiles;
+}
+
 [[nodiscard]] ProceduralGrassTerrainSnapshot BuildProceduralGrassTerrainSnapshot(const TerrainComponent& terrain)
 {
     ProceduralGrassTerrainSnapshot snapshot{};
@@ -1745,32 +1838,29 @@ void MarkAllProceduralGrassTilesDirty(std::unordered_map<ProceduralGrassTileKey,
     snapshot.length = terrain.length;
     snapshot.heightResolution = terrain.heightResolution;
     snapshot.heightData = terrain.heightData;
-    snapshot.paintLayerUsed = terrain.paintLayerUsed;
+    for (u32 layerIndex = 0u; layerIndex < TerrainComponent::MaxPaintLayers; ++layerIndex)
+    {
+        snapshot.paintLayerUsed[layerIndex] = IsTerrainRenderChannelUsed(terrain, layerIndex);
+    }
 
     for (u32 layerIndex = 0u; layerIndex < TerrainComponent::MaxPaintLayers; ++layerIndex)
     {
         ProceduralGrassTerrainLayerSnapshot& layerSnapshot = snapshot.layers[layerIndex];
-        if (!terrain.paintLayerUsed[layerIndex])
+        if (!IsTerrainRenderChannelUsed(terrain, layerIndex))
         {
             continue;
         }
 
-        const TerrainPaintLayer& layer = terrain.paintLayers[layerIndex];
-        if (layer.weightmapIndex >= terrain.weightmaps.size())
-        {
-            continue;
-        }
-
-        const TerrainWeightmap& weightmap = terrain.weightmaps[layer.weightmapIndex];
-        if (weightmap.resolution == 0u || weightmap.weights.empty())
+        const TerrainWeightmap* weightmap = GetTerrainEffectiveWeightmap(terrain, 0u);
+        if (weightmap == nullptr || weightmap->resolution == 0u || weightmap->weights.empty())
         {
             continue;
         }
 
         layerSnapshot.valid = true;
-        layerSnapshot.resolution = weightmap.resolution;
-        layerSnapshot.channelIndex = layer.channelIndex;
-        layerSnapshot.weights = weightmap.weights;
+        layerSnapshot.resolution = weightmap->resolution;
+        layerSnapshot.channelIndex = layerIndex;
+        layerSnapshot.weights = weightmap->weights;
     }
 
     return snapshot;
@@ -2784,6 +2874,15 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
     const auto startTime = std::chrono::high_resolution_clock::now();
 
     auto& foliage = terrain.foliage;
+    const bool hadRegionalWeightDirty = !terrain.effectiveWeightDirtyRegions.empty();
+    const u32 grassTilesDirtiedByWeightRegion = MarkProceduralGrassTilesDirtyForWeightRegions(terrain);
+    terrain.effectiveWeightDirtyRegions.clear();
+    if (grassTilesDirtiedByWeightRegion > 0u)
+    {
+        foliage.terrainPaintRevision = std::max<u64>(foliage.terrainPaintRevision + 1ull, 1ull);
+    }
+    terrain.effectiveWeightStats.grassChunksDirtiedByWeightChange = grassTilesDirtiedByWeightRegion;
+    RegenerateTerrainEffectiveWeightmaps(terrain);
     foliage.proceduralGrassStats = {};
     const bool useGpuGeneration = foliage.grassGenerationMode == GrassGenerationMode::GPUCompute;
     const u32 updateFrame = std::max(foliage.proceduralTileUpdateFrame + 1u, 1u);
@@ -2806,10 +2905,13 @@ void UpdateProceduralGrassTiles(TerrainComponent& terrain,
     {
         foliage.lastObservedTerrainPaintDirtySignalHash = terrainPaintDirtySignalHash;
         foliage.terrainPaintRevision = std::max<u64>(foliage.terrainPaintRevision + 1ull, 1ull);
-        for (auto& [typeIndex, tiles] : foliage.proceduralTiles)
+        if (!hadRegionalWeightDirty)
         {
-            (void)typeIndex;
-            MarkAllProceduralGrassTilesDirty(tiles);
+            for (auto& [typeIndex, tiles] : foliage.proceduralTiles)
+            {
+                (void)typeIndex;
+                MarkAllProceduralGrassTilesDirty(tiles);
+            }
         }
     }
 

@@ -2,6 +2,19 @@
 
 ---
 
+### Editor/Terrain - Auto Placement Must Be Layer-Coherent And Dirty-Region Driven
+
+WRONG:
+Authoring independent auto placement rules on each manual terrain material layer and rebuilding all effective weights plus all grass tiles for every slider drag or small brush stroke.
+
+CORRECT:
+Author auto placement as its own layer with material slots evaluated in one pass, debounce parameter edits, rebuild only dirty effective-weight regions for brush-sized changes, and let renderer/foliage sample the shared effective weights.
+
+RULE:
+Terrain auto placement is a coherent layer-level generator, not competing per-manual-material rules. Sculpt/paint invalidation must stay regional, and procedural grass dirties should follow affected effective-weight regions instead of defaulting to full-terrain rebuilds.
+
+---
+
 ### Editor/Viewport - Image Item Owns Mouse Input And Gizmo Clip Contract
 
 WRONG:

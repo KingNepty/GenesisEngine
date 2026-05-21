@@ -363,7 +363,7 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
                                  Render::BindlessMeshDrawDesc& draw,
                                  bool disableLayerBlending)
 {
-    Scene::EnsureTerrainSplatMaps(terrain);
+    Scene::RegenerateTerrainEffectiveWeightmaps(terrain);
 
     const u32 maxLayerCount = std::min(
         static_cast<u32>(Scene::TerrainComponent::MaxPaintLayers),
@@ -371,7 +371,7 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
     u32 terrainLayerSpan = 0u;
     for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
     {
-        if (terrain.paintLayerUsed[layerIndex])
+        if (Scene::IsTerrainRenderChannelUsed(terrain, layerIndex))
         {
             terrainLayerSpan = layerIndex + 1u;
         }
@@ -409,10 +409,10 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
         draw.terrainLayerTiling + Render::BindlessMeshDrawDesc::kMaxTerrainPaintLayers,
         1.0f);
 
-    if (!terrain.weightmaps.empty() && terrain.weightmaps[0].gpuTexture.IsValid())
+    if (!terrain.effectiveWeightmaps.empty() && terrain.effectiveWeightmaps[0].gpuTexture.IsValid())
     {
         draw.terrainSplatMapCount = 1u;
-        draw.terrainSplatTextureIndices[0] = terrain.weightmaps[0].gpuTexture.index;
+        draw.terrainSplatTextureIndices[0] = terrain.effectiveWeightmaps[0].gpuTexture.index;
     }
 
     auto resolveTextureAsset = [&](Asset::AssetID textureAssetId, u32& outTextureIndex)
@@ -439,13 +439,14 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
         }
 
         const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
-        const bool paintLayerUsed = terrain.paintLayerUsed[layerIndex];
-        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
+        const bool paintLayerUsed = Scene::IsTerrainRenderChannelUsed(terrain, layerIndex);
+        draw.terrainLayerTiling[layerIndex] = Scene::ResolveTerrainRenderLayerTiling(terrain, layerIndex);
 
         bool materialResolved = false;
         bool hasMaterialAsset = false;
 
-        if (paintLayerUsed
+        if (terrain.paintLayerUsed[layerIndex]
+            && layer.type == Scene::TerrainLayerType::ManualPaint
             && (layer.weightmapIndex != 0u || layer.channelIndex != layerIndex))
         {
             GEN_LOG_WARN(
@@ -462,11 +463,12 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
             // Keep unresolved visible layers distinct so missing slots are obvious and never white-by-default.
             draw.terrainLayerBaseColors[layerIndex] = GetTerrainLayerDebugColor(layerIndex);
 
-            hasMaterialAsset = layer.material.IsValid();
+            const Asset::AssetID renderLayerMaterial = Scene::ResolveTerrainRenderLayerMaterial(terrain, layerIndex);
+            hasMaterialAsset = renderLayerMaterial.IsValid();
             if (hasMaterialAsset)
             {
                 Scene::MaterialComponent layerMaterial{};
-                materialResolved = materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial);
+                materialResolved = materialResolver.TryResolveMaterialAsset(renderLayerMaterial, layerMaterial);
                 if (materialResolved)
                 {
                     Vec4 terrainLayerBaseColor = layerMaterial.baseColor;
@@ -1474,13 +1476,13 @@ void MainLoop::UploadTerrainWeightmapsIfDirty(Scene::TerrainComponent& terrain)
     static std::unordered_map<Scene::TerrainComponent*, u64> s_lastDescriptorUpdateFrame{};
     static std::unordered_map<Scene::TerrainComponent*, u32> s_descriptorUpdateStreak{};
 
-    Scene::EnsureTerrainSplatMaps(terrain);
+    Scene::RegenerateTerrainEffectiveWeightmaps(terrain);
     bool uploadedAnyWeightmap = false;
 
-    for (u32 weightmapIndex = 0; weightmapIndex < static_cast<u32>(terrain.weightmaps.size()); ++weightmapIndex)
+    for (u32 weightmapIndex = 0; weightmapIndex < static_cast<u32>(terrain.effectiveWeightmaps.size()); ++weightmapIndex)
     {
         ZoneScopedN("Runtime/Terrain/UploadWeightmapIfDirty");
-        Scene::TerrainWeightmap& weightmap = terrain.weightmaps[weightmapIndex];
+        Scene::TerrainWeightmap& weightmap = terrain.effectiveWeightmaps[weightmapIndex];
         if (!weightmap.dirty)
         {
             continue;
@@ -3438,9 +3440,9 @@ void MainLoop::BuildVisibleSceneMeshSubmissions(const Frustum& cameraFrustum,
                         ? sharedIndexBufferKey
                         : BuildMeshKey(chunkRenderMesh);
                     u64 terrainDescriptorKey = 0u;
-                    if (!terrain->weightmaps.empty() && terrain->weightmaps[0].gpuTexture.IsValid())
+                    if (!terrain->effectiveWeightmaps.empty() && terrain->effectiveWeightmaps[0].gpuTexture.IsValid())
                     {
-                        terrainDescriptorKey = static_cast<u64>(terrain->weightmaps[0].gpuTexture.index) + 1ull;
+                        terrainDescriptorKey = static_cast<u64>(terrain->effectiveWeightmaps[0].gpuTexture.index) + 1ull;
                     }
                     u64 terrainBatchKey = HashCombine(0xcbf29ce484222325ull, terrainMaterialKey);
                     terrainBatchKey = HashCombine(terrainBatchKey, terrainDescriptorKey);
@@ -4666,7 +4668,7 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
             typeGpu.cellRotationRangeDegrees = 0.0f;
             typeGpu.densityVariationScale = normalizedType.densityVariationScale;
             typeGpu.densityVariationStrength = normalizedType.densityVariationStrength;
-            const bool hasTerrainWeightTexture = (!terrain.weightmaps.empty() && terrain.weightmaps[0].gpuTexture.IsValid());
+            const bool hasTerrainWeightTexture = (!terrain.effectiveWeightmaps.empty() && terrain.effectiveWeightmaps[0].gpuTexture.IsValid());
             for (const Scene::GrassLayerMask& mask : normalizedType.proceduralAllowedTerrainLayers)
             {
                 if (typeGpu.terrainLayerMaskCount >= 4u)
@@ -4911,8 +4913,8 @@ void MainLoop::RenderProceduralGrass(Render::Renderer& renderer,
                     gpuBatch.terrainHeightTextureIndex = terrain.heightmapGpuTexture.IsValid()
                         ? terrain.heightmapGpuTexture.index
                         : Genesis::kInvalidIndex;
-                    gpuBatch.terrainWeightTextureIndex = (!terrain.weightmaps.empty() && terrain.weightmaps[0].gpuTexture.IsValid())
-                        ? terrain.weightmaps[0].gpuTexture.index
+                    gpuBatch.terrainWeightTextureIndex = (!terrain.effectiveWeightmaps.empty() && terrain.effectiveWeightmaps[0].gpuTexture.IsValid())
+                        ? terrain.effectiveWeightmaps[0].gpuTexture.index
                         : Genesis::kInvalidIndex;
                     gpuBatch.maxGeneratedInstances = lodInstanceCapacity;
                     gpuBatch.generationRevision = HashCombine(

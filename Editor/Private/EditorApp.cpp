@@ -487,6 +487,18 @@ static bool s_showPreferences = false;
     }
 }
 
+[[nodiscard]] const char* GetTerrainAutoPaintModeLabel(Scene::TerrainAutoPaintMode mode)
+{
+    switch (mode)
+    {
+        case Scene::TerrainAutoPaintMode::AutomaticOnly:          return "Automatic Only";
+        case Scene::TerrainAutoPaintMode::AutoPlusPaint:          return "Auto Plus Paint";
+        case Scene::TerrainAutoPaintMode::PaintOverridesAuto:     return "Paint Overrides Auto";
+        case Scene::TerrainAutoPaintMode::AutoWithPaintExclusion: return "Auto With Paint Exclusion";
+        default:                                                  return "Paint Overrides Auto";
+    }
+}
+
 [[nodiscard]] const char* GetNoiseTypeLabel(Scene::NoiseType type)
 {
     switch (type)
@@ -1261,109 +1273,6 @@ static Scene::TerrainComponent* TryGetOrRecoverTerrainComponent(ECS::Registry& r
     return buffer;
 }
 
-struct TerrainPanelCardStyle
-{
-    ImVec4 background = ImVec4(0.125f, 0.13f, 0.14f, 1.0f);
-    ImVec4 border = ImVec4(0.22f, 0.24f, 0.26f, 1.0f);
-};
-
-void BeginTerrainPanelCard(const char* id,
-                           const char* title,
-                           bool accent = false,
-                           ImVec2 size = ImVec2(0.0f, 0.0f))
-{
-    const TerrainPanelCardStyle cardStyle{
-        accent ? ImVec4(0.12f, 0.18f, 0.14f, 1.0f) : ImVec4(0.125f, 0.13f, 0.14f, 1.0f),
-        accent ? ImVec4(0.22f, 0.58f, 0.34f, 1.0f) : ImVec4(0.22f, 0.24f, 0.26f, 1.0f)
-    };
-
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 7.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, cardStyle.background);
-    ImGui::PushStyleColor(ImGuiCol_Border, cardStyle.border);
-    ImGui::BeginChild(id, size, true, ImGuiWindowFlags_AlwaysUseWindowPadding);
-
-    if (accent)
-    {
-        const ImVec2 min = ImGui::GetWindowPos();
-        const ImVec2 max(min.x + 3.0f, min.y + ImGui::GetWindowHeight());
-        ImGui::GetWindowDrawList()->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4(0.20f, 0.72f, 0.38f, 1.0f)), 7.0f);
-    }
-
-    ImGui::TextUnformatted(title);
-    ImGui::Separator();
-    ImGui::Spacing();
-}
-
-void EndTerrainPanelCard()
-{
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(3);
-    ImGui::Spacing();
-}
-
-[[nodiscard]] bool DrawTerrainSegmentButton(const char* label,
-                                            bool selected,
-                                            ImVec2 size,
-                                            ImVec4 accent = ImVec4(0.17f, 0.48f, 0.27f, 1.0f))
-{
-    const ImVec4 buttonBg = selected ? accent : ImVec4(0.15f, 0.15f, 0.15f, 1.0f);
-    const ImVec4 buttonHover = selected ? ImVec4(0.20f, 0.57f, 0.33f, 1.0f) : ImVec4(0.20f, 0.21f, 0.22f, 1.0f);
-    const ImVec4 buttonActive = selected ? ImVec4(0.13f, 0.39f, 0.23f, 1.0f) : ImVec4(0.24f, 0.25f, 0.27f, 1.0f);
-
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleColor(ImGuiCol_Button, buttonBg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, buttonHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, buttonActive);
-    const bool pressed = ImGui::Button(label, size);
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(2);
-    return pressed;
-}
-
-[[nodiscard]] bool DrawTerrainToggleChip(const char* label, bool selected, ImVec2 size = ImVec2(0.0f, 0.0f))
-{
-    const ImVec4 active = ImVec4(0.18f, 0.42f, 0.72f, 1.0f);
-    const ImVec4 inactive = ImVec4(0.16f, 0.17f, 0.18f, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 6.0f));
-    ImGui::PushStyleColor(ImGuiCol_Button, selected ? active : inactive);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? ImVec4(0.22f, 0.50f, 0.82f, 1.0f) : ImVec4(0.22f, 0.23f, 0.25f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, active);
-    const bool pressed = ImGui::Button(label, size);
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(2);
-    return pressed;
-}
-
-[[nodiscard]] bool DrawTerrainPropertySlider(const char* label,
-                                             float& value,
-                                             float minValue,
-                                             float maxValue,
-                                             const char* format)
-{
-    bool changed = false;
-    const float valueWidth = 56.0f;
-    const float labelWidth = 86.0f;
-    const float sliderWidth = std::max(90.0f, ImGui::GetContentRegionAvail().x - labelWidth - valueWidth - ImGui::GetStyle().ItemSpacing.x * 2.0f);
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", label);
-    ImGui::SameLine(labelWidth);
-    ImGui::SetNextItemWidth(sliderWidth);
-    ImGui::PushID(label);
-    changed = ImGui::SliderFloat("##Slider", &value, minValue, maxValue, format);
-    ImGui::PopID();
-    ImGui::SameLine();
-    char valueLabel[32] = {};
-    std::snprintf(valueLabel, sizeof(valueLabel), format, value);
-    ImGui::TextDisabled("%s", valueLabel);
-    return changed;
-}
-
 void DrawTerrainMaterialPreview(void* textureId, Asset::AssetID material, ImVec2 size)
 {
     ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -1437,19 +1346,19 @@ void DrawTerrainMaterialPreview(void* textureId, Asset::AssetID material, ImVec2
     static u64 s_uploadTick = 0u;
     ++s_uploadTick;
 
-    Scene::EnsureTerrainSplatMaps(terrain);
+    Scene::RegenerateTerrainEffectiveWeightmaps(terrain);
 
-    if (terrain.weightmaps.empty())
+    if (terrain.effectiveWeightmaps.empty())
     {
         return false;
     }
 
     bool uploadedAnyWeightmap = false;
 
-    for (u32 weightmapIndex = 0; weightmapIndex < static_cast<u32>(terrain.weightmaps.size()); ++weightmapIndex)
+    for (u32 weightmapIndex = 0; weightmapIndex < static_cast<u32>(terrain.effectiveWeightmaps.size()); ++weightmapIndex)
     {
         ZoneScopedN("Editor/Terrain/UploadWeightmapIfDirty");
-        Scene::TerrainWeightmap& weightmap = terrain.weightmaps[weightmapIndex];
+        Scene::TerrainWeightmap& weightmap = terrain.effectiveWeightmaps[weightmapIndex];
         if (!weightmap.dirty)
         {
             continue;
@@ -1654,7 +1563,7 @@ void DrawTerrainMaterialPreview(void* textureId, Asset::AssetID material, ImVec2
         s_descriptorUpdateStreak[&terrain] = 0u;
     }
 
-    return terrain.weightmaps[0].gpuTexture.IsValid();
+    return terrain.effectiveWeightmaps[0].gpuTexture.IsValid();
 }
 
 [[nodiscard]] static u32 ResolveTerrainLayerAlbedoTextureIndex(
@@ -1709,7 +1618,7 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
     u32 terrainLayerSpan = 0u;
     for (u32 layerIndex = 0; layerIndex < maxLayerCount; ++layerIndex)
     {
-        if (terrain.paintLayerUsed[layerIndex])
+        if (Scene::IsTerrainRenderChannelUsed(terrain, layerIndex))
         {
             terrainLayerSpan = layerIndex + 1u;
         }
@@ -1748,11 +1657,11 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
         1.0f);
 
     if (UploadTerrainWeightmapsIfDirty(renderer, terrain)
-        && !terrain.weightmaps.empty()
-        && terrain.weightmaps[0].gpuTexture.IsValid())
+        && !terrain.effectiveWeightmaps.empty()
+        && terrain.effectiveWeightmaps[0].gpuTexture.IsValid())
     {
         draw.terrainSplatMapCount = 1u;
-        draw.terrainSplatTextureIndices[0] = terrain.weightmaps[0].gpuTexture.index;
+        draw.terrainSplatTextureIndices[0] = terrain.effectiveWeightmaps[0].gpuTexture.index;
     }
 
     auto resolveTextureAsset = [&](Asset::AssetID textureAssetId, u32& outTextureIndex)
@@ -1779,13 +1688,14 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
         }
 
         const Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
-        const bool paintLayerUsed = terrain.paintLayerUsed[layerIndex];
-        draw.terrainLayerTiling[layerIndex] = std::max(layer.tiling, 0.01f);
+        const bool paintLayerUsed = Scene::IsTerrainRenderChannelUsed(terrain, layerIndex);
+        draw.terrainLayerTiling[layerIndex] = Scene::ResolveTerrainRenderLayerTiling(terrain, layerIndex);
 
         bool materialResolved = false;
         bool hasMaterialAsset = false;
 
-        if (paintLayerUsed
+        if (terrain.paintLayerUsed[layerIndex]
+            && layer.type == Scene::TerrainLayerType::ManualPaint
             && (layer.weightmapIndex != 0u || layer.channelIndex != layerIndex))
         {
             GEN_LOG_WARN(
@@ -1802,11 +1712,12 @@ void PrepareTerrainPaintDrawData(Scene::TerrainComponent& terrain,
             // Keep unresolved visible layers distinct so missing slots are obvious and never white-by-default.
             draw.terrainLayerBaseColors[layerIndex] = GetTerrainLayerDebugColor(layerIndex);
 
-            hasMaterialAsset = layer.material.IsValid();
+            const Asset::AssetID renderLayerMaterial = Scene::ResolveTerrainRenderLayerMaterial(terrain, layerIndex);
+            hasMaterialAsset = renderLayerMaterial.IsValid();
             if (hasMaterialAsset)
             {
                 Scene::MaterialComponent layerMaterial{};
-                materialResolved = materialResolver.TryResolveMaterialAsset(layer.material, layerMaterial);
+                materialResolved = materialResolver.TryResolveMaterialAsset(renderLayerMaterial, layerMaterial);
                 if (materialResolved)
                 {
                     Vec4 terrainLayerBaseColor = layerMaterial.baseColor;
@@ -4844,6 +4755,9 @@ void CopyRegistryToRegistry(ECS::Registry& src,
                 weightmap.dirty = true;
                 Scene::ClearWeightmapDirtyRegion(weightmap);
             }
+            copy.effectiveWeightmaps.clear();
+            copy.autoLayerWeightsDirty = true;
+            copy.effectiveLayerWeightsDirty = true;
             copy.foliage.cells.clear();
             copy.foliage.instanceIdToIndex.clear();
             copy.foliage.dirtyCellKeys.clear();
@@ -5345,6 +5259,9 @@ void CopyEntitySubtreeToRegistry(
             weightmap.dirty = true;
             Scene::ClearWeightmapDirtyRegion(weightmap);
         }
+        copy.effectiveWeightmaps.clear();
+        copy.autoLayerWeightsDirty = true;
+        copy.effectiveLayerWeightsDirty = true;
         copy.foliage.cells.clear();
         copy.foliage.instanceIdToIndex.clear();
         copy.foliage.dirtyCellKeys.clear();
@@ -7883,9 +7800,9 @@ void EditorApp::RunFrame()
                                 ? BuildMeshKey(sharedIndexHandle)
                                 : BuildMeshKey(chunkRenderMesh);
                             u64 terrainDescriptorKey = 0u;
-                            if (!terrain->weightmaps.empty() && terrain->weightmaps[0].gpuTexture.IsValid())
+                            if (!terrain->effectiveWeightmaps.empty() && terrain->effectiveWeightmaps[0].gpuTexture.IsValid())
                             {
-                                terrainDescriptorKey = static_cast<u64>(terrain->weightmaps[0].gpuTexture.index) + 1ull;
+                                terrainDescriptorKey = static_cast<u64>(terrain->effectiveWeightmaps[0].gpuTexture.index) + 1ull;
                             }
                             u64 terrainBatchKey = HashCombine(0xcbf29ce484222325ull, terrainMaterialKey);
                             terrainBatchKey = HashCombine(terrainBatchKey, terrainDescriptorKey);
@@ -9146,8 +9063,8 @@ void EditorApp::RunFrame()
                                 typeGpu.densityVariationStrength = normalizedType.densityVariationStrength;
                                 const bool hasTerrainWeightTexture =
                                     terrainWeightTextureReady
-                                    && !terrain->weightmaps.empty()
-                                    && terrain->weightmaps[0].gpuTexture.IsValid();
+                                    && !terrain->effectiveWeightmaps.empty()
+                                    && terrain->effectiveWeightmaps[0].gpuTexture.IsValid();
                                 for (const Scene::GrassLayerMask& mask : normalizedType.proceduralAllowedTerrainLayers)
                                 {
                                     if (typeGpu.terrainLayerMaskCount >= 4u || !hasTerrainWeightTexture)
@@ -9486,7 +9403,7 @@ void EditorApp::RunFrame()
                                             ? terrain->heightmapGpuTexture.index
                                             : Genesis::kInvalidIndex;
                                         gpuBatch.terrainWeightTextureIndex =
-                                            hasTerrainWeightTexture ? terrain->weightmaps[0].gpuTexture.index : Genesis::kInvalidIndex;
+                                            hasTerrainWeightTexture ? terrain->effectiveWeightmaps[0].gpuTexture.index : Genesis::kInvalidIndex;
                                         gpuBatch.maxGeneratedInstances = lodInstanceCapacity;
                                         gpuBatch.generationRevision = HashCombine(
                                             HashCombine(terrain->foliage.terrainHeightRevision, terrain->foliage.terrainPaintRevision),
@@ -14836,6 +14753,11 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
     {
         activeLayerCount += used ? 1u : 0u;
     }
+    u32 activeRenderChannelCount = 0u;
+    for (u32 layerIndex = 0u; layerIndex < Scene::kMaxTerrainPaintLayers; ++layerIndex)
+    {
+        activeRenderChannelCount += Scene::IsTerrainRenderChannelUsed(terrain, layerIndex) ? 1u : 0u;
+    }
 
     if (terrain.selectedPaintLayer < 0
         || static_cast<u32>(terrain.selectedPaintLayer) >= Scene::kMaxTerrainPaintLayers
@@ -14861,37 +14783,50 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         m_terrainPreviewRenderer.Configure(m_ctx->renderer, m_assetDatabase, m_cachedProjectRootStr.c_str());
     }
 
-    BeginTerrainPanelCard("##TerrainPaintBrushCard", "Brush", false, ImVec2(0.0f, 184.0f));
+    constexpr double kAutoPlacementRebuildDebounceSeconds = 0.2;
+    if (m_terrainEditorState.autoPlacementRebuildPending
+        && !ImGui::IsAnyItemActive()
+        && (ImGui::GetTime() - m_terrainEditorState.autoPlacementLastEditTime) >= kAutoPlacementRebuildDebounceSeconds)
     {
-        float brushSize = m_terrainEditorState.brushSize;
-        if (DrawTerrainPropertySlider("Size", brushSize, 0.1f, 100000.0f, "%.1f"))
-        {
-            m_terrainEditorState.brushSize = brushSize;
-        }
-        m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
-        static_cast<void>(DrawTerrainPropertySlider("Strength", m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f"));
-        m_terrainEditorState.brushStrength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+        Scene::MarkTerrainAutoLayerWeightsDirty(terrain);
+        m_terrainEditorState.autoPlacementRebuildPending = false;
+        terrain.effectiveWeightStats.autoPlacementRebuildPending = false;
+    }
 
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Falloff");
-        ImGui::SameLine(86.0f);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::BeginCombo("##TerrainBrushFalloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
+    if (BeginInspectorSection({"TerrainPaintBrush", "Brush", nullptr, nullptr, true}))
+    {
+        if (BeginPropertyGrid("TerrainPaintBrushGrid", 96.0f))
         {
-            for (u32 i = 0; i < 3u; ++i)
+            float brushSize = m_terrainEditorState.brushSize;
+            if (DrawPropertySliderFloat("Size", &brushSize, 0.1f, 100000.0f, "%.1f"))
             {
-                const TerrainBrushFalloff falloff = static_cast<TerrainBrushFalloff>(i);
-                const bool selected = (m_terrainEditorState.brushFalloff == falloff);
-                if (ImGui::Selectable(GetTerrainBrushFalloffLabel(falloff), selected))
-                {
-                    m_terrainEditorState.brushFalloff = falloff;
-                }
-                if (selected)
-                {
-                    ImGui::SetItemDefaultFocus();
-                }
+                m_terrainEditorState.brushSize = brushSize;
             }
-            ImGui::EndCombo();
+            m_terrainEditorState.brushSize = std::max(m_terrainEditorState.brushSize, 0.1f);
+
+            static_cast<void>(DrawPropertySliderFloat("Strength", &m_terrainEditorState.brushStrength, 0.0f, 1.0f, "%.2f"));
+            m_terrainEditorState.brushStrength = std::clamp(m_terrainEditorState.brushStrength, 0.0f, 1.0f);
+
+            DrawPropertyRowLabel("Falloff");
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##TerrainBrushFalloff", GetTerrainBrushFalloffLabel(m_terrainEditorState.brushFalloff)))
+            {
+                for (u32 i = 0; i < 3u; ++i)
+                {
+                    const TerrainBrushFalloff falloff = static_cast<TerrainBrushFalloff>(i);
+                    const bool selected = (m_terrainEditorState.brushFalloff == falloff);
+                    if (ImGui::Selectable(GetTerrainBrushFalloffLabel(falloff), selected))
+                    {
+                        m_terrainEditorState.brushFalloff = falloff;
+                    }
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            EndPropertyGrid();
         }
 
         ImGui::Spacing();
@@ -14904,7 +14839,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             {
                 ImGui::SameLine();
             }
-            if (DrawTerrainToggleChip(GetTerrainBrushShapeLabel(shape), selected))
+            if (DrawPresetChip(GetTerrainBrushShapeLabel(shape), selected))
             {
                 m_terrainEditorState.brushShape = shape;
             }
@@ -14915,21 +14850,25 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             && terrain.paintLayerUsed[static_cast<usize>(terrain.selectedPaintLayer)])
         {
             const Scene::TerrainMaterialLayer& selectedLayer = terrain.paintLayers[static_cast<usize>(terrain.selectedPaintLayer)];
-            ImGui::TextDisabled("Painting: %s", selectedLayer.name.c_str());
+            ImGui::TextDisabled(
+                "Painting: %s",
+                selectedLayer.type == Scene::TerrainLayerType::ManualPaint ? selectedLayer.name.c_str() : "Manual layer required");
         }
         else
         {
             ImGui::TextDisabled("Painting: None");
         }
+        EndInspectorSection();
     }
-    EndTerrainPanelCard();
 
     const int selectedLayerIndex = terrain.selectedPaintLayer;
     const bool hasSelectedLayer = selectedLayerIndex >= 0
         && static_cast<u32>(selectedLayerIndex) < Scene::kMaxTerrainPaintLayers
         && terrain.paintLayerUsed[static_cast<usize>(selectedLayerIndex)];
+    const bool selectedIsAutoPlacement = hasSelectedLayer
+        && terrain.paintLayers[static_cast<usize>(selectedLayerIndex)].type == Scene::TerrainLayerType::AutoPlacement;
 
-    BeginTerrainPanelCard("##TerrainPaintActiveLayerCard", "Active Layer", hasSelectedLayer, ImVec2(0.0f, 292.0f));
+    if (BeginInspectorSection({"TerrainPaintActiveLayer", "Active Layer", nullptr, nullptr, true}))
     {
         if (hasSelectedLayer)
         {
@@ -14946,28 +14885,47 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             ImGui::SameLine();
             ImGui::BeginGroup();
             ImGui::TextUnformatted(layer.name.c_str());
-            ImGui::TextDisabled("%s", materialName);
-            ImGui::TextColored(ImVec4(0.32f, 0.82f, 0.45f, 1.0f), "Currently painting this layer");
+            ImGui::TextDisabled("%s", selectedIsAutoPlacement ? "Auto Placement Layer" : materialName);
+            ImGui::TextColored(
+                ImVec4(0.32f, 0.82f, 0.45f, 1.0f),
+                selectedIsAutoPlacement ? "Generated material rule set" : "Currently painting this layer");
             changed |= ImGui::Checkbox("Visible", &layer.visible);
             ImGui::SameLine();
             changed |= ImGui::Checkbox("Locked", &layer.locked);
             ImGui::EndGroup();
 
-            char nameBuffer[128] = {};
-            std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", layer.name.c_str());
-            if (ImGui::InputText("Name", nameBuffer, sizeof(nameBuffer)))
+            if (BeginPropertyGrid("TerrainPaintActiveLayerGrid", 118.0f))
             {
-                layer.name = nameBuffer[0] != '\0' ? nameBuffer : "Layer";
-                changed = true;
+                char nameBuffer[128] = {};
+                std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", layer.name.c_str());
+                DrawPropertyRowLabel("Name");
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::InputText("##LayerName", nameBuffer, sizeof(nameBuffer)))
+                {
+                    layer.name = nameBuffer[0] != '\0' ? nameBuffer : "Layer";
+                    if (selectedIsAutoPlacement)
+                    {
+                        layer.autoPlacement.name = layer.name;
+                    }
+                    changed = true;
+                }
+
+                changed |= DrawPropertyDragFloat("Tiling", &layer.tiling, 0.05f, 0.001f, 10000.0f, "%.2f");
+                if (!selectedIsAutoPlacement)
+                {
+                    changed |= DrawPropertySliderFloat("Normal Strength", &layer.normalStrength, 0.0f, 4.0f, "%.2f");
+                    changed |= DrawPropertySliderFloat("Roughness", &layer.roughness, 0.0f, 1.0f, "%.2f");
+                    changed |= DrawPropertySliderFloat("Metallic", &layer.metallic, 0.0f, 1.0f, "%.2f");
+                }
+                EndPropertyGrid();
             }
 
-            char materialPopupId[64] = {};
-            std::snprintf(materialPopupId, sizeof(materialPopupId), "PickTerrainPaintMaterial%d", selectedLayerIndex);
-            changed |= DrawTerrainAssetPicker("Material", materialPopupId, m_assetDatabase, Asset::GenaAssetType::Material, layer.material);
-            changed |= ImGui::DragFloat("Tiling", &layer.tiling, 0.05f, 0.001f, 10000.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Normal Strength", &layer.normalStrength, 0.0f, 4.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Roughness", &layer.roughness, 0.0f, 1.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Metallic", &layer.metallic, 0.0f, 1.0f, "%.2f");
+            if (!selectedIsAutoPlacement)
+            {
+                char materialPopupId[64] = {};
+                std::snprintf(materialPopupId, sizeof(materialPopupId), "PickTerrainPaintMaterial%d", selectedLayerIndex);
+                changed |= DrawTerrainAssetPicker("Material", materialPopupId, m_assetDatabase, Asset::GenaAssetType::Material, layer.material);
+            }
             layer.tiling = std::max(layer.tiling, 0.001f);
             layer.normalStrength = std::max(layer.normalStrength, 0.0f);
             layer.roughness = std::clamp(layer.roughness, 0.0f, 1.0f);
@@ -14980,54 +14938,192 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         {
             ImGui::TextDisabled("No paint layer selected.");
         }
+        EndInspectorSection();
     }
-    EndTerrainPanelCard();
 
-    BeginTerrainPanelCard("##TerrainPaintLayersCard", "Layers", false, ImVec2(0.0f, 384.0f));
+    if (BeginInspectorSection({"TerrainPaintAutoPlacement", "Auto Placement Layer", nullptr, nullptr, selectedIsAutoPlacement}))
     {
-        ImGui::TextDisabled("%u / %u slots used", activeLayerCount, Scene::kMaxTerrainPaintLayers);
+        if (selectedIsAutoPlacement)
+        {
+            Scene::TerrainMaterialLayer& layer = terrain.paintLayers[static_cast<usize>(selectedLayerIndex)];
+            Scene::TerrainAutoPlacementLayer& autoLayer = layer.autoPlacement;
+            bool autoChanged = false;
 
-        if (ImGui::BeginChild("TerrainPaintLayersScroll", ImVec2(0.0f, 212.0f), false))
+            autoChanged |= ImGui::Checkbox("Enabled", &autoLayer.enabled);
+            ImGui::SameLine();
+            autoChanged |= ImGui::Checkbox("Normalize Slot Weights", &autoLayer.normalizeSlotWeights);
+
+            if (BeginPropertyGrid("TerrainPaintAutoPlacementGrid", 144.0f))
+            {
+                autoChanged |= DrawPropertyDragFloat("Noise Scale", &autoLayer.noiseScale, 0.001f, 0.0f, 100.0f, "%.4f");
+                autoChanged |= DrawPropertySliderFloat("Noise Strength", &autoLayer.noiseStrength, 0.0f, 1.0f, "%.2f");
+                autoChanged |= DrawPropertyDragFloat("Blend Softness", &autoLayer.globalBlendSoftness, 0.01f, 0.05f, 8.0f, "%.2f");
+
+                DrawPropertyRowLabel("Manual Mode");
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::BeginCombo("##TerrainAutoPaintMode", GetTerrainAutoPaintModeLabel(autoLayer.manualInteractionMode)))
+                {
+                    for (u32 modeIndex = 0u; modeIndex <= static_cast<u32>(Scene::TerrainAutoPaintMode::AutoWithPaintExclusion); ++modeIndex)
+                    {
+                        const Scene::TerrainAutoPaintMode mode = static_cast<Scene::TerrainAutoPaintMode>(modeIndex);
+                        const bool selected = autoLayer.manualInteractionMode == mode;
+                        if (ImGui::Selectable(GetTerrainAutoPaintModeLabel(mode), selected))
+                        {
+                            autoLayer.manualInteractionMode = mode;
+                            autoChanged = true;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                EndPropertyGrid();
+            }
+
+            autoLayer.noiseScale = std::max(autoLayer.noiseScale, 0.0f);
+            autoLayer.noiseStrength = std::clamp(autoLayer.noiseStrength, 0.0f, 1.0f);
+            autoLayer.globalBlendSoftness = std::max(autoLayer.globalBlendSoftness, 0.05f);
+
+            if (autoLayer.slots.empty())
+            {
+                Scene::InitializeDefaultTerrainAutoPlacementLayer(layer);
+                autoChanged = true;
+            }
+
+            if (ImGui::TreeNodeEx("Materials", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (u32 slotIndex = 0u; slotIndex < static_cast<u32>(autoLayer.slots.size()); ++slotIndex)
+                {
+                    Scene::TerrainAutoPlacementMaterialSlot& slot = autoLayer.slots[slotIndex];
+                    ImGui::PushID(static_cast<int>(slotIndex));
+                    char popupId[64] = {};
+                    std::snprintf(popupId, sizeof(popupId), "PickTerrainAutoSlotMaterial%u", slotIndex);
+                    autoChanged |= DrawTerrainAssetPicker(slot.name.c_str(), popupId, m_assetDatabase, Asset::GenaAssetType::Material, slot.material);
+                    if (!slot.material.IsValid())
+                    {
+                        ImGui::TextColored(ImVec4(0.95f, 0.67f, 0.28f, 1.0f), "%s is empty", slot.name.c_str());
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("Height Rules", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (u32 slotIndex = 0u; slotIndex < static_cast<u32>(autoLayer.slots.size()); ++slotIndex)
+                {
+                    Scene::TerrainAutoPlacementMaterialSlot& slot = autoLayer.slots[slotIndex];
+                    ImGui::PushID(static_cast<int>(slotIndex));
+                    ImGui::TextDisabled("%s", slot.name.c_str());
+                    autoChanged |= ImGui::DragFloat("Min Height", &slot.minHeight, 0.5f, -100000.0f, 100000.0f, "%.2f");
+                    autoChanged |= ImGui::DragFloat("Max Height", &slot.maxHeight, 0.5f, -100000.0f, 100000.0f, "%.2f");
+                    autoChanged |= ImGui::DragFloat("Height Blend", &slot.heightBlendRange, 0.1f, 0.0f, 100000.0f, "%.2f");
+                    slot.maxHeight = std::max(slot.maxHeight, slot.minHeight);
+                    slot.heightBlendRange = std::max(slot.heightBlendRange, 0.0f);
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("Slope Rules", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (u32 slotIndex = 0u; slotIndex < static_cast<u32>(autoLayer.slots.size()); ++slotIndex)
+                {
+                    Scene::TerrainAutoPlacementMaterialSlot& slot = autoLayer.slots[slotIndex];
+                    ImGui::PushID(static_cast<int>(slotIndex));
+                    ImGui::TextDisabled("%s", slot.name.c_str());
+                    autoChanged |= ImGui::SliderFloat("Min Slope", &slot.minSlopeDegrees, 0.0f, 90.0f, "%.1f");
+                    autoChanged |= ImGui::SliderFloat("Max Slope", &slot.maxSlopeDegrees, 0.0f, 90.0f, "%.1f");
+                    autoChanged |= ImGui::DragFloat("Slope Blend", &slot.slopeBlendRange, 0.1f, 0.0f, 90.0f, "%.2f");
+                    autoChanged |= ImGui::SliderFloat("Weight", &slot.weight, 0.0f, 1.0f, "%.2f");
+                    slot.minSlopeDegrees = std::clamp(slot.minSlopeDegrees, 0.0f, 90.0f);
+                    slot.maxSlopeDegrees = std::clamp(slot.maxSlopeDegrees, slot.minSlopeDegrees, 90.0f);
+                    slot.slopeBlendRange = std::clamp(slot.slopeBlendRange, 0.0f, 90.0f);
+                    slot.weight = std::clamp(slot.weight, 0.0f, 1.0f);
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+
+            if (autoChanged)
+            {
+                terrain.effectiveWeightStats.autoPlacementRebuildPending = true;
+                m_terrainEditorState.autoPlacementRebuildPending = true;
+                m_terrainEditorState.autoPlacementLastEditTime = ImGui::GetTime();
+                changed = true;
+            }
+
+            if (m_terrainEditorState.autoPlacementRebuildPending)
+            {
+                ImGui::TextDisabled("Auto placement update pending...");
+                if (!ImGui::IsAnyItemActive()
+                    && (ImGui::GetTime() - m_terrainEditorState.autoPlacementLastEditTime) >= kAutoPlacementRebuildDebounceSeconds)
+                {
+                    Scene::MarkTerrainAutoLayerWeightsDirty(terrain);
+                    m_terrainEditorState.autoPlacementRebuildPending = false;
+                    terrain.effectiveWeightStats.autoPlacementRebuildPending = false;
+                }
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("Select an Auto Placement layer to edit generated material rules.");
+        }
+        EndInspectorSection();
+    }
+
+    static char s_newLayerName[128] = "Layer";
+    static Asset::AssetID s_newMaterial = Asset::AssetID::Invalid();
+
+    if (BeginInspectorSection({"TerrainPaintLayers", "Layers", nullptr, nullptr, true}))
+    {
+        ImGui::TextDisabled("%u / %u render channels used", activeRenderChannelCount, Scene::kMaxTerrainPaintLayers);
+
+        if (ImGui::BeginChild("TerrainPaintLayersScroll", ImVec2(0.0f, 250.0f), false))
         {
             bool removedLayer = false;
             for (u32 layerIndex = 0; layerIndex < Scene::kMaxTerrainPaintLayers; ++layerIndex)
             {
                 const bool slotUsed = terrain.paintLayerUsed[layerIndex];
+                const bool renderChannelUsed = Scene::IsTerrainRenderChannelUsed(terrain, layerIndex);
                 Scene::TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
                 const bool selected = terrain.selectedPaintLayer == static_cast<int>(layerIndex);
 
                 ImGui::PushID(static_cast<int>(layerIndex));
                 if (selected)
                 {
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.13f, 0.22f, 0.16f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.63f, 0.38f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.18f, 0.26f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.22f, 0.48f, 0.84f, 1.0f));
                 }
                 else
                 {
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.105f, 0.11f, 0.12f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.18f, 0.19f, 0.20f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.115f, 0.120f, 0.130f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.21f, 0.23f, 1.0f));
                 }
 
                 if (ImGui::BeginChild("LayerRow", ImVec2(0.0f, 64.0f), true, ImGuiWindowFlags_NoScrollbar))
                 {
                     char materialName[128] = {};
-                    static_cast<void>(GetTerrainAssetDisplayName(m_assetDatabase, layer.material, materialName, sizeof(materialName)));
-                    void* previewTexture = (slotUsed && layer.material.IsValid() && m_terrainPreviewRenderer.IsConfigured())
-                        ? m_terrainPreviewRenderer.GetMaterialPreviewTexture(layer.material, 64u)
+                    const Asset::AssetID renderMaterial = Scene::ResolveTerrainRenderLayerMaterial(terrain, layerIndex);
+                    static_cast<void>(GetTerrainAssetDisplayName(m_assetDatabase, renderMaterial, materialName, sizeof(materialName)));
+                    void* previewTexture = (renderChannelUsed && renderMaterial.IsValid() && m_terrainPreviewRenderer.IsConfigured())
+                        ? m_terrainPreviewRenderer.GetMaterialPreviewTexture(renderMaterial, 64u)
                         : nullptr;
 
-                    DrawTerrainMaterialPreview(previewTexture, layer.material, ImVec2(44.0f, 44.0f));
+                    DrawTerrainMaterialPreview(previewTexture, renderMaterial, ImVec2(44.0f, 44.0f));
                     ImGui::SameLine();
                     ImGui::BeginGroup();
-                    ImGui::Text("%s", slotUsed ? layer.name.c_str() : "Empty Slot");
-                    ImGui::TextDisabled("%s", slotUsed ? materialName : "No material assigned");
-                    if (slotUsed)
+                    ImGui::Text("%s", slotUsed ? layer.name.c_str() : (renderChannelUsed ? "Auto Material Slot" : "Empty Slot"));
+                    ImGui::TextDisabled("%s", renderChannelUsed ? materialName : "No material assigned");
+                    if (renderChannelUsed)
                     {
-                        const u32 debugChannel = std::min(layer.channelIndex, Scene::kMaxTerrainPaintLayers - 1u);
-                        ImGui::TextDisabled("Slot %u | Channel %s | Weightmap %u",
+                        ImGui::TextDisabled("%s %u | Channel %s | Weightmap %u",
+                                            slotUsed && layer.type == Scene::TerrainLayerType::AutoPlacement ? "Auto Layer" : "Slot",
                                             layerIndex + 1u,
-                                            kLayerChannelLabels[debugChannel],
-                                            layer.weightmapIndex);
+                                            kLayerChannelLabels[layerIndex],
+                                            0u);
                     }
                     else
                     {
@@ -15075,7 +15171,8 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                     }
                     ImGui::SameLine();
 
-                    const bool canRemove = slotUsed && !(layerIndex == 0u && activeLayerCount > 1u);
+                    const bool canRemove = slotUsed
+                        && !(layer.type == Scene::TerrainLayerType::ManualPaint && layerIndex == 0u && activeLayerCount > 1u);
                     if (!canRemove)
                     {
                         ImGui::BeginDisabled();
@@ -15109,20 +15206,20 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
             }
         }
         ImGui::EndChild();
+        EndInspectorSection();
+    }
 
-        static char s_newLayerName[128] = "Layer";
-        static Asset::AssetID s_newMaterial = Asset::AssetID::Invalid();
-        ImGui::Separator();
-        ImGui::TextDisabled("Add Layer");
+    if (BeginInspectorSection({"TerrainPaintAddLayer", "Add Layer", nullptr, nullptr, true}))
+    {
         ImGui::InputText("Layer Name", s_newLayerName, sizeof(s_newLayerName));
         static_cast<void>(DrawTerrainAssetPicker("Material", "PickTerrainAddPaintMaterial", m_assetDatabase, Asset::GenaAssetType::Material, s_newMaterial));
 
-        const bool canAddLayer = activeLayerCount < Scene::kMaxTerrainPaintLayers && terrain.splatMapResolution > 0u;
+        const bool canAddLayer = activeRenderChannelCount < Scene::kMaxTerrainPaintLayers && terrain.splatMapResolution > 0u;
         if (!canAddLayer)
         {
             ImGui::BeginDisabled();
         }
-        if (ImGui::Button("+ Add Layer##TerrainPaintAddLayerButton", ImVec2(-1.0f, 0.0f)))
+        if (ImGui::Button("+ Manual Paint Layer##TerrainPaintAddLayerButton", ImVec2(-1.0f, 0.0f)))
         {
             Scene::TerrainMaterialLayer layer{};
             layer.name = s_newLayerName[0] != '\0' ? s_newLayerName : "Layer";
@@ -15135,13 +15232,34 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                 changed = true;
             }
         }
+        if (ImGui::Button("+ Auto Placement Layer##TerrainPaintAddAutoLayerButton", ImVec2(-1.0f, 0.0f)))
+        {
+            Scene::TerrainMaterialLayer autoPaintLayer{};
+            Scene::InitializeDefaultTerrainAutoPlacementLayer(autoPaintLayer);
+            autoPaintLayer.name = "MountainAuto";
+            autoPaintLayer.autoPlacement.name = autoPaintLayer.name;
+
+            if (Scene::AddTerrainAutoPlacementLayer(terrain, autoPaintLayer.autoPlacement))
+            {
+                changed = true;
+            }
+            else
+            {
+                ImGui::OpenPopup("TerrainAutoLayerAddFailed");
+            }
+        }
+        if (ImGui::BeginPopup("TerrainAutoLayerAddFailed"))
+        {
+            ImGui::TextDisabled("Auto Placement needs three contiguous free terrain channels for Bottom/Middle/Top.");
+            ImGui::EndPopup();
+        }
         if (!canAddLayer)
         {
             ImGui::EndDisabled();
             ImGui::TextDisabled("Terrain paint supports up to %u layers.", Scene::kMaxTerrainPaintLayers);
         }
+        EndInspectorSection();
     }
-    EndTerrainPanelCard();
 
     if (BeginInspectorSection({"TerrainPaintDebug", "Debug", nullptr, nullptr, false}))
     {
@@ -15177,12 +15295,72 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
         }
         ImGui::Text("Weightmap[0] Dirty: %s", weightmapDirty ? "true" : "false");
         ImGui::Text("Selected Layer Locked/Hidden: %s", selectedLockedOrHidden ? "true" : "false");
+        ImGui::Text("Auto Placement Rebuild Pending: %s", terrain.effectiveWeightStats.autoPlacementRebuildPending ? "true" : "false");
+        ImGui::Text("Auto Placement Rebuild Time: %.3f ms", terrain.effectiveWeightStats.autoPlacementRebuildTimeMs);
+        ImGui::Text("Effective Weight Dirty Regions: %u", terrain.effectiveWeightStats.effectiveWeightDirtyRegions);
+        ImGui::Text("Effective Weight Pixels Updated: %u", terrain.effectiveWeightStats.effectiveWeightPixelsUpdated);
+        ImGui::Text("Effective Weight Full Rebuild Count: %u", terrain.effectiveWeightStats.effectiveWeightFullRebuildCount);
+        ImGui::Text("Effective Weight Partial Rebuild Count: %u", terrain.effectiveWeightStats.effectiveWeightPartialRebuildCount);
+        ImGui::Text("Grass Chunks Dirtied By Weight Change: %u", terrain.effectiveWeightStats.grassChunksDirtiedByWeightChange);
+        ImGui::Text("Auto Placement Worker Busy: %s", terrain.effectiveWeightStats.autoPlacementWorkerBusy ? "true" : "false");
 
         static bool s_showSelectedLayerWeightPreview = false;
+        static int s_selectedLayerWeightPreviewMode = 5;
+        constexpr const char* kPreviewModeLabels[] =
+        {
+            "Auto Height Mask",
+            "Auto Slope Mask",
+            "Auto Noise Mask",
+            "Auto Layer Weight",
+            "Manual Layer Weight",
+            "Final Effective Layer Weight",
+            "Manual WeightMap Channel",
+            "Auto WeightMap Channel",
+            "Manual Override Mask"
+        };
         ImGui::Checkbox("Preview Selected Layer Weightmap", &s_showSelectedLayerWeightPreview);
+        if (s_showSelectedLayerWeightPreview)
+        {
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("Preview Mode", kPreviewModeLabels[std::clamp(s_selectedLayerWeightPreviewMode, 0, 8)]))
+            {
+                for (int modeIndex = 0; modeIndex < 9; ++modeIndex)
+                {
+                    const bool selected = s_selectedLayerWeightPreviewMode == modeIndex;
+                    if (ImGui::Selectable(kPreviewModeLabels[modeIndex], selected))
+                    {
+                        s_selectedLayerWeightPreviewMode = modeIndex;
+                    }
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
         if (s_showSelectedLayerWeightPreview && hasSelectedLayer && !terrain.weightmaps.empty())
         {
-            const Scene::TerrainWeightmap& weightmap = terrain.weightmaps[0];
+            Scene::RegenerateTerrainEffectiveWeightmaps(terrain);
+            const Scene::TerrainWeightmap* previewWeightmap = nullptr;
+            if ((s_selectedLayerWeightPreviewMode == 5) && !terrain.effectiveWeightmaps.empty())
+            {
+                previewWeightmap = &terrain.effectiveWeightmaps[0];
+            }
+            else if ((s_selectedLayerWeightPreviewMode == 7) && !terrain.autoWeightmaps.empty())
+            {
+                previewWeightmap = &terrain.autoWeightmaps[0];
+            }
+            else if ((s_selectedLayerWeightPreviewMode == 8) && !terrain.manualOverrideWeightmaps.empty())
+            {
+                previewWeightmap = &terrain.manualOverrideWeightmaps[0];
+            }
+            else
+            {
+                previewWeightmap = &terrain.weightmaps[0];
+            }
+
+            const Scene::TerrainWeightmap& weightmap = *previewWeightmap;
             if (!weightmap.weights.empty() && weightmap.resolution > 0u)
             {
                 constexpr i32 kPreviewResolution = 48;
@@ -15227,7 +15405,54 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                                 continue;
                             }
 
-                            const f32 value = std::clamp(readChannel(weightmap.weights[srcIndex], channel), 0.0f, 1.0f);
+                            f32 value = 0.0f;
+                            const f32 u = (weightmap.resolution > 1u)
+                                ? static_cast<f32>(srcX) / static_cast<f32>(weightmap.resolution - 1u)
+                                : 0.0f;
+                            const f32 v = (weightmap.resolution > 1u)
+                                ? static_cast<f32>(srcZ) / static_cast<f32>(weightmap.resolution - 1u)
+                                : 0.0f;
+                            if (s_selectedLayerWeightPreviewMode >= 0 && s_selectedLayerWeightPreviewMode <= 3)
+                            {
+                                const Scene::TerrainAutoLayerMaskValues masks = Scene::EvaluateTerrainAutoLayerMasksAtUv(
+                                    terrain,
+                                    static_cast<u32>(selectedLayerIndex),
+                                    u,
+                                    v);
+                                if (s_selectedLayerWeightPreviewMode == 0)
+                                {
+                                    value = masks.heightMask;
+                                }
+                                else if (s_selectedLayerWeightPreviewMode == 1)
+                                {
+                                    value = masks.slopeMask;
+                                }
+                                else if (s_selectedLayerWeightPreviewMode == 2)
+                                {
+                                    value = masks.noiseMask;
+                                }
+                                else
+                                {
+                                    value = masks.autoWeight;
+                                }
+                            }
+                            else if (s_selectedLayerWeightPreviewMode == 4)
+                            {
+                                value = Scene::SampleTerrainLayerWeight(
+                                    terrain,
+                                    static_cast<u32>(selectedLayerIndex),
+                                    u,
+                                    v,
+                                    false);
+                            }
+                            else if (s_selectedLayerWeightPreviewMode == 8)
+                            {
+                                value = std::clamp(readChannel(weightmap.weights[srcIndex], 0u), 0.0f, 1.0f);
+                            }
+                            else
+                            {
+                                value = std::clamp(readChannel(weightmap.weights[srcIndex], channel), 0.0f, 1.0f);
+                            }
                             const ImU32 color = ImGui::GetColorU32(ImVec4(value, value, value, 1.0f));
                             const ImVec2 cellMin(
                                 topLeft.x + static_cast<f32>(previewX) * cellWidth,

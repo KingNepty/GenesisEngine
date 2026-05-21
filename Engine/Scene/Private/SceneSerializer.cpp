@@ -41,7 +41,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 67u;
+static constexpr unsigned int kCurrentSceneVersion = 69u;
 
 [[nodiscard]] bool IsTerrainPaintLayerMeaningfullyAssigned(const TerrainMaterialLayer& layer)
 {
@@ -2423,7 +2423,7 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
             std::snprintf(
                 line,
                 sizeof(line),
-                "TPL %u %u %u %s %llu %llu %llu %llu %llu %llu %llu %llu %.9g %.9g %.9g %.9g %u %u %u %u",
+                "TPL %u %u %u %s %llu %llu %llu %llu %llu %llu %llu %llu %.9g %.9g %.9g %.9g %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %u %u %.9g %.9g %.9g %u %u",
                 static_cast<unsigned int>(i),
                 layerIndex,
                 terrain.paintLayerUsed[layerIndex] ? 1u : 0u,
@@ -2443,8 +2443,54 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                 layer.visible ? 1u : 0u,
                 layer.locked ? 1u : 0u,
                 layer.weightmapIndex,
-                layer.channelIndex);
+                layer.channelIndex,
+                layer.autoRule.enabled ? 1u : 0u,
+                layer.autoRule.minWorldHeight,
+                layer.autoRule.maxWorldHeight,
+                layer.autoRule.heightBlendRange,
+                layer.autoRule.minSlopeDegrees,
+                layer.autoRule.maxSlopeDegrees,
+                layer.autoRule.slopeBlendRange,
+                layer.autoRule.noiseScale,
+                layer.autoRule.noiseStrength,
+                layer.autoRule.weight,
+                static_cast<u32>(layer.autoPaintMode),
+                static_cast<u32>(layer.type),
+                layer.autoPlacement.enabled ? 1u : 0u,
+                layer.autoPlacement.noiseScale,
+                layer.autoPlacement.noiseStrength,
+                layer.autoPlacement.globalBlendSoftness,
+                layer.autoPlacement.normalizeSlotWeights ? 1u : 0u,
+                static_cast<u32>(layer.autoPlacement.manualInteractionMode));
             AppendLine(output, line);
+
+            if (layer.type == TerrainLayerType::AutoPlacement)
+            {
+                for (u32 slotIndex = 0u; slotIndex < static_cast<u32>(layer.autoPlacement.slots.size()); ++slotIndex)
+                {
+                    const TerrainAutoPlacementMaterialSlot& slot = layer.autoPlacement.slots[slotIndex];
+                    char slotNameToken[512] = {};
+                    EncodeAnimatorStringToken(slot.name, slotNameToken, sizeof(slotNameToken));
+                    std::snprintf(
+                        line,
+                        sizeof(line),
+                        "TAP %u %u %u %s %llu %llu %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                        static_cast<unsigned int>(i),
+                        layerIndex,
+                        slotIndex,
+                        slotNameToken,
+                        static_cast<unsigned long long>(slot.material.high),
+                        static_cast<unsigned long long>(slot.material.low),
+                        slot.minHeight,
+                        slot.maxHeight,
+                        slot.heightBlendRange,
+                        slot.minSlopeDegrees,
+                        slot.maxSlopeDegrees,
+                        slot.slopeBlendRange,
+                        slot.weight);
+                    AppendLine(output, line);
+                }
+            }
         }
 
         const u32 sampleCount = static_cast<u32>(terrain.heightData.size());
@@ -5980,6 +6026,24 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             unsigned int locked = 0u;
             unsigned int weightmapIndex = 0u;
             unsigned int channelIndex = layerIndex;
+            unsigned int autoEnabled = 0u;
+            float autoMinWorldHeight = -100000.0f;
+            float autoMaxWorldHeight = 100000.0f;
+            float autoHeightBlendRange = 10.0f;
+            float autoMinSlopeDegrees = 0.0f;
+            float autoMaxSlopeDegrees = 90.0f;
+            float autoSlopeBlendRange = 5.0f;
+            float autoNoiseScale = 0.0f;
+            float autoNoiseStrength = 0.0f;
+            float autoWeight = 1.0f;
+            unsigned int autoPaintMode = static_cast<unsigned int>(TerrainAutoPaintMode::PaintOverridesAuto);
+            unsigned int layerType = static_cast<unsigned int>(TerrainLayerType::ManualPaint);
+            unsigned int autoPlacementEnabled = 1u;
+            float autoPlacementNoiseScale = 0.02f;
+            float autoPlacementNoiseStrength = 0.2f;
+            float autoPlacementBlendSoftness = 1.0f;
+            unsigned int autoPlacementNormalize = 1u;
+            unsigned int autoPlacementManualMode = static_cast<unsigned int>(TerrainAutoPaintMode::PaintOverridesAuto);
 
             if (!ParseNextUInt(cursor, entityIndex)
                 || !ParseNextUInt(cursor, layerIndex)
@@ -6000,7 +6064,25 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
                 || !ParseNextUInt(cursor, visible)
                 || !ParseNextUInt(cursor, locked)
                 || ((sceneVersion >= 58u) && !ParseNextUInt(cursor, weightmapIndex))
-                || ((sceneVersion >= 58u) && !ParseNextUInt(cursor, channelIndex)))
+                || ((sceneVersion >= 58u) && !ParseNextUInt(cursor, channelIndex))
+                || ((sceneVersion >= 68u) && !ParseNextUInt(cursor, autoEnabled))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoMinWorldHeight))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoMaxWorldHeight))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoHeightBlendRange))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoMinSlopeDegrees))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoMaxSlopeDegrees))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoSlopeBlendRange))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoNoiseScale))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoNoiseStrength))
+                || ((sceneVersion >= 68u) && !ParseNextFloat(cursor, autoWeight))
+                || ((sceneVersion >= 68u) && !ParseNextUInt(cursor, autoPaintMode))
+                || ((sceneVersion >= 69u) && !ParseNextUInt(cursor, layerType))
+                || ((sceneVersion >= 69u) && !ParseNextUInt(cursor, autoPlacementEnabled))
+                || ((sceneVersion >= 69u) && !ParseNextFloat(cursor, autoPlacementNoiseScale))
+                || ((sceneVersion >= 69u) && !ParseNextFloat(cursor, autoPlacementNoiseStrength))
+                || ((sceneVersion >= 69u) && !ParseNextFloat(cursor, autoPlacementBlendSoftness))
+                || ((sceneVersion >= 69u) && !ParseNextUInt(cursor, autoPlacementNormalize))
+                || ((sceneVersion >= 69u) && !ParseNextUInt(cursor, autoPlacementManualMode)))
             {
                 return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
             }
@@ -6014,6 +6096,9 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
 
             TerrainComponent& terrain = records[entityIndex].terrain;
             TerrainMaterialLayer& layer = terrain.paintLayers[layerIndex];
+            layer.type = (sceneVersion >= 69u && layerType == static_cast<unsigned int>(TerrainLayerType::AutoPlacement))
+                ? TerrainLayerType::AutoPlacement
+                : TerrainLayerType::ManualPaint;
             layer.name = DecodeAnimatorStringToken(nameToken);
             if (layer.name.empty())
             {
@@ -6033,6 +6118,33 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             layer.channelIndex = (sceneVersion >= 58u)
                 ? static_cast<u32>(std::min(channelIndex, static_cast<unsigned int>(kMaxTerrainPaintLayers - 1u)))
                 : layerIndex;
+            layer.autoRule.enabled = false;
+            layer.autoRule.minWorldHeight = autoMinWorldHeight;
+            layer.autoRule.maxWorldHeight = std::max(autoMaxWorldHeight, layer.autoRule.minWorldHeight);
+            layer.autoRule.heightBlendRange = std::max(autoHeightBlendRange, 0.0f);
+            layer.autoRule.minSlopeDegrees = std::clamp(autoMinSlopeDegrees, 0.0f, 90.0f);
+            layer.autoRule.maxSlopeDegrees = std::clamp(autoMaxSlopeDegrees, layer.autoRule.minSlopeDegrees, 90.0f);
+            layer.autoRule.slopeBlendRange = std::max(autoSlopeBlendRange, 0.0f);
+            layer.autoRule.noiseScale = std::max(autoNoiseScale, 0.0f);
+            layer.autoRule.noiseStrength = std::clamp(autoNoiseStrength, 0.0f, 1.0f);
+            layer.autoRule.weight = std::clamp(autoWeight, 0.0f, 1.0f);
+            layer.autoPaintMode = (autoPaintMode <= static_cast<unsigned int>(TerrainAutoPaintMode::AutoWithPaintExclusion))
+                ? static_cast<TerrainAutoPaintMode>(autoPaintMode)
+                : TerrainAutoPaintMode::PaintOverridesAuto;
+            layer.autoPlacement.enabled = autoPlacementEnabled != 0u;
+            layer.autoPlacement.name = layer.name;
+            layer.autoPlacement.noiseScale = std::max(autoPlacementNoiseScale, 0.0f);
+            layer.autoPlacement.noiseStrength = std::clamp(autoPlacementNoiseStrength, 0.0f, 1.0f);
+            layer.autoPlacement.globalBlendSoftness = std::max(autoPlacementBlendSoftness, 0.05f);
+            layer.autoPlacement.normalizeSlotWeights = autoPlacementNormalize != 0u;
+            layer.autoPlacement.manualInteractionMode =
+                (autoPlacementManualMode <= static_cast<unsigned int>(TerrainAutoPaintMode::AutoWithPaintExclusion))
+                    ? static_cast<TerrainAutoPaintMode>(autoPlacementManualMode)
+                    : TerrainAutoPaintMode::PaintOverridesAuto;
+            if (layer.type == TerrainLayerType::AutoPlacement)
+            {
+                layer.autoPlacement.slots.clear();
+            }
 
             if (sceneVersion >= 57u)
             {
@@ -6042,6 +6154,71 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             {
                 terrain.paintLayerUsed[layerIndex] = IsTerrainPaintLayerMeaningfullyAssigned(layer);
             }
+            continue;
+        }
+
+        if (std::strncmp(line, "TAP ", 4) == 0)
+        {
+            const char* cursor = line + 4;
+            unsigned int entityIndex = 0u;
+            unsigned int layerIndex = 0u;
+            unsigned int slotIndex = 0u;
+            char nameToken[512] = {};
+            unsigned long long materialHigh = 0ull;
+            unsigned long long materialLow = 0ull;
+            float minHeight = -100000.0f;
+            float maxHeight = 100000.0f;
+            float heightBlendRange = 20.0f;
+            float minSlopeDegrees = 0.0f;
+            float maxSlopeDegrees = 90.0f;
+            float slopeBlendRange = 8.0f;
+            float weight = 1.0f;
+
+            if (!ParseNextUInt(cursor, entityIndex)
+                || !ParseNextUInt(cursor, layerIndex)
+                || !ParseNextUInt(cursor, slotIndex)
+                || !ParseNextToken(cursor, nameToken, sizeof(nameToken))
+                || !ParseNextUInt64(cursor, materialHigh)
+                || !ParseNextUInt64(cursor, materialLow)
+                || !ParseNextFloat(cursor, minHeight)
+                || !ParseNextFloat(cursor, maxHeight)
+                || !ParseNextFloat(cursor, heightBlendRange)
+                || !ParseNextFloat(cursor, minSlopeDegrees)
+                || !ParseNextFloat(cursor, maxSlopeDegrees)
+                || !ParseNextFloat(cursor, slopeBlendRange)
+                || !ParseNextFloat(cursor, weight))
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            if (entityIndex >= records.Size()
+                || !records[entityIndex].hasTerrain
+                || layerIndex >= kMaxTerrainPaintLayers)
+            {
+                return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            TerrainMaterialLayer& layer = records[entityIndex].terrain.paintLayers[layerIndex];
+            layer.type = TerrainLayerType::AutoPlacement;
+            if (layer.autoPlacement.slots.size() <= slotIndex)
+            {
+                layer.autoPlacement.slots.resize(static_cast<usize>(slotIndex) + 1u);
+            }
+
+            TerrainAutoPlacementMaterialSlot& slot = layer.autoPlacement.slots[slotIndex];
+            slot.name = DecodeAnimatorStringToken(nameToken);
+            if (slot.name.empty())
+            {
+                slot.name = "Material";
+            }
+            slot.material = Asset::AssetID{static_cast<u64>(materialHigh), static_cast<u64>(materialLow)};
+            slot.minHeight = minHeight;
+            slot.maxHeight = std::max(maxHeight, slot.minHeight);
+            slot.heightBlendRange = std::max(heightBlendRange, 0.0f);
+            slot.minSlopeDegrees = std::clamp(minSlopeDegrees, 0.0f, 90.0f);
+            slot.maxSlopeDegrees = std::clamp(maxSlopeDegrees, slot.minSlopeDegrees, 90.0f);
+            slot.slopeBlendRange = std::clamp(slopeBlendRange, 0.0f, 90.0f);
+            slot.weight = std::clamp(weight, 0.0f, 1.0f);
             continue;
         }
 
@@ -7257,6 +7434,17 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             if (rec.terrain.splatMapResolution == 0u)
             {
                 return Result<void, SceneSerializerError>::Err(SceneSerializerError::InvalidFormat);
+            }
+
+            for (u32 layerIndex = 0u; layerIndex < kMaxTerrainPaintLayers; ++layerIndex)
+            {
+                TerrainMaterialLayer& layer = rec.terrain.paintLayers[layerIndex];
+                if (rec.terrain.paintLayerUsed[layerIndex]
+                    && layer.type == TerrainLayerType::AutoPlacement
+                    && layer.autoPlacement.slots.empty())
+                {
+                    InitializeDefaultTerrainAutoPlacementLayer(layer);
+                }
             }
 
             EnsureTerrainSplatMaps(rec.terrain);

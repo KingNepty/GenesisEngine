@@ -1,3 +1,70 @@
+## TODO - Terrain Weightmap Architecture Unification (2026-05-21)
+
+### Plan
+- [x] Add explicit terrain map storage for manual source, auto generated, manual override, and final effective maps while preserving compatibility.
+- [x] Refactor effective map regeneration to build auto weights first, then merge with manual using manual override mask and normalize.
+- [x] Update manual brush paint to use proportional redistribution + normalization and to paint manual override mask in the same footprint.
+- [x] Extend terrain debug preview modes to inspect manual/auto/override/final map data.
+- [ ] Wire optional GPU upload/debug visualization for non-final maps (final map remains the only renderer-sampled terrain weightmap).
+- [ ] Validate in-editor painting/auto interactions and update lessons/docs after behavioral verification.
+
+### Review
+- Added `autoWeightmaps` and `manualOverrideWeightmaps` to `TerrainComponent` next to existing manual `weightmaps` and final `effectiveWeightmaps`.
+- `RegenerateTerrainEffectiveWeightmaps(...)` now follows explicit stages: build `autoWeightmaps[0]`, merge with manual using override mask into `effectiveWeightmaps[0]`, then normalize.
+- `ApplyTerrainLayerPaintBrush(...)` now applies target-to-1.0 painting with proportional reduction of other manual layers and paints override mask channel R toward 1.0.
+- Terrain debug preview in editor gained modes for explicit Manual WeightMap, Auto WeightMap, and Manual Override Mask inspection.
+- Focused build validation succeeded: `cmake --build build --config Debug --target GenesisEditor`.
+
+## TODO - Auto Placement Layer Refactor (2026-05-21)
+
+### Plan
+- [x] Add explicit `ManualPaint` / `AutoPlacement` terrain layer data, with auto material slots authored as Bottom/Middle/Top for v1.
+- [x] Flatten enabled auto placement slots into the existing four terrain render/effective-weight channels without changing non-auto scenes.
+- [x] Replace selected manual-layer auto controls with selected Auto Placement layer controls, and split Add Layer into Manual Paint / Auto Placement.
+- [x] Add dirty-region effective weight regeneration, debounced editor slider updates, and debug stats for rebuild cost/coverage.
+- [x] Keep renderer and foliage/procedural grass sampling the shared effective weights, with targeted grass dirties for brush-sized changes where possible.
+- [x] Update serialization, feature docs, and regression lessons, then validate with a focused `GenesisEditor` build.
+
+### Review
+- Added `TerrainLayerType`, `TerrainAutoPlacementLayer`, and Bottom/Middle/Top default slots. Auto slots flatten into the existing four RGBA render channels for v1.
+- Terrain Paint now has separate Manual Paint Layer and Auto Placement Layer add actions. Selected auto layers expose materials, height/slope rules, noise, manual interaction, pending rebuild text, and debug stats; manual layers no longer expose old per-material auto controls.
+- Effective weights rebuild only dirty regions for sculpt/paint edits and full rebuild for auto rule changes. Auto slider edits are debounced by 200 ms before invalidating weights.
+- Terrain renderer and procedural grass/foliage sampling continue to use shared effective weights; procedural grass marks only tiles overlapping pending effective-weight regions when possible.
+- Scene format v69 serializes auto placement layers/slots. Legacy per-manual-layer auto rules load disabled to avoid changing existing scenes.
+- Validation: `cmake --build build --config Debug --target GenesisEditor -- /m:1` succeeded.
+
+## TODO - Auto Terrain Layers (2026-05-21)
+
+### Plan
+- [x] Add terrain auto-layer rule data, effective weightmaps, and dirty helpers.
+- [x] Generate CPU effective weights from height, slope, noise, manual paint, and merge modes.
+- [x] Route terrain rendering, foliage filters, and procedural grass masks through effective weights.
+- [x] Add Terrain Paint auto-placement UI, debug previews, and serialization.
+- [x] Validate with focused `GenesisEditor` build.
+
+### Review
+- Added per-layer auto placement rules and merge modes, with runtime effective weightmaps generated from manual paint plus height/slope/noise auto weights.
+- Terrain rendering, procedural grass GPU masks, procedural grass CPU snapshots, and foliage placement layer filters now consume effective terrain weights.
+- Terrain Paint exposes Auto Placement controls and debug preview modes for auto masks/manual/final weights.
+- Scene format v68 serializes auto placement fields; older scenes load with auto placement disabled.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Terrain Paint Shared Card Migration (2026-05-21)
+
+### Plan
+- [x] Replace Terrain Paint's terrain-only cards with shared inspector sections.
+- [x] Convert Brush, Active Layer, Layers, Add Layer, and Debug into the shared layout language.
+- [x] Remove terrain-only UI helpers that become dead code.
+- [x] Validate with focused `GenesisEditor` build.
+
+### Review
+- Terrain Paint now uses shared inspector sections for Brush, Active Layer, Layers, Add Layer, and Debug.
+- Brush size/strength/falloff use the shared property grid, and brush shape uses shared preset chips.
+- Active layer scalar controls now use aligned property rows while preserving material preview/picker, visibility, lock, and channel helper text.
+- Layer rows keep thumbnails and selection/remove behavior, with selected accent colors aligned to the shared blue card language.
+- Removed dead terrain-only card/slider/chip helpers.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 ## TODO - Editor ImGui Layout Standardization (2026-05-21)
 
 ### Plan
