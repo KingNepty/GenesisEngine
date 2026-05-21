@@ -363,12 +363,14 @@ static ECS::Entity CreatePrimitive(ECS::Registry& registry, Scene::MeshGeometryT
 
 // ── HierarchyPanel::Draw ────────────────────────────────────────────────────
 
-void HierarchyPanel::Draw(EditorState& state,
-                           Runtime::EngineContext& ctx,
-                           UndoRedoSystem& undoRedo,
+bool HierarchyPanel::Draw(PanelDrawContext& ctx,
                            bool* pOpen)
 {
-    ImGui::Begin("Hierarchy", pOpen);
+    if (!ImGui::Begin("Hierarchy", pOpen))
+    {
+        ImGui::End();
+        return false;
+    }
 
     ECS::Registry& registry = *ctx.registry;
     const auto& archetypes = registry.GetArchetypes();
@@ -416,29 +418,29 @@ void HierarchyPanel::Draw(EditorState& state,
     // Pass 2: render root entities as tree nodes.
     for (usize i = 0; i < g_hierarchyFrameCache.roots.size(); ++i)
     {
-        DrawEntityNode(g_hierarchyFrameCache.roots[i], state, registry, ctx);
+        DrawEntityNode(g_hierarchyFrameCache.roots[i], ctx);
     }
 
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
-        && state.HasSelection()
-        && registry.IsAlive(state.selectedEntity)
-        && state.selectedSubMeshIndex == EditorState::kInvalidSubMeshIndex
+        && ctx.editorState.HasSelection()
+        && registry.IsAlive(ctx.editorState.selectedEntity)
+        && ctx.editorState.selectedSubMeshIndex == EditorState::kInvalidSubMeshIndex
         && ImGui::IsKeyPressed(ImGuiKey_F2, false))
     {
-        BeginRenameEntity(state.selectedEntity, registry);
+        BeginRenameEntity(ctx.editorState.selectedEntity, registry);
     }
 
     // Click on empty space to deselect.
     if (ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered())
     {
-        state.ClearSelection();
+        ctx.editorState.ClearSelection();
     }
 
     // Background right-click context menu.
     if (ImGui::BeginPopupContextWindow("HierarchyCtx",
             ImGuiPopupFlags_NoOpenOverItems | ImGuiPopupFlags_MouseButtonRight))
     {
-        DrawContextMenu(state, ctx, undoRedo);
+        DrawContextMenu(ctx);
         ImGui::EndPopup();
     }
 
@@ -447,28 +449,28 @@ void HierarchyPanel::Draw(EditorState& state,
     // Process deferred delete.
     if (m_requestDelete)
     {
-        if (state.HasSelection() && registry.IsAlive(state.selectedEntity))
+        if (ctx.editorState.HasSelection() && registry.IsAlive(ctx.editorState.selectedEntity))
         {
             auto* cmd = new DeleteEntityCommand();
             cmd->registry = &registry;
-            cmd->entity = state.selectedEntity;
-            undoRedo.Execute(cmd);
-            state.ClearSelection();
+            cmd->entity = ctx.editorState.selectedEntity;
+            ctx.undoRedo.Execute(cmd);
+            ctx.editorState.ClearSelection();
         }
 
         m_requestDelete = false;
     }
 
     ImGui::End();
+    return false;
 }
 
 // ── HierarchyPanel::DrawEntityNode ──────────────────────────────────────────
 
 void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
-                                     EditorState& state,
-                                     ECS::Registry& registry,
-                                     Runtime::EngineContext& ctx)
+                                     PanelDrawContext& ctx)
 {
+    ECS::Registry& registry = *ctx.registry;
     char label[128];
     BuildEntityLabel(label, sizeof(label), entity, registry);
 
@@ -480,7 +482,7 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
     ResolvedSubMeshHierarchy subMeshHierarchy{};
     if (mesh != nullptr)
     {
-        subMeshHierarchy = ResolveSubMeshHierarchy(*mesh, ctx);
+        subMeshHierarchy = ResolveSubMeshHierarchy(*mesh, ctx.engineContext);
     }
 
     const u32 virtualSubMeshCount = subMeshHierarchy.count;
@@ -494,7 +496,7 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
     {
         flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     }
-    if (state.selectedEntity == entity)
+    if (ctx.editorState.selectedEntity == entity)
     {
         flags |= ImGuiTreeNodeFlags_Selected;
     }
@@ -506,8 +508,8 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
     // Click to select.
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
     {
-        state.selectedEntity = entity;
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = entity;
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
 
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -518,8 +520,8 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
     // Per-entity right-click popup.
     if (ImGui::BeginPopupContextItem())
     {
-        state.selectedEntity = entity;
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = entity;
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
         if (ImGui::MenuItem("Rename", "F2"))
         {
             BeginRenameEntity(entity, registry);
@@ -580,7 +582,7 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
         {
             for (usize i = 0; i < entityChildrenIt->second.size(); ++i)
             {
-                DrawEntityNode(entityChildrenIt->second[i], state, registry, ctx);
+                DrawEntityNode(entityChildrenIt->second[i], ctx);
             }
         }
 
@@ -591,7 +593,7 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
                 ImGuiTreeNodeFlags subFlags = ImGuiTreeNodeFlags_Leaf
                                             | ImGuiTreeNodeFlags_NoTreePushOnOpen
                                             | ImGuiTreeNodeFlags_SpanAvailWidth;
-                if (state.selectedEntity == entity && state.selectedSubMeshIndex == subMeshIndex)
+                if (ctx.editorState.selectedEntity == entity && ctx.editorState.selectedSubMeshIndex == subMeshIndex)
                 {
                     subFlags |= ImGuiTreeNodeFlags_Selected;
                 }
@@ -607,8 +609,8 @@ void HierarchyPanel::DrawEntityNode(ECS::Entity entity,
 
                 if (ImGui::IsItemClicked())
                 {
-                    state.selectedEntity = entity;
-                    state.selectedSubMeshIndex = subMeshIndex;
+                    ctx.editorState.selectedEntity = entity;
+                    ctx.editorState.selectedSubMeshIndex = subMeshIndex;
                 }
             }
         }
@@ -692,9 +694,7 @@ void HierarchyPanel::DrawRenamePopup(ECS::Registry& registry)
 
 // ── HierarchyPanel::DrawContextMenu ─────────────────────────────────────────
 
-void HierarchyPanel::DrawContextMenu(EditorState& state,
-                                      Runtime::EngineContext& ctx,
-                                      UndoRedoSystem& /*undoRedo*/)
+void HierarchyPanel::DrawContextMenu(PanelDrawContext& ctx)
 {
     ECS::Registry& registry = *ctx.registry;
 
@@ -703,44 +703,44 @@ void HierarchyPanel::DrawContextMenu(EditorState& state,
         ECS::Entity e = registry.CreateEntity();
         registry.AddComponent<Scene::TransformComponent>(e);
         AssignUniqueEntityName(e, registry, "Entity");
-        state.selectedEntity = e;
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = e;
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
 
     ImGui::Separator();
 
     if (ImGui::MenuItem("Create Cube"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cube);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cube);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
     if (ImGui::MenuItem("Create Plane"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Plane);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Plane);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
     if (ImGui::MenuItem("Create Sphere"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Sphere);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Sphere);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
     if (ImGui::MenuItem("Create Cylinder"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cylinder);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cylinder);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
     if (ImGui::MenuItem("Create Cone"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cone);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Cone);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
     if (ImGui::MenuItem("Create Capsule"))
     {
-        state.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Capsule);
-        state.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
+        ctx.editorState.selectedEntity = CreatePrimitive(registry, Scene::MeshGeometryType::Capsule);
+        ctx.editorState.selectedSubMeshIndex = EditorState::kInvalidSubMeshIndex;
     }
 
-    if (state.HasSelection())
+    if (ctx.editorState.HasSelection())
     {
         ImGui::Separator();
         if (ImGui::MenuItem("Delete"))

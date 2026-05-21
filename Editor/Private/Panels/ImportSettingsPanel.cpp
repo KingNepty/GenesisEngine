@@ -61,7 +61,7 @@ void ImportSettingsPanel::SetAssetPath(StringView path)
     }
 }
 
-bool ImportSettingsPanel::Draw(Asset::AssetImporter* importer, bool* pOpen)
+bool ImportSettingsPanel::Draw(PanelDrawContext& /*ctx*/, bool* pOpen, Asset::AssetImporter* importer)
 {
     bool reimportRequested = false;
 

@@ -16,6 +16,7 @@
 #include <Genesis/Editor/GizmoRenderer.h>
 #include <Genesis/Editor/SubMeshProxy.h>
 #include <Genesis/Editor/EditorPreferences.h>
+#include <Genesis/Editor/PanelId.h>
 #include <Genesis/Editor/Panels/HierarchyPanel.h>
 #include <Genesis/Editor/Panels/InspectorPanel.h>
 #include <Genesis/Editor/Panels/ViewportPanel.h>
@@ -521,19 +522,14 @@ private:
     ProfilerPanel       m_profilerPanel;
 
     // ── Panel Visibility ────────────────────────────────────────────────
-    bool m_showHierarchyPanel = true;
-    bool m_showInspectorPanel = true;
-    bool m_showViewportPanel = true;
-    bool m_showConsolePanel = true;
-    bool m_showAssetBrowserPanel = true;
-    bool m_showMaterialEditorPanel = true;
-    bool m_showAnimationSystemPanel = true;
-    bool m_showTerrainPanel = false;
-    bool m_showFoliagePanel = false;
-    bool m_showRenderSettingsPanel = true;
-    bool m_showPostProcessSettingsPanel = true;
-    bool m_showImportSettingsPanel = true;
-    bool m_showProfilerPanel = true;
+    bool m_panelVisible[static_cast<usize>(PanelId::Count)] = {
+        true,  true,  true,  true,  true,  true,  true,  // Hierarchy through AnimationSystem
+        true,  true,  true,  true,  false, false, true    // RenderSettings through Preferences
+    };
+
+    [[nodiscard]] bool& PanelVisible(PanelId id) { return m_panelVisible[static_cast<usize>(id)]; }
+    [[nodiscard]] const bool& PanelVisible(PanelId id) const { return m_panelVisible[static_cast<usize>(id)]; }
+
     bool m_showCameraPlanes = false;
     EditorToolbarTool m_activeToolbarTool = EditorToolbarTool::Selection;
     Render::EditorViewportDebugView m_viewportDebugView = static_cast<Render::EditorViewportDebugView>(0);

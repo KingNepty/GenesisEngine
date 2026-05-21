@@ -7,17 +7,15 @@
 #include <Genesis/Core/Math/Vec2.h>
 #include <Genesis/Asset/AssetID.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <vector>
 
-namespace Genesis::ECS { class Registry; }
 namespace Genesis::Asset { class AssetDatabase; }
 
 namespace Genesis::Editor
 {
-
-struct EditorState;
 
 class AnimationGraphPanel
 {
@@ -26,8 +24,8 @@ public:
     ~AnimationGraphPanel() = default;
 
     [[nodiscard]] bool OpenAnimatorAssetFromPath(const char* assetPath,
-                                                 const char* projectRoot,
-                                                 const Asset::AssetDatabase* assetDatabase);
+                                                  const char* projectRoot,
+                                                  const Asset::AssetDatabase* assetDatabase);
     void UseSelectedEntityAnimator();
 
     [[nodiscard]] bool HasStandaloneAnimator() const { return m_hasStandaloneAnimator; }
@@ -36,13 +34,13 @@ public:
         return m_hasStandaloneAnimator ? &m_standaloneAnimator : nullptr;
     }
 
-    void Draw(EditorState& state,
-              ECS::Registry& registry,
-              const Asset::AssetDatabase* assetDatabase,
-              bool* pOpen = nullptr);
-    void DrawContent(EditorState& state,
-                     ECS::Registry& registry,
-                     const Asset::AssetDatabase* assetDatabase);
+    /// @brief Draws the animation graph panel with its own ImGui window.
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen = nullptr);
+
+    /// @brief Draws content into an existing ImGui window (for embedding).
+    /// Caller owns Begin/End.
+    void DrawContent(PanelDrawContext& ctx);
 
 private:
     u32 m_layoutOwnerIndex = kInvalidIndex;

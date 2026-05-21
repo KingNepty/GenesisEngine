@@ -571,14 +571,19 @@ bool MaterialEditorPanel::ConsumeSavedMaterialUpdate(Asset::AssetID& outMaterial
     return true;
 }
 
-void MaterialEditorPanel::Draw(EditorState& state,
-                               ECS::Registry& registry,
-                               UndoRedoSystem& undoRedo,
-                               const Asset::AssetDatabase* assetDatabase,
-                               const char* projectRoot,
-                               bool* pOpen)
+bool MaterialEditorPanel::Draw(PanelDrawContext& ctx, bool* pOpen)
 {
-    ImGui::Begin("Material Editor", pOpen);
+    if (!ImGui::Begin("Material Editor", pOpen))
+    {
+        ImGui::End();
+        return false;
+    }
+
+    ECS::Registry& registry = *ctx.registry;
+    UndoRedoSystem& undoRedo = ctx.undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
+    EditorState& state = ctx.editorState;
 
     if (m_hasStandaloneMaterial)
     {
@@ -628,14 +633,14 @@ void MaterialEditorPanel::Draw(EditorState& state,
         }
 
         ImGui::End();
-        return;
+        return false;
     }
 
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("No entity selected");
         ImGui::End();
-        return;
+        return false;
     }
 
     ECS::Entity entity = state.selectedEntity;
@@ -653,7 +658,7 @@ void MaterialEditorPanel::Draw(EditorState& state,
         }
 
         ImGui::End();
-        return;
+        return false;
     }
 
     DrawMaterialFields(*material, assetDatabase);
@@ -708,6 +713,7 @@ void MaterialEditorPanel::Draw(EditorState& state,
     }
 
     ImGui::End();
+    return false;
 }
 
 } // namespace Genesis::Editor

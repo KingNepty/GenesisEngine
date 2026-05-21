@@ -35,10 +35,17 @@ namespace
 
 } // namespace
 
-bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedEntity, bool* pOpen)
+bool RenderSettingsPanel::Draw(PanelDrawContext& ctx, bool* pOpen, ECS::Entity* outCreatedEntity)
 {
     bool changed = false;
-    ImGui::Begin("Render Settings", pOpen);
+
+    if (!ImGui::Begin("Render Settings", pOpen))
+    {
+        ImGui::End();
+        return changed;
+    }
+
+    ECS::Registry& registry = *ctx.registry;
 
     if (outCreatedEntity != nullptr)
     {
@@ -315,11 +322,6 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedE
 
     ImGui::End();
     return changed;
-}
-
-bool RenderSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
-{
-    return Draw(registry, nullptr, pOpen);
 }
 
 } // namespace Genesis::Editor

@@ -5,6 +5,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/ECS/Entity.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 
 #include <unordered_map>
 #include <vector>
@@ -54,31 +55,24 @@ public:
     };
 
     /// @brief Draws the inspector panel for the selected entity.
-    /// @param state    Editor state (selected entity).
-    /// @param registry ECS registry.
-    /// @param undoRedo Undo/redo system.
-    void Draw(EditorState& state,
-              ECS::Registry& registry,
-              UndoRedoSystem& undoRedo,
-              const Asset::AssetDatabase* assetDatabase = nullptr,
-              const char* projectRoot = nullptr,
-              MaterialEditorPanel* pMaterialEditorPanel = nullptr,
-              bool* pShowMaterialEditor = nullptr,
-              bool* pOpen = nullptr);
+    /// @param ctx      Panel draw context (contains editor state, registry, undo/redo, etc.).
+    /// @param pMaterialEditorPanel Optional material editor panel for opening materials from inspector.
+    /// @param pShowMaterialEditor  Optional flag to show the material editor.
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx,
+                            bool* pOpen = nullptr,
+                            MaterialEditorPanel* pMaterialEditorPanel = nullptr,
+                            bool* pShowMaterialEditor = nullptr);
 
 private:
     void DrawOrderedComponents(ECS::Entity entity,
-                               EditorState& state,
-                               ECS::Registry& registry,
-                               UndoRedoSystem& undoRedo,
-                               const Asset::AssetDatabase* assetDatabase,
-                               const char* projectRoot,
-                               MaterialEditorPanel* pMaterialEditorPanel,
-                               bool* pShowMaterialEditor);
+                                PanelDrawContext& ctx,
+                                MaterialEditorPanel* pMaterialEditorPanel,
+                                bool* pShowMaterialEditor);
 
     void DrawAddComponentUI(ECS::Entity entity,
-                            ECS::Registry& registry,
-                            UndoRedoSystem& undoRedo);
+                             ECS::Registry& registry,
+                             UndoRedoSystem& undoRedo);
 
     bool BeginOrderedComponentSection(ECS::Entity entity,
                                       ECS::Registry& registry,
@@ -111,11 +105,7 @@ private:
                                 UndoRedoSystem& undoRedo);
 
     void DrawMeshComponent(ECS::Entity entity,
-                           EditorState& state,
-                           ECS::Registry& registry,
-                           UndoRedoSystem& undoRedo,
-                           const Asset::AssetDatabase* assetDatabase,
-                           const char* projectRoot,
+                           PanelDrawContext& ctx,
                            MaterialEditorPanel* pMaterialEditorPanel,
                            bool* pShowMaterialEditor);
 
@@ -146,13 +136,12 @@ private:
     void DrawAnimationPlayerComponent(ECS::Entity entity,
                                       ECS::Registry& registry,
                                       UndoRedoSystem& undoRedo,
-                                      const Asset::AssetDatabase* assetDatabase);
+                                      const PanelDrawContext& ctx);
 
     void DrawAnimatorComponent(ECS::Entity entity,
                                ECS::Registry& registry,
                                UndoRedoSystem& undoRedo,
-                               const Asset::AssetDatabase* assetDatabase,
-                               const char* projectRoot);
+                               const PanelDrawContext& ctx);
 
     void DrawCharacterControllerComponent(ECS::Entity entity,
                                           ECS::Registry& registry,
@@ -178,13 +167,12 @@ private:
     void DrawParticleSystemComponent(ECS::Entity entity,
                                      ECS::Registry& registry,
                                      UndoRedoSystem& undoRedo,
-                                     const Asset::AssetDatabase* assetDatabase);
+                                     const PanelDrawContext& ctx);
 
     void DrawScriptComponent(ECS::Entity entity,
                              ECS::Registry& registry,
                              UndoRedoSystem& undoRedo,
-                             const Asset::AssetDatabase* assetDatabase,
-                             const char* projectRoot);
+                             const PanelDrawContext& ctx);
 
     void DrawColliderComponent(ECS::Entity entity,
                                ECS::Registry& registry,

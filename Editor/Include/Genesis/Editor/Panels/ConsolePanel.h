@@ -5,6 +5,7 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Log/Log.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 
 namespace Genesis::Editor
 {
@@ -21,7 +22,8 @@ public:
     ~ConsolePanel() = default;
 
     /// @brief Draws the console panel.
-    void Draw(bool* pOpen = nullptr);
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen = nullptr);
 
     /// @brief Clears all captured log entries.
     void Clear();

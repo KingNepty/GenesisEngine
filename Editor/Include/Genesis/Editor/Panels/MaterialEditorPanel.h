@@ -5,15 +5,13 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Scene/MaterialComponent.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 
 namespace Genesis::ECS { class Registry; }
 namespace Genesis::Asset { class AssetDatabase; }
 
 namespace Genesis::Editor
 {
-
-struct EditorState;
-class UndoRedoSystem;
 
 class MaterialEditorPanel
 {
@@ -26,17 +24,15 @@ public:
     /// @param projectRoot Optional absolute project root used when assetPath is relative.
     /// @return true if the material file was loaded and is editable.
     [[nodiscard]] bool OpenMaterialAssetFromPath(const char* assetPath,
-                                                 const char* projectRoot = nullptr);
+                                                  const char* projectRoot = nullptr);
 
     /// @brief Exits standalone .gmat editing and switches back to selected entity material editing.
     void UseSelectedEntityMaterial();
 
-    void Draw(EditorState& state,
-              ECS::Registry& registry,
-              UndoRedoSystem& undoRedo,
-              const Asset::AssetDatabase* assetDatabase = nullptr,
-              const char* projectRoot = nullptr,
-              bool* pOpen = nullptr);
+    /// @brief Draws the material editor panel.
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx,
+                            bool* pOpen = nullptr);
 
     [[nodiscard]] bool TryGetLiveOverrideForAsset(Asset::AssetID materialAssetId,
                                                   Scene::MaterialComponent& outMaterial) const;

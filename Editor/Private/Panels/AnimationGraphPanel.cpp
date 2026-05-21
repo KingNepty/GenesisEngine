@@ -1,4 +1,4 @@
-﻿/// @file AnimationGraphPanel.cpp
+/// @file AnimationGraphPanel.cpp
 /// @brief Animator graph visualization panel implementation.
 
 #include <Genesis/Editor/Panels/AnimationGraphPanel.h>
@@ -1444,20 +1444,18 @@ void DrawArrowHead(ImDrawList* drawList,
 
 } // namespace
 
-void AnimationGraphPanel::Draw(EditorState& state,
-                               ECS::Registry& registry,
-                               const Asset::AssetDatabase* assetDatabase,
-                               bool* pOpen)
+bool AnimationGraphPanel::Draw(PanelDrawContext& ctx, bool* pOpen)
 {
     if (!ImGui::Begin("Animation System", pOpen))
     {
         ImGui::End();
-        return;
+        return false;
     }
 
-    DrawContent(state, registry, assetDatabase);
+    DrawContent(ctx);
 
     ImGui::End();
+    return false;
 }
 
 bool AnimationGraphPanel::OpenAnimatorAssetFromPath(const char* assetPath,
@@ -1517,10 +1515,11 @@ void AnimationGraphPanel::UseSelectedEntityAnimator()
     m_standaloneAnimatorPath[0] = '\0';
 }
 
-void AnimationGraphPanel::DrawContent(EditorState& state,
-                                      ECS::Registry& registry,
-                                      const Asset::AssetDatabase* assetDatabase)
+void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
 {
+    ECS::Registry& registry = *ctx.registry;
+    EditorState& state = ctx.editorState;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
     ECS::Entity entity{};
     Scene::AnimatorComponent* animator = nullptr;
     if (m_hasStandaloneAnimator)

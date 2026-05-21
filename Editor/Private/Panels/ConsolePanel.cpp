@@ -42,9 +42,13 @@ static const char* GetSeverityTag(Core::Log::Severity severity)
 
 // ── ConsolePanel::Draw ──────────────────────────────────────────────────────
 
-void ConsolePanel::Draw(bool* pOpen)
+bool ConsolePanel::Draw(PanelDrawContext& /*ctx*/, bool* pOpen)
 {
-    ImGui::Begin("Console", pOpen);
+    if (!ImGui::Begin("Console", pOpen))
+    {
+        ImGui::End();
+        return false;
+    }
 
     // ── Toolbar ─────────────────────────────────────────────────────────
     if (ImGui::SmallButton("Clear"))
@@ -135,6 +139,7 @@ void ConsolePanel::Draw(bool* pOpen)
 
     ImGui::EndChild();
     ImGui::End();
+    return false;
 }
 
 // ── ConsolePanel::Clear ─────────────────────────────────────────────────────

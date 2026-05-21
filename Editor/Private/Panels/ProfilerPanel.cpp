@@ -45,12 +45,12 @@ void DrawMetric(const char* label, const std::vector<Runtime::ProfileSample>& sa
 
 } // namespace
 
-void ProfilerPanel::Draw(const Runtime::EngineContext& /*ctx*/, bool* pOpen)
+bool ProfilerPanel::Draw(PanelDrawContext& /*ctx*/, bool* pOpen)
 {
     if (!ImGui::Begin("Profiler", pOpen))
     {
         ImGui::End();
-        return;
+        return false;
     }
 
     Runtime::ProfilerManager& profiler = Runtime::ProfilerManager::Get();
@@ -58,7 +58,7 @@ void ProfilerPanel::Draw(const Runtime::EngineContext& /*ctx*/, bool* pOpen)
     {
         ImGui::TextDisabled("No profiler data yet");
         ImGui::End();
-        return;
+        return false;
     }
 
     const Runtime::FrameProfileData& frame = profiler.GetLatestFrameData();

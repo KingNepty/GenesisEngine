@@ -1,3 +1,32 @@
+## TODO - UI Panel Harmonization (Phase 1 - EditorApp Refactor) (2026-05-21)
+
+### Plan
+- [ ] Create `PanelDrawContext` header: bundles EditorState, Registry, EngineContext, UndoRedoSystem, AssetDatabase*, projectRoot.
+- [ ] Create `PanelId` header: enum class with one entry per panel (Hierarchy, Inspector, Viewport, Console, AssetBrowser, MaterialEditor, AnimationGraph, AnimatorStateMachine, AnimatorBlendTree, RenderSettings, PostProcessSettings, ImportSettings, Profiler, Terrain, Foliage, Preferences).
+- [ ] Standardize all 13 panel `Draw()` signatures: `bool Draw(PanelDrawContext& ctx, bool* pOpen, /* ... extra per-panel params */)`.
+- [ ] Standardize Begin/End guard pattern in every panel .cpp: `if (!ImGui::Begin(title, pOpen)) { ImGui::End(); return false; }` … `ImGui::End(); return m_dirty;`.
+- [ ] Centralize visibility bools in EditorApp.h: replace 13 standalone `bool m_showXxxPanel` with `bool m_panelVisible[(usize)PanelId::Count]`.
+- [ ] Restructure draw loop in EditorApp.cpp to iterate panel IDs, update Window menu to use PanelId.
+- [ ] Phase 2 (separate PR): define `IPanel` interface, panels inherit, EditorApp stores `UniquePtr<IPanel>` polymorphically.
+
+### Review
+- Created `PanelDrawContext` (`Editor/Include/Genesis/Editor/PanelDrawContext.h`) bundling EditorState, Registry*, EngineContext, UndoRedoSystem, AssetDatabase*, projectRoot.
+- Created `PanelId` enum (`Editor/Include/Genesis/Editor/PanelId.h`) with 14 entries including Terrain, Foliage, Preferences for completeness.
+- Standardized all 13 panel class `Draw()` signatures to return `[[nodiscard]] bool` with `(PanelDrawContext& ctx, bool* pOpen, /* ... extra per-panel params */)`.
+- Added consistent `if (!ImGui::Begin(title, pOpen)) { ImGui::End(); return false; }` guard to every panel (ConsolePanel, ProfilerPanel, HierarchyPanel, ViewportPanel, MaterialEditorPanel, RenderSettingsPanel, PostProcessSettingsPanel).
+- InspectorPanel, AssetBrowserPanel already had guards; signatures updated to PanelDrawContext.
+- Animation panels (`AnimationGraphPanel`, `AnimatorBlendTreePanel`, `AnimatorStateMachinePanel`) kept `DrawContent()` for the AnimationSystem composite window case; `DrawContent()` now takes `PanelDrawContext&`.
+- Centralized 13 visibility bools into `bool m_panelVisible[(usize)PanelId::Count]` with `PanelVisible(PanelId)` inline helper in `EditorApp.h`.
+- Restructured draw loop: single `PanelDrawContext panelCtx` created at top; all panel calls use the shared context; registry-null guard wraps only registry-dependent panels.
+- Window menu toggles and preferences serialization migrated to `PanelVisible(PanelId::Xxx)`.
+- Removed duplicate `DrawAddComponentUI` declaration from `InspectorPanel.h` (pre-existing bug).
+- Fixed `ViewportPanel.cpp` to pass `ctx.engineContext` to `InstantiatePrefabAtPosition` and `Gizmos::Draw` (now that `ctx` is `PanelDrawContext&`, not `EngineContext&`).
+- `PanelDrawContext::registry` is `ECS::Registry*` (pointer), allowing panels that don't need it to work without a loaded scene.
+- Build validation: `cmake --build build --config Debug --target GenesisEditor` succeeded with zero errors.
+- Phase 2 (IPanel interface, polymorphic storage) deferred to a separate PR.
+
+---
+
 ## TODO - Terrain Weightmap Architecture Unification (2026-05-21)
 
 ### Plan

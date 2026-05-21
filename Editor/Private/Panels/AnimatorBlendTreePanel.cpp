@@ -803,26 +803,25 @@ struct Blend2DBounds
 
 } // namespace
 
-void AnimatorBlendTreePanel::Draw(EditorState& state,
-                                  ECS::Registry& registry,
-                                  const Asset::AssetDatabase* assetDatabase,
-                                  bool* pOpen)
+bool AnimatorBlendTreePanel::Draw(PanelDrawContext& ctx, bool* pOpen)
 {
     if (!ImGui::Begin("Animator Blend Tree", pOpen))
     {
         ImGui::End();
-        return;
+        return false;
     }
 
-    DrawContent(state, registry, assetDatabase);
+    DrawContent(ctx);
 
     ImGui::End();
+    return false;
 }
 
-void AnimatorBlendTreePanel::DrawContent(EditorState& state,
-                                         ECS::Registry& registry,
-                                         const Asset::AssetDatabase* assetDatabase)
+void AnimatorBlendTreePanel::DrawContent(PanelDrawContext& ctx)
 {
+    EditorState& state = ctx.editorState;
+    ECS::Registry& registry = *ctx.registry;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("Select an entity to edit blend trees.");

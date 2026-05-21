@@ -1151,19 +1151,16 @@ bool AssetBrowserPanel::ConsumeOpenAnimationSystemRequest()
     return requested;
 }
 
-void AssetBrowserPanel::Draw(
-    EditorState& state,
-    Runtime::EngineContext& ctx,
-    Asset::AssetImporter* importer,
-    Platform::FileWatcher* watcher,
-    bool* pOpen)
+bool AssetBrowserPanel::Draw(PanelDrawContext& ctx, bool* pOpen, Asset::AssetImporter* importer, Platform::FileWatcher* watcher)
 {
     (void)watcher;
+    EditorState& state = ctx.editorState;
+    ECS::Registry* registry = ctx.engineContext.registry;
 
     if (!ImGui::Begin("Asset Browser", pOpen))
     {
         ImGui::End();
-        return;
+        return false;
     }
 
     if (!m_initialized)
@@ -1171,7 +1168,7 @@ void AssetBrowserPanel::Draw(
         ImGui::TextDisabled("Asset browser not initialized.");
         ImGui::TextDisabled("Set project asset directory to enable.");
         ImGui::End();
-        return;
+        return false;
     }
 
     EnsurePreviewSystems(ctx);
@@ -1248,12 +1245,13 @@ void AssetBrowserPanel::Draw(
     ImGui::SameLine();
 
     ImGui::BeginChild("ContentArea", ImVec2(0, 0), ImGuiChildFlags_None);
-    DrawContentArea(state, ctx, importer);
-    DrawContextMenu(state, importer);
+    DrawContentArea(ctx, importer);
+    DrawContextMenu(ctx, importer);
     DrawRenamePopup(importer);
     ImGui::EndChild();
 
     ImGui::End();
+    return false;
 }
 
 void AssetBrowserPanel::Refresh()
@@ -2001,24 +1999,26 @@ bool AssetBrowserPanel::ConsumeImportAssetsRequest(char* outDirectory, usize out
     return true;
 }
 
-void AssetBrowserPanel::EnsurePreviewSystems(Runtime::EngineContext& ctx)
+void AssetBrowserPanel::EnsurePreviewSystems(PanelDrawContext& ctx)
 {
-    if (ctx.renderer == nullptr)
+    EditorState& state = ctx.editorState;
+
+    if (ctx.engineContext.renderer == nullptr)
     {
         return;
     }
 
     if (!m_iconManager.IsInitialized())
     {
-        static_cast<void>(m_iconManager.Initialize(*ctx.renderer, ctx.projectRootPath));
+        static_cast<void>(m_iconManager.Initialize(*ctx.engineContext.renderer, ctx.engineContext.projectRootPath));
     }
 
-    m_previewRenderer.Configure(ctx.renderer, m_assetDatabase, ctx.projectRootPath);
+    m_previewRenderer.Configure(ctx.engineContext.renderer, m_assetDatabase, ctx.engineContext.projectRootPath);
     m_thumbnailMaterialResolver.Configure(
         m_assetDatabase,
-        ctx.assetRegistry,
-        ctx.assetLoader,
-        ctx.projectRootPath);
+        ctx.engineContext.assetRegistry,
+        ctx.engineContext.assetLoader,
+        ctx.engineContext.projectRootPath);
 }
 
 void AssetBrowserPanel::InvalidatePreviewCaches()
@@ -2030,15 +2030,17 @@ void AssetBrowserPanel::InvalidatePreviewCaches()
 }
 
 void* AssetBrowserPanel::ResolveEntryPreviewTexture(const AssetBrowserEntry& entry,
-                                                    Runtime::EngineContext& ctx)
+                                                    PanelDrawContext& ctx)
 {
+    EditorState& state = ctx.editorState;
+
     if (entry.isDirectory)
     {
         return nullptr;
     }
 
     if (entry.assetType == Asset::GenaAssetType::Texture
-        && ctx.renderer != nullptr)
+        && ctx.engineContext.renderer != nullptr)
     {
         const u64 cacheKey = entry.assetId.IsValid()
             ? BuildAssetKey(entry.assetId)
@@ -2071,7 +2073,7 @@ void* AssetBrowserPanel::ResolveEntryPreviewTexture(const AssetBrowserEntry& ent
 
         static_cast<void>(TryUploadImageThumbnailFromSource(
             entry,
-            *ctx.renderer,
+            *ctx.engineContext.renderer,
             cacheEntry.textureId,
             cacheEntry.textureIndex));
         cacheEntry.valid = (cacheEntry.textureId != nullptr);
@@ -2080,10 +2082,10 @@ void* AssetBrowserPanel::ResolveEntryPreviewTexture(const AssetBrowserEntry& ent
         {
             u32 textureIndex = 0;
             if (!cacheEntry.valid
-                && m_thumbnailMaterialResolver.TryResolveTextureIndex(entry.assetId, *ctx.renderer, textureIndex))
+                && m_thumbnailMaterialResolver.TryResolveTextureIndex(entry.assetId, *ctx.engineContext.renderer, textureIndex))
             {
                 void* textureId = nullptr;
-                if (ctx.renderer->TryGetRuntimeTextureImGuiId(textureIndex, textureId) && textureId != nullptr)
+                if (ctx.engineContext.renderer->TryGetRuntimeTextureImGuiId(textureIndex, textureId) && textureId != nullptr)
                 {
                     cacheEntry.textureId = textureId;
                     cacheEntry.textureIndex = textureIndex;
@@ -2916,11 +2918,10 @@ void AssetBrowserPanel::DrawDirectoryTreeNode(StringView dirPath,
     }
 }
 
-void AssetBrowserPanel::DrawContentArea(
-    EditorState& state,
-    Runtime::EngineContext& ctx,
-    Asset::AssetImporter* importer)
+void AssetBrowserPanel::DrawContentArea(PanelDrawContext& ctx, Asset::AssetImporter* importer)
 {
+    EditorState& state = ctx.editorState;
+
     if (m_entryCount == 0)
     {
         ImGui::TextDisabled("(empty directory)");
@@ -2942,7 +2943,7 @@ void AssetBrowserPanel::DrawContentArea(
                 continue;
             }
 
-            DrawAssetEntry(entry, state, ctx, importer);
+            DrawAssetEntry(entry, ctx, importer);
         }
     }
     else
@@ -3266,10 +3267,11 @@ void AssetBrowserPanel::DrawContentArea(
 
 void AssetBrowserPanel::DrawAssetEntry(
     const AssetBrowserEntry& entry,
-    EditorState& /*state*/,
-    Runtime::EngineContext& ctx,
+    PanelDrawContext& ctx,
     Asset::AssetImporter* importer)
 {
+    EditorState& state = ctx.editorState;
+
     ImGui::PushID(entry.relativePath);
 
     // List view mode: icon/preview + single line label.
@@ -3415,8 +3417,10 @@ void AssetBrowserPanel::DrawBreadcrumbs()
     }
 }
 
-void AssetBrowserPanel::DrawContextMenu(EditorState& state, Asset::AssetImporter* importer)
+void AssetBrowserPanel::DrawContextMenu(PanelDrawContext& ctx, Asset::AssetImporter* importer)
 {
+    EditorState& state = ctx.editorState;
+
     if (ImGui::BeginPopupContextWindow("AssetBrowserContext", ImGuiPopupFlags_NoOpenOverItems | ImGuiPopupFlags_MouseButtonRight))
     {
         if (ImGui::MenuItem("Refresh"))

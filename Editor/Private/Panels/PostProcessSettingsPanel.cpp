@@ -122,10 +122,17 @@ bool DrawPresetButtons(const char* idSuffix, Scene::PostProcessSettingsComponent
 
 } // namespace
 
-bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedEntity, bool* pOpen)
+bool PostProcessSettingsPanel::Draw(PanelDrawContext& ctx, bool* pOpen, ECS::Entity* outCreatedEntity)
 {
     bool changed = false;
-    ImGui::Begin("Post Process Settings", pOpen);
+
+    if (!ImGui::Begin("Post Process Settings", pOpen))
+    {
+        ImGui::End();
+        return changed;
+    }
+
+    ECS::Registry& registry = *ctx.registry;
 
     if (outCreatedEntity != nullptr)
     {
@@ -349,11 +356,6 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
 
     ImGui::End();
     return changed;
-}
-
-bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, bool* pOpen)
-{
-    return Draw(registry, nullptr, pOpen);
 }
 
 } // namespace Genesis::Editor

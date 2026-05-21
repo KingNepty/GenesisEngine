@@ -5,15 +5,13 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/ECS/Entity.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
-namespace Genesis::ECS { class Registry; }
 namespace Genesis::Asset { class AssetDatabase; }
 
 namespace Genesis::Editor
 {
-
-struct EditorState;
 
 class AnimatorBlendTreePanel
 {
@@ -21,15 +19,12 @@ public:
     AnimatorBlendTreePanel() = default;
     ~AnimatorBlendTreePanel() = default;
 
-    void Draw(EditorState& state,
-              ECS::Registry& registry,
-              const Asset::AssetDatabase* assetDatabase,
-              bool* pOpen = nullptr);
+    /// @brief Draws the blend tree panel with its own ImGui window.
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen = nullptr);
 
     /// Entity-resolved overload: looks up the AnimatorComponent from the selected entity.
-    void DrawContent(EditorState& state,
-                     ECS::Registry& registry,
-                     const Asset::AssetDatabase* assetDatabase);
+    void DrawContent(PanelDrawContext& ctx);
 
     /// Direct overload: draws blend tree UI for an already-resolved animator.
     /// Pass ECS::Entity::Invalid() when there is no backing entity (standalone .ganimator).

@@ -12,6 +12,7 @@
 #include <Genesis/Asset/AssetID.h>
 #include <Genesis/Editor/EditorIconManager.h>
 #include <Genesis/Editor/PreviewRenderer.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 #include <Genesis/Runtime/MaterialResolver.h>
 
 #include <unordered_map>
@@ -23,8 +24,6 @@ namespace Genesis::Platform { class FileWatcher; }
 
 namespace Genesis::Editor
 {
-
-struct EditorState;
 
 /// @brief A cached directory entry for the asset browser.
 struct AssetBrowserEntry
@@ -63,15 +62,14 @@ public:
     void Initialize(StringView assetRoot, Asset::AssetDatabase* database);
 
     /// @brief Draws the full asset browser panel.
-    /// @param state    Editor state.
-    /// @param ctx      Engine context for asset registry access.
+    /// @param ctx      Panel draw context.
     /// @param importer Asset importer for triggering reimports.
     /// @param watcher  File watcher for detecting changes.
-    void Draw(EditorState& state,
-              Runtime::EngineContext& ctx,
-              Asset::AssetImporter* importer,
-              Platform::FileWatcher* watcher,
-              bool* pOpen = nullptr);
+    /// @return true if content was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx,
+                            bool* pOpen,
+                            Asset::AssetImporter* importer,
+                            Platform::FileWatcher* watcher);
 
     /// @brief Forces a refresh of the current directory listing.
     void Refresh();
@@ -120,14 +118,14 @@ private:
     void ScanDirectory(StringView path);
 
     /// @brief Ensures material preview support systems are configured.
-    void EnsurePreviewSystems(Runtime::EngineContext& ctx);
+    void EnsurePreviewSystems(PanelDrawContext& ctx);
 
     /// @brief Clears cached thumbnail/preview state.
     void InvalidatePreviewCaches();
 
     /// @brief Resolves preview texture for one browser entry.
     [[nodiscard]] void* ResolveEntryPreviewTexture(const AssetBrowserEntry& entry,
-                                                   Runtime::EngineContext& ctx);
+                                                    PanelDrawContext& ctx);
 
     /// @brief Resolves icon texture for entries without thumbnail previews.
     [[nodiscard]] void* ResolveEntryIconTexture(const AssetBrowserEntry& entry) const;
@@ -203,21 +201,19 @@ private:
                                             Asset::AssetImporter* importer);
 
     /// @brief Draws the content grid/list in the right pane.
-    void DrawContentArea(EditorState& state,
-                         Runtime::EngineContext& ctx,
-                         Asset::AssetImporter* importer);
+    void DrawContentArea(PanelDrawContext& ctx,
+                          Asset::AssetImporter* importer);
 
     /// @brief Draws a single asset entry (icon + label).
     void DrawAssetEntry(const AssetBrowserEntry& entry,
-                        EditorState& state,
-                        Runtime::EngineContext& ctx,
+                        PanelDrawContext& ctx,
                         Asset::AssetImporter* importer);
 
     /// @brief Draws the breadcrumb path navigation bar.
     void DrawBreadcrumbs();
 
     /// @brief Draws the right-click context menu for the content area.
-    void DrawContextMenu(EditorState& state, Asset::AssetImporter* importer);
+    void DrawContextMenu(PanelDrawContext& ctx, Asset::AssetImporter* importer);
 
     /// @brief Draws rename popup for file/folder entries.
     void DrawRenamePopup(Asset::AssetImporter* importer);

@@ -3,7 +3,8 @@
 /// @file RenderSettingsPanel.h
 /// @brief ImGui panel for scene-level render settings.
 
-namespace Genesis::ECS { class Registry; }
+#include <Genesis/Editor/PanelDrawContext.h>
+
 namespace Genesis::ECS { struct Entity; }
 
 namespace Genesis::Editor
@@ -15,8 +16,8 @@ public:
     RenderSettingsPanel() = default;
     ~RenderSettingsPanel() = default;
 
-    [[nodiscard]] bool Draw(ECS::Registry& registry, ECS::Entity* outCreatedEntity, bool* pOpen = nullptr);
-    [[nodiscard]] bool Draw(ECS::Registry& registry, bool* pOpen = nullptr);
+    /// @brief Draws render settings panel (auto-creates entity if missing).
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen = nullptr, ECS::Entity* outCreatedEntity = nullptr);
 };
 
 } // namespace Genesis::Editor

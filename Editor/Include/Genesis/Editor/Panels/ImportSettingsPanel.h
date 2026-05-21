@@ -9,6 +9,7 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/String/StringView.h>
 #include <Genesis/Asset/ImportSettings.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 
 namespace Genesis::Asset { class AssetImporter; }
 
@@ -36,9 +37,10 @@ public:
     void SetAssetPath(StringView path);
 
     /// @brief Draws the import settings panel.
+    /// @param ctx      Panel draw context.
     /// @param importer Asset importer for triggering reimports.
     /// @return true if the user pressed "Reimport" (settings may have changed).
-    [[nodiscard]] bool Draw(Asset::AssetImporter* importer, bool* pOpen = nullptr);
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen, Asset::AssetImporter* importer);
 
     /// @brief Returns the current import settings.
     [[nodiscard]] const Asset::ImportSettings& GetSettings() const { return m_settings; }

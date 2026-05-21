@@ -308,21 +308,24 @@ void RemoveStateAndRemapTransitions(Scene::AnimatorComponent& animator, i32 remo
 
 } // namespace
 
-void AnimatorStateMachinePanel::Draw(EditorState& state, ECS::Registry& registry, bool* pOpen)
+bool AnimatorStateMachinePanel::Draw(PanelDrawContext& ctx, bool* pOpen)
 {
     if (!ImGui::Begin("Animator State Machine", pOpen))
     {
         ImGui::End();
-        return;
+        return false;
     }
 
-    DrawContent(state, registry);
+    DrawContent(ctx);
 
     ImGui::End();
+    return false;
 }
 
-void AnimatorStateMachinePanel::DrawContent(EditorState& state, ECS::Registry& registry)
+void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
 {
+    EditorState& state = ctx.editorState;
+    ECS::Registry& registry = *ctx.registry;
 
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {

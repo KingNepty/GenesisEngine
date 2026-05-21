@@ -1380,9 +1380,9 @@ static void ClearViewportMeshViewCache()
 namespace Genesis::Editor
 {
 
-void ViewportPanel::Draw(EditorState& state,
+bool ViewportPanel::Draw(PanelDrawContext& ctx,
+                         bool* pOpen,
                          Render::Renderer& renderer,
-                         Runtime::EngineContext& ctx,
                          [[maybe_unused]] Runtime::AssetManager* assetManager,
                          EditorCamera& camera,
                          Render::EditorViewportDebugView viewportDebugView,
@@ -1392,14 +1392,19 @@ void ViewportPanel::Draw(EditorState& state,
                          GizmoRenderer& gizmoRenderer,
                          const Mat4x4& iconViewProjection,
                          Gizmos& gizmos,
-                         SubMeshProxyStore& subMeshProxyStore,
-                         UndoRedoSystem& undoRedo,
-                         bool* pOpen)
+                         SubMeshProxyStore& subMeshProxyStore)
 {
     ECS::Registry* registry = ctx.registry;
+    EditorState& state = ctx.editorState;
+    UndoRedoSystem& undoRedo = ctx.undoRedo;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::Begin("Viewport", pOpen);
+    if (!ImGui::Begin("Viewport", pOpen))
+    {
+        ImGui::End();
+        ImGui::PopStyleVar();
+        return false;
+    }
 
     // Track focus here; mouse ownership is sourced from the rendered viewport image item below.
     state.viewportHovered = false;
@@ -1881,7 +1886,7 @@ void ViewportPanel::Draw(EditorState& state,
                             {
                                 const std::filesystem::path prefabPath = ResolveRuntimePath(dropped->runtimePath);
                                 ECS::Entity createdPrimary = ECS::Entity::Invalid();
-                                if (!InstantiatePrefabAtPosition(prefabPath, ctx, spawnPosition, createdPrimary))
+                                if (!InstantiatePrefabAtPosition(prefabPath, ctx.engineContext, spawnPosition, createdPrimary))
                                 {
                                     GEN_LOG_WARN(Genesis::Core::Log::Category::Editor,
                                                  "[Viewport] Failed to instantiate prefab from '%s'",
@@ -2041,7 +2046,7 @@ void ViewportPanel::Draw(EditorState& state,
     {
         gizmos.Draw(state,
                     *registry,
-                    ctx,
+                    ctx.engineContext,
                     preferences,
                     subMeshProxyStore,
                     undoRedo,
@@ -2057,6 +2062,7 @@ void ViewportPanel::Draw(EditorState& state,
 
     ImGui::End();
     ImGui::PopStyleVar();
+    return false;
 }
 
 void ViewportPanel::ClearMeshViewCache()

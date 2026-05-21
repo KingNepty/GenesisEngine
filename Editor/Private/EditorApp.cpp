@@ -10,6 +10,7 @@
 #include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
 #include <Genesis/Editor/ImGuiPanelHelpers.h>
+#include <Genesis/Editor/PanelDrawContext.h>
 #include <Genesis/Runtime/ModuleManager.h>
 #include <Genesis/Runtime/EngineContext.h>
 #include <Genesis/Runtime/EngineConfig.h>
@@ -5856,22 +5857,22 @@ void EditorApp::LoadPanelLayoutPreferences()
         }
 
         const bool enabled = (value != 0);
-        if (std::strcmp(key, "Hierarchy") == 0)                 { m_showHierarchyPanel = enabled; }
-        else if (std::strcmp(key, "Inspector") == 0)            { m_showInspectorPanel = enabled; }
-        else if (std::strcmp(key, "Viewport") == 0)             { m_showViewportPanel = enabled; }
-        else if (std::strcmp(key, "Console") == 0)              { m_showConsolePanel = enabled; }
-        else if (std::strcmp(key, "AssetBrowser") == 0)         { m_showAssetBrowserPanel = enabled; }
-        else if (std::strcmp(key, "MaterialEditor") == 0)       { m_showMaterialEditorPanel = enabled; }
-        else if (std::strcmp(key, "AnimationSystem") == 0)      { m_showAnimationSystemPanel = enabled; }
-        else if (std::strcmp(key, "AnimationGraph") == 0)       { m_showAnimationSystemPanel = enabled; }
-        else if (std::strcmp(key, "AnimatorStateMachine") == 0) { m_showAnimationSystemPanel = enabled; }
-        else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { m_showAnimationSystemPanel = enabled; }
-        else if (std::strcmp(key, "Terrain") == 0)              { m_showTerrainPanel = enabled; }
-        else if (std::strcmp(key, "Foliage") == 0)              { m_showFoliagePanel = enabled; }
-        else if (std::strcmp(key, "RenderSettings") == 0)       { m_showRenderSettingsPanel = enabled; }
-        else if (std::strcmp(key, "PostProcessSettings") == 0)  { m_showPostProcessSettingsPanel = enabled; }
-        else if (std::strcmp(key, "ImportSettings") == 0)       { m_showImportSettingsPanel = enabled; }
-        else if (std::strcmp(key, "Profiler") == 0)             { m_showProfilerPanel = enabled; }
+        if (std::strcmp(key, "Hierarchy") == 0)                 { PanelVisible(PanelId::Hierarchy) = enabled; }
+        else if (std::strcmp(key, "Inspector") == 0)            { PanelVisible(PanelId::Inspector) = enabled; }
+        else if (std::strcmp(key, "Viewport") == 0)             { PanelVisible(PanelId::Viewport) = enabled; }
+        else if (std::strcmp(key, "Console") == 0)              { PanelVisible(PanelId::Console) = enabled; }
+        else if (std::strcmp(key, "AssetBrowser") == 0)         { PanelVisible(PanelId::AssetBrowser) = enabled; }
+        else if (std::strcmp(key, "MaterialEditor") == 0)       { PanelVisible(PanelId::MaterialEditor) = enabled; }
+        else if (std::strcmp(key, "AnimationSystem") == 0)      { PanelVisible(PanelId::AnimationSystem) = enabled; }
+        else if (std::strcmp(key, "AnimationGraph") == 0)       { PanelVisible(PanelId::AnimationSystem) = enabled; }
+        else if (std::strcmp(key, "AnimatorStateMachine") == 0) { PanelVisible(PanelId::AnimationSystem) = enabled; }
+        else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { PanelVisible(PanelId::AnimationSystem) = enabled; }
+        else if (std::strcmp(key, "Terrain") == 0)              { PanelVisible(PanelId::Terrain) = enabled; }
+        else if (std::strcmp(key, "Foliage") == 0)              { PanelVisible(PanelId::Foliage) = enabled; }
+        else if (std::strcmp(key, "RenderSettings") == 0)       { PanelVisible(PanelId::RenderSettings) = enabled; }
+        else if (std::strcmp(key, "PostProcessSettings") == 0)  { PanelVisible(PanelId::PostProcessSettings) = enabled; }
+        else if (std::strcmp(key, "ImportSettings") == 0)       { PanelVisible(PanelId::ImportSettings) = enabled; }
+        else if (std::strcmp(key, "Profiler") == 0)             { PanelVisible(PanelId::Profiler) = enabled; }
     }
 
     std::fclose(file);
@@ -5887,19 +5888,19 @@ void EditorApp::SavePanelLayoutPreferences() const
         return;
     }
 
-    std::fprintf(file, "Hierarchy=%d\n", m_showHierarchyPanel ? 1 : 0);
-    std::fprintf(file, "Inspector=%d\n", m_showInspectorPanel ? 1 : 0);
-    std::fprintf(file, "Viewport=%d\n", m_showViewportPanel ? 1 : 0);
-    std::fprintf(file, "Console=%d\n", m_showConsolePanel ? 1 : 0);
-    std::fprintf(file, "AssetBrowser=%d\n", m_showAssetBrowserPanel ? 1 : 0);
-    std::fprintf(file, "MaterialEditor=%d\n", m_showMaterialEditorPanel ? 1 : 0);
-    std::fprintf(file, "AnimationSystem=%d\n", m_showAnimationSystemPanel ? 1 : 0);
-    std::fprintf(file, "Terrain=%d\n", m_showTerrainPanel ? 1 : 0);
-    std::fprintf(file, "Foliage=%d\n", m_showFoliagePanel ? 1 : 0);
-    std::fprintf(file, "RenderSettings=%d\n", m_showRenderSettingsPanel ? 1 : 0);
-    std::fprintf(file, "PostProcessSettings=%d\n", m_showPostProcessSettingsPanel ? 1 : 0);
-    std::fprintf(file, "ImportSettings=%d\n", m_showImportSettingsPanel ? 1 : 0);
-    std::fprintf(file, "Profiler=%d\n", m_showProfilerPanel ? 1 : 0);
+    std::fprintf(file, "Hierarchy=%d\n", PanelVisible(PanelId::Hierarchy) ? 1 : 0);
+    std::fprintf(file, "Inspector=%d\n", PanelVisible(PanelId::Inspector) ? 1 : 0);
+    std::fprintf(file, "Viewport=%d\n", PanelVisible(PanelId::Viewport) ? 1 : 0);
+    std::fprintf(file, "Console=%d\n", PanelVisible(PanelId::Console) ? 1 : 0);
+    std::fprintf(file, "AssetBrowser=%d\n", PanelVisible(PanelId::AssetBrowser) ? 1 : 0);
+    std::fprintf(file, "MaterialEditor=%d\n", PanelVisible(PanelId::MaterialEditor) ? 1 : 0);
+    std::fprintf(file, "AnimationSystem=%d\n", PanelVisible(PanelId::AnimationSystem) ? 1 : 0);
+    std::fprintf(file, "Terrain=%d\n", PanelVisible(PanelId::Terrain) ? 1 : 0);
+    std::fprintf(file, "Foliage=%d\n", PanelVisible(PanelId::Foliage) ? 1 : 0);
+    std::fprintf(file, "RenderSettings=%d\n", PanelVisible(PanelId::RenderSettings) ? 1 : 0);
+    std::fprintf(file, "PostProcessSettings=%d\n", PanelVisible(PanelId::PostProcessSettings) ? 1 : 0);
+    std::fprintf(file, "ImportSettings=%d\n", PanelVisible(PanelId::ImportSettings) ? 1 : 0);
+    std::fprintf(file, "Profiler=%d\n", PanelVisible(PanelId::Profiler) ? 1 : 0);
 
     std::fclose(file);
 }
@@ -10958,39 +10959,32 @@ void EditorApp::RunFrame()
         // ── Editor panels ───────────────────────────────────────────────────
         {
             CPU_SCOPED_TIMER("Editor Panels");
+            PanelDrawContext panelCtx{
+                m_state,
+                ctx.registry,
+                ctx,
+                m_undoRedo,
+                m_assetDatabase,
+                m_cachedProjectRootStr.c_str()
+            };
+
             if (ctx.registry != nullptr)
             {
-                // PERF: Use pre-cached string instead of m_ProjectRoot.string().
-                const char* projectRootPath = m_cachedProjectRootStr.c_str();
-                if (m_showHierarchyPanel)
+                if (PanelVisible(PanelId::Hierarchy))
                 {
-                    m_hierarchyPanel.Draw(m_state, *m_ctx, m_undoRedo, &m_showHierarchyPanel);
+                    m_hierarchyPanel.Draw(panelCtx, &PanelVisible(PanelId::Hierarchy));
                     if (m_hierarchyPanel.ConsumeCreatePrefabRequest())
                     {
                         static_cast<void>(CreatePrefabFromSelectedEntity(m_ProjectAssetsRoot / "Prefabs"));
                     }
                 }
-                if (m_showInspectorPanel)
+                if (PanelVisible(PanelId::Inspector))
                 {
-                    m_inspectorPanel.Draw(
-                        m_state,
-                        *ctx.registry,
-                        m_undoRedo,
-                        m_assetDatabase,
-                        projectRootPath,
-                        &m_materialEditorPanel,
-                        &m_showMaterialEditorPanel,
-                        &m_showInspectorPanel);
+                    m_inspectorPanel.Draw(panelCtx, &PanelVisible(PanelId::Inspector), &m_materialEditorPanel, &PanelVisible(PanelId::MaterialEditor));
                 }
-                if (m_showMaterialEditorPanel)
+                if (PanelVisible(PanelId::MaterialEditor))
                 {
-                    m_materialEditorPanel.Draw(
-                        m_state,
-                        *ctx.registry,
-                        m_undoRedo,
-                        m_assetDatabase,
-                        projectRootPath,
-                        &m_showMaterialEditorPanel);
+                    m_materialEditorPanel.Draw(panelCtx, &PanelVisible(PanelId::MaterialEditor));
 
                     Asset::AssetID savedMaterialAssetId = Asset::AssetID::Invalid();
                     Scene::MaterialComponent savedMaterial = {};
@@ -11002,11 +10996,11 @@ void EditorApp::RunFrame()
                         }
                     }
                 }
-                if (m_showAnimationSystemPanel)
+                if (PanelVisible(PanelId::AnimationSystem))
                 {
-                    if (ImGui::Begin(kAnimationSystemWindowName, &m_showAnimationSystemPanel))
+                    if (ImGui::Begin(kAnimationSystemWindowName, &PanelVisible(PanelId::AnimationSystem)))
                     {
-                        m_animationGraphPanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
+                        m_animationGraphPanel.DrawContent(panelCtx);
 
                         if (ImGui::CollapsingHeader("Blend Tree Details", ImGuiTreeNodeFlags_DefaultOpen))
                         {
@@ -11022,42 +11016,42 @@ void EditorApp::RunFrame()
                             }
                             else
                             {
-                                m_animatorBlendTreePanel.DrawContent(m_state, *ctx.registry, m_assetDatabase);
+                                m_animatorBlendTreePanel.DrawContent(panelCtx);
                             }
                         }
                     }
                     ImGui::End();
                 }
-                if (m_showTerrainPanel)
+                if (PanelVisible(PanelId::Terrain))
                 {
                     DrawTerrainPanel();
                 }
-                if (m_showFoliagePanel)
+                if (PanelVisible(PanelId::Foliage))
                 {
                     DrawFoliagePanel();
                 }
-                if (m_showRenderSettingsPanel)
+                if (PanelVisible(PanelId::RenderSettings))
                 {
-                    if (m_renderSettingsPanel.Draw(*ctx.registry, &m_showRenderSettingsPanel))
+                    if (m_renderSettingsPanel.Draw(panelCtx, &PanelVisible(PanelId::RenderSettings)))
                     {
                         SaveEditorSettings();
                     }
                 }
-                if (m_showPostProcessSettingsPanel)
+                if (PanelVisible(PanelId::PostProcessSettings))
                 {
-                    if (m_postProcessSettingsPanel.Draw(*ctx.registry, &m_showPostProcessSettingsPanel))
+                    if (m_postProcessSettingsPanel.Draw(panelCtx, &PanelVisible(PanelId::PostProcessSettings)))
                     {
                         SaveEditorSettings();
                     }
                 }
             }
 
-            if (m_showViewportPanel)
+            if (PanelVisible(PanelId::Viewport))
             {
                 m_viewportPanel.Draw(
-                    m_state,
+                    panelCtx,
+                    &PanelVisible(PanelId::Viewport),
                     renderer,
-                    *m_ctx,
                     m_assetManager,
                     m_camera,
                     m_viewportDebugView,
@@ -11067,9 +11061,7 @@ void EditorApp::RunFrame()
                     m_gizmoRenderer,
                     activeRenderCameraViewProjection,
                     m_gizmos,
-                    m_subMeshProxyStore,
-                    m_undoRedo,
-                    &m_showViewportPanel);
+                    m_subMeshProxyStore);
 
                 if (ctx.registry != nullptr)
                 {
@@ -11084,11 +11076,11 @@ void EditorApp::RunFrame()
                 m_state.viewportFocused = false;
             }
 
-            if (m_activeToolbarTool == EditorToolbarTool::Terrain && !m_showTerrainPanel)
+            if (m_activeToolbarTool == EditorToolbarTool::Terrain && !PanelVisible(PanelId::Terrain))
             {
                 SetActiveToolbarTool(EditorToolbarTool::Selection);
             }
-            else if (m_activeToolbarTool == EditorToolbarTool::Foliage && !m_showFoliagePanel)
+            else if (m_activeToolbarTool == EditorToolbarTool::Foliage && !PanelVisible(PanelId::Foliage))
             {
                 SetActiveToolbarTool(EditorToolbarTool::Selection);
             }
@@ -11104,25 +11096,20 @@ void EditorApp::RunFrame()
 
             DrawOverlay();
 
-            if (m_showConsolePanel)
+            if (PanelVisible(PanelId::Console))
             {
-                m_consolePanel.Draw(&m_showConsolePanel);
+                m_consolePanel.Draw(panelCtx, &PanelVisible(PanelId::Console));
             }
 
-            if (m_showProfilerPanel)
+            if (PanelVisible(PanelId::Profiler))
             {
-                m_profilerPanel.Draw(ctx, &m_showProfilerPanel);
+                m_profilerPanel.Draw(panelCtx, &PanelVisible(PanelId::Profiler));
             }
 
             // ── Asset browser & import settings panels ──────────────────────────
-            if (m_showAssetBrowserPanel)
+            if (PanelVisible(PanelId::AssetBrowser))
             {
-                m_assetBrowserPanel.Draw(
-                    m_state,
-                    *m_ctx,
-                    m_assetImporter,
-                    m_fileWatcher,
-                    &m_showAssetBrowserPanel);
+                m_assetBrowserPanel.Draw(panelCtx, &PanelVisible(PanelId::AssetBrowser), m_assetImporter, m_fileWatcher);
 
                 if (m_assetBrowserPanel.ConsumeOpenMaterialEditorRequest())
                 {
@@ -11130,7 +11117,7 @@ void EditorApp::RunFrame()
                     static_cast<void>(m_materialEditorPanel.OpenMaterialAssetFromPath(
                         selectedMaterialPath.Data(),
                         m_cachedProjectRootStr.c_str()));
-                    m_showMaterialEditorPanel = true;
+                    PanelVisible(PanelId::MaterialEditor) = true;
                 }
 
                 if (m_assetBrowserPanel.ConsumeOpenAnimationSystemRequest())
@@ -11149,7 +11136,7 @@ void EditorApp::RunFrame()
                                          selectedAnimatorPath.Data());
                         }
                     }
-                    m_showAnimationSystemPanel = true;
+                    PanelVisible(PanelId::AnimationSystem) = true;
                 }
 
                 char sceneToOpen[512] = {};
@@ -11187,7 +11174,7 @@ void EditorApp::RunFrame()
                 {
                     if (ImportAssetsToDirectory(std::filesystem::path(importDestination)))
                     {
-                        m_showImportSettingsPanel = true;
+                        PanelVisible(PanelId::ImportSettings) = true;
                     }
                 }
             }
@@ -11200,9 +11187,9 @@ void EditorApp::RunFrame()
                     m_importSettingsPanel.SetAssetPath(selectedAsset);
                 }
             }
-            if (m_showImportSettingsPanel)
+            if (PanelVisible(PanelId::ImportSettings))
             {
-                static_cast<void>(m_importSettingsPanel.Draw(m_assetImporter, &m_showImportSettingsPanel));
+                static_cast<void>(m_importSettingsPanel.Draw(panelCtx, &PanelVisible(PanelId::ImportSettings), m_assetImporter));
             }
 
             DrawImportOptionsModal();
@@ -12302,29 +12289,29 @@ void EditorApp::DrawMenuBar()
 
     if (ImGui::BeginMenu("View"))
     {
-        ImGui::MenuItem(kHierarchyWindowName, nullptr, &m_showHierarchyPanel);
-        ImGui::MenuItem(kInspectorWindowName, nullptr, &m_showInspectorPanel);
-        ImGui::MenuItem(kViewportWindowName, nullptr, &m_showViewportPanel);
-        ImGui::MenuItem(kConsoleWindowName, nullptr, &m_showConsolePanel);
-        ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &m_showAssetBrowserPanel);
-        ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &m_showMaterialEditorPanel);
-        ImGui::MenuItem(kAnimationSystemWindowName, nullptr, &m_showAnimationSystemPanel);
-        if (ImGui::MenuItem(kTerrainWindowName, nullptr, &m_showTerrainPanel)
-            && !m_showTerrainPanel
+        ImGui::MenuItem(kHierarchyWindowName, nullptr, &PanelVisible(PanelId::Hierarchy));
+        ImGui::MenuItem(kInspectorWindowName, nullptr, &PanelVisible(PanelId::Inspector));
+        ImGui::MenuItem(kViewportWindowName, nullptr, &PanelVisible(PanelId::Viewport));
+        ImGui::MenuItem(kConsoleWindowName, nullptr, &PanelVisible(PanelId::Console));
+        ImGui::MenuItem(kAssetBrowserWindowName, nullptr, &PanelVisible(PanelId::AssetBrowser));
+        ImGui::MenuItem(kMaterialEditorWindowName, nullptr, &PanelVisible(PanelId::MaterialEditor));
+        ImGui::MenuItem(kAnimationSystemWindowName, nullptr, &PanelVisible(PanelId::AnimationSystem));
+        if (ImGui::MenuItem(kTerrainWindowName, nullptr, &PanelVisible(PanelId::Terrain))
+            && !PanelVisible(PanelId::Terrain)
             && m_activeToolbarTool == EditorToolbarTool::Terrain)
         {
             SetActiveToolbarTool(EditorToolbarTool::Selection);
         }
-        if (ImGui::MenuItem(kFoliageWindowName, nullptr, &m_showFoliagePanel)
-            && !m_showFoliagePanel
+        if (ImGui::MenuItem(kFoliageWindowName, nullptr, &PanelVisible(PanelId::Foliage))
+            && !PanelVisible(PanelId::Foliage)
             && m_activeToolbarTool == EditorToolbarTool::Foliage)
         {
             SetActiveToolbarTool(EditorToolbarTool::Selection);
         }
-        ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &m_showRenderSettingsPanel);
-        ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &m_showPostProcessSettingsPanel);
-        ImGui::MenuItem(kImportSettingsWindowName, nullptr, &m_showImportSettingsPanel);
-        ImGui::MenuItem(kProfilerWindowName, nullptr, &m_showProfilerPanel);
+        ImGui::MenuItem(kRenderSettingsWindowName, nullptr, &PanelVisible(PanelId::RenderSettings));
+        ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &PanelVisible(PanelId::PostProcessSettings));
+        ImGui::MenuItem(kImportSettingsWindowName, nullptr, &PanelVisible(PanelId::ImportSettings));
+        ImGui::MenuItem(kProfilerWindowName, nullptr, &PanelVisible(PanelId::Profiler));
 
         ImGui::Separator();
         if (ImGui::BeginMenu("Debug Views"))
@@ -12432,16 +12419,16 @@ void EditorApp::SetActiveToolbarTool(EditorToolbarTool tool)
     switch (tool)
     {
         case EditorToolbarTool::Selection:
-            m_showTerrainPanel = false;
-            m_showFoliagePanel = false;
+            PanelVisible(PanelId::Terrain) = false;
+            PanelVisible(PanelId::Foliage) = false;
             break;
         case EditorToolbarTool::Terrain:
-            m_showTerrainPanel = true;
-            m_showFoliagePanel = false;
+            PanelVisible(PanelId::Terrain) = true;
+            PanelVisible(PanelId::Foliage) = false;
             break;
         case EditorToolbarTool::Foliage:
-            m_showTerrainPanel = false;
-            m_showFoliagePanel = true;
+            PanelVisible(PanelId::Terrain) = false;
+            PanelVisible(PanelId::Foliage) = true;
             break;
         default:
             break;
@@ -13266,7 +13253,7 @@ bool EditorApp::IsTerrainImportStateValid() const
 
 void EditorApp::DrawTerrainPanel()
 {
-    if (!ImGui::Begin(kTerrainWindowName, &m_showTerrainPanel))
+    if (!ImGui::Begin(kTerrainWindowName, &PanelVisible(PanelId::Terrain)))
     {
         ImGui::End();
         return;
@@ -13308,7 +13295,7 @@ void EditorApp::DrawTerrainPanel()
 
 void EditorApp::DrawFoliagePanel()
 {
-    if (!ImGui::Begin(kFoliageWindowName, &m_showFoliagePanel))
+    if (!ImGui::Begin(kFoliageWindowName, &PanelVisible(PanelId::Foliage)))
     {
         ImGui::End();
         return;
@@ -16161,7 +16148,7 @@ void EditorApp::DrawTerrainBrushHud()
 {
     if (m_ctx == nullptr
         || m_ctx->registry == nullptr
-        || !m_showTerrainPanel
+        || !PanelVisible(PanelId::Terrain)
         || m_activeToolbarTool != EditorToolbarTool::Terrain
         || m_terrainEditorState.activeTab != TerrainEditorState::Tab::Paint
         || !m_terrainBrushPreview.visible
@@ -16704,8 +16691,8 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
         EndFoliageStroke();
     }
 
-    const bool terrainToolActive = m_showTerrainPanel && (m_activeToolbarTool == EditorToolbarTool::Terrain);
-    const bool foliageToolActive = m_showFoliagePanel && (m_activeToolbarTool == EditorToolbarTool::Foliage);
+    const bool terrainToolActive = PanelVisible(PanelId::Terrain) && (m_activeToolbarTool == EditorToolbarTool::Terrain);
+    const bool foliageToolActive = PanelVisible(PanelId::Foliage) && (m_activeToolbarTool == EditorToolbarTool::Foliage);
 
     if (!(terrainToolActive || foliageToolActive)
         || m_state.mode != EditorMode::Edit)
@@ -16770,7 +16757,7 @@ void EditorApp::SubmitTerrainPreviewVisualization(Render::Renderer& renderer, f3
 
         const bool mouseCaptured = (m_ctx->platform != nullptr)
             && (m_ctx->platform->GetWindow().GetMouseCaptureMode() == Platform::Window::MouseCaptureMode::Captured);
-        if (mouseCaptured || input.IsMouseButtonDown(Platform::MouseButton::Right) || !m_showViewportPanel)
+        if (mouseCaptured || input.IsMouseButtonDown(Platform::MouseButton::Right) || !PanelVisible(PanelId::Viewport))
         {
             return;
         }

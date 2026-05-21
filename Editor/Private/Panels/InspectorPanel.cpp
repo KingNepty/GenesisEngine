@@ -822,14 +822,16 @@ bool InspectorPanel::BeginOrderedComponentSection(ECS::Entity entity,
 }
 
 void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
-                                           EditorState& state,
-                                           ECS::Registry& registry,
-                                           UndoRedoSystem& undoRedo,
-                                           const Asset::AssetDatabase* assetDatabase,
-                                           const char* projectRoot,
-                                           MaterialEditorPanel* pMaterialEditorPanel,
-                                           bool* pShowMaterialEditor)
+                                            PanelDrawContext& ctx,
+                                            MaterialEditorPanel* pMaterialEditorPanel,
+                                            bool* pShowMaterialEditor)
 {
+    EditorState& state = ctx.editorState;
+    ECS::Registry& registry = *ctx.registry;
+    UndoRedoSystem& undoRedo = ctx.undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
+
     const std::vector<ComponentSection> drawOrder = GetOrCreateComponentOrder(entity, registry);
     for (ComponentSection section : drawOrder)
     {
@@ -839,14 +841,7 @@ void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
                 DrawTransformComponent(entity, registry, undoRedo);
                 break;
             case ComponentSection::Mesh:
-                DrawMeshComponent(entity,
-                                  state,
-                                  registry,
-                                  undoRedo,
-                                  assetDatabase,
-                                  projectRoot,
-                                  pMaterialEditorPanel,
-                                  pShowMaterialEditor);
+                DrawMeshComponent(entity, ctx, pMaterialEditorPanel, pShowMaterialEditor);
                 break;
             case ComponentSection::DirectionalLight:
                 DrawDirectionalLightComponent(entity, registry, undoRedo);
@@ -867,10 +862,10 @@ void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
                 DrawCameraComponent(entity, registry, undoRedo);
                 break;
             case ComponentSection::Animator:
-                DrawAnimatorComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
+                DrawAnimatorComponent(entity, registry, undoRedo, ctx);
                 break;
             case ComponentSection::AnimationPlayer:
-                DrawAnimationPlayerComponent(entity, registry, undoRedo, assetDatabase);
+                DrawAnimationPlayerComponent(entity, registry, undoRedo, ctx);
                 break;
             case ComponentSection::CharacterController:
                 DrawCharacterControllerComponent(entity, registry, undoRedo);
@@ -882,13 +877,13 @@ void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
                 DrawPhysicsBodyComponent(entity, registry, undoRedo);
                 break;
             case ComponentSection::Script:
-                DrawScriptComponent(entity, registry, undoRedo, assetDatabase, projectRoot);
+                DrawScriptComponent(entity, registry, undoRedo, ctx);
                 break;
             case ComponentSection::Ability:
                 DrawAbilityComponent(entity, registry, undoRedo);
                 break;
             case ComponentSection::ParticleSystem:
-                DrawParticleSystemComponent(entity, registry, undoRedo, assetDatabase);
+                DrawParticleSystemComponent(entity, registry, undoRedo, ctx);
                 break;
             case ComponentSection::Collider:
                 DrawColliderComponent(entity, registry, undoRedo, false);
@@ -1661,22 +1656,28 @@ void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
 
 // ── InspectorPanel::Draw ────────────────────────────────────────────────────
 
-void InspectorPanel::Draw(EditorState& state,
-                           ECS::Registry& registry,
-                           UndoRedoSystem& undoRedo,
-                           const Asset::AssetDatabase* assetDatabase,
-                           const char* projectRoot,
-                           MaterialEditorPanel* pMaterialEditorPanel,
-                           bool* pShowMaterialEditor,
-                           bool* pOpen)
+[[nodiscard]] bool InspectorPanel::Draw(PanelDrawContext& ctx,
+                                          bool* pOpen,
+                                          MaterialEditorPanel* pMaterialEditorPanel,
+                                          bool* pShowMaterialEditor)
 {
-    ImGui::Begin("Inspector", pOpen);
+    EditorState& state = ctx.editorState;
+    ECS::Registry& registry = *ctx.registry;
+    UndoRedoSystem& undoRedo = ctx.undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
+
+    if (!ImGui::Begin("Inspector", pOpen))
+    {
+        ImGui::End();
+        return false;
+    }
 
     if (!state.HasSelection() || !registry.IsAlive(state.selectedEntity))
     {
         ImGui::TextDisabled("No entity selected");
         ImGui::End();
-        return;
+        return false;
     }
 
     ECS::Entity entity = state.selectedEntity;
@@ -1720,14 +1721,7 @@ void InspectorPanel::Draw(EditorState& state,
             DrawAddComponentUI(entity, registry, undoRedo);
             ImGui::Spacing();
 
-            DrawOrderedComponents(entity,
-                                  state,
-                                  registry,
-                                  undoRedo,
-                                  assetDatabase,
-                                  projectRoot,
-                                  pMaterialEditorPanel,
-                                  pShowMaterialEditor);
+            DrawOrderedComponents(entity, ctx, pMaterialEditorPanel, pShowMaterialEditor);
 
             ImGui::EndTabItem();
         }
@@ -1780,6 +1774,7 @@ void InspectorPanel::Draw(EditorState& state,
     }
 
     ImGui::End();
+    return false;
 }
 
 // ── Add Component UI ───────────────────────────────────────────────────────
@@ -2186,14 +2181,16 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
 // ── Mesh ────────────────────────────────────────────────────────────────────
 
 void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
-                                       EditorState& state,
-                                       ECS::Registry& registry,
-                                       UndoRedoSystem& undoRedo,
-                                       const Asset::AssetDatabase* assetDatabase,
-                                       const char* projectRoot,
-                                       MaterialEditorPanel* pMaterialEditorPanel,
-                                       bool* pShowMaterialEditor)
+                                        PanelDrawContext& ctx,
+                                        MaterialEditorPanel* pMaterialEditorPanel,
+                                        bool* pShowMaterialEditor)
 {
+    EditorState& state = ctx.editorState;
+    ECS::Registry& registry = *ctx.registry;
+    UndoRedoSystem& undoRedo = ctx.undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
+
     auto* mesh = registry.TryGetComponent<Scene::MeshComponent>(entity);
     if (mesh == nullptr)
     {
@@ -3448,11 +3445,12 @@ void InspectorPanel::DrawCameraComponent(ECS::Entity entity,
 }
 
 void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
-                                                  ECS::Registry& registry,
-                                                  UndoRedoSystem& undoRedo,
-                                                  const Asset::AssetDatabase* assetDatabase)
+                                                   ECS::Registry& registry,
+                                                   UndoRedoSystem& undoRedo,
+                                                   const PanelDrawContext& ctx)
 {
     (void)undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
 
     auto* player = registry.TryGetComponent<Scene::AnimationPlayerComponent>(entity);
     if (player == nullptr)
@@ -3604,12 +3602,13 @@ void InspectorPanel::DrawAnimationPlayerComponent(ECS::Entity entity,
 }
 
 void InspectorPanel::DrawAnimatorComponent(ECS::Entity entity,
-                                           ECS::Registry& registry,
-                                           UndoRedoSystem& undoRedo,
-                                           const Asset::AssetDatabase* assetDatabase,
-                                           const char* projectRoot)
+                                            ECS::Registry& registry,
+                                            UndoRedoSystem& undoRedo,
+                                            const PanelDrawContext& ctx)
 {
     (void)undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
 
     auto* animator = registry.TryGetComponent<Scene::AnimatorComponent>(entity);
     if (animator == nullptr)
@@ -4274,11 +4273,12 @@ void InspectorPanel::DrawAbilityComponent(ECS::Entity entity,
 }
 
 void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
-                                                 ECS::Registry& registry,
-                                                 UndoRedoSystem& undoRedo,
-                                                 const Asset::AssetDatabase* assetDatabase)
+                                                  ECS::Registry& registry,
+                                                  UndoRedoSystem& undoRedo,
+                                                  const PanelDrawContext& ctx)
 {
     (void)undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
 
     auto* particle = registry.TryGetComponent<Scene::ParticleSystemComponent>(entity);
     if (particle == nullptr)
@@ -4487,12 +4487,13 @@ void InspectorPanel::DrawParticleSystemComponent(ECS::Entity entity,
 }
 
 void InspectorPanel::DrawScriptComponent(ECS::Entity entity,
-                                         ECS::Registry& registry,
-                                         UndoRedoSystem& undoRedo,
-                                         const Asset::AssetDatabase* assetDatabase,
-                                         const char* projectRoot)
+                                          ECS::Registry& registry,
+                                          UndoRedoSystem& undoRedo,
+                                          const PanelDrawContext& ctx)
 {
     (void)undoRedo;
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
 
     auto* script = registry.TryGetComponent<Gameplay::ScriptComponent>(entity);
     if (script == nullptr)
