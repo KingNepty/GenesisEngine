@@ -1,3 +1,18 @@
+## TODO - Editor ImGui Layout Standardization (2026-05-21)
+
+### Plan
+- [x] Add shared ImGui card/section/property helpers and wire them into `GenesisEditor`.
+- [x] Convert Post Process Settings into the reference card/property layout.
+- [x] Convert Render Settings diagnostics and controls to shared cards.
+- [x] Apply shared card/tabs language to Terrain, Foliage, Inspector, and Material Editor without changing behavior.
+- [x] Validate with focused `GenesisEditor` build.
+
+### Review
+- Added `ImGuiPanelHelpers` with shared section headers, property grids, chips, icon buttons, and segmented tabs.
+- Converted Post Process Settings, Render Settings, Material Editor groups, Terrain tabs/sections, Foliage top-level sections, and Inspector tag/layer cards/component header styling to the shared visual language.
+- Lightly refined global ImGui frame/tab styling while preserving docking.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
 ## TODO - Procedural Grass Terrain Layer Include/Exclude Masks (2026-05-20)
 
 ### Plan

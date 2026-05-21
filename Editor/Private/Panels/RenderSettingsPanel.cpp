@@ -2,6 +2,7 @@
 /// @brief Implementation of scene-level render settings panel.
 
 #include <Genesis/Editor/Panels/RenderSettingsPanel.h>
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
@@ -74,34 +75,61 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedE
 
     Scene::RenderSettingsComponent& settings = registry.GetComponent<Scene::RenderSettingsComponent>(settingsEntity);
 
-    changed |= ImGui::Checkbox("Enable Frustum Culling", &settings.enableFrustumCulling);
-    changed |= ImGui::Checkbox("Enable Occlusion Culling", &settings.enableOcclusionCulling);
-
-    ImGui::SeparatorText("Wind");
-    changed |= ImGui::Checkbox("Enable Wind", &settings.enableWind);
-    changed |= ImGui::Checkbox("Freeze Wind Time", &settings.freezeWindTime);
-    changed |= ImGui::DragFloat("Wind Speed", &settings.windSpeed, 0.01f, 0.0f, 10.0f, "%.3f");
-    changed |= ImGui::DragFloat("Wind Strength", &settings.windStrength, 0.01f, 0.0f, 8.0f, "%.3f");
-    changed |= ImGui::DragFloat2("Wind Direction", &settings.windDirection.x, 0.01f, -1.0f, 1.0f, "%.3f");
-
-    ImGui::SeparatorText("Terrain GPU Debug");
-    changed |= ImGui::Checkbox("Enable Terrain GPU Debug Mode", &settings.terrainGpuDebugMode);
-
-    if (settings.terrainGpuDebugMode)
+    if (BeginInspectorSection({"RenderSettingsRendering", "Rendering", nullptr, nullptr, true}))
     {
-        changed |= ImGui::Checkbox("Force Flat Terrain Shader", &settings.terrainForceFlatShader);
-        changed |= ImGui::Checkbox("Disable Terrain Shadows", &settings.terrainDisableShadows);
-        changed |= ImGui::Checkbox("Disable Terrain Overlays", &settings.terrainDisableOverlays);
-        changed |= ImGui::Checkbox("Disable Terrain Layer Blending (Layer 0 Only)", &settings.terrainDisableLayerBlending);
-        changed |= ImGui::DragInt("Force Terrain LOD (-1 = Auto)", &settings.terrainForceLod, 1.0f, -1, 3);
-        changed |= ImGui::DragScalar(
-            "Max Terrain Submitted Chunks (0 = Unlimited)",
-            ImGuiDataType_U32,
-            &settings.terrainMaxSubmittedChunks,
-            1.0f,
-            nullptr,
-            nullptr,
-            "%u");
+        if (BeginPropertyGrid("RenderingGrid"))
+        {
+            changed |= DrawPropertyCheckbox("Enable Frustum Culling", &settings.enableFrustumCulling);
+            changed |= DrawPropertyCheckbox("Enable Occlusion Culling", &settings.enableOcclusionCulling);
+            EndPropertyGrid();
+        }
+        DrawSectionDescription("Occlusion culling is currently stored as scene config only.");
+        EndInspectorSection();
+    }
+
+    const bool windWasEnabled = settings.enableWind;
+    if (BeginInspectorSection({"RenderSettingsWind", "Wind", nullptr, nullptr, true, &settings.enableWind}))
+    {
+        changed |= (settings.enableWind != windWasEnabled);
+        if (BeginPropertyGrid("WindGrid"))
+        {
+            changed |= DrawPropertyCheckbox("Freeze Wind Time", &settings.freezeWindTime);
+            changed |= DrawPropertySliderFloat("Wind Speed", &settings.windSpeed, 0.0f, 10.0f, "%.3f");
+            changed |= DrawPropertySliderFloat("Wind Strength", &settings.windStrength, 0.0f, 8.0f, "%.3f");
+            changed |= DrawPropertyDragFloat2("Wind Direction", &settings.windDirection.x, 0.01f, -1.0f, 1.0f, "%.3f");
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
+    }
+
+    const bool terrainDebugWasEnabled = settings.terrainGpuDebugMode;
+    if (BeginInspectorSection({"RenderSettingsTerrainDebug", "Terrain GPU Debug", nullptr, nullptr, true, &settings.terrainGpuDebugMode}))
+    {
+        changed |= (settings.terrainGpuDebugMode != terrainDebugWasEnabled);
+
+        if (settings.terrainGpuDebugMode && BeginPropertyGrid("TerrainDebugGrid"))
+        {
+            changed |= DrawPropertyCheckbox("Force Flat Terrain Shader", &settings.terrainForceFlatShader);
+            changed |= DrawPropertyCheckbox("Disable Terrain Shadows", &settings.terrainDisableShadows);
+            changed |= DrawPropertyCheckbox("Disable Terrain Overlays", &settings.terrainDisableOverlays);
+            changed |= DrawPropertyCheckbox("Disable Terrain Layer Blending", &settings.terrainDisableLayerBlending);
+            changed |= DrawPropertyDragInt("Force Terrain LOD", &settings.terrainForceLod, 1.0f, -1, 3);
+            DrawPropertyRowLabel("Max Submitted Chunks");
+            changed |= ImGui::DragScalar(
+                "##MaxTerrainSubmittedChunks",
+                ImGuiDataType_U32,
+                &settings.terrainMaxSubmittedChunks,
+                1.0f,
+                nullptr,
+                nullptr,
+                "%u");
+            EndPropertyGrid();
+        }
+        else if (!settings.terrainGpuDebugMode)
+        {
+            DrawSectionDescription("Enable this section to expose terrain shader and submission diagnostics overrides.");
+        }
+        EndInspectorSection();
     }
 
     Runtime::ProfilerManager& profiler = Runtime::ProfilerManager::Get();
@@ -130,65 +158,88 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedE
         settings.treeGpuTimeMs = treeMainMs + treeShadowMs;
     }
 
-    ImGui::SeparatorText("Terrain GPU Stats");
-    ImGui::Text("Total Chunks: %u", settings.terrainTotalChunks);
-    ImGui::Text("Visible Chunks: %u", settings.terrainVisibleChunks);
-    ImGui::Text("Submitted Chunks: %u", settings.terrainSubmittedChunks);
-    ImGui::Text("Culled Chunks: %u", settings.terrainCulledChunks);
-    ImGui::Text("Submitted Draws: %u", settings.terrainSubmittedDraws);
-    ImGui::Text("Terrain Batches: %u", settings.terrainBatchCount);
-    ImGui::Text("Terrain Pipeline Binds: %u", settings.terrainPipelineBinds);
-    ImGui::Text("Terrain Material Binds: %u", settings.terrainMaterialBinds);
-    ImGui::Text("Terrain Descriptor Binds: %u", settings.terrainDescriptorBinds);
-    ImGui::Text("Terrain Index Buffer Binds: %u", settings.terrainIndexBufferBinds);
-    ImGui::Text("Terrain Vertex Buffer Binds: %u", settings.terrainVertexBufferBinds);
-    ImGui::Text("Submitted Triangles: %llu", static_cast<unsigned long long>(settings.terrainSubmittedTriangles));
-    ImGui::Text("Submitted Vertices: %llu", static_cast<unsigned long long>(settings.terrainSubmittedVertices));
-    ImGui::Text(
-        "LOD Distribution: L0=%u  L1=%u  L2=%u  L3=%u",
-        settings.terrainLodDistribution[0],
-        settings.terrainLodDistribution[1],
-        settings.terrainLodDistribution[2],
-        settings.terrainLodDistribution[3]);
-    ImGui::Text("Terrain GPU Time: %.3f ms", settings.terrainGpuTimeMs);
-    ImGui::Text("Terrain Main (GPU): %.3f ms", settings.terrainGpuMainPassMs);
-    ImGui::Text("Terrain Shadow (GPU): %.3f ms", settings.terrainGpuShadowPassMs);
-    ImGui::Text("Terrain Material Sampling (GPU): %.3f ms", settings.terrainGpuMaterialSamplingMs);
-    ImGui::Text("Terrain Overlay (GPU): %.3f ms", settings.terrainGpuOverlayPassMs);
+    if (BeginInspectorSection({"RenderSettingsTerrainStats", "Terrain GPU Stats", nullptr, nullptr, true}))
+    {
+        if (BeginPropertyGrid("TerrainStatsGrid"))
+        {
+            DrawPropertyValueText("Total Chunks", "%u", settings.terrainTotalChunks);
+            DrawPropertyValueText("Visible Chunks", "%u", settings.terrainVisibleChunks);
+            DrawPropertyValueText("Submitted Chunks", "%u", settings.terrainSubmittedChunks);
+            DrawPropertyValueText("Culled Chunks", "%u", settings.terrainCulledChunks);
+            DrawPropertyValueText("Submitted Draws", "%u", settings.terrainSubmittedDraws);
+            DrawPropertyValueText("Terrain Batches", "%u", settings.terrainBatchCount);
+            DrawPropertyValueText("Pipeline Binds", "%u", settings.terrainPipelineBinds);
+            DrawPropertyValueText("Material Binds", "%u", settings.terrainMaterialBinds);
+            DrawPropertyValueText("Descriptor Binds", "%u", settings.terrainDescriptorBinds);
+            DrawPropertyValueText("Index Buffer Binds", "%u", settings.terrainIndexBufferBinds);
+            DrawPropertyValueText("Vertex Buffer Binds", "%u", settings.terrainVertexBufferBinds);
+            DrawPropertyValueText("Submitted Triangles", "%llu", static_cast<unsigned long long>(settings.terrainSubmittedTriangles));
+            DrawPropertyValueText("Submitted Vertices", "%llu", static_cast<unsigned long long>(settings.terrainSubmittedVertices));
+            DrawPropertyValueText(
+                "LOD Distribution",
+                "L0=%u  L1=%u  L2=%u  L3=%u",
+                settings.terrainLodDistribution[0],
+                settings.terrainLodDistribution[1],
+                settings.terrainLodDistribution[2],
+                settings.terrainLodDistribution[3]);
+            DrawPropertyValueText("GPU Time", "%.3f ms", settings.terrainGpuTimeMs);
+            DrawPropertyValueText("Main GPU", "%.3f ms", settings.terrainGpuMainPassMs);
+            DrawPropertyValueText("Shadow GPU", "%.3f ms", settings.terrainGpuShadowPassMs);
+            DrawPropertyValueText("Material Sampling GPU", "%.3f ms", settings.terrainGpuMaterialSamplingMs);
+            DrawPropertyValueText("Overlay GPU", "%.3f ms", settings.terrainGpuOverlayPassMs);
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
+    }
 
-    ImGui::SeparatorText("Bindless Mesh Stats");
-    ImGui::Text("Submitted Mesh Items: %u", settings.bindlessTotalSubmittedItems);
-    ImGui::Text("Static Mesh Items: %u", settings.bindlessStaticMeshItems);
-    ImGui::Text("Terrain Items: %u", settings.bindlessTerrainItems);
-    ImGui::Text("Foliage Items: %u", settings.bindlessFoliageItems);
-    ImGui::Text("Grass Items: %u", settings.bindlessGrassItems);
-    ImGui::Text("Draw Calls: %u", settings.bindlessDrawCalls);
-    ImGui::Text("Sort Time: %.3f ms", settings.bindlessSortTimeMs);
-    ImGui::Text("Material Lookup Time: %.3f ms", settings.bindlessMaterialLookupTimeMs);
-    ImGui::Text("Descriptor Lookup Time: %.3f ms", settings.bindlessDescriptorLookupTimeMs);
-    ImGui::Text("Pipeline Binds: %u", settings.bindlessPipelineBinds);
-    ImGui::Text("Vertex/Index Buffer Binds: %u", settings.bindlessVertexIndexBufferBinds);
+    if (BeginInspectorSection({"RenderSettingsBindlessStats", "Bindless Mesh Stats", nullptr, nullptr, true}))
+    {
+        if (BeginPropertyGrid("BindlessStatsGrid"))
+        {
+            DrawPropertyValueText("Submitted Mesh Items", "%u", settings.bindlessTotalSubmittedItems);
+            DrawPropertyValueText("Static Mesh Items", "%u", settings.bindlessStaticMeshItems);
+            DrawPropertyValueText("Terrain Items", "%u", settings.bindlessTerrainItems);
+            DrawPropertyValueText("Foliage Items", "%u", settings.bindlessFoliageItems);
+            DrawPropertyValueText("Grass Items", "%u", settings.bindlessGrassItems);
+            DrawPropertyValueText("Draw Calls", "%u", settings.bindlessDrawCalls);
+            DrawPropertyValueText("Sort Time", "%.3f ms", settings.bindlessSortTimeMs);
+            DrawPropertyValueText("Material Lookup", "%.3f ms", settings.bindlessMaterialLookupTimeMs);
+            DrawPropertyValueText("Descriptor Lookup", "%.3f ms", settings.bindlessDescriptorLookupTimeMs);
+            DrawPropertyValueText("Pipeline Binds", "%u", settings.bindlessPipelineBinds);
+            DrawPropertyValueText("Vertex/Index Binds", "%u", settings.bindlessVertexIndexBufferBinds);
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
+    }
 
-    ImGui::SeparatorText("Renderer Frame Diagnostics");
-    ImGui::Text("Command Buffers Submitted: %u", settings.diagCommandBuffersSubmitted);
-    ImGui::Text("Render Queues Submitted: %u", settings.diagRenderQueuesSubmitted);
-    ImGui::Text("Draw Calls Submitted: %u", settings.diagDrawCallsSubmitted);
-    ImGui::Text("Descriptor Sets Allocated: %u", settings.diagDescriptorSetsAllocated);
-    ImGui::Text("Descriptor Sets Updated: %u", settings.diagDescriptorSetsUpdated);
-    ImGui::Text("Buffers Created: %u", settings.diagBuffersCreated);
-    ImGui::Text("Buffers Destroyed: %u", settings.diagBuffersDestroyed);
-    ImGui::Text("Textures Created: %u", settings.diagTexturesCreated);
-    ImGui::Text("Textures Destroyed: %u", settings.diagTexturesDestroyed);
-    ImGui::Text("Staging Uploads: %u", settings.diagStagingUploads);
-    ImGui::Text("Deletion Queue Size: %u", settings.diagDeletionQueueSize);
-    ImGui::Text("Frames In Flight: %u", settings.diagFramesInFlight);
-    ImGui::Text("Frame Fence Wait: %.3f ms", settings.diagFrameFenceWaitMs);
-    ImGui::Text("Acquire Image: %.3f ms", settings.diagAcquireImageMs);
-    ImGui::Text("Present: %.3f ms", settings.diagPresentMs);
-    ImGui::Text("GPU Frame: %.3f ms", settings.diagGpuFrameMs);
-    ImGui::Text("CPU Frame: %.3f ms", settings.diagCpuFrameMs);
+    if (BeginInspectorSection({"RenderSettingsFrameDiagnostics", "Renderer Frame Diagnostics", nullptr, nullptr, true}))
+    {
+        if (BeginPropertyGrid("FrameDiagnosticsGrid"))
+        {
+            DrawPropertyValueText("Command Buffers", "%u", settings.diagCommandBuffersSubmitted);
+            DrawPropertyValueText("Render Queues", "%u", settings.diagRenderQueuesSubmitted);
+            DrawPropertyValueText("Draw Calls", "%u", settings.diagDrawCallsSubmitted);
+            DrawPropertyValueText("Descriptor Sets Allocated", "%u", settings.diagDescriptorSetsAllocated);
+            DrawPropertyValueText("Descriptor Sets Updated", "%u", settings.diagDescriptorSetsUpdated);
+            DrawPropertyValueText("Buffers Created", "%u", settings.diagBuffersCreated);
+            DrawPropertyValueText("Buffers Destroyed", "%u", settings.diagBuffersDestroyed);
+            DrawPropertyValueText("Textures Created", "%u", settings.diagTexturesCreated);
+            DrawPropertyValueText("Textures Destroyed", "%u", settings.diagTexturesDestroyed);
+            DrawPropertyValueText("Staging Uploads", "%u", settings.diagStagingUploads);
+            DrawPropertyValueText("Deletion Queue Size", "%u", settings.diagDeletionQueueSize);
+            DrawPropertyValueText("Frames In Flight", "%u", settings.diagFramesInFlight);
+            DrawPropertyValueText("Frame Fence Wait", "%.3f ms", settings.diagFrameFenceWaitMs);
+            DrawPropertyValueText("Acquire Image", "%.3f ms", settings.diagAcquireImageMs);
+            DrawPropertyValueText("Present", "%.3f ms", settings.diagPresentMs);
+            DrawPropertyValueText("GPU Frame", "%.3f ms", settings.diagGpuFrameMs);
+            DrawPropertyValueText("CPU Frame", "%.3f ms", settings.diagCpuFrameMs);
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
+    }
 
-    ImGui::SeparatorText("Foliage Stats");
+    if (BeginInspectorSection({"RenderSettingsFoliageStats", "Foliage Stats", nullptr, nullptr, true}))
+    {
     ImGui::Text("Total Foliage Instances: %u", settings.foliageTotalInstances);
     ImGui::Text("Visible Foliage Instances: %u", settings.foliageVisibleInstances);
     ImGui::Text("Culled Foliage Instances: %u", settings.foliageCulledInstances);
@@ -259,8 +310,8 @@ bool RenderSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCreatedE
     ImGui::Text("Foliage GPU Time: %.3f ms", settings.foliageGpuTimeMs);
     ImGui::Text("Grass GPU Time: %.3f ms", settings.grassGpuTimeMs);
     ImGui::Text("Tree GPU Time: %.3f ms", settings.treeGpuTimeMs);
-
-    ImGui::TextDisabled("Occlusion culling is currently stored as scene config only.");
+        EndInspectorSection();
+    }
 
     ImGui::End();
     return changed;

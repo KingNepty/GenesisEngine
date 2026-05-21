@@ -10,17 +10,17 @@ void SetGenesisStyle()
 
     // === Window / Frame Rounding ===
     style.WindowRounding    = 0.0f;
-    style.FrameRounding     = 3.0f;
+    style.FrameRounding     = 4.0f;
     style.GrabRounding      = 3.0f;
     style.TabRounding       = 5.0f;
-    style.ChildRounding     = 4.0f;
+    style.ChildRounding     = 6.0f;
     style.PopupRounding     = 4.0f;
     style.ScrollbarRounding = 2.0f;
 
     // === Sizing ===
     style.WindowPadding     = ImVec2(8, 8);
-    style.FramePadding      = ImVec2(5, 3);
-    style.ItemSpacing       = ImVec2(8, 4);
+    style.FramePadding      = ImVec2(6, 4);
+    style.ItemSpacing       = ImVec2(8, 5);
     style.ItemInnerSpacing  = ImVec2(4, 4);
     style.IndentSpacing     = 20.0f;
     style.ScrollbarSize     = 14.0f;
@@ -59,13 +59,13 @@ void SetGenesisStyle()
     colors[ImGuiCol_TitleBgCollapsed]     = ImVec4(0.08f, 0.08f, 0.08f, 0.75f);
 
     // Tabs
-    colors[ImGuiCol_Tab]                  = ImVec4(0.075f, 0.080f, 0.088f, 1.00f);
-    colors[ImGuiCol_TabHovered]           = ImVec4(0.18f, 0.20f, 0.23f, 1.00f);
-    colors[ImGuiCol_TabActive]            = ImVec4(0.135f, 0.145f, 0.160f, 1.00f);
-    colors[ImGuiCol_TabUnfocused]         = ImVec4(0.065f, 0.068f, 0.074f, 1.00f);
-    colors[ImGuiCol_TabUnfocusedActive]   = ImVec4(0.105f, 0.112f, 0.125f, 1.00f);
-    colors[ImGuiCol_TabSelected]          = ImVec4(0.155f, 0.165f, 0.185f, 1.00f);
-    colors[ImGuiCol_TabSelectedOverline]  = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
+    colors[ImGuiCol_Tab]                  = ImVec4(0.070f, 0.074f, 0.082f, 1.00f);
+    colors[ImGuiCol_TabHovered]           = ImVec4(0.18f, 0.22f, 0.28f, 1.00f);
+    colors[ImGuiCol_TabActive]            = ImVec4(0.145f, 0.160f, 0.185f, 1.00f);
+    colors[ImGuiCol_TabUnfocused]         = ImVec4(0.060f, 0.064f, 0.070f, 1.00f);
+    colors[ImGuiCol_TabUnfocusedActive]   = ImVec4(0.110f, 0.122f, 0.140f, 1.00f);
+    colors[ImGuiCol_TabSelected]          = ImVec4(0.160f, 0.180f, 0.215f, 1.00f);
+    colors[ImGuiCol_TabSelectedOverline]  = ImVec4(0.22f, 0.48f, 0.84f, 1.00f);
 
     // Separator / Border
     colors[ImGuiCol_Separator]            = ImVec4(0.10f, 0.10f, 0.10f, 1.00f);

@@ -2,6 +2,7 @@
 /// @brief Implementation of scene-level post process settings panel.
 
 #include <Genesis/Editor/Panels/PostProcessSettingsPanel.h>
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/ECS/Query.h>
@@ -98,19 +99,19 @@ bool DrawPresetButtons(const char* idSuffix, Scene::PostProcessSettingsComponent
     bool changed = false;
     ImGui::PushID(idSuffix);
     ImGui::TextDisabled("Presets");
-    if (ImGui::Button("Crisp"))
+    if (DrawPresetChip("Crisp"))
     {
         applyPreset(settings, 0);
         changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Balanced"))
+    if (DrawPresetChip("Balanced"))
     {
         applyPreset(settings, 1);
         changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Soft"))
+    if (DrawPresetChip("Soft"))
     {
         applyPreset(settings, 2);
         changed = true;
@@ -172,7 +173,7 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
             || mode == Scene::AntiAliasingMode::MSAA8x;
     };
 
-    if (ImGui::CollapsingHeader("Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"PostProcessAA", "Anti-Aliasing", nullptr, nullptr, true}))
     {
         static const AaModeOption kAaModes[] =
         {
@@ -202,100 +203,146 @@ bool PostProcessSettingsPanel::Draw(ECS::Registry& registry, ECS::Entity* outCre
             return true;
         };
 
-        if (ImGui::Combo("Mode", &aaModeIndex, modeLabelGetter, (void*)kAaModes, IM_ARRAYSIZE(kAaModes)))
+        if (BeginPropertyGrid("AntiAliasingGrid"))
         {
-            settings.antiAliasingMode = kAaModes[aaModeIndex].mode;
-            changed = true;
+            DrawPropertyRowLabel("Mode");
+            if (ImGui::Combo("##AAMode", &aaModeIndex, modeLabelGetter, (void*)kAaModes, IM_ARRAYSIZE(kAaModes)))
+            {
+                settings.antiAliasingMode = kAaModes[aaModeIndex].mode;
+                changed = true;
+            }
+            EndPropertyGrid();
         }
 
         if (isMsaaMode(settings.antiAliasingMode))
         {
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
-                "MSAA adds memory/bandwidth cost in deferred rendering (x8 can be expensive)");
+            DrawSectionDescription("MSAA adds memory/bandwidth cost in deferred rendering. Use x2 for the best cost/quality balance in complex scenes.");
         }
 
         if (settings.antiAliasingMode == Scene::AntiAliasingMode::FXAA)
         {
             changed |= DrawPresetButtons("FXAA", settings, ApplyFxaaPreset);
-            changed |= ImGui::DragFloat("FXAA Edge Threshold", &settings.fxaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
-            changed |= ImGui::DragFloat("FXAA Subpixel Blend", &settings.fxaaSubpixelBlend, 0.005f, 0.0f, 1.0f);
-            ImGui::TextDisabled("Lower subpixel blend keeps details crisper and reduces blur.");
+            if (BeginPropertyGrid("FXAAGrid"))
+            {
+                changed |= DrawPropertySliderFloat("FXAA Edge Threshold", &settings.fxaaEdgeThreshold, 0.01f, 0.50f, "%.3f");
+                changed |= DrawPropertySliderFloat("FXAA Subpixel Blend", &settings.fxaaSubpixelBlend, 0.0f, 1.0f, "%.3f");
+                EndPropertyGrid();
+            }
+            DrawSectionDescription("Lower subpixel blend keeps details crisper and reduces blur.");
         }
         else if (settings.antiAliasingMode == Scene::AntiAliasingMode::SMAA)
         {
             changed |= DrawPresetButtons("SMAA", settings, ApplySmaaPreset);
-            changed |= ImGui::DragFloat("SMAA Edge Threshold", &settings.smaaEdgeThreshold, 0.001f, 0.01f, 0.50f);
-            changed |= ImGui::DragFloat("SMAA Max Search Steps", &settings.smaaMaxSearchSteps, 1.0f, 4.0f, 64.0f);
-            changed |= ImGui::DragFloat("SMAA Corner Rounding", &settings.smaaCornerRounding, 1.0f, 0.0f, 100.0f);
-            ImGui::TextDisabled("Lower corner rounding keeps corners sharper; raise search steps for cleaner edges.");
+            if (BeginPropertyGrid("SMAAGrid"))
+            {
+                changed |= DrawPropertySliderFloat("SMAA Edge Threshold", &settings.smaaEdgeThreshold, 0.01f, 0.50f, "%.3f");
+                changed |= DrawPropertyDragFloat("SMAA Max Search Steps", &settings.smaaMaxSearchSteps, 1.0f, 4.0f, 64.0f);
+                changed |= DrawPropertyDragFloat("SMAA Corner Rounding", &settings.smaaCornerRounding, 1.0f, 0.0f, 100.0f);
+                EndPropertyGrid();
+            }
+            DrawSectionDescription("Lower corner rounding keeps corners sharper; raise search steps for cleaner edges.");
         }
         else if (settings.antiAliasingMode == Scene::AntiAliasingMode::TAA)
         {
             changed |= DrawPresetButtons("TAA", settings, ApplyTaaPreset);
-            changed |= ImGui::DragFloat("TAA Base Blend", &settings.taaBaseBlend, 0.005f, 0.05f, 0.60f);
-            changed |= ImGui::DragFloat("TAA Motion Blend", &settings.taaMotionBlend, 0.01f, 0.20f, 0.90f);
-            changed |= ImGui::DragFloat("TAA Depth Rejection", &settings.taaDepthRejection, 0.0001f, 0.0005f, 0.02f, "%.4f");
-            changed |= ImGui::DragFloat("TAA Sharpness", &settings.taaSharpness, 0.005f, 0.0f, 0.60f);
-            ImGui::TextDisabled("Higher blend/sharpness = crisper edges; lower depth rejection = less ghosting.");
+            if (BeginPropertyGrid("TAAGrid"))
+            {
+                changed |= DrawPropertySliderFloat("TAA Base Blend", &settings.taaBaseBlend, 0.05f, 0.60f, "%.3f");
+                changed |= DrawPropertySliderFloat("TAA Motion Blend", &settings.taaMotionBlend, 0.20f, 0.90f, "%.3f");
+                changed |= DrawPropertyDragFloat("TAA Depth Rejection", &settings.taaDepthRejection, 0.0001f, 0.0005f, 0.02f, "%.4f");
+                changed |= DrawPropertySliderFloat("TAA Sharpness", &settings.taaSharpness, 0.0f, 0.60f, "%.3f");
+                EndPropertyGrid();
+            }
+            DrawSectionDescription("Higher blend/sharpness keeps edges crisper; lower depth rejection reduces ghosting.");
         }
         else if (isMsaaMode(settings.antiAliasingMode))
         {
-            ImGui::TextDisabled("MSAA is controlled by AA mode: x2/x4/x8.");
-            ImGui::TextDisabled("Tip: use x2 for best cost/quality balance in complex scenes.");
+            DrawSectionDescription("MSAA is controlled by AA mode: x2/x4/x8.");
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("SSAO", ImGuiTreeNodeFlags_DefaultOpen))
+    const bool ssaoWasEnabled = settings.enableSSAO;
+    if (BeginInspectorSection({"PostProcessSSAO", "SSAO", nullptr, nullptr, true, &settings.enableSSAO}))
     {
-        changed |= ImGui::Checkbox("Enable SSAO", &settings.enableSSAO);
-        changed |= ImGui::DragFloat("SSAO Radius", &settings.ssaoRadius, 0.01f, 0.01f, 5.0f);
-        changed |= ImGui::DragFloat("SSAO Bias", &settings.ssaoBias, 0.001f, 0.0f, 0.5f);
-        changed |= ImGui::DragFloat("SSAO Intensity", &settings.ssaoIntensity, 0.01f, 0.0f, 4.0f);
+        changed |= (settings.enableSSAO != ssaoWasEnabled);
+        if (BeginPropertyGrid("SSAOGrid"))
+        {
+            changed |= DrawPropertySliderFloat("SSAO Radius", &settings.ssaoRadius, 0.01f, 5.0f, "%.3f");
+            changed |= DrawPropertySliderFloat("SSAO Bias", &settings.ssaoBias, 0.0f, 0.5f, "%.3f");
+            changed |= DrawPropertySliderFloat("SSAO Intensity", &settings.ssaoIntensity, 0.0f, 4.0f, "%.3f");
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Fog", ImGuiTreeNodeFlags_DefaultOpen))
+    const bool fogWasEnabled = settings.enableFog;
+    if (BeginInspectorSection({"PostProcessFog", "Fog", nullptr, nullptr, true, &settings.enableFog}))
     {
-        changed |= ImGui::Checkbox("Enable Fog", &settings.enableFog);
-        changed |= ImGui::ColorEdit3("Fog Color", &settings.fogColor.x);
-        changed |= ImGui::DragFloat("Fog Density", &settings.fogDensity, 0.001f, 0.0f, 1.0f);
+        changed |= (settings.enableFog != fogWasEnabled);
+        if (BeginPropertyGrid("FogGrid"))
+        {
+            changed |= DrawPropertyColor3("Fog Color", &settings.fogColor.x);
+            changed |= DrawPropertySliderFloat("Fog Density", &settings.fogDensity, 0.0f, 1.0f, "%.3f");
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Exposure", ImGuiTreeNodeFlags_DefaultOpen))
+    const bool exposureWasEnabled = settings.enableExposure;
+    if (BeginInspectorSection({"PostProcessExposure", "Exposure", nullptr, nullptr, true, &settings.enableExposure}))
     {
+        changed |= (settings.enableExposure != exposureWasEnabled);
         ImGui::PushID("ExposureSection");
-        changed |= ImGui::Checkbox("Enable Exposure", &settings.enableExposure);
         int exposureMode = settings.autoExposure ? 1 : 0;
         static const char* kExposureModes[] = { "Manual", "Auto" };
-        if (ImGui::Combo("Exposure Mode", &exposureMode, kExposureModes, IM_ARRAYSIZE(kExposureModes)))
+        if (BeginPropertyGrid("ExposureGrid"))
         {
-            settings.autoExposure = (exposureMode == 1);
-            changed = true;
-        }
-        if (settings.autoExposure)
-        {
-            changed |= ImGui::DragFloat("Auto Exposure Compensation", &settings.exposure, 0.01f, 0.0f, 4.0f);
-        }
-        else
-        {
-            changed |= ImGui::DragFloat("Manual Exposure", &settings.exposure, 0.01f, 0.0f, 16.0f);
+            if (DrawPropertyCombo("Exposure Mode", &exposureMode, kExposureModes, IM_ARRAYSIZE(kExposureModes)))
+            {
+                settings.autoExposure = (exposureMode == 1);
+                changed = true;
+            }
+            if (settings.autoExposure)
+            {
+                changed |= DrawPropertySliderFloat("Auto Exposure Compensation", &settings.exposure, 0.0f, 4.0f, "%.3f");
+            }
+            else
+            {
+                changed |= DrawPropertySliderFloat("Manual Exposure", &settings.exposure, 0.0f, 16.0f, "%.3f");
+            }
+            EndPropertyGrid();
         }
         ImGui::PopID();
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Tone && Gamma", ImGuiTreeNodeFlags_DefaultOpen))
+    const bool toneMappingWasEnabled = settings.enableToneMapping;
+    if (BeginInspectorSection({"PostProcessToneGamma", "Tone & Gamma", nullptr, nullptr, true, &settings.enableToneMapping}))
     {
-        changed |= ImGui::Checkbox("Enable Tone Mapping", &settings.enableToneMapping);
-        changed |= ImGui::Checkbox("Enable Bloom", &settings.enableBloom);
-        changed |= ImGui::DragFloat("Bloom Threshold", &settings.bloomThreshold, 0.01f, 0.0f, 8.0f);
-        changed |= ImGui::DragFloat("Bloom Intensity", &settings.bloomIntensity, 0.01f, 0.0f, 4.0f);
-        changed |= ImGui::Checkbox("Enable Gamma Correction", &settings.enableGammaCorrection);
-        changed |= ImGui::DragFloat("Gamma", &settings.gamma, 0.01f, 0.5f, 4.0f);
+        changed |= (settings.enableToneMapping != toneMappingWasEnabled);
+        if (BeginPropertyGrid("ToneGammaGrid"))
+        {
+            changed |= DrawPropertyCheckbox("Enable Bloom", &settings.enableBloom);
+            changed |= DrawPropertySliderFloat("Bloom Threshold", &settings.bloomThreshold, 0.0f, 8.0f, "%.3f");
+            changed |= DrawPropertySliderFloat("Bloom Intensity", &settings.bloomIntensity, 0.0f, 4.0f, "%.3f");
+            changed |= DrawPropertyCheckbox("Enable Gamma Correction", &settings.enableGammaCorrection);
+            changed |= DrawPropertySliderFloat("Gamma", &settings.gamma, 0.5f, 4.0f, "%.3f");
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Color Grading", ImGuiTreeNodeFlags_DefaultOpen))
+    const bool colorGradingWasEnabled = settings.enableColorGrading;
+    if (BeginInspectorSection({"PostProcessColorGrading", "Color Grading", nullptr, nullptr, true, &settings.enableColorGrading}))
     {
-        changed |= ImGui::Checkbox("Enable Color Grading", &settings.enableColorGrading);
-        changed |= ImGui::DragFloat("Saturation", &settings.saturation, 0.01f, 0.0f, 2.0f);
+        changed |= (settings.enableColorGrading != colorGradingWasEnabled);
+        if (BeginPropertyGrid("ColorGradingGrid"))
+        {
+            changed |= DrawPropertySliderFloat("Saturation", &settings.saturation, 0.0f, 2.0f, "%.3f");
+            EndPropertyGrid();
+        }
+        EndInspectorSection();
     }
 
     ImGui::TextDisabled("These settings are scene-persistent and runtime-readable.");

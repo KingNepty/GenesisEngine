@@ -3,6 +3,7 @@
 
 #include <Genesis/Editor/Panels/InspectorPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/AssetDragDropPayload.h>
 #include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EntityNaming.h>
@@ -584,8 +585,15 @@ struct ComponentSectionHeaderResult
                                                                        bool canRemove)
 {
     ComponentSectionHeaderResult result{};
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.155f, 0.158f, 0.165f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.205f, 0.210f, 0.220f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.235f, 0.245f, 0.260f, 1.0f));
     result.open = ImGui::CollapsingHeader(label,
                                           ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
     ImGui::SetItemAllowOverlap();
 
     const float buttonSize = ImGui::GetFrameHeight();
@@ -1728,7 +1736,7 @@ void InspectorPanel::Draw(EditorState& state,
         {
             ImGui::SeparatorText(ICON_TEXT(ICON_FA_TAG, "Tags & Layers"));
 
-            if (ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_TAG, "Tag"), ImGuiTreeNodeFlags_DefaultOpen))
+            if (BeginInspectorSection({"InspectorTagsCard", ICON_TEXT(ICON_FA_TAG, "Tag"), nullptr, nullptr, true}))
             {
                 if (registry.HasComponent<Gameplay::GameplayTagSetComponent>(entity))
                 {
@@ -1742,16 +1750,18 @@ void InspectorPanel::Draw(EditorState& state,
                         registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity);
                     }
                 }
+                EndInspectorSection();
             }
 
             if (auto* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity))
             {
-                if (ImGui::CollapsingHeader(ICON_TEXT(ICON_FA_LAYER_GROUP, "Layers"), ImGuiTreeNodeFlags_DefaultOpen))
+                if (BeginInspectorSection({"InspectorLayersCard", ICON_TEXT(ICON_FA_LAYER_GROUP, "Layers"), nullptr, nullptr, true}))
                 {
                     if (DrawColliderLayerControls(*collider))
                     {
                         collider->dirty = true;
                     }
+                    EndInspectorSection();
                 }
             }
             else

@@ -9,6 +9,7 @@
 #include <Genesis/Editor/EditorAssets.h>
 #include <Genesis/Editor/FontAwesomeIcons.h>
 #include <Genesis/Editor/EditorSelectionSystem.h>
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Runtime/ModuleManager.h>
 #include <Genesis/Runtime/EngineContext.h>
 #include <Genesis/Runtime/EngineConfig.h>
@@ -13363,35 +13364,14 @@ void EditorApp::DrawTerrainPanel()
 
     m_lastTerrainEditorEntity = ECS::Entity::Invalid();
 
-    const float availableWidth = ImGui::GetContentRegionAvail().x;
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float tabWidth = (availableWidth - spacing) * 0.5f;
-    const auto drawModeTab = [&](const char* label, TerrainCreationState::Mode mode)
+    const char* terrainModeTabs[] = { "Create New", "Import Data" };
+    int terrainModeIndex = (m_terrainCreationState.mode == TerrainCreationState::Mode::ImportData) ? 1 : 0;
+    if (DrawPanelSegmentedTabs("TerrainCreationModeTabs", terrainModeTabs, 2, &terrainModeIndex))
     {
-        const bool selected = (m_terrainCreationState.mode == mode);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 10.0f));
-        if (selected)
-        {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.46f, 0.27f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.54f, 0.31f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.40f, 0.24f, 1.0f));
-        }
-
-        if (ImGui::Button(label, ImVec2(tabWidth, 0.0f)))
-        {
-            m_terrainCreationState.mode = mode;
-        }
-
-        if (selected)
-        {
-            ImGui::PopStyleColor(3);
-        }
-        ImGui::PopStyleVar();
-    };
-
-    drawModeTab("Create New", TerrainCreationState::Mode::CreateNew);
-    ImGui::SameLine();
-    drawModeTab("Import Data", TerrainCreationState::Mode::ImportData);
+        m_terrainCreationState.mode = (terrainModeIndex == 1)
+            ? TerrainCreationState::Mode::ImportData
+            : TerrainCreationState::Mode::CreateNew;
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -13513,13 +13493,14 @@ void EditorApp::DrawFoliagePanel()
     bool dataChanged = false;
     bool fullRebuildRequested = false;
     if (selectedTypeIsProceduralGrass
-        && ImGui::CollapsingHeader("Procedural Grass Debug", ImGuiTreeNodeFlags_DefaultOpen))
+        && BeginInspectorSection({"FoliageProceduralGrassDebug", "Procedural Grass Debug", nullptr, nullptr, true}))
     {
         ImGui::DragInt("Max GPU Grass Candidates/Frame", reinterpret_cast<int*>(&foliage.maxGrassCandidatesPerFrame), 1024.0f, 1024, 4194304);
         ImGui::Checkbox("Force Max Grass Jitter", &m_foliageEditorState.debugForceMaxGrassJitter);
         ImGui::Checkbox("Disable Grass Wind", &m_foliageEditorState.debugDisableGrassWind);
         ImGui::Checkbox("Force Simple Grass Wind", &m_foliageEditorState.debugForceSimpleGrassWind);
         ImGui::Checkbox("Show Grass Render Chunks", &m_foliageEditorState.showGrassRenderChunks);
+        EndInspectorSection();
     }
     struct FoliageMeshSlotLayout
     {
@@ -13633,7 +13614,7 @@ void EditorApp::DrawFoliagePanel()
         return layout;
     };
 
-    if (ImGui::CollapsingHeader("Tool Mode", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliageToolMode", "Tool Mode", nullptr, nullptr, true}))
     {
         const char* currentLabel = "Paint";
         switch (m_foliageEditorState.toolMode)
@@ -13676,9 +13657,10 @@ void EditorApp::DrawFoliagePanel()
 
             ImGui::EndCombo();
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Brush Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliageBrush", "Brush", nullptr, nullptr, true}))
     {
         static_cast<void>(ImGui::DragFloat("Brush Size", &m_foliageEditorState.brushSize, 0.1f, 0.1f, 100000.0f, "%.2f"));
         static_cast<void>(ImGui::SliderFloat("Brush Strength", &m_foliageEditorState.brushStrength, 0.0f, 1.0f, "%.2f"));
@@ -13686,9 +13668,10 @@ void EditorApp::DrawFoliagePanel()
         m_foliageEditorState.brushSize = std::max(m_foliageEditorState.brushSize, 0.1f);
         m_foliageEditorState.brushStrength = std::clamp(m_foliageEditorState.brushStrength, 0.0f, 1.0f);
         m_foliageEditorState.brushDensity = std::max(m_foliageEditorState.brushDensity, 0.0f);
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Selected Foliage Type Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliageSelectedType", "Foliage Type", nullptr, nullptr, true}))
     {
         const int selectedIndex = m_foliageEditorState.selectedFoliageType;
         if (selectedIndex < 0 || selectedIndex >= static_cast<int>(foliage.foliageTypes.size()))
@@ -13841,28 +13824,29 @@ void EditorApp::DrawFoliagePanel()
             const bool isProceduralGrassType = Scene::IsProceduralGrassRenderType(type.renderType);
             if (!isProceduralGrassType)
             {
-                ImGui::TextDisabled("Mesh Foliage Settings");
-                ImGui::Separator();
-                ImGui::TextWrapped("Paint Density controls placement attempts per stroke. Min Spacing only rejects candidates that land too close.");
-                dataChanged |= ImGui::DragFloat("Paint Density##TypeDensity", &type.density, 0.01f, 0.0f, 1000.0f, "%.2f");
-                dataChanged |= ImGui::DragFloat("Min Spacing", &type.minSpacing, 0.01f, 0.0f, 1000.0f, "%.2f");
-                dataChanged |= ImGui::Checkbox("Random Yaw", &type.randomYaw);
-                dataChanged |= ImGui::Checkbox("Align To Surface", &type.alignToSurface);
-                dataChanged |= ImGui::Checkbox("Cast Shadows", &type.castShadows);
-                dataChanged |= ImGui::Checkbox("Enable Collisions", &type.enableCollisions);
-                dataChanged |= ImGui::Checkbox("Paint On Terrain", &type.paintOnTerrain);
-                dataChanged |= ImGui::Checkbox("Paint On Static Meshes", &type.paintOnStaticMeshes);
-                dataChanged |= ImGui::DragFloat("Cull Start Distance", &type.cullStartDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
-                dataChanged |= ImGui::DragFloat("Cull End Distance", &type.cullEndDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
-                dataChanged |= ImGui::Checkbox("Use Layer Mask", &type.useLayerMask);
-
-                ImGui::BeginDisabled(!type.useLayerMask || !type.paintOnTerrain);
-                dataChanged |= ImGui::InputInt("Terrain Layer Index", &type.terrainLayerIndex);
-                dataChanged |= ImGui::DragFloat("Minimum Layer Weight", &type.minLayerWeight, 0.01f, 0.0f, 1.0f, "%.2f");
-                ImGui::EndDisabled();
-                if (type.useLayerMask)
+                if (BeginInspectorSection({"FoliageMeshSettings", "Mesh Foliage", nullptr, "Paint Density controls placement attempts per stroke. Min Spacing only rejects candidates that land too close.", true}))
                 {
-                    ImGui::TextDisabled("Layer masks only affect terrain placement.");
+                    dataChanged |= ImGui::DragFloat("Paint Density##TypeDensity", &type.density, 0.01f, 0.0f, 1000.0f, "%.2f");
+                    dataChanged |= ImGui::DragFloat("Min Spacing", &type.minSpacing, 0.01f, 0.0f, 1000.0f, "%.2f");
+                    dataChanged |= ImGui::Checkbox("Random Yaw", &type.randomYaw);
+                    dataChanged |= ImGui::Checkbox("Align To Surface", &type.alignToSurface);
+                    dataChanged |= ImGui::Checkbox("Cast Shadows", &type.castShadows);
+                    dataChanged |= ImGui::Checkbox("Enable Collisions", &type.enableCollisions);
+                    dataChanged |= ImGui::Checkbox("Paint On Terrain", &type.paintOnTerrain);
+                    dataChanged |= ImGui::Checkbox("Paint On Static Meshes", &type.paintOnStaticMeshes);
+                    dataChanged |= ImGui::DragFloat("Cull Start Distance", &type.cullStartDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
+                    dataChanged |= ImGui::DragFloat("Cull End Distance", &type.cullEndDistance, 1.0f, 0.0f, 1000000.0f, "%.2f");
+                    dataChanged |= ImGui::Checkbox("Use Layer Mask", &type.useLayerMask);
+
+                    ImGui::BeginDisabled(!type.useLayerMask || !type.paintOnTerrain);
+                    dataChanged |= ImGui::InputInt("Terrain Layer Index", &type.terrainLayerIndex);
+                    dataChanged |= ImGui::DragFloat("Minimum Layer Weight", &type.minLayerWeight, 0.01f, 0.0f, 1.0f, "%.2f");
+                    ImGui::EndDisabled();
+                    if (type.useLayerMask)
+                    {
+                        ImGui::TextDisabled("Layer masks only affect terrain placement.");
+                    }
+                    EndInspectorSection();
                 }
             }
             else
@@ -13872,20 +13856,22 @@ void EditorApp::DrawFoliagePanel()
                 type.enableCollision = false;
                 type.selectable = false;
 
-                ImGui::TextDisabled("Procedural Grass Settings");
-                ImGui::Separator();
-                dataChanged |= DrawTerrainAssetPicker(
-                    "Shader",
-                    "PickFoliageTypeGrassShader",
-                    m_assetDatabase,
-                    Asset::GenaAssetType::Shader,
-                    type.grassShader);
-                dataChanged |= ImGui::DragFloat("Base Grass Density", &type.proceduralBaseDensity, 0.01f, 0.01f, std::numeric_limits<float>::max(), "%.2f");
-                dataChanged |= ImGui::DragFloat("Cell Size", &type.proceduralCellSize, 0.5f, 1.0f, 256.0f, "%.1f");
-                dataChanged |= ImGui::DragFloat("Cull Distance", &type.proceduralCullDistance, 1.0f, 10.0f, 500.0f, "%.1f");
-                dataChanged |= ImGui::DragFloat("Fade Distance", &type.proceduralFadeDistance, 1.0f, 0.0f, 250.0f, "%.1f");
-                dataChanged |= ImGui::DragInt("Seed", reinterpret_cast<int*>(&type.proceduralSeed), 1.0f, 0, 999999);
-                dataChanged |= ImGui::Checkbox("Random Yaw", &type.randomYaw);
+                if (BeginInspectorSection({"FoliageProceduralGrassSettings", "Procedural Grass", nullptr, nullptr, true}))
+                {
+                    dataChanged |= DrawTerrainAssetPicker(
+                        "Shader",
+                        "PickFoliageTypeGrassShader",
+                        m_assetDatabase,
+                        Asset::GenaAssetType::Shader,
+                        type.grassShader);
+                    dataChanged |= ImGui::DragFloat("Base Grass Density", &type.proceduralBaseDensity, 0.01f, 0.01f, std::numeric_limits<float>::max(), "%.2f");
+                    dataChanged |= ImGui::DragFloat("Cell Size", &type.proceduralCellSize, 0.5f, 1.0f, 256.0f, "%.1f");
+                    dataChanged |= ImGui::DragFloat("Cull Distance", &type.proceduralCullDistance, 1.0f, 10.0f, 500.0f, "%.1f");
+                    dataChanged |= ImGui::DragFloat("Fade Distance", &type.proceduralFadeDistance, 1.0f, 0.0f, 250.0f, "%.1f");
+                    dataChanged |= ImGui::DragInt("Seed", reinterpret_cast<int*>(&type.proceduralSeed), 1.0f, 0, 999999);
+                    dataChanged |= ImGui::Checkbox("Random Yaw", &type.randomYaw);
+                    EndInspectorSection();
+                }
 
                 const char* spawnModeLabels[] = { "Automatic", "Painted Inclusion", "Automatic With Exclusion", "Automatic With Inclusion & Exclusion" };
                 int currentSpawnMode = static_cast<int>(type.proceduralSpawnMode);
@@ -14318,9 +14304,10 @@ void EditorApp::DrawFoliagePanel()
             type.cullEndDistance = std::max(type.cullEndDistance, type.cullStartDistance);
             type.minLayerWeight = std::clamp(type.minLayerWeight, 0.0f, 1.0f);
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Foliage Type List", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliageTypeListSection", "Foliage Types", nullptr, nullptr, true}))
     {
         int removeIndex = -1;
         if (ImGui::BeginChild("FoliageTypeList", ImVec2(0.0f, 240.0f), true))
@@ -14371,9 +14358,10 @@ void EditorApp::DrawFoliagePanel()
                 m_foliageEditorState.selectedFoliageType = static_cast<int>(foliage.foliageTypes.size()) - 1;
             }
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Add Foliage Type", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliageAddType", "Add Foliage Type", nullptr, nullptr, true}))
     {
         if (ImGui::Button("Add Foliage Type##AddFoliageTypeButton", ImVec2(-1.0f, 0.0f)))
         {
@@ -14386,9 +14374,10 @@ void EditorApp::DrawFoliagePanel()
             dataChanged = true;
             fullRebuildRequested = true;
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Performance Stats", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"FoliagePerformanceStats", "Debug / Performance", nullptr, nullptr, true}))
     {
         ZoneScopedN("Grass UI/debug overlay");
         const Scene::TerrainFoliageComponent::PerformanceStats& stats = foliage.stats;
@@ -14512,6 +14501,7 @@ void EditorApp::DrawFoliagePanel()
         GEN_FOLIAGE_STAT_ROW("Erase Query CPU: %.3f ms", stats.eraseQueryCpuMs);
         foliage.stats.grassDebugRowsDrawn = debugRowCount;
 #undef GEN_FOLIAGE_STAT_ROW
+        EndInspectorSection();
     }
 
     if (dataChanged)
@@ -14636,23 +14626,12 @@ void EditorApp::DrawSelectedTerrainUI(ECS::Entity terrainEntity)
     }
     ImGui::Spacing();
 
-    const float availableWidth = ImGui::GetContentRegionAvail().x;
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float tabWidth = std::max(48.0f, (availableWidth - spacing * 2.0f) / 3.0f);
-    const auto drawTabButton = [&](const char* label, TerrainEditorState::Tab tab)
+    const char* terrainTabs[] = { "Build", "Paint", "Manage" };
+    int terrainTabIndex = static_cast<int>(m_terrainEditorState.activeTab);
+    if (DrawPanelSegmentedTabs("SelectedTerrainTabs", terrainTabs, 3, &terrainTabIndex))
     {
-        const bool selected = (m_terrainEditorState.activeTab == tab);
-        if (DrawTerrainSegmentButton(label, selected, ImVec2(tabWidth, 0.0f)))
-        {
-            m_terrainEditorState.activeTab = tab;
-        }
-    };
-
-    drawTabButton("Build", TerrainEditorState::Tab::Build);
-    ImGui::SameLine();
-    drawTabButton("Paint", TerrainEditorState::Tab::Paint);
-    ImGui::SameLine();
-    drawTabButton("Manage", TerrainEditorState::Tab::Manage);
+        m_terrainEditorState.activeTab = static_cast<TerrainEditorState::Tab>(terrainTabIndex);
+    }
 
     ImGui::Spacing();
 
@@ -14675,7 +14654,7 @@ void EditorApp::DrawSelectedTerrainUI(ECS::Entity terrainEntity)
 
 void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
 {
-    if (ImGui::CollapsingHeader("Tool Selection", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainBuildToolSelection", "Tool Selection", nullptr, nullptr, true}))
     {
         const float availableWidth = ImGui::GetContentRegionAvail().x;
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -14709,14 +14688,16 @@ void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
         drawToolButton(TerrainBuildTool::Flatten);
         ImGui::SameLine();
         drawToolButton(TerrainBuildTool::Noise);
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Brush Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainBuildBrush", "Brush", nullptr, nullptr, true}))
     {
         DrawBrushSettings();
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Tool Settings", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainBuildToolSettings", "Tool Settings", nullptr, nullptr, true}))
     {
         switch (m_terrainEditorState.buildTool)
         {
@@ -14815,9 +14796,10 @@ void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
             default:
                 break;
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Preview", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainBuildPreview", "Preview", nullptr, nullptr, true}))
     {
         ImGui::Checkbox("Show Chunk Bounds", &m_terrainEditorState.showChunkBoundsDebug);
         if (m_terrainEditorState.showChunkBoundsDebug)
@@ -14841,6 +14823,7 @@ void EditorApp::DrawTerrainBuildTab(Scene::TerrainComponent& terrain)
         }
 
         ImGui::TextDisabled("Terrain interaction targets %u x %u height samples.", terrain.heightResolution, terrain.heightResolution);
+        EndInspectorSection();
     }
 }
 
@@ -15160,7 +15143,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
     }
     EndTerrainPanelCard();
 
-    if (ImGui::CollapsingHeader("Debug"))
+    if (BeginInspectorSection({"TerrainPaintDebug", "Debug", nullptr, nullptr, false}))
     {
         bool selectedLockedOrHidden = false;
         if (hasSelectedLayer)
@@ -15262,6 +15245,7 @@ void EditorApp::DrawTerrainPaintTab(Scene::TerrainComponent& terrain)
                 ImGui::TextDisabled("Weightmap preview unavailable.");
             }
         }
+        EndInspectorSection();
     }
 
     if (changed)
@@ -15294,7 +15278,7 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
 
     bool changed = false;
 
-    if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageGeneral", "General", nullptr, nullptr, true}))
     {
         ImGui::TextDisabled("Terrain Type");
         ImGui::TextUnformatted(GetTerrainTypeLabel(terrain.type));
@@ -15319,9 +15303,10 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
             terrain.SetDimensions(width, length, maxHeight);
             changed = true;
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Resolution", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageResolution", "Resolution", nullptr, nullptr, true}))
     {
         int heightResolution = static_cast<int>(terrain.heightResolution);
         int detailResolution = static_cast<int>(terrain.detailResolution);
@@ -15362,9 +15347,10 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
         }
 
         ImGui::TextDisabled("Height Samples: %u", terrain.GetSampleCount());
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("LOD", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageLOD", "LOD", nullptr, nullptr, true}))
     {
         bool skirtSettingsChanged = false;
 
@@ -15471,9 +15457,10 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
         {
             Scene::MarkAllChunksDirty(terrain);
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageHeightmap", "Heightmap", nullptr, nullptr, true}))
     {
         ImGui::Checkbox("Flip X", &m_terrainEditorState.heightmapFlipX);
         ImGui::Checkbox("Flip Z", &m_terrainEditorState.heightmapFlipZ);
@@ -15528,9 +15515,10 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
                 static_cast<void>(Scene::ExportTerrainHeightmap(terrain, exportSettings));
             }
         }
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Noise Heightmap", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageNoiseHeightmap", "Noise Heightmap", nullptr, nullptr, true}))
     {
         static_cast<void>(DrawTerrainNoiseSettingsControls(
             m_terrainEditorState.heightmapNoiseSettings,
@@ -15543,9 +15531,10 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
             m_state.sceneDirty = true;
         }
         ImGui::TextDisabled("Generation runs only when applied; chunk rebuilds stay budgeted by Auto Rebuild.");
+        EndInspectorSection();
     }
 
-    if (ImGui::CollapsingHeader("Actions", ImGuiTreeNodeFlags_DefaultOpen))
+    if (BeginInspectorSection({"TerrainManageActions", "Actions", nullptr, nullptr, true}))
     {
         bool autoRebuild = terrain.autoRebuild;
         if (ImGui::Checkbox("Auto Rebuild", &autoRebuild))
@@ -15585,6 +15574,7 @@ void EditorApp::DrawTerrainManageTab(Scene::TerrainComponent& terrain)
         {
             GEN_LOG_INFO(kLogCategory, "[Terrain] Reset Terrain is not implemented yet.");
         }
+        EndInspectorSection();
     }
 
     if (changed)

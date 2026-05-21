@@ -23,6 +23,7 @@ add_executable(GenesisEditor
     Private/GizmoRenderer.cpp
     Private/EntityNaming.cpp
     Private/MaterialFile.cpp
+    Private/ImGuiPanelHelpers.cpp
     Private/Panels/HierarchyPanel.cpp
     Private/Panels/InspectorPanel.cpp
     Private/Panels/ViewportPanel.cpp
@@ -52,6 +53,7 @@ add_executable(GenesisEditor
     Include/Genesis/Editor/EntityNaming.h
     Include/Genesis/Editor/AssetDragDropPayload.h
     Include/Genesis/Editor/MaterialFile.h
+    Include/Genesis/Editor/ImGuiPanelHelpers.h
     Include/Genesis/Editor/Panels/HierarchyPanel.h
     Include/Genesis/Editor/Panels/InspectorPanel.h
     Include/Genesis/Editor/Panels/ViewportPanel.h

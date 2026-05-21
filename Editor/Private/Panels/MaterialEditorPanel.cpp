@@ -3,6 +3,7 @@
 
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
 
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Editor/MaterialFile.h>
@@ -250,6 +251,10 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
 {
     auto drawTextureMapsSubpanel = [&material, assetDatabase]()
     {
+        if (!BeginInspectorSection({"MaterialTextureMaps", "Texture Maps", nullptr, nullptr, true}))
+        {
+            return;
+        }
         char albedoLabel[256] = {};
         if (!ResolveAssetDisplayName(assetDatabase, material.albedoTextureAssetId, albedoLabel, sizeof(albedoLabel)))
         {
@@ -299,142 +304,154 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         }
 
         ImGui::DragFloat("Normal Intensity", &material.normalMapIntensity, 0.01f, 0.0f, 4.0f);
+        EndInspectorSection();
     };
 
     auto drawSettingsSubpanel = [&material]()
     {
-        constexpr ImGuiTreeNodeFlags kSectionFlags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
-
-        if (ImGui::TreeNodeEx("UV Settings", kSectionFlags))
+        if (BeginInspectorSection({"MaterialUVSettings", "UV Settings", nullptr, nullptr, true}))
         {
             i32 uvType = static_cast<i32>(material.uvType);
-            if (ImGui::Combo("UV Type", &uvType, kUVTypeNames, 2))
+            if (BeginPropertyGrid("MaterialUVGrid"))
             {
-                material.uvType = static_cast<Scene::UVType>(uvType);
+                if (DrawPropertyCombo("UV Type", &uvType, kUVTypeNames, 2))
+                {
+                    material.uvType = static_cast<Scene::UVType>(uvType);
+                }
+
+                DrawPropertyDragFloat2("Tiling", &material.uvTiling.x, 0.01f, -64.0f, 64.0f, "%.3f");
+                DrawPropertyDragFloat2("Offset", &material.uvOffset.x, 0.01f, -64.0f, 64.0f, "%.3f");
+                DrawPropertyDragFloat2("Scroll Speed", &material.uvScrollSpeed.x, 0.001f, -16.0f, 16.0f, "%.4f");
+                DrawPropertyDragFloat("Rotation Speed", &material.uvRotationSpeed, 0.001f, -16.0f, 16.0f, "%.4f");
+                EndPropertyGrid();
             }
 
-            ImGui::DragFloat2("Tiling", &material.uvTiling.x, 0.01f, -64.0f, 64.0f, "%.3f");
-            ImGui::DragFloat2("Offset", &material.uvOffset.x, 0.01f, -64.0f, 64.0f, "%.3f");
-            ImGui::DragFloat2("Scroll Speed", &material.uvScrollSpeed.x, 0.001f, -16.0f, 16.0f, "%.4f");
-            ImGui::DragFloat("Rotation Speed", &material.uvRotationSpeed, 0.001f, -16.0f, 16.0f, "%.4f");
-
-            ImGui::TreePop();
+            EndInspectorSection();
         }
 
-        if (ImGui::TreeNodeEx("Surface", kSectionFlags))
+        if (BeginInspectorSection({"MaterialSurface", "Surface", nullptr, nullptr, true}))
         {
             i32 materialType = static_cast<i32>(material.materialType);
-            if (ImGui::Combo("Type", &materialType, kMaterialTypeNames, 3))
+            if (BeginPropertyGrid("MaterialSurfaceGrid"))
             {
-                material.materialType = static_cast<Scene::MaterialType>(materialType);
-            }
-
-            const bool isTranslucent = material.materialType == Scene::MaterialType::Translucent;
-            if (isTranslucent)
-            {
-                f32 refractionIor = DecodeRefractionIor(material.specular);
-                if (ImGui::DragFloat("Refraction IOR", &refractionIor, 0.01f, kRefractionIorMin, kRefractionIorMax, "%.3f"))
+                if (DrawPropertyCombo("Type", &materialType, kMaterialTypeNames, 3))
                 {
-                    material.specular = EncodeRefractionIor(refractionIor);
+                    material.materialType = static_cast<Scene::MaterialType>(materialType);
                 }
 
-                f32 refractionThickness = DecodeRefractionThickness(material.roughness);
-                if (ImGui::DragFloat("Refraction Thickness", &refractionThickness, 0.005f, kRefractionThicknessMin, kRefractionThicknessMax, "%.3f"))
+                const bool isTranslucent = material.materialType == Scene::MaterialType::Translucent;
+                if (isTranslucent)
                 {
-                    material.roughness = EncodeRefractionThickness(refractionThickness);
+                    f32 refractionIor = DecodeRefractionIor(material.specular);
+                    if (DrawPropertyDragFloat("Refraction IOR", &refractionIor, 0.01f, kRefractionIorMin, kRefractionIorMax, "%.3f"))
+                    {
+                        material.specular = EncodeRefractionIor(refractionIor);
+                    }
+
+                    f32 refractionThickness = DecodeRefractionThickness(material.roughness);
+                    if (DrawPropertyDragFloat("Refraction Thickness", &refractionThickness, 0.005f, kRefractionThicknessMin, kRefractionThicknessMax, "%.3f"))
+                    {
+                        material.roughness = EncodeRefractionThickness(refractionThickness);
+                    }
+                }
+                else
+                {
+                    DrawPropertySliderFloat("Roughness", &material.roughness, 0.0f, 1.0f, "%.3f");
+                    DrawPropertySliderFloat("Specular", &material.specular, 0.0f, 1.0f, "%.3f");
+                    DrawPropertySliderFloat("Metallic", &material.metallic, 0.0f, 1.0f, "%.3f");
                 }
 
-                ImGui::TextDisabled("Translucent refraction uses IOR/Thickness controls above.");
-            }
-            else
-            {
-                ImGui::DragFloat("Roughness", &material.roughness, 0.01f, 0.0f, 1.0f);
-                ImGui::DragFloat("Specular", &material.specular, 0.01f, 0.0f, 1.0f);
-                ImGui::DragFloat("Metallic", &material.metallic, 0.01f, 0.0f, 1.0f);
-            }
+                DrawPropertyCheckbox("Two Sided", &material.twoSided);
 
-            ImGui::Checkbox("Two Sided", &material.twoSided);
-
-            i32 alphaType = static_cast<i32>(material.alphaType);
-            if (ImGui::Combo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
-            {
-                material.alphaType = static_cast<Scene::AlphaType>(alphaType);
-            }
-
-            if (material.alphaType == Scene::AlphaType::Masked)
-            {
-                ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 1.0f);
-            }
-
-            const bool useOpacity =
-                material.materialType == Scene::MaterialType::Translucent
-                || material.alphaType == Scene::AlphaType::Transparent;
-            if (useOpacity)
-            {
-                ImGui::ColorEdit3("Base Color", &material.baseColor.x);
-                ImGui::DragFloat("Opacity", &material.baseColor.w, 0.01f, 0.0f, 1.0f);
-            }
-            else
-            {
-                ImGui::ColorEdit4("Base Color", &material.baseColor.x);
-            }
-
-            i32 textureIndex = static_cast<i32>(material.textureIndex);
-            if (ImGui::InputInt("Texture Index", &textureIndex))
-            {
-                if (textureIndex < 0)
+                i32 alphaType = static_cast<i32>(material.alphaType);
+                if (DrawPropertyCombo("Alpha Type", &alphaType, kAlphaTypeNames, 3))
                 {
-                    textureIndex = 0;
+                    material.alphaType = static_cast<Scene::AlphaType>(alphaType);
                 }
-                material.textureIndex = static_cast<u32>(textureIndex);
+
+                if (material.alphaType == Scene::AlphaType::Masked)
+                {
+                    DrawPropertySliderFloat("Alpha Cutoff", &material.alphaCutoff, 0.0f, 1.0f, "%.3f");
+                }
+
+                const bool useOpacity =
+                    material.materialType == Scene::MaterialType::Translucent
+                    || material.alphaType == Scene::AlphaType::Transparent;
+                if (useOpacity)
+                {
+                    DrawPropertyColor3("Base Color", &material.baseColor.x);
+                    DrawPropertySliderFloat("Opacity", &material.baseColor.w, 0.0f, 1.0f, "%.3f");
+                }
+                else
+                {
+                    DrawPropertyColor4("Base Color", &material.baseColor.x);
+                }
+
+                i32 textureIndex = static_cast<i32>(material.textureIndex);
+                if (DrawPropertyDragInt("Texture Index", &textureIndex, 1.0f, 0, 1000000))
+                {
+                    if (textureIndex < 0)
+                    {
+                        textureIndex = 0;
+                    }
+                    material.textureIndex = static_cast<u32>(textureIndex);
+                }
+                EndPropertyGrid();
             }
 
-            ImGui::TreePop();
+            if (material.materialType == Scene::MaterialType::Translucent)
+            {
+                DrawSectionDescription("Translucent refraction uses IOR/Thickness controls above.");
+            }
+            EndInspectorSection();
         }
 
-        if (ImGui::TreeNodeEx("Emissive", kSectionFlags))
+        if (BeginInspectorSection({"MaterialEmissive", "Emissive", nullptr, nullptr, true}))
         {
-            ImGui::ColorEdit3("Emissive Color", &material.emissiveColor.x);
-            ImGui::DragFloat("Emissive Intensity", &material.emissiveIntensity, 0.01f, 0.0f, 100.0f, "%.3f");
-            ImGui::TreePop();
+            if (BeginPropertyGrid("MaterialEmissiveGrid"))
+            {
+                DrawPropertyColor3("Emissive Color", &material.emissiveColor.x);
+                DrawPropertyDragFloat("Emissive Intensity", &material.emissiveIntensity, 0.01f, 0.0f, 100.0f, "%.3f");
+                EndPropertyGrid();
+            }
+            EndInspectorSection();
         }
 
-        if (ImGui::TreeNodeEx("Wind", kSectionFlags))
+        if (BeginInspectorSection({"MaterialWind", "Wind", nullptr, nullptr, true, &material.windEnabled}))
         {
-            ImGui::Checkbox("Enable Wind", &material.windEnabled);
-            i32 windDistributionType = static_cast<i32>(material.windDistributionType);
-            if (ImGui::Combo("Distribution", &windDistributionType, kWindDistributionTypeNames, 4))
+            if (BeginPropertyGrid("MaterialWindGrid"))
             {
-                material.windDistributionType = static_cast<Scene::WindDistributionType>(windDistributionType);
+                i32 windDistributionType = static_cast<i32>(material.windDistributionType);
+                if (DrawPropertyCombo("Distribution", &windDistributionType, kWindDistributionTypeNames, 4))
+                {
+                    material.windDistributionType = static_cast<Scene::WindDistributionType>(windDistributionType);
+                }
+                DrawPropertySliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
+                DrawPropertySliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
+                DrawPropertySliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
+                DrawPropertySliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
+                EndPropertyGrid();
             }
-            ImGui::SliderFloat("Amplitude", &material.windAmplitude, 0.0f, 2.0f, "%.3f");
-            ImGui::SliderFloat("Frequency", &material.windFrequency, 0.0f, 8.0f, "%.3f");
-            ImGui::SliderFloat("Stiffness", &material.windStiffness, 0.0f, 1.0f, "%.3f");
-            ImGui::SliderFloat("Gust Strength", &material.windGustStrength, 0.0f, 2.0f, "%.3f");
-            ImGui::TreePop();
+            EndInspectorSection();
         }
 
-        if (ImGui::TreeNodeEx("Foliage Shading", kSectionFlags))
+        if (BeginInspectorSection({"MaterialFoliageShading", "Foliage Shading", nullptr, nullptr, true}))
         {
-            ImGui::SliderFloat("Albedo Texture Influence", &material.foliageAlbedoInfluence, 0.0f, 1.0f, "%.3f");
-            ImGui::SameLine();
-            ImGui::TextDisabled("(?)");
-            if (ImGui::IsItemHovered())
+            if (BeginPropertyGrid("MaterialFoliageShadingGrid"))
             {
-                ImGui::SetTooltip(
-                    "Controls how strongly the albedo texture RGB affects foliage color.\n"
-                    "Alpha remains fully used for masking.\n"
-                    "Use low values for grass card LODs that should match procedural grass tinting.");
-            }
+                DrawPropertySliderFloat("Albedo Texture Influence", &material.foliageAlbedoInfluence, 0.0f, 1.0f, "%.3f");
 
-            ImGui::Checkbox("Enable Gradient", &material.foliageGradientEnabled);
-            if (material.foliageGradientEnabled)
-            {
-                ImGui::ColorEdit3("Root Color", &material.foliageRootColor.x);
-                ImGui::ColorEdit3("Tip Color", &material.foliageTipColor.x);
-                ImGui::SliderFloat("Gradient Strength", &material.foliageGradientStrength, 0.0f, 1.0f, "%.3f");
+                DrawPropertyCheckbox("Enable Gradient", &material.foliageGradientEnabled);
+                if (material.foliageGradientEnabled)
+                {
+                    DrawPropertyColor3("Root Color", &material.foliageRootColor.x);
+                    DrawPropertyColor3("Tip Color", &material.foliageTipColor.x);
+                    DrawPropertySliderFloat("Gradient Strength", &material.foliageGradientStrength, 0.0f, 1.0f, "%.3f");
+                }
+                EndPropertyGrid();
             }
-            ImGui::TreePop();
+            DrawSectionDescription("Albedo texture influence affects foliage RGB only; alpha remains available for masking.");
+            EndInspectorSection();
         }
     };
 
