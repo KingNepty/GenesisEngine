@@ -6,6 +6,7 @@
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Core/String/StringView.h>
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
 #include <Genesis/ECS/Query.h>
@@ -1530,7 +1531,7 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
             m_pendingStandaloneControllerSync = false;
         }
 
-        ImGui::TextDisabled("Editing .ganimator from Asset Browser");
+        ImGui::Text("Editing .ganimator from Asset Browser");
         ImGui::TextWrapped("%s", m_standaloneAnimatorPath);
 
         if (ImGui::Button("Save .ganimator##AnimationSystem"))
@@ -1676,15 +1677,15 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
     {
         if (editingStateGraphView)
         {
-            ImGui::TextDisabled("State Graph subgraph view. Use breadcrumb to return to root graph.");
+            ImGui::Text("State Graph subgraph view. Use breadcrumb to return to root graph.");
         }
         else if (editingMotionGraphView)
         {
-            ImGui::TextDisabled("State motion graph view. Connect a pose node to Output Pose to emit animation.");
+            ImGui::Text("State motion graph view. Connect a pose node to Output Pose to emit animation.");
         }
         else
         {
-            ImGui::TextDisabled("Root graph output drives final pose.");
+            ImGui::Text("Root graph output drives final pose.");
         }
 
         for (i32 i = 0; i < static_cast<i32>(m_graphBreadcrumb.size()); ++i)
@@ -2766,11 +2767,11 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
     }
     else if (editingMotionGraphView)
     {
-        ImGui::TextDisabled("Right-click the canvas to create Direct Clip / Blend nodes. Connect one to Output Pose to drive this state.");
+        ImGui::Text("Right-click the canvas to create Direct Clip / Blend nodes. Connect one to Output Pose to drive this state.");
     }
     else if (!editingStateGraphView)
     {
-        ImGui::TextDisabled("Double-click a State Graph node in the root graph to edit its state machine, or connect a pose node directly to Output Pose.");
+        ImGui::Text("Double-click a State Graph node in the root graph to edit its state machine, or connect a pose node directly to Output Pose.");
     }
     else if (hasSelectedTransition)
     {
@@ -2782,7 +2783,7 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
     }
     else
     {
-        ImGui::TextDisabled("Right-click the canvas to create a state.");
+        ImGui::Text("Right-click the canvas to create a state.");
     }
 
     if (editingStateGraphView)
@@ -2798,38 +2799,48 @@ void AnimationGraphPanel::DrawPoseSourceInspectorStrip(Scene::AnimatorComponent&
                                                        const Asset::AssetDatabase* assetDatabase)
 {
     ImGui::Text("Selected Node: %s", poseSourceNode.name.empty() ? "<unnamed>" : poseSourceNode.name.c_str());
-    ImGui::TextDisabled("Node Type: %s", BlendTreeTypeLabel(poseSourceNode.blendTree.type));
+    ImGui::Text("Node Type: %s", BlendTreeTypeLabel(poseSourceNode.blendTree.type));
     ImGui::Separator();
 
-    switch (poseSourceNode.blendTree.type)
+    if (BeginPropertyGrid("InspectorStrip"))
     {
-        case Scene::AnimatorBlendTreeType::DirectClip:
+        switch (poseSourceNode.blendTree.type)
         {
-            static_cast<void>(DrawMotionSelector(
-                animator,
-                assetDatabase,
-                "PickMainGraphDirectAnimationAsset",
-                poseSourceNode.blendTree.clipAssetId,
-                poseSourceNode.blendTree.clipIndex));
-            break;
+            case Scene::AnimatorBlendTreeType::DirectClip:
+            {
+                EndPropertyGrid();
+                static_cast<void>(DrawMotionSelector(
+                    animator,
+                    assetDatabase,
+                    "PickMainGraphDirectAnimationAsset",
+                    poseSourceNode.blendTree.clipAssetId,
+                    poseSourceNode.blendTree.clipIndex));
+                return;
+            }
+            case Scene::AnimatorBlendTreeType::Blend1D:
+            {
+                DrawPropertyRowLabel("Blend Parameter");
+                static_cast<void>(DrawParameterNameCombo("##BlendParameter", poseSourceNode.blendTree.parameterX, animator));
+                DrawPropertyDragFloat("Point Fade Duration", &poseSourceNode.blendTree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
+                EndPropertyGrid();
+                poseSourceNode.blendTree.blendFadeDuration = std::max(poseSourceNode.blendTree.blendFadeDuration, 0.0f);
+                ImGui::Text("Edit detailed 1D points in Blend Tree Details.");
+                break;
+            }
+            case Scene::AnimatorBlendTreeType::Blend2D:
+            {
+                DrawPropertyRowLabel("Blend Parameter X");
+                static_cast<void>(DrawParameterNameCombo("##BlendParameterX", poseSourceNode.blendTree.parameterX, animator));
+                DrawPropertyRowLabel("Blend Parameter Y");
+                static_cast<void>(DrawParameterNameCombo("##BlendParameterY", poseSourceNode.blendTree.parameterY, animator));
+                EndPropertyGrid();
+                ImGui::Text("Edit detailed 2D points in Blend Tree Details.");
+                break;
+            }
+            default:
+                EndPropertyGrid();
+                break;
         }
-        case Scene::AnimatorBlendTreeType::Blend1D:
-        {
-            static_cast<void>(DrawParameterNameCombo("Blend Parameter", poseSourceNode.blendTree.parameterX, animator));
-            ImGui::DragFloat("Point Fade Duration", &poseSourceNode.blendTree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
-            poseSourceNode.blendTree.blendFadeDuration = std::max(poseSourceNode.blendTree.blendFadeDuration, 0.0f);
-            ImGui::TextDisabled("Edit detailed 1D points in Blend Tree Details.");
-            break;
-        }
-        case Scene::AnimatorBlendTreeType::Blend2D:
-        {
-            static_cast<void>(DrawParameterNameCombo("Blend Parameter X", poseSourceNode.blendTree.parameterX, animator));
-            static_cast<void>(DrawParameterNameCombo("Blend Parameter Y", poseSourceNode.blendTree.parameterY, animator));
-            ImGui::TextDisabled("Edit detailed 2D points in Blend Tree Details.");
-            break;
-        }
-        default:
-            break;
     }
 }
 
@@ -2958,7 +2969,7 @@ void AnimationGraphPanel::DrawParametersSidebar(Scene::AnimatorComponent& animat
     if (!animator.stateMachine.states.empty())
     {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Entry:");
+        ImGui::Text("Entry:");
         ImGui::SameLine();
         i32 entryIdx = animator.stateMachine.defaultStateIndex;
         ImGui::SetNextItemWidth(-1.0f);
@@ -2975,7 +2986,7 @@ void AnimationGraphPanel::DrawParametersSidebar(Scene::AnimatorComponent& animat
     // ── Runtime info ─────────────────────────────────────────────────────────
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextDisabled("Runtime");
+    ImGui::Text("Runtime");
     if (animator.initialized)
     {
         const i32 runtimeIdx = animator.currentStateIndex;
@@ -3008,7 +3019,7 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
 {
     if (animator.stateMachine.states.empty())
     {
-        ImGui::TextDisabled("Right-click the canvas to create a state.");
+        ImGui::Text("Right-click the canvas to create a state.");
         return;
     }
 
@@ -3028,7 +3039,7 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
     ImGui::TextUnformatted(headerBuf);
     ImGui::PopStyleColor();
     ImGui::SameLine();
-    ImGui::TextDisabled("[%s]", s.motionGraphId.IsValid() ? "Motion Graph" : BlendTreeTypeLabel(s.blendTree.type));
+    ImGui::Text("[%s]", s.motionGraphId.IsValid() ? "Motion Graph" : BlendTreeTypeLabel(s.blendTree.type));
     ImGui::Separator();
 
     // ── Name / Speed / Loop ───────────────────────────────────────────────────
@@ -3080,7 +3091,7 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
             m_pendingTransitionFromState = -2;
         }
         ImGui::SameLine(0, 8);
-        ImGui::TextDisabled("Graph-authored state. Connect a pose node to Output Pose inside the subgraph.");
+        ImGui::Text("Graph-authored state. Connect a pose node to Output Pose inside the subgraph.");
     }
     else
     {
@@ -3094,24 +3105,24 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
             && !s.blendTree.parameterX.empty())
         {
             ImGui::SameLine();
-            ImGui::TextDisabled("X: %s", s.blendTree.parameterX.c_str());
+            ImGui::Text("X: %s", s.blendTree.parameterX.c_str());
         }
         if (s.blendTree.type == Scene::AnimatorBlendTreeType::Blend2D
             && !s.blendTree.parameterY.empty())
         {
             ImGui::SameLine();
-            ImGui::TextDisabled("Y: %s", s.blendTree.parameterY.c_str());
+            ImGui::Text("Y: %s", s.blendTree.parameterY.c_str());
         }
         if (s.blendTree.type != Scene::AnimatorBlendTreeType::DirectClip)
         {
             ImGui::SameLine();
-            ImGui::TextDisabled("(edit in Blend Tree panel)");
+            ImGui::Text("(edit in Blend Tree panel)");
         }
     }
 
     // ── Outgoing transitions compact list ──────────────────────────────────────
     ImGui::Separator();
-    ImGui::TextDisabled(
+    ImGui::Text(
         HasStateOutputPoseLink(animator, m_selectedStateIndex)
             ? "Output Pose: linked"
             : "Output Pose: not linked (state emits no pose)");
@@ -3146,7 +3157,7 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
     }
     if (!hasOutgoing)
     {
-        ImGui::TextDisabled("No outgoing transitions. Right-click node to add one.");
+        ImGui::Text("No outgoing transitions. Right-click node to add one.");
     }
     if (removeTransitionIdx >= 0
         && static_cast<usize>(removeTransitionIdx) < animator.stateMachine.transitions.size())
@@ -3165,7 +3176,7 @@ void AnimationGraphPanel::DrawTransitionInspectorStrip(Scene::AnimatorComponent&
     if (m_selectedTransitionIndex < 0
         || static_cast<usize>(m_selectedTransitionIndex) >= animator.stateMachine.transitions.size())
     {
-        ImGui::TextDisabled("Select a transition arrow to edit it.");
+        ImGui::Text("Select a transition arrow to edit it.");
         return;
     }
 
@@ -3173,7 +3184,7 @@ void AnimationGraphPanel::DrawTransitionInspectorStrip(Scene::AnimatorComponent&
         animator.stateMachine.transitions[static_cast<usize>(m_selectedTransitionIndex)];
     if (t.toStateIndex < 0)
     {
-        ImGui::TextDisabled("Selected item is an Output Pose link, not a timed transition.");
+        ImGui::Text("Selected item is an Output Pose link, not a timed transition.");
         if (ImGui::SmallButton("Back to State##OutputLinkBack"))
         {
             m_selectedTransitionIndex = -1;
@@ -3195,7 +3206,7 @@ void AnimationGraphPanel::DrawTransitionInspectorStrip(Scene::AnimatorComponent&
     ImGui::DragFloat("##TDur", &t.duration, 0.01f, 0.0f, 5.0f, "%.3fs");
     t.duration = std::max(t.duration, 0.0f);
     ImGui::SameLine(0, 2);
-    ImGui::TextDisabled("Dur");
+    ImGui::Text("Dur");
     ImGui::SameLine(0, 10);
     ImGui::Checkbox("Exit Time##TExitT", &t.hasExitTime);
     if (t.hasExitTime)

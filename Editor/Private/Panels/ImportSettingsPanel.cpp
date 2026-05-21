@@ -118,7 +118,7 @@ bool ImportSettingsPanel::Draw(PanelDrawContext& /*ctx*/, bool* pOpen, Asset::As
             DrawMeshSettings();
             break;
         default:
-            ImGui::TextDisabled("No configurable settings for this asset type.");
+            ImGui::Text("No configurable settings for this asset type.");
             break;
     }
 

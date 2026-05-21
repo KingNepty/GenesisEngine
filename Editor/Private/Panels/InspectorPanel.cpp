@@ -1709,7 +1709,7 @@ void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
 
     char header[128] = {};
     BuildEntityDisplayName(entity, registry, header, sizeof(header));
-    ImGui::TextDisabled("Entity: %s  (id %u, gen %u)", header, entity.index, entity.generation);
+    ImGui::Text("Entity: %s  (id %u, gen %u)", header, entity.index, entity.generation);
 
     ImGui::Separator();
 
@@ -1738,7 +1738,7 @@ void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
                 }
                 else
                 {
-                    ImGui::TextDisabled("Tag editing requires a Gameplay Tag Set component.");
+                    ImGui::Text("Tag editing requires a Gameplay Tag Set component.");
                     if (ImGui::Button("Add Gameplay Tag Set##TagsAndLayers"))
                     {
                         registry.AddComponent<Gameplay::GameplayTagSetComponent>(entity);
@@ -1760,7 +1760,7 @@ void ApplyGeneratedColliderForMeshAsset(ECS::Registry& registry,
             }
             else
             {
-                ImGui::TextDisabled("Layers require a Collider component.");
+                ImGui::Text("Layers require a Collider component.");
                 if (ImGui::Button("Add Collider##TagsAndLayers"))
                 {
                     registry.AddComponent<Physics::ColliderComponent>(entity);
@@ -2004,7 +2004,7 @@ void InspectorPanel::DrawTransformComponent(ECS::Entity entity,
         return;
     }
 
-    ImGui::TextDisabled("Required component");
+    ImGui::Text("Required component");
 
     // Statics for tracking drag start values (only one entity inspected at a time).
     static Vec3 dragStartPos  = Vec3::Zero();
@@ -2369,7 +2369,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     }
 
     ImGui::Spacing();
-    ImGui::TextDisabled("Drag a Mesh Asset here to assign:");
+    ImGui::Text("Drag a Mesh Asset here to assign:");
     ImGui::Button(meshSlotLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
     if (ImGui::BeginDragDropTarget())
     {
@@ -2525,7 +2525,7 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
     {
         if (s_cachedWindInfo.valid)
         {
-            ImGui::TextDisabled("Wind Distribution: %s", WindDistributionToLabel(s_cachedWindInfo));
+            ImGui::Text("Wind Distribution: %s", WindDistributionToLabel(s_cachedWindInfo));
         }
         else
         {
@@ -2865,13 +2865,13 @@ void InspectorPanel::DrawMeshComponent(ECS::Entity entity,
 
         if (hasSelectedSubMesh)
         {
-            ImGui::TextDisabled("Selected SubMesh: %u", selectedSubMeshIndex);
+            ImGui::Text("Selected SubMesh: %u", selectedSubMeshIndex);
         }
 
         ImGui::Checkbox("Show All Material Slots", &s_showAllMaterialSlots);
         if (showSubMeshContextOnly)
         {
-            ImGui::TextDisabled("Filtered to selected submesh slot.");
+            ImGui::Text("Filtered to selected submesh slot.");
         }
 
         if (ImGui::Button("Add Slot"))
@@ -3320,7 +3320,7 @@ void InspectorPanel::DrawSkylightComponent(ECS::Entity entity,
 
     if (skylight->sourceType == Scene::SkylightComponent::SourceType::SpecifiedCubemap)
     {
-        ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+        ImGui::Text("Cubemap face texture indices (bindless slots)");
         ImGui::InputScalar("Skylight +X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[0]);
         ImGui::InputScalar("Skylight -X", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[1]);
         ImGui::InputScalar("Skylight +Y", ImGuiDataType_U32, &skylight->specifiedCubemapTextureIndices[2]);
@@ -3382,7 +3382,7 @@ void InspectorPanel::DrawSkyboxComponent(ECS::Entity entity,
     }
     else
     {
-        ImGui::TextDisabled("Cubemap face texture indices (bindless slots)");
+        ImGui::Text("Cubemap face texture indices (bindless slots)");
         ImGui::InputScalar("+X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[0]);
         ImGui::InputScalar("-X", ImGuiDataType_U32, &skybox->cubemapTextureIndices[1]);
         ImGui::InputScalar("+Y", ImGuiDataType_U32, &skybox->cubemapTextureIndices[2]);
@@ -4913,14 +4913,14 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         case Physics::ColliderType::Capsule:
             colliderChanged |= ImGui::DragFloat("Radius", &collider->radius, 0.01f, 0.01f, 1000.0f, "%.2f");
             colliderChanged |= ImGui::DragFloat("Height", &collider->height, 0.01f, 0.02f, 1000.0f, "%.2f");
-            ImGui::TextDisabled("Min Height = 2 * Radius (%.3f)", std::max(collider->radius * 2.0f, 0.0f));
+            ImGui::Text("Min Height = 2 * Radius (%.3f)", std::max(collider->radius * 2.0f, 0.0f));
             break;
         case Physics::ColliderType::Plane:
             colliderChanged |= ImGui::DragFloat3("Plane Extents", &collider->planeExtents.x, 0.01f, 0.01f, 10000.0f, "%.2f");
             break;
         case Physics::ColliderType::Mesh:
             collider->useMeshBounds = true;
-            ImGui::TextDisabled("Mesh collider uses imported local mesh bounds.");
+            ImGui::Text("Mesh collider uses imported local mesh bounds.");
             colliderChanged |= ImGui::DragFloat3("Mesh Bounds Half Extents", &collider->meshBoundsHalfExtents.x,
                               0.01f, 0.01f, 1000.0f, "%.2f");
             break;

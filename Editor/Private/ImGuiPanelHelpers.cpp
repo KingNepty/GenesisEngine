@@ -25,7 +25,7 @@ void BeginPropertyRow(const char* label)
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", label);
+    ImGui::Text("%s", label);
     ImGui::TableSetColumnIndex(1);
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::PushID(label);
@@ -174,7 +174,7 @@ void DrawPropertyRowLabel(const char* label)
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", label);
+    ImGui::Text("%s", label);
     ImGui::TableSetColumnIndex(1);
 }
 

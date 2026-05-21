@@ -3,6 +3,7 @@
 
 #include <Genesis/Editor/Panels/AnimatorStateMachinePanel.h>
 
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
@@ -10,6 +11,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -386,40 +388,50 @@ void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
 
             if (ImGui::TreeNodeEx("##AnimatorParameterNode", ImGuiTreeNodeFlags_None, "%s", headerLabel))
             {
-                char nameBuffer[128]{};
-                std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
-                if (ImGui::InputText("Name", nameBuffer, sizeof(nameBuffer)))
+                if (BeginPropertyGrid("ParamGrid"))
                 {
-                    parameter.name = nameBuffer;
+                    char nameBuffer[128]{};
+                    std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", parameter.name.c_str());
+                    DrawPropertyRowLabel("Name");
+                    if (ImGui::InputText("##Name", nameBuffer, sizeof(nameBuffer)))
+                    {
+                        parameter.name = nameBuffer;
+                    }
+
+                    int type = static_cast<int>(parameter.type);
+                    DrawPropertyRowLabel("Type");
+                    if (ImGui::Combo("##Type", &type, "Float\0Int\0Bool\0Trigger\0"))
+                    {
+                        parameter.type = static_cast<Scene::AnimatorParameterType>(std::clamp(type, 0, 3));
+                    }
+
+                    switch (parameter.type)
+                    {
+                        case Scene::AnimatorParameterType::Float:
+                            DrawPropertyDragFloat("Value", &parameter.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                            break;
+                        case Scene::AnimatorParameterType::Int:
+                            DrawPropertyDragInt("Value", &parameter.intValue, 1.0f, INT_MIN, INT_MAX);
+                            break;
+                        case Scene::AnimatorParameterType::Bool:
+                            DrawPropertyCheckbox("Value", &parameter.boolValue);
+                            break;
+                        case Scene::AnimatorParameterType::Trigger:
+                            DrawPropertyCheckbox("Armed", &parameter.triggerArmed);
+                            break;
+                        default:
+                            break;
+                    }
+                    EndPropertyGrid();
                 }
 
-                int type = static_cast<int>(parameter.type);
-                if (ImGui::Combo("Type", &type, "Float\0Int\0Bool\0Trigger\0"))
+                if (parameter.type == Scene::AnimatorParameterType::Trigger)
                 {
-                    parameter.type = static_cast<Scene::AnimatorParameterType>(std::clamp(type, 0, 3));
-                }
-
-                switch (parameter.type)
-                {
-                    case Scene::AnimatorParameterType::Float:
-                        ImGui::DragFloat("Float Value", &parameter.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
-                        break;
-                    case Scene::AnimatorParameterType::Int:
-                        ImGui::InputInt("Int Value", &parameter.intValue);
-                        break;
-                    case Scene::AnimatorParameterType::Bool:
-                        ImGui::Checkbox("Bool Value", &parameter.boolValue);
-                        break;
-                    case Scene::AnimatorParameterType::Trigger:
-                        ImGui::Checkbox("Armed", &parameter.triggerArmed);
-                        ImGui::SameLine();
-                        if (ImGui::Button("Fire"))
-                        {
-                            parameter.triggerArmed = true;
-                        }
-                        break;
-                    default:
-                        break;
+                    ImGui::SameLine();
+                    if (ImGui::Button("Fire"))
+                    {
+                        parameter.triggerArmed = true;
+                    }
                 }
 
                 if (ImGui::Button("Remove Parameter"))
@@ -477,22 +489,22 @@ void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
 
             if (ImGui::TreeNodeEx("##AnimatorStateNode", ImGuiTreeNodeFlags_None, "%s", headerLabel))
             {
-                char stateNameBuffer[128]{};
-                std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", stateEntry.name.c_str());
-                if (ImGui::InputText("Name", stateNameBuffer, sizeof(stateNameBuffer)))
+                if (BeginPropertyGrid("StateGrid"))
                 {
-                    stateEntry.name = stateNameBuffer;
+                    char stateNameBuffer[128]{};
+                    std::snprintf(stateNameBuffer, sizeof(stateNameBuffer), "%s", stateEntry.name.c_str());
+                    DrawPropertyRowLabel("Name");
+                    if (ImGui::InputText("##Name", stateNameBuffer, sizeof(stateNameBuffer)))
+                    {
+                        stateEntry.name = stateNameBuffer;
+                    }
+
+                    DrawPropertyDragFloat("Speed Multiplier", &stateEntry.speedMultiplier, 0.01f, 0.0f, 4.0f, "%.3f");
+                    DrawPropertyCheckbox("Loop", &stateEntry.loop);
+                    EndPropertyGrid();
                 }
 
-                ImGui::DragFloat("Speed Multiplier",
-                                 &stateEntry.speedMultiplier,
-                                 0.01f,
-                                 0.0f,
-                                 4.0f,
-                                 "%.3f");
-                ImGui::Checkbox("Loop", &stateEntry.loop);
-
-                ImGui::TextDisabled("Blend tree is edited in the Animator Blend Tree panel.");
+                ImGui::Text("Blend tree is edited in the Animator Blend Tree panel.");
 
                 if (ImGui::Button("Remove State"))
                 {
@@ -528,7 +540,7 @@ void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
     {
         if (animator->stateMachine.states.empty())
         {
-            ImGui::TextDisabled("Create states before transitions.");
+            ImGui::Text("Create states before transitions.");
         }
 
         i32 transitionToRemove = -1;
@@ -548,20 +560,27 @@ void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
 
             if (ImGui::TreeNodeEx("##AnimatorTransitionNode", ImGuiTreeNodeFlags_None, "%s", transitionHeader))
             {
-                static_cast<void>(DrawStateIndexCombo("From", transition.fromStateIndex, animator->stateMachine.states, true));
-                static_cast<void>(DrawStateIndexCombo("To", transition.toStateIndex, animator->stateMachine.states, false));
-
-                ImGui::DragFloat("Duration", &transition.duration, 0.01f, 0.0f, 5.0f, "%.3f");
-                transition.duration = std::max(transition.duration, 0.0f);
-
-                ImGui::Checkbox("Has Exit Time", &transition.hasExitTime);
-                if (transition.hasExitTime)
+                if (BeginPropertyGrid("TransGrid"))
                 {
-                    ImGui::DragFloat("Exit Time", &transition.exitTime, 0.01f, 0.0f, 1.0f, "%.3f");
-                    transition.exitTime = std::clamp(transition.exitTime, 0.0f, 1.0f);
-                }
+                    DrawPropertyRowLabel("From");
+                    static_cast<void>(DrawStateIndexCombo("##From", transition.fromStateIndex, animator->stateMachine.states, true));
 
-                ImGui::Checkbox("Can Interrupt", &transition.canInterrupt);
+                    DrawPropertyRowLabel("To");
+                    static_cast<void>(DrawStateIndexCombo("##To", transition.toStateIndex, animator->stateMachine.states, false));
+
+                    DrawPropertyDragFloat("Duration", &transition.duration, 0.01f, 0.0f, 5.0f, "%.3f");
+                    transition.duration = std::max(transition.duration, 0.0f);
+
+                    DrawPropertyCheckbox("Has Exit Time", &transition.hasExitTime);
+                    if (transition.hasExitTime)
+                    {
+                        DrawPropertyDragFloat("Exit Time", &transition.exitTime, 0.01f, 0.0f, 1.0f, "%.3f");
+                        transition.exitTime = std::clamp(transition.exitTime, 0.0f, 1.0f);
+                    }
+
+                    DrawPropertyCheckbox("Can Interrupt", &transition.canInterrupt);
+                    EndPropertyGrid();
+                }
 
                 ImGui::SeparatorText("Conditions");
                 i32 conditionToRemove = -1;
@@ -572,47 +591,53 @@ void AnimatorStateMachinePanel::DrawContent(PanelDrawContext& ctx)
                     Scene::AnimatorCondition& condition = transition.conditions[static_cast<usize>(conditionIndex)];
                     ImGui::PushID(conditionIndex);
 
-                    static_cast<void>(DrawParameterNameCombo("Parameter", condition.parameter, *animator));
-
-                    int op = static_cast<int>(condition.op);
-                    if (ImGui::Combo("Op", &op, "Greater\0Less\0Equal\0Not Equal\0True\0False\0"))
+                    if (BeginPropertyGrid("CondGrid"))
                     {
-                        condition.op = static_cast<Scene::AnimatorConditionOp>(std::clamp(op, 0, 5));
-                    }
+                        DrawPropertyRowLabel("Parameter");
+                        static_cast<void>(DrawParameterNameCombo("##Parameter", condition.parameter, *animator));
 
-                    const Scene::AnimatorParameter* parameter = FindParameter(*animator, condition.parameter);
-                    const Scene::AnimatorParameterType parameterType =
-                        (parameter != nullptr) ? parameter->type : Scene::AnimatorParameterType::Float;
+                        int op = static_cast<int>(condition.op);
+                        DrawPropertyRowLabel("Op");
+                        if (ImGui::Combo("##Op", &op, "Greater\0Less\0Equal\0Not Equal\0True\0False\0"))
+                        {
+                            condition.op = static_cast<Scene::AnimatorConditionOp>(std::clamp(op, 0, 5));
+                        }
 
-                    if (condition.op == Scene::AnimatorConditionOp::Greater
-                        || condition.op == Scene::AnimatorConditionOp::Less)
-                    {
-                        if (parameterType == Scene::AnimatorParameterType::Int)
+                        const Scene::AnimatorParameter* parameter = FindParameter(*animator, condition.parameter);
+                        const Scene::AnimatorParameterType parameterType =
+                            (parameter != nullptr) ? parameter->type : Scene::AnimatorParameterType::Float;
+
+                        if (condition.op == Scene::AnimatorConditionOp::Greater
+                            || condition.op == Scene::AnimatorConditionOp::Less)
                         {
-                            ImGui::InputInt("Value", &condition.intValue);
+                            if (parameterType == Scene::AnimatorParameterType::Int)
+                            {
+                                DrawPropertyDragInt("Value", &condition.intValue, 1.0f, INT_MIN, INT_MAX);
+                            }
+                            else
+                            {
+                                DrawPropertyDragFloat("Value", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                            }
                         }
-                        else
+                        else if (condition.op == Scene::AnimatorConditionOp::Equal
+                                 || condition.op == Scene::AnimatorConditionOp::NotEqual)
                         {
-                            ImGui::DragFloat("Value", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                            switch (parameterType)
+                            {
+                                case Scene::AnimatorParameterType::Int:
+                                    DrawPropertyDragInt("Value", &condition.intValue, 1.0f, INT_MIN, INT_MAX);
+                                    break;
+                                case Scene::AnimatorParameterType::Bool:
+                                case Scene::AnimatorParameterType::Trigger:
+                                    DrawPropertyCheckbox("Value", &condition.boolValue);
+                                    break;
+                                case Scene::AnimatorParameterType::Float:
+                                default:
+                                    DrawPropertyDragFloat("Value", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
+                                    break;
+                            }
                         }
-                    }
-                    else if (condition.op == Scene::AnimatorConditionOp::Equal
-                             || condition.op == Scene::AnimatorConditionOp::NotEqual)
-                    {
-                        switch (parameterType)
-                        {
-                            case Scene::AnimatorParameterType::Int:
-                                ImGui::InputInt("Value", &condition.intValue);
-                                break;
-                            case Scene::AnimatorParameterType::Bool:
-                            case Scene::AnimatorParameterType::Trigger:
-                                ImGui::Checkbox("Value", &condition.boolValue);
-                                break;
-                            case Scene::AnimatorParameterType::Float:
-                            default:
-                                ImGui::DragFloat("Value", &condition.floatValue, 0.01f, -10000.0f, 10000.0f, "%.3f");
-                                break;
-                        }
+                        EndPropertyGrid();
                     }
 
                     if (ImGui::Button("Remove Condition"))

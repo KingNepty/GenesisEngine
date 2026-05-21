@@ -4,6 +4,7 @@
 #include <Genesis/Asset/AssetDatabase.h>
 #include <Genesis/Editor/Panels/AnimatorBlendTreePanel.h>
 
+#include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
@@ -887,11 +888,11 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
     {
         if (editingGraphMotion)
         {
-            ImGui::TextDisabled("Editing the state motion graph output pose source.");
+            ImGui::Text("Editing the state motion graph output pose source.");
         }
         else
         {
-            ImGui::TextDisabled("This graph-authored state has no simple output pose source to edit here. Use Animation System.");
+            ImGui::Text("This graph-authored state has no simple output pose source to edit here. Use Animation System.");
             return;
         }
     }
@@ -917,8 +918,13 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         }
         case Scene::AnimatorBlendTreeType::Blend1D:
         {
-            static_cast<void>(DrawParameterCombo("Blend Parameter", *animator, tree.parameterX));
-            ImGui::DragFloat("Point Fade Duration", &tree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
+            if (BeginPropertyGrid("Blend1DProps"))
+            {
+                DrawPropertyRowLabel("Blend Parameter");
+                static_cast<void>(DrawParameterCombo("##BlendParam", *animator, tree.parameterX));
+                DrawPropertyDragFloat("Point Fade Duration", &tree.blendFadeDuration, 0.01f, 0.0f, 5.0f, "%.2fs");
+                EndPropertyGrid();
+            }
             tree.blendFadeDuration = std::max(tree.blendFadeDuration, 0.0f);
 
             i32 pointToRemove = -1;
@@ -927,8 +933,14 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
                 Scene::AnimatorBlendTree1DPoint& point = tree.points1D[static_cast<usize>(i)];
                 ImGui::PushID(i);
                 ImGui::Separator();
-                ImGui::Text("Point %d", i);
-                ImGui::DragFloat("Threshold", &point.threshold, 0.01f, -1000.0f, 1000.0f, "%.3f");
+                char pointLabel[32]{};
+                std::snprintf(pointLabel, sizeof(pointLabel), "Point %d", i);
+                ImGui::TextUnformatted(pointLabel);
+                if (BeginPropertyGrid("PointGrid"))
+                {
+                    DrawPropertyDragFloat("Threshold", &point.threshold, 0.01f, -1000.0f, 1000.0f, "%.3f");
+                    EndPropertyGrid();
+                }
                 static_cast<void>(DrawMotionSelector(
                     *animator,
                     assetDatabase,
@@ -1101,8 +1113,14 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
         }
         case Scene::AnimatorBlendTreeType::Blend2D:
         {
-            static_cast<void>(DrawParameterCombo("Blend Parameter X", *animator, tree.parameterX));
-            static_cast<void>(DrawParameterCombo("Blend Parameter Y", *animator, tree.parameterY));
+            if (BeginPropertyGrid("Blend2DProps"))
+            {
+                DrawPropertyRowLabel("Blend Parameter X");
+                static_cast<void>(DrawParameterCombo("##ParamX", *animator, tree.parameterX));
+                DrawPropertyRowLabel("Blend Parameter Y");
+                static_cast<void>(DrawParameterCombo("##ParamY", *animator, tree.parameterY));
+                EndPropertyGrid();
+            }
 
             i32 pointToRemove = -1;
             for (i32 i = 0; i < static_cast<i32>(tree.points2D.size()); ++i)
@@ -1110,8 +1128,14 @@ void AnimatorBlendTreePanel::DrawContent(Scene::AnimatorComponent& animatorRef,
                 Scene::AnimatorBlendTree2DPoint& point = tree.points2D[static_cast<usize>(i)];
                 ImGui::PushID(i);
                 ImGui::Separator();
-                ImGui::Text("Point %d", i);
-                ImGui::DragFloat2("Position", &point.position.x, 0.01f, -1000.0f, 1000.0f, "%.3f");
+                char pointLabel[32]{};
+                std::snprintf(pointLabel, sizeof(pointLabel), "Point %d", i);
+                ImGui::TextUnformatted(pointLabel);
+                if (BeginPropertyGrid("PointGrid2D"))
+                {
+                    DrawPropertyDragFloat2("Position", &point.position.x, 0.01f, -1000.0f, 1000.0f, "%.3f");
+                    EndPropertyGrid();
+                }
                 static_cast<void>(DrawMotionSelector(
                     *animator,
                     assetDatabase,

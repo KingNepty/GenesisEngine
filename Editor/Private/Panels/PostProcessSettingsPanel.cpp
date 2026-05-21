@@ -98,7 +98,7 @@ bool DrawPresetButtons(const char* idSuffix, Scene::PostProcessSettingsComponent
 {
     bool changed = false;
     ImGui::PushID(idSuffix);
-    ImGui::TextDisabled("Presets");
+    ImGui::Text("Presets");
     if (DrawPresetChip("Crisp"))
     {
         applyPreset(settings, 0);
@@ -352,7 +352,7 @@ bool PostProcessSettingsPanel::Draw(PanelDrawContext& ctx, bool* pOpen, ECS::Ent
         EndInspectorSection();
     }
 
-    ImGui::TextDisabled("These settings are scene-persistent and runtime-readable.");
+    ImGui::Text("These settings are scene-persistent and runtime-readable.");
 
     ImGui::End();
     return changed;

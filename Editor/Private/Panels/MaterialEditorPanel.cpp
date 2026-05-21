@@ -260,7 +260,7 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         {
             std::snprintf(albedoLabel, sizeof(albedoLabel), "Select Albedo Texture");
         }
-        ImGui::TextDisabled("Albedo");
+        ImGui::Text("Albedo");
         ImGui::Button(albedoLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
         if (DrawTextureAssetPicker("Browse Albedo...", "PickAlbedoTextureAssetPopup", assetDatabase, material.albedoTextureAssetId))
         {
@@ -276,7 +276,7 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         {
             std::snprintf(normalLabel, sizeof(normalLabel), "Select Normal Texture");
         }
-        ImGui::TextDisabled("Normal Map");
+        ImGui::Text("Normal Map");
         ImGui::Button(normalLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
         if (DrawTextureAssetPicker("Browse Normal...", "PickNormalTextureAssetPopup", assetDatabase, material.normalTextureAssetId))
         {
@@ -292,7 +292,7 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
         {
             std::snprintf(emissiveLabel, sizeof(emissiveLabel), "Select Emissive Texture");
         }
-        ImGui::TextDisabled("Emissive Map");
+        ImGui::Text("Emissive Map");
         ImGui::Button(emissiveLabel, ImVec2(ImGui::GetContentRegionAvail().x, 30.0f));
         if (DrawTextureAssetPicker("Browse Emissive...", "PickEmissiveTextureAssetPopup", assetDatabase, material.emissiveTextureAssetId))
         {
@@ -474,7 +474,7 @@ void DrawMaterialFields(Scene::MaterialComponent& material,
 
     if (ImGui::BeginTabItem("Custom"))
     {
-        ImGui::TextDisabled("Reserved for custom material workflows.");
+        ImGui::Text("Reserved for custom material workflows.");
         ImGui::TextWrapped("Future custom materials (for example, blending/lerp between two textures) will be exposed in this subpanel.");
         ImGui::SeparatorText("Coming Soon");
         ImGui::BulletText("Custom shader/material variants");
@@ -601,7 +601,7 @@ bool MaterialEditorPanel::Draw(PanelDrawContext& ctx, bool* pOpen)
                 m_standaloneMaterialPath);
         }
 
-        ImGui::TextDisabled("Editing .gmat from Asset Browser");
+        ImGui::Text("Editing .gmat from Asset Browser");
         ImGui::TextWrapped("%s", m_standaloneMaterialPath);
         ImGui::Separator();
 
@@ -700,7 +700,7 @@ bool MaterialEditorPanel::Draw(PanelDrawContext& ctx, bool* pOpen)
     }
     else
     {
-        ImGui::TextDisabled("Assign a .gmat material in Mesh component to enable Save.");
+        ImGui::Text("Assign a .gmat material in Mesh component to enable Save.");
     }
 
     ImGui::Spacing();
