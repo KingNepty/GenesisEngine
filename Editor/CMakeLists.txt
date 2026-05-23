@@ -31,7 +31,10 @@ add_executable(GenesisEditor
     Private/Panels/AssetBrowserPanel.cpp
     Private/Panels/MaterialEditorPanel.cpp
     Private/Panels/AnimationGraphPanel.cpp
+    Private/Panels/FlowGraphPanel.cpp
     Private/Graph/GraphEditor.cpp
+    Private/Graph/UniversalGraphEditor.cpp
+    Private/VisualScript/NodeRegistry.cpp
     Private/Panels/AnimatorStateMachinePanel.cpp
     Private/Panels/AnimatorBlendTreePanel.cpp
     Private/Panels/RenderSettingsPanel.cpp
@@ -61,8 +64,12 @@ add_executable(GenesisEditor
     Include/Genesis/Editor/Panels/AssetBrowserPanel.h
     Include/Genesis/Editor/Panels/MaterialEditorPanel.h
     Include/Genesis/Editor/Panels/AnimationGraphPanel.h
+    Include/Genesis/Editor/Panels/FlowGraphPanel.h
     Include/Genesis/Editor/Graph/GraphEditor.h
     Include/Genesis/Editor/Graph/GraphEditorState.h
+    Include/Genesis/Editor/Graph/UniversalGraphEditor.h
+    Include/Genesis/Editor/Graph/UniversalGraphEditorState.h
+    Include/Genesis/Editor/VisualScript/NodeRegistry.h
     Include/Genesis/Editor/Panels/AnimatorStateMachinePanel.h
     Include/Genesis/Editor/Panels/AnimatorBlendTreePanel.h
     Include/Genesis/Editor/Panels/RenderSettingsPanel.h

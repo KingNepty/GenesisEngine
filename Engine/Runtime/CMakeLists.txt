@@ -21,6 +21,7 @@ genesis_add_module(
         Private/RenderPrepSystem.cpp
         Private/LuaScriptSystem.cpp
         Private/AnimatorEventSystem.cpp
+        Private/VisualScriptSystem.cpp
         Private/FlyCamera.cpp
         Private/DebugOverlay.cpp
         Private/Profiling/ProfilerManager.cpp
@@ -35,6 +36,7 @@ genesis_add_module(
         Include/Genesis/Runtime/RenderPrepSystem.h
         Include/Genesis/Runtime/LuaScriptSystem.h
         Include/Genesis/Runtime/AnimatorEventSystem.h
+        Include/Genesis/Runtime/VisualScriptSystem.h
         Include/Genesis/Runtime/FlyCamera.h
         Include/Genesis/Runtime/DebugOverlay.h
         Include/Genesis/Runtime/Profiling/CPUTimer.h

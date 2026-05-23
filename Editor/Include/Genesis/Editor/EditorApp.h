@@ -24,6 +24,7 @@
 #include <Genesis/Editor/Panels/AssetBrowserPanel.h>
 #include <Genesis/Editor/Panels/MaterialEditorPanel.h>
 #include <Genesis/Editor/Panels/AnimationGraphPanel.h>
+#include <Genesis/Editor/Panels/FlowGraphPanel.h>
 #include <Genesis/Editor/Panels/AnimatorStateMachinePanel.h>
 #include <Genesis/Editor/Panels/AnimatorBlendTreePanel.h>
 #include <Genesis/Editor/Panels/ImportSettingsPanel.h>
@@ -50,6 +51,7 @@ class ModuleManager;
 class AssetManager;
 class LuaScriptSystem;
 class AnimatorEventSystem;
+class VisualScriptSystem;
 } // namespace Genesis::Runtime
 
 namespace Genesis::ECS { class Registry; }
@@ -514,6 +516,7 @@ private:
     AssetBrowserPanel   m_assetBrowserPanel;
     MaterialEditorPanel m_materialEditorPanel;
     AnimationGraphPanel m_animationGraphPanel;
+    FlowGraphPanel      m_flowGraphPanel;
     AnimatorStateMachinePanel m_animatorStateMachinePanel;
     AnimatorBlendTreePanel m_animatorBlendTreePanel;
     RenderSettingsPanel m_renderSettingsPanel;
@@ -579,6 +582,7 @@ private:
     Gameplay::AbilitySystem* m_abilitySystem = nullptr;
     Runtime::LuaScriptSystem* m_luaScriptSystem = nullptr;
     Runtime::AnimatorEventSystem* m_animatorEventSystem = nullptr;
+    Runtime::VisualScriptSystem* m_visualScriptSystem = nullptr;
     Scene::AnimatorSystem* m_animatorSystem = nullptr;
     Scene::AnimationSystem* m_animationSystem = nullptr;
 

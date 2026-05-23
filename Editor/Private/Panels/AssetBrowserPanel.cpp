@@ -19,6 +19,7 @@
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/FlowScriptGraphIO.h>
 
 #include <imgui.h>
 #include <stb_image.h>
@@ -167,6 +168,7 @@ static constexpr auto kLogCategory = Core::Log::Category::Editor;
            std::strcmp(ext, ".x")    == 0 ||
            std::strcmp(ext, ".blend") == 0 ||
            std::strcmp(ext, ".gfab") == 0 ||
+           std::strcmp(ext, ".gscript") == 0 ||
            std::strcmp(ext, ".lua")  == 0;
 }
 
@@ -349,6 +351,13 @@ void NormalizePathSlashes(char* path)
             || EqualsIgnoreCase(entry.extension, ".ganimator"));
 }
 
+[[nodiscard]] bool IsFlowGraphSourceEntry(const AssetBrowserEntry& entry)
+{
+    return !entry.isDirectory
+        && entry.isSourceAsset
+        && EqualsIgnoreCase(entry.extension, ".gscript");
+}
+
 void ShowPathInExplorer(const char* path)
 {
 #ifdef _WIN32
@@ -506,6 +515,11 @@ void ShowPathInExplorer(const char* path)
     }
 
     if (EqualsIgnoreCase(entry.extension, ".lua"))
+    {
+        return ICON_FA_FILE_CODE;
+    }
+
+    if (EqualsIgnoreCase(entry.extension, ".gscript"))
     {
         return ICON_FA_FILE_CODE;
     }
@@ -970,6 +984,46 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
     return false;
 }
 
+[[nodiscard]] bool CreateFlowGraphSourceAsset(const char* currentDir)
+{
+    if (currentDir == nullptr || currentDir[0] == '\0')
+    {
+        return false;
+    }
+
+    char fileName[64] = {};
+    char filePath[1024] = {};
+
+    for (u32 i = 0; i < 1000; ++i)
+    {
+        if (i == 0)
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewFlowGraph.gscript");
+        }
+        else
+        {
+            std::snprintf(fileName, sizeof(fileName), "NewFlowGraph_%03u.gscript", i);
+        }
+
+        std::snprintf(filePath, sizeof(filePath), "%s/%s", currentDir, fileName);
+        if (!Platform::FileExists(StringView(filePath)))
+        {
+            Scene::FlowScriptGraph defaultGraph{};
+            if (!Scene::SaveFlowScriptGraph(defaultGraph, filePath))
+            {
+                GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create flow graph: %s", filePath);
+                return false;
+            }
+
+            GEN_LOG_INFO(kLogCategory, "[AssetBrowser] Created flow graph: %s", filePath);
+            return true;
+        }
+    }
+
+    GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create flow graph: no available name");
+    return false;
+}
+
 void NormalizeSlashes(std::string& path)
 {
     for (char& c : path)
@@ -1148,6 +1202,13 @@ bool AssetBrowserPanel::ConsumeOpenAnimationSystemRequest()
 {
     const bool requested = m_requestOpenAnimationSystem;
     m_requestOpenAnimationSystem = false;
+    return requested;
+}
+
+bool AssetBrowserPanel::ConsumeOpenFlowGraphRequest()
+{
+    const bool requested = m_requestOpenFlowGraph;
+    m_requestOpenFlowGraph = false;
     return requested;
 }
 
@@ -1829,6 +1890,10 @@ void AssetBrowserPanel::HandleEntryDoubleClicked(const AssetBrowserEntry& entry)
                       "%s",
                       entry.relativePath);
         m_requestOpenScene = true;
+    }
+    else if (IsFlowGraphSourceEntry(entry))
+    {
+        m_requestOpenFlowGraph = true;
     }
 }
 
@@ -3449,6 +3514,14 @@ void AssetBrowserPanel::DrawContextMenu(PanelDrawContext& ctx, Asset::AssetImpor
             if (ImGui::MenuItem("Animator"))
             {
                 if (CreateAnimatorSourceAsset(m_currentDir, importer))
+                {
+                    m_needsRefresh = true;
+                }
+            }
+
+            if (ImGui::MenuItem("Flow Graph"))
+            {
+                if (CreateFlowGraphSourceAsset(m_currentDir))
                 {
                     m_needsRefresh = true;
                 }

@@ -1,0 +1,109 @@
+#pragma once
+
+/// @file FlowGraphPanel.h
+/// @brief Standalone dockable Flow Graph editor panel with tabbed multi-document support.
+
+#include <Genesis/Core/Types.h>
+#include <Genesis/Editor/Graph/UniversalGraphEditor.h>
+#include <Genesis/Editor/Graph/UniversalGraphEditorState.h>
+#include <Genesis/Editor/PanelDrawContext.h>
+#include <Genesis/Editor/VisualScript/NodeRegistry.h>
+#include <Genesis/Scene/FlowScriptGraph.h>
+
+#include <string>
+#include <vector>
+
+namespace Genesis::Editor
+{
+
+struct FlowGraphDocument
+{
+    Scene::FlowScriptGraph graph{};
+    UniversalGraphEditorState editorState{};
+    std::vector<Scene::FlowScriptGraphValidationError> validationErrors{};
+    char filePath[512] = {};
+    bool modified = false;
+    bool needsValidation = true;
+
+    [[nodiscard]] const char* DisplayName() const
+    {
+        if (filePath[0] == '\0')
+        {
+            return "Untitled";
+        }
+
+        const char* lastSlash = std::strrchr(filePath, '/');
+        if (lastSlash != nullptr)
+        {
+            return lastSlash + 1;
+        }
+
+        const char* lastBackslash = std::strrchr(filePath, '\\');
+        if (lastBackslash != nullptr)
+        {
+            return lastBackslash + 1;
+        }
+
+        return filePath;
+    }
+
+    [[nodiscard]] bool HasFilePath() const { return filePath[0] != '\0'; }
+};
+
+class FlowGraphPanel
+{
+public:
+    FlowGraphPanel();
+    ~FlowGraphPanel() = default;
+
+    /// @brief Draws the Flow Graph panel as a standalone ImGui window.
+    /// @return true if any document was modified.
+    [[nodiscard]] bool Draw(PanelDrawContext& ctx, bool* pOpen = nullptr);
+
+    /// @brief Draws content into an existing ImGui window (for embedding).
+    void DrawContent(PanelDrawContext& ctx);
+
+    /// @brief Opens a .gscript file in the editor, creating a new tab.
+    /// @return Index of the opened document, or -1 on failure.
+    int OpenGScriptFile(const char* filePath);
+
+    /// @brief Returns the file path of the active document, or empty.
+    [[nodiscard]] StringView GetCurrentFilePath() const;
+
+private:
+    void DrawToolbar();
+    void DrawTabBar();
+    void DrawLeftSidebar();
+    void DrawNodePalette();
+    void DrawNodeInspector();
+    void DrawBottomPanel();
+    void DrawCanvas();
+
+    void OnCreateNode(const std::string& typeId, const Vec2& position);
+    void OnDeleteNode(Asset::AssetID nodeId);
+    NodeStyle OnGetNodeStyle(const std::string& nodeTypeId) const;
+
+    void RebuildPalette();
+    void ValidateActiveGraph();
+    void SaveActiveGraph();
+    bool CloseDocument(int index);
+
+    [[nodiscard]] FlowGraphDocument* ActiveDocument();
+    [[nodiscard]] const FlowGraphDocument* ActiveDocument() const;
+
+private:
+    UniversalGraphEditor m_editor{};
+    FlowGraphNodeRegistry m_registry{};
+
+    std::vector<FlowGraphDocument> m_documents{};
+    int m_activeDocumentIndex = -1;
+
+    float m_leftSidebarRatio = 0.18f;
+    float m_rightInspectorRatio = 0.22f;
+    float m_bottomPanelRatio = 0.18f;
+
+    char m_paletteFilter[64] = {};
+    char m_selectedVarName[64] = {};
+};
+
+} // namespace Genesis::Editor

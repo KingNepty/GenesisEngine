@@ -92,6 +92,9 @@ public:
     /// @brief Consumes pending request to open Animation System from an animator asset activation.
     [[nodiscard]] bool ConsumeOpenAnimationSystemRequest();
 
+    /// @brief Consumes pending request to open Flow Graph editor from a .gscript asset activation.
+    [[nodiscard]] bool ConsumeOpenFlowGraphRequest();
+
     /// @brief Consumes deferred "create prefab from selected entity" request.
     [[nodiscard]] bool ConsumeCreatePrefabRequest(char* outDirectory, usize outDirectorySize);
 
@@ -237,6 +240,7 @@ private:
     bool m_requestOpenMaterialEditor = false;
     bool m_requestOpenScene  = false;
     bool m_requestOpenAnimationSystem = false;
+    bool m_requestOpenFlowGraph = false;
     char m_sceneOpenRequestPath[512] = {};
     bool m_requestImportAssets = false;
     char m_importRequestDirectory[512] = {};

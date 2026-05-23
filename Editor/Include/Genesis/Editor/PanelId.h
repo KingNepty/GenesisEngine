@@ -27,6 +27,7 @@ enum class PanelId : u8
     Profiler,
     Terrain,
     Foliage,
+    FlowGraph,
     Preferences,
 
     Count

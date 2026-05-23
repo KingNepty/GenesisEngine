@@ -24,6 +24,8 @@
 #include <Genesis/Scene/MaterialSource.h>
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/ActiveComponent.h>
+#include <Genesis/Scene/VisualScriptComponent.h>
+#include <Genesis/Scene/FlowScriptGraph.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Runtime/LuaScriptSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -643,7 +645,7 @@ void InspectorPanel::SyncComponentOrder(std::vector<ComponentSection>& order,
                                         ECS::Entity entity,
                                         ECS::Registry& registry) const
 {
-    static const std::array<ComponentSection, 17> kDefaultOrder = {
+    static const std::array<ComponentSection, 18> kDefaultOrder = {
         ComponentSection::Transform,
         ComponentSection::Mesh,
         ComponentSection::DirectionalLight,
@@ -661,6 +663,7 @@ void InspectorPanel::SyncComponentOrder(std::vector<ComponentSection>& order,
         ComponentSection::Ability,
         ComponentSection::ParticleSystem,
         ComponentSection::Collider,
+        ComponentSection::VisualScript,
     };
 
     std::vector<ComponentSection> filtered{};
@@ -734,6 +737,8 @@ bool InspectorPanel::HasComponentSection(ECS::Entity entity,
             return registry.HasComponent<Scene::ParticleSystemComponent>(entity);
         case ComponentSection::Collider:
             return registry.HasComponent<Physics::ColliderComponent>(entity);
+        case ComponentSection::VisualScript:
+            return registry.HasComponent<Scene::VisualScriptComponent>(entity);
         default:
             return false;
     }
@@ -887,6 +892,9 @@ void InspectorPanel::DrawOrderedComponents(ECS::Entity entity,
                 break;
             case ComponentSection::Collider:
                 DrawColliderComponent(entity, registry, undoRedo, false);
+                break;
+            case ComponentSection::VisualScript:
+                DrawVisualScriptComponent(entity, registry, undoRedo, ctx);
                 break;
             default:
                 break;
@@ -1810,6 +1818,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
     const bool hasCollider = registry.HasComponent<Physics::ColliderComponent>(entity);
     const bool hasPhysicsBody = registry.HasComponent<Physics::PhysicsBodyComponent>(entity);
     const bool hasAnimator = registry.HasComponent<Scene::AnimatorComponent>(entity);
+    const bool hasVisualScript = registry.HasComponent<Scene::VisualScriptComponent>(entity);
 
     if (!hasDirectionalLight && ImGui::MenuItem("Directional Light"))
     {
@@ -1973,9 +1982,15 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
+    if (!hasVisualScript && ImGui::MenuItem("Visual Script"))
+    {
+        registry.AddComponent<Scene::VisualScriptComponent>(entity);
+        ImGui::CloseCurrentPopup();
+    }
+
     if (hasMesh && hasDirectionalLight && hasPointLight && hasSpotLight && hasSkylight && hasSkybox
         && hasCamera && hasMaterial && hasCharacterController && hasOrbitCamera && hasGameplayTagSet && hasAbility
-        && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody && hasAnimator)
+        && hasParticleSystem && hasScript && hasCollider && hasPhysicsBody && hasAnimator && hasVisualScript)
     {
         ImGui::TextDisabled("All available components already added");
     }
@@ -4939,6 +4954,141 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
         collider->dirty = true;
     }
 
+}
+
+// ── Visual Script ───────────────────────────────────────────────────────────
+
+void InspectorPanel::DrawVisualScriptComponent(ECS::Entity entity,
+                                               ECS::Registry& registry,
+                                               UndoRedoSystem& undoRedo,
+                                               const PanelDrawContext& ctx)
+{
+    (void)undoRedo;
+
+    auto* visualScript = registry.TryGetComponent<Scene::VisualScriptComponent>(entity);
+    if (visualScript == nullptr)
+    {
+        return;
+    }
+
+    bool removeRequested = false;
+    const bool open = BeginOrderedComponentSection(entity,
+                                                   registry,
+                                                   ComponentSection::VisualScript,
+                                                   "Visual Script",
+                                                   true,
+                                                   &removeRequested);
+    if (removeRequested)
+    {
+        registry.RemoveComponent<Scene::VisualScriptComponent>(entity);
+        RemoveComponentSectionState(entity, ComponentSection::VisualScript);
+        return;
+    }
+
+    if (!open)
+    {
+        return;
+    }
+
+    // Asset reference field
+    const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+
+    char assetPath[512] = {};
+    if (visualScript->scriptAssetId.IsValid())
+    {
+        if (assetDatabase != nullptr)
+        {
+            const Asset::AssetDescriptor* desc = assetDatabase->FindByID(visualScript->scriptAssetId);
+            if (desc != nullptr)
+            {
+                std::snprintf(assetPath, sizeof(assetPath), "%s", desc->sourcePath);
+            }
+        }
+    }
+
+    ImGui::InputText("Script Asset", assetPath, sizeof(assetPath), ImGuiInputTextFlags_ReadOnly);
+
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_PATH"))
+        {
+            const char* droppedPath = static_cast<const char*>(payload->Data);
+            if (droppedPath != nullptr && std::strstr(droppedPath, ".gscript") != nullptr)
+            {
+                if (assetDatabase != nullptr)
+                {
+                    const Asset::AssetDescriptor* desc = assetDatabase->FindBySourcePath(droppedPath);
+                    if (desc != nullptr)
+                    {
+                        visualScript->scriptAssetId = desc->assetId;
+                    }
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    if (visualScript->scriptAssetId.IsValid() && ImGui::Button("Open in Flow Graph"))
+    {
+        EditorState& state = ctx.editorState;
+        state.requestOpenFlowGraph = true;
+        state.flowGraphAssetPath[0] = '\0';
+        if (assetDatabase != nullptr)
+        {
+            const Asset::AssetDescriptor* desc = assetDatabase->FindByID(visualScript->scriptAssetId);
+            if (desc != nullptr)
+            {
+                std::snprintf(state.flowGraphAssetPath, sizeof(state.flowGraphAssetPath), "%s", desc->sourcePath);
+            }
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Variable Overrides:");
+
+    if (visualScript->graph.variables.empty())
+    {
+        ImGui::TextDisabled("No variables defined in graph.");
+    }
+
+    for (Scene::FlowScriptVariable& variable : visualScript->graph.variables)
+    {
+        ImGui::PushID(variable.name.c_str());
+        switch (variable.type)
+        {
+            case Scene::GraphPinType::Float:
+            {
+                f32 value = variable.defaultFloat;
+                if (ImGui::DragFloat(variable.name.c_str(), &value, 0.1f))
+                {
+                    variable.defaultFloat = value;
+                }
+                break;
+            }
+            case Scene::GraphPinType::Bool:
+            {
+                bool value = variable.defaultBool;
+                if (ImGui::Checkbox(variable.name.c_str(), &value))
+                {
+                    variable.defaultBool = value;
+                }
+                break;
+            }
+            case Scene::GraphPinType::Int:
+            {
+                i32 value = static_cast<i32>(variable.defaultInt);
+                if (ImGui::DragInt(variable.name.c_str(), &value))
+                {
+                    variable.defaultInt = static_cast<i32>(value);
+                }
+                break;
+            }
+            default:
+                ImGui::Text("%s (type not editable)", variable.name.c_str());
+                break;
+        }
+        ImGui::PopID();
+    }
 }
 
 } // namespace Genesis::Editor

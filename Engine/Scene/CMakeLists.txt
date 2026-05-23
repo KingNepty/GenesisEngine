@@ -10,6 +10,8 @@ genesis_add_module(
     PCH Private/ScenePch.h
     SOURCES
         Private/NodeGraph.cpp
+        Private/FlowScriptGraph.cpp
+        Private/FlowScriptGraphIO.cpp
         Private/AnimatorSource.cpp
         Private/AnimatorSystem.cpp
         Private/AnimationSystem.cpp
@@ -33,6 +35,9 @@ genesis_add_module(
         Private/SceneManager.cpp
     HEADERS
         Include/Genesis/Scene/NodeGraph.h
+        Include/Genesis/Scene/FlowScriptGraph.h
+        Include/Genesis/Scene/FlowScriptGraphIO.h
+        Include/Genesis/Scene/VisualScriptComponent.h
         Include/Genesis/Scene/AnimatorSource.h
         Include/Genesis/Scene/ActiveComponent.h
         Include/Genesis/Scene/AnimatorSystem.h

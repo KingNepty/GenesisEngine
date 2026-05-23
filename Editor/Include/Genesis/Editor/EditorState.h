@@ -77,6 +77,9 @@ struct EditorState
     f32  viewportUvMaxX   = 1.0f;
     f32  viewportUvMaxY   = 1.0f;
 
+    bool requestOpenFlowGraph = false;
+    char flowGraphAssetPath[512] = {};
+
     /// @brief Returns true if an entity is currently selected.
     [[nodiscard]] bool HasSelection() const { return selectedEntity.IsValid(); }
 

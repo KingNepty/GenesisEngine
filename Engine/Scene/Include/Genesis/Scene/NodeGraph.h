@@ -26,6 +26,14 @@ enum class GraphPinType : u8
     Bool,
     Int,
     Trigger,
+    Exec,
+    Vec2,
+    Vec3,
+    Vec4,
+    String,
+    Object,
+    AssetID,
+    Color,
 };
 
 using PinDirection = GraphPinDirection;

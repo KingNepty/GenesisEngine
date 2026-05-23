@@ -18,6 +18,7 @@
 #include <Genesis/Runtime/RenderPrepSystem.h>
 #include <Genesis/Runtime/LuaScriptSystem.h>
 #include <Genesis/Runtime/AnimatorEventSystem.h>
+#include <Genesis/Runtime/VisualScriptSystem.h>
 #include <Genesis/Runtime/Profiling/CPUTimer.h>
 #include <Genesis/Runtime/Profiling/ProfilerManager.h>
 #include <Genesis/Gameplay/GameplayWorld.h>
@@ -5497,6 +5498,7 @@ bool EditorApp::Initialize(Runtime::EngineConfig& config)
     m_abilitySystem = new Gameplay::AbilitySystem();
     m_luaScriptSystem = new Runtime::LuaScriptSystem();
     m_animatorEventSystem = new Runtime::AnimatorEventSystem();
+    m_visualScriptSystem = new Runtime::VisualScriptSystem();
 
     // Offscreen viewport for editor scene rendering.
     u32 fbW = m_ctx->platform->GetWindow().FramebufferWidth();
@@ -5769,6 +5771,11 @@ void EditorApp::Shutdown()
         delete m_animatorEventSystem;
         m_animatorEventSystem = nullptr;
     }
+    if (m_visualScriptSystem != nullptr)
+    {
+        delete m_visualScriptSystem;
+        m_visualScriptSystem = nullptr;
+    }
     m_animatorSystem = nullptr;
     m_animationSystem = nullptr;
 
@@ -5874,6 +5881,7 @@ void EditorApp::LoadPanelLayoutPreferences()
         else if (std::strcmp(key, "AnimatorBlendTree") == 0)    { PanelVisible(PanelId::AnimationSystem) = enabled; }
         else if (std::strcmp(key, "Terrain") == 0)              { PanelVisible(PanelId::Terrain) = enabled; }
         else if (std::strcmp(key, "Foliage") == 0)              { PanelVisible(PanelId::Foliage) = enabled; }
+        else if (std::strcmp(key, "FlowGraph") == 0)            { PanelVisible(PanelId::FlowGraph) = enabled; }
         else if (std::strcmp(key, "RenderSettings") == 0)       { PanelVisible(PanelId::RenderSettings) = enabled; }
         else if (std::strcmp(key, "PostProcessSettings") == 0)  { PanelVisible(PanelId::PostProcessSettings) = enabled; }
         else if (std::strcmp(key, "ImportSettings") == 0)       { PanelVisible(PanelId::ImportSettings) = enabled; }
@@ -5906,6 +5914,7 @@ void EditorApp::SavePanelLayoutPreferences() const
     std::fprintf(file, "PostProcessSettings=%d\n", PanelVisible(PanelId::PostProcessSettings) ? 1 : 0);
     std::fprintf(file, "ImportSettings=%d\n", PanelVisible(PanelId::ImportSettings) ? 1 : 0);
     std::fprintf(file, "Profiler=%d\n", PanelVisible(PanelId::Profiler) ? 1 : 0);
+    std::fprintf(file, "FlowGraph=%d\n", PanelVisible(PanelId::FlowGraph) ? 1 : 0);
 
     std::fclose(file);
 }
@@ -10987,6 +10996,17 @@ void EditorApp::RunFrame()
                 {
                     m_inspectorPanel.Draw(panelCtx, &PanelVisible(PanelId::Inspector), &m_materialEditorPanel, &PanelVisible(PanelId::MaterialEditor));
                 }
+
+                if (m_state.requestOpenFlowGraph)
+                {
+                    m_state.requestOpenFlowGraph = false;
+                    if (m_state.flowGraphAssetPath[0] != '\0')
+                    {
+                        static_cast<void>(m_flowGraphPanel.OpenGScriptFile(m_state.flowGraphAssetPath));
+                    }
+                    PanelVisible(PanelId::FlowGraph) = true;
+                }
+
                 if (PanelVisible(PanelId::MaterialEditor))
                 {
                     m_materialEditorPanel.Draw(panelCtx, &PanelVisible(PanelId::MaterialEditor));
@@ -11026,6 +11046,10 @@ void EditorApp::RunFrame()
                         }
                     }
                     ImGui::End();
+                }
+                if (PanelVisible(PanelId::FlowGraph))
+                {
+                    m_flowGraphPanel.Draw(panelCtx, &PanelVisible(PanelId::FlowGraph));
                 }
                 if (PanelVisible(PanelId::Terrain))
                 {
@@ -11142,6 +11166,22 @@ void EditorApp::RunFrame()
                         }
                     }
                     PanelVisible(PanelId::AnimationSystem) = true;
+                }
+
+                if (m_assetBrowserPanel.ConsumeOpenFlowGraphRequest())
+                {
+                    StringView selectedFlowGraphPath = m_assetBrowserPanel.GetSelectedAssetPath();
+                    if (!selectedFlowGraphPath.IsEmpty())
+                    {
+                        if (m_flowGraphPanel.OpenGScriptFile(selectedFlowGraphPath.Data()) < 0)
+                        {
+                            GEN_LOG_WARN(kLogCategory,
+                                         "[EditorApp] Failed to open flow graph source asset: %.*s",
+                                         static_cast<int>(selectedFlowGraphPath.Length()),
+                                         selectedFlowGraphPath.Data());
+                        }
+                    }
+                    PanelVisible(PanelId::FlowGraph) = true;
                 }
 
                 char sceneToOpen[512] = {};
@@ -12317,6 +12357,7 @@ void EditorApp::DrawMenuBar()
         ImGui::MenuItem(kPostProcessSettingsWindowName, nullptr, &PanelVisible(PanelId::PostProcessSettings));
         ImGui::MenuItem(kImportSettingsWindowName, nullptr, &PanelVisible(PanelId::ImportSettings));
         ImGui::MenuItem(kProfilerWindowName, nullptr, &PanelVisible(PanelId::Profiler));
+        ImGui::MenuItem("Flow Graph", nullptr, &PanelVisible(PanelId::FlowGraph));
 
         ImGui::Separator();
         if (ImGui::BeginMenu("Debug Views"))
@@ -17936,6 +17977,11 @@ bool EditorApp::BeginRuntimePlaySession()
     {
         m_gameplayWorld.Subsystems().Register(m_animatorEventSystem);
     }
+    if (m_visualScriptSystem != nullptr)
+    {
+        m_gameplayWorld.Subsystems().Register(m_visualScriptSystem);
+    }
+
     m_gameplayWorld.BeginPlay();
 
     m_state.ClearSelection();

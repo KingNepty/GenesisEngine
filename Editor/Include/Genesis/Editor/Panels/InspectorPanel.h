@@ -52,6 +52,7 @@ public:
         Ability,
         ParticleSystem,
         Collider,
+        VisualScript,
     };
 
     /// @brief Draws the inspector panel for the selected entity.
@@ -178,6 +179,11 @@ private:
                                ECS::Registry& registry,
                                UndoRedoSystem& undoRedo,
                                bool includeLayerControls = true);
+
+    void DrawVisualScriptComponent(ECS::Entity entity,
+                                   ECS::Registry& registry,
+                                   UndoRedoSystem& undoRedo,
+                                   const PanelDrawContext& ctx);
 
     std::unordered_map<u64, std::vector<ComponentSection>> m_componentOrderByEntity;
 };
