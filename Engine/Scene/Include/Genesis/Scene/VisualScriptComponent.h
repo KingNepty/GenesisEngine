@@ -15,6 +15,7 @@ namespace Genesis::Scene
 struct VisualScriptComponent
 {
     Asset::AssetID scriptAssetId = Asset::AssetID::Invalid();
+    char scriptAssetPath[512] = {};
     FlowScriptGraph graph{};
 };
 

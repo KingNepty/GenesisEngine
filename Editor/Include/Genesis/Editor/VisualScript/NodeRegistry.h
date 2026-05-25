@@ -13,12 +13,16 @@
 namespace Genesis::Editor
 {
 
+[[nodiscard]] ImU32 GetFlowNodeHeaderColor(Scene::FlowScriptNodeCategory category);
+
 class FlowGraphNodeRegistry
 {
 public:
     FlowGraphNodeRegistry();
 
     [[nodiscard]] Span<const NodePaletteEntry> GetPalette() const;
+    [[nodiscard]] std::vector<NodePaletteEntry> GetCompatiblePalette(Scene::GraphPinType sourceType,
+                                                                     Scene::GraphPinDirection sourceDirection) const;
     [[nodiscard]] NodeStyle ResolveNodeStyle(const std::string& nodeTypeId) const;
     [[nodiscard]] static ImU32 ResolveCategoryColor(Scene::FlowScriptNodeCategory category);
 

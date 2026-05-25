@@ -16,6 +16,7 @@
 #include <Genesis/Scene/RenderSettingsComponent.h>
 #include <Genesis/Scene/PostProcessSettingsComponent.h>
 #include <Genesis/Scene/TerrainComponent.h>
+#include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Log/Log.h>
@@ -116,6 +117,9 @@ struct DeleteEntitySnapshot
 
     bool hasScript = false;
     Gameplay::ScriptComponent script{};
+
+    bool hasVisualScript = false;
+    Scene::VisualScriptComponent visualScript{};
 };
 
 namespace
@@ -290,6 +294,13 @@ static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,
         outSnapshot.script = *script;
         SanitizeScriptRuntimeRefs(outSnapshot.script);
     }
+
+    if (const auto* visualScript = registry.TryGetComponent<Scene::VisualScriptComponent>(entity))
+    {
+        outSnapshot.hasVisualScript = true;
+        outSnapshot.visualScript = *visualScript;
+        outSnapshot.visualScript.graph = Scene::FlowScriptGraph{};
+    }
 }
 
 [[nodiscard]] static ECS::Entity RestoreDeleteEntitySnapshot(ECS::Registry& registry,
@@ -422,6 +433,13 @@ static void CaptureDeleteEntitySnapshot(ECS::Registry& registry,
         Gameplay::ScriptComponent scriptCopy = snapshot.script;
         SanitizeScriptRuntimeRefs(scriptCopy);
         registry.AddComponent<Gameplay::ScriptComponent>(restored, scriptCopy);
+    }
+
+    if (snapshot.hasVisualScript)
+    {
+        Scene::VisualScriptComponent visualScriptCopy = snapshot.visualScript;
+        visualScriptCopy.graph = Scene::FlowScriptGraph{};
+        registry.AddComponent<Scene::VisualScriptComponent>(restored, visualScriptCopy);
     }
 
     return restored;

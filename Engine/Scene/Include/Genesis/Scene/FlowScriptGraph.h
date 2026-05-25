@@ -21,12 +21,18 @@ enum class FlowScriptNodeCategory : u8
     Entity,
     Variable,
     Literal,
+    Animator,
+    Input,
+    Character,
+    Time,
+    Debug,
 };
 
 enum class FlowScriptNodeType : u8
 {
     EventStart = 0,
     EventUpdate,
+    EventFixedUpdate,
     Sequence,
     If,
     Add,
@@ -43,6 +49,74 @@ enum class FlowScriptNodeType : u8
     LiteralFloat,
     LiteralBool,
     LiteralString,
+    GetAnimatorFloat,
+    GetAnimatorInt,
+    GetAnimatorBool,
+    SetAnimatorFloat,
+    SetAnimatorInt,
+    SetAnimatorBool,
+    SetAnimatorTrigger,
+    AnimatorParameterName,
+
+    GetInputActionValue,
+    GetInputActionPressed,
+    GetInputActionHeld,
+
+    SetCharacterScriptDriven,
+    SetCharacterMoveInput,
+    CharacterJump,
+    GetCharacterGrounded,
+    SetCharacterMoveSpeed,
+    SetCharacterJumpImpulse,
+
+    ClampInputVector,
+
+    GetRotation,
+    SetRotation,
+    GetScale,
+    SetScale,
+    Self,
+    GetEntityByTag,
+    BreakVector,
+    MakeVector,
+    BreakRotation,
+    MakeRotation,
+    RotateEntityAroundAxis,
+    AddLocalRotation,
+    AddWorldRotation,
+    GetRotationQuaternion,
+    SetRotationQuaternion,
+    MakeQuaternionFromAxisAngle,
+    MakeQuaternionFromEuler,
+    QuaternionMultiply,
+    NormalizeQuaternion,
+    BreakRotationQuaternion,
+    MakeRotationQuaternion,
+    SlerpRotation,
+    LookAtRotation,
+    DeltaTime,
+    FixedDeltaTime,
+    ElapsedTime,
+    FrameCount,
+    FixedTickCount,
+    Once,
+    DoN,
+    Gate,
+    Delay,
+    Timer,
+    MoveTowards,
+    RotateTowards,
+    ForwardVector,
+    RightVector,
+    UpVector,
+    GetLocalForward,
+    GetLocalRight,
+    GetLocalUp,
+    GetWorldForward,
+    GetWorldRight,
+    GetWorldUp,
+    PrintString,
+    Count,
 };
 
 struct FlowScriptNodePinDef
@@ -98,5 +172,9 @@ struct FlowScriptGraph
 [[nodiscard]] FlowScriptNodeType ParseFlowScriptNodeType(const std::string& typeId);
 [[nodiscard]] const char* FlowScriptNodeCategoryName(FlowScriptNodeCategory category);
 [[nodiscard]] const char* PinTypeToString(GraphPinType type);
+
+/// @brief Seeds an empty Flow Graph with the standard blueprint-style entry events.
+/// @return true when default nodes were added.
+bool EnsureDefaultFlowScriptGraphNodes(FlowScriptGraph& graph);
 
 } // namespace Genesis::Scene

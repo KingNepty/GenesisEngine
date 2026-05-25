@@ -79,9 +79,17 @@ private:
     void DrawBottomPanel();
     void DrawCanvas();
 
+    void DrawVariableList();
+    void DrawLibraryFooter();
     void OnCreateNode(const std::string& typeId, const Vec2& position);
     void OnDeleteNode(Asset::AssetID nodeId);
+    void OnPinDragCreateNode(const std::string& typeId, const Vec2& position, Asset::AssetID sourcePinId);
+    void OnBreakPin(Asset::AssetID pinId, const Vec2& position);
+    void OnReconstructPin(Asset::AssetID pinId, u32 axisIndex, const Vec2& position);
+    void AppendSequenceOutputPin(Scene::GraphNode& node);
+    void MarkActiveDocumentModified(bool needsValidation = true);
     NodeStyle OnGetNodeStyle(const std::string& nodeTypeId) const;
+    Scene::GraphNode* CreateNodeInternal(const std::string& typeId, const Vec2& position);
 
     void RebuildPalette();
     void ValidateActiveGraph();
@@ -104,6 +112,7 @@ private:
 
     char m_paletteFilter[64] = {};
     char m_selectedVarName[64] = {};
+    int m_diagnosticsFilter = 0;
 };
 
 } // namespace Genesis::Editor

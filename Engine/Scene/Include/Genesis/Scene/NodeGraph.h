@@ -5,7 +5,9 @@
 
 #include <Genesis/Core/Types.h>
 #include <Genesis/Asset/AssetID.h>
+#include <Genesis/Core/Math/Quat.h>
 #include <Genesis/Core/Math/Vec2.h>
+#include <Genesis/Core/Math/Vec3.h>
 
 #include <string>
 #include <vector>
@@ -29,6 +31,7 @@ enum class GraphPinType : u8
     Exec,
     Vec2,
     Vec3,
+    Rotation,
     Vec4,
     String,
     Object,
@@ -46,6 +49,11 @@ struct GraphPin
     GraphPinDirection direction = GraphPinDirection::Input;
     GraphPinType      type = GraphPinType::Pose;
     Asset::AssetID    nodeId = Asset::AssetID::Invalid();
+
+    f32  pinFloat = 0.0f;
+    bool pinBool  = false;
+    Vec3 pinVec3  = Vec3::Zero();
+    Quat pinRotation = Quat::Identity();
 };
 
 struct GraphNode

@@ -1009,6 +1009,7 @@ void BuildAssetEntryDragDropPayload(const AssetBrowserEntry& entry,
         if (!Platform::FileExists(StringView(filePath)))
         {
             Scene::FlowScriptGraph defaultGraph{};
+            static_cast<void>(Scene::EnsureDefaultFlowScriptGraphNodes(defaultGraph));
             if (!Scene::SaveFlowScriptGraph(defaultGraph, filePath))
             {
                 GEN_LOG_WARN(kLogCategory, "[AssetBrowser] Failed to create flow graph: %s", filePath);

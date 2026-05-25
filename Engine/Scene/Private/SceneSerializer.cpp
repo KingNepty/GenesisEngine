@@ -23,6 +23,7 @@
 #include <Genesis/Scene/LightComponent.h>
 #include <Genesis/Scene/ParticleSystemComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
+#include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 
@@ -41,7 +42,7 @@ namespace Genesis::Scene
 namespace
 {
 static constexpr unsigned int kMinSupportedSceneVersion = 1u;
-static constexpr unsigned int kCurrentSceneVersion = 69u;
+static constexpr unsigned int kCurrentSceneVersion = 70u;
 
 [[nodiscard]] bool IsTerrainPaintLayerMeaningfullyAssigned(const TerrainMaterialLayer& layer)
 {
@@ -822,6 +823,8 @@ struct SerializedEntity
     Gameplay::AbilityComponent ability{};
     bool                          hasScript = false;
     Gameplay::ScriptComponent     script{};
+    bool                          hasVisualScript = false;
+    VisualScriptComponent         visualScript{};
     bool                          hasParticleSystem = false;
     ParticleSystemComponent       particleSystem{};
     bool                         hasCollider = false;
@@ -1500,6 +1503,30 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         entityToRecord.Insert(entity, idx);
     });
 
+    ECS::Query<ECS::Read<VisualScriptComponent>> visualScriptQuery(registry);
+    visualScriptQuery.ForEachWithEntity(
+        [&](ECS::Entity entity, const VisualScriptComponent& visualScript)
+    {
+        const u32* existing = entityToRecord.Find(entity);
+        if (existing != nullptr)
+        {
+            records[*existing].hasVisualScript = true;
+            records[*existing].visualScript = visualScript;
+            records[*existing].visualScript.graph = FlowScriptGraph{};
+            return;
+        }
+
+        SerializedEntity rec{};
+        rec.hasVisualScript = true;
+        rec.visualScript = visualScript;
+        rec.visualScript.graph = FlowScriptGraph{};
+
+        const u32 idx = static_cast<u32>(records.Size());
+        records.PushBack(rec);
+        recordEntities.PushBack(entity);
+        entityToRecord.Insert(entity, idx);
+    });
+
     ECS::Query<ECS::Read<ParticleSystemComponent>> particleSystemQuery(registry);
     particleSystemQuery.ForEachWithEntity([&](ECS::Entity entity, const ParticleSystemComponent& particleSystem)
     {
@@ -1642,6 +1669,9 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
         const Gameplay::ScriptComponent script = rec.hasScript
             ? rec.script
             : Gameplay::ScriptComponent{};
+        const VisualScriptComponent visualScript = rec.hasVisualScript
+            ? rec.visualScript
+            : VisualScriptComponent{};
         const ParticleSystemComponent ps = rec.hasParticleSystem
             ? rec.particleSystem
             : ParticleSystemComponent{};
@@ -2226,6 +2256,21 @@ Result<void, SceneSerializerError> SceneSerializer::SaveWorld(World& world, Stri
                     pathToken);
             }
         }
+
+        char visualScriptPathToken[2048] = {};
+        EncodeAnimatorStringToken(
+            visualScript.scriptAssetPath,
+            visualScriptPathToken,
+            sizeof(visualScriptPathToken));
+        const usize visualScriptStart = std::strlen(line);
+        std::snprintf(
+            line + visualScriptStart,
+            sizeof(line) - visualScriptStart,
+            " VS %u %llu %llu %s",
+            rec.hasVisualScript ? 1u : 0u,
+            static_cast<unsigned long long>(visualScript.scriptAssetId.high),
+            static_cast<unsigned long long>(visualScript.scriptAssetId.low),
+            visualScriptPathToken);
 
         const usize uvStart = std::strlen(line);
         std::snprintf(
@@ -5638,6 +5683,51 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
             }
         }
 
+        if (sceneVersion >= 70u)
+        {
+            const char* visualScriptSuffix = std::strstr(line, " VS ");
+            if (visualScriptSuffix != nullptr)
+            {
+                unsigned int hasVisualScript = 0u;
+                unsigned long long assetHigh = 0ull;
+                unsigned long long assetLow = 0ull;
+                int consumed = 0;
+                if (std::sscanf(
+                        visualScriptSuffix,
+                        " VS %u %llu %llu%n",
+                        &hasVisualScript,
+                        &assetHigh,
+                        &assetLow,
+                        &consumed) == 3
+                    && consumed > 0)
+                {
+                    rec.hasVisualScript = (hasVisualScript != 0u);
+                    rec.visualScript = VisualScriptComponent{};
+                    if (rec.hasVisualScript)
+                    {
+                        rec.visualScript.scriptAssetId = Asset::AssetID{
+                            static_cast<u64>(assetHigh),
+                            static_cast<u64>(assetLow)};
+
+                        const char* cursor = visualScriptSuffix + consumed;
+                        char pathToken[2048] = {};
+                        if (ParseNextToken(cursor, pathToken, sizeof(pathToken)))
+                        {
+                            const std::string decodedPath = DecodeAnimatorStringToken(pathToken);
+                            if (!decodedPath.empty())
+                            {
+                                std::snprintf(
+                                    rec.visualScript.scriptAssetPath,
+                                    sizeof(rec.visualScript.scriptAssetPath),
+                                    "%s",
+                                    decodedPath.c_str());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (sceneVersion >= 34u)
         {
             const char* particleSuffix = std::strstr(line, " PS ");
@@ -7663,6 +7753,13 @@ Result<void, SceneSerializerError> SceneSerializer::LoadWorld(World& world, Stri
         if (rec.hasScript)
         {
             registry.AddComponent<Gameplay::ScriptComponent>(entity, rec.script);
+        }
+
+        if (rec.hasVisualScript)
+        {
+            VisualScriptComponent visualScript = rec.visualScript;
+            visualScript.graph = FlowScriptGraph{};
+            registry.AddComponent<VisualScriptComponent>(entity, visualScript);
         }
 
         if (rec.hasCollider)

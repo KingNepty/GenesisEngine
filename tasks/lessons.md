@@ -2,6 +2,58 @@
 
 ---
 
+### Runtime/Flow Graph - Event Update Execution Must Be Cached And Bounded
+
+WRONG:
+Walking every graph node and rescanning all links/pins every frame to dispatch Event Update, while allowing exec chains to loop indefinitely. Cyclic update links or moderately sized graphs can make frame time spike abnormally.
+
+CORRECT:
+Build per-entity Flow Script runtime lookup tables when the graph is registered, dispatch cached event-node lists, resolve links/pins through cached maps, and cap each top-level exec dispatch with a logged budget guard.
+
+RULE:
+Flow Graph Event Update is a hot path. Runtime execution must avoid authored-graph linear scans where stable caches are available, and every per-frame exec chain must have a bounded step budget to prevent runaway cycles.
+
+---
+
+### Scene/Flow Graph - Runtime Rotation Must Accumulate In Quaternion Space
+
+WRONG:
+Driving per-frame entity rotation by reading Euler angles, adding pitch/yaw/roll deltas, and writing Euler angles back through Flow Script every update. This reprojects accumulated orientation through a gimbal-prone display format and can destabilize Play Mode rotation.
+
+CORRECT:
+Store authoritative transform rotation as `Quat`, use quaternion delta nodes for runtime rotation, and normalize after repeated quaternion composition. Euler Flow Graph nodes are display/convenience boundaries only; convert Euler input once to a quaternion before applying it.
+
+RULE:
+Flow Graph rotation that can run every frame must use `Rotation`/quaternion pins or high-level quaternion-safe nodes such as Rotate Entity Around Axis, Add Local Rotation, or Add World Rotation. Warn on Event Update paths that feed Get Rotation Euler into Set Rotation Euler.
+
+---
+
+### Scene/Flow Graph - Rotation Pins Need Human Defaults And Stable Space Semantics
+
+WRONG:
+Editing `Rotation` pin defaults as raw quaternion X/Y/Z/W values while other rotation UI uses degrees, or letting unlinked `Local` pins mean different things on getter/math nodes than they mean on setter nodes. This makes valid quaternion nodes appear broken because defaults are authored in the wrong representation or evaluated in the wrong space.
+
+CORRECT:
+Keep `Rotation` pins stored as normalized quaternions, but present unlinked defaults as Euler degrees in Flow Graph UI. Treat unlinked transform-space `Local` pins as local by default across both getters and setters, and require an explicit linked false value for world-space evaluation.
+
+RULE:
+Flow Graph quaternion internals must stay quaternion-native, but authoring defaults must be degree-based and space defaults must be consistent across get/set/math nodes.
+
+---
+
+### Editor/Flow Graph - Pin-Drag Node Creation Must Mirror Link Compatibility
+
+WRONG:
+Showing every node in the pin-drag creation popup and then auto-linking only non-`Exec` exact pin matches. Users can pick nodes that cannot connect to the dragged pin, and exec-driven creation feels broken even when compatible exec pins exist.
+
+CORRECT:
+Build the pin-drag popup from exact opposite-direction pin compatibility, keep the results searchable and stably ordered, and auto-link the first pair accepted by `NodeGraph::CanCreateLink(...)`, including `Exec` pins.
+
+RULE:
+Flow Graph pin-drag node creation must reuse the same compatibility contract as authored links. Do not surface non-linkable node suggestions, and do not special-case `Exec` out of auto-link behavior.
+
+---
+
 ### Editor/Terrain - Auto Placement Must Be Layer-Coherent And Dirty-Region Driven
 
 WRONG:
@@ -4893,3 +4945,29 @@ Persist material two-sided state in `.gmat`, load legacy `twoSidedLighting` as a
 
 RULE:
 Two-sided material authoring is an end-to-end contract: UI, source asset, runtime draw packet, GPU material ABI, and lighting shaders must all agree on the same flag.
+
+---
+
+### Editor/Flow Graph - Inline Value Widgets Must Stay Screen-Space Owned
+
+WRONG:
+Scaling Flow Graph node card metrics, labels, sockets, wire thickness, and inline default-value widgets by graph zoom, while a full-canvas `InvisibleButton` also owns left-click input. This makes values drift or escape the card at non-1.0 zoom and prevents checkboxes/drag fields from receiving clicks.
+
+CORRECT:
+Store only node positions in graph space. Project the node top-left through pan/zoom, then lay out readable text from fixed font metrics while allowing the card chrome/row spacing to ease down below 100% zoom with a usability floor. Let the canvas coverage item overlap child widgets and avoid left-click ownership; gate graph click behavior behind hovered/active inline widgets.
+
+RULE:
+Flow Graph zoom must not scale labels or value text into unreadability. Inline node UI must own its own mouse interactions before node, pin, or canvas hit tests run, and far-zoom node values must be read-only overview text instead of live controls.
+
+---
+
+### Scene/Flow Script - Component Integration Must Cover Persistence And Runtime Copies
+
+WRONG:
+Adding `VisualScriptComponent` authoring and runtime execution paths without also adding the component to scene serialization, undo/restore snapshots, prefab placement copies, and Play-start graph reload. Entities can appear to have a Flow Script in the editor but enter Play with no executable graph after save/load or copy paths.
+
+CORRECT:
+Treat Flow Script as a full ECS component contract: persist asset id/path only, clear stale cached graph data on editor copies, reload `.gscript` files on Play start, convert editor-authored rotation degrees to engine radians at the runtime boundary, mark transforms dirty after graph-driven transform writes, and preserve the component in scene, undo, duplicate, prefab, and runtime registry clone paths.
+
+RULE:
+New ECS components that affect runtime behavior must be wired through serialization, editor copy/undo paths, prefab placement, and Play-mode runtime cloning together. Cached runtime payloads must be rebuilt at Play start from the authoritative asset reference, editor-facing units must be converted at runtime boundaries, and script-driven transform writes must invalidate transform matrices before rendering.

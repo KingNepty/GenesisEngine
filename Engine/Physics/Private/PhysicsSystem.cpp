@@ -391,19 +391,10 @@ void PhysicsSystem::Update(
             continue;
         }
 
-        if (!Scene::IsEntityActiveInHierarchy(candidate.a, registry)
-            || !Scene::IsEntityActiveInHierarchy(candidate.b, registry))
-        {
-            continue;
-        }
-
         if (!CanCollide(colA->layers, colB->layers))
         {
             continue;
         }
-
-        SyncColliderWorldData(*txA, *colA);
-        SyncColliderWorldData(*txB, *colB);
 
         ContactManifold manifold{};
         if (ComputeContact(candidate.a, *txA, *colA, candidate.b, *txB, *colB, manifold))

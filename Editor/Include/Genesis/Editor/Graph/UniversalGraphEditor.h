@@ -40,17 +40,35 @@ public:
     using DeleteNodeCallback = std::function<void(Asset::AssetID nodeId)>;
     using NodeDoubleClickCallback = std::function<void(Asset::AssetID nodeId)>;
     using GetNodeStyleCallback = std::function<NodeStyle(const std::string& nodeType)>;
+    using GraphChangedCallback = std::function<void()>;
+    using CanRenameNodeCallback = std::function<bool(const Scene::GraphNode& node)>;
+    using PinDragCreateNodeCallback = std::function<void(const std::string& nodeTypeId, const Vec2& graphPosition, Asset::AssetID sourcePinId)>;
+    using PinDragPaletteProvider = std::function<std::vector<NodePaletteEntry>(Asset::AssetID sourcePinId,
+                                                                                Scene::GraphPinType sourceType,
+                                                                                Scene::GraphPinDirection sourceDirection)>;
+    using BreakPinCallback = std::function<void(Asset::AssetID pinId, const Vec2& graphPosition)>;
+    using ReconstructPinCallback = std::function<void(Asset::AssetID pinId, u32 axisIndex, const Vec2& graphPosition)>;
 
     void SetCreateNodeCallback(CreateNodeCallback callback);
     void SetRenameNodeCallback(RenameNodeCallback callback);
     void SetDeleteNodeCallback(DeleteNodeCallback callback);
     void SetNodeDoubleClickCallback(NodeDoubleClickCallback callback);
     void SetGetNodeStyleCallback(GetNodeStyleCallback callback);
+    void SetGraphChangedCallback(GraphChangedCallback callback);
+    void SetCanRenameNodeCallback(CanRenameNodeCallback callback);
+    void SetPinDragCreateNodeCallback(PinDragCreateNodeCallback callback);
+    void SetPinDragPaletteProvider(PinDragPaletteProvider callback);
+    void SetBreakPinCallback(BreakPinCallback callback);
+    void SetReconstructPinCallback(ReconstructPinCallback callback);
 
     void SetNodePalette(Span<const NodePaletteEntry> palette);
     void SetGridStep(f32 step);
 
     void Draw(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
+    void RequestFrameSelection(UniversalGraphEditorState& state) const;
+    void RequestFrameAll(UniversalGraphEditorState& state) const;
+    void SelectAll(Scene::NodeGraph& graph, UniversalGraphEditorState& state) const;
+    void DeleteSelection(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
 
 private:
     struct PinVisual
@@ -60,6 +78,7 @@ private:
         Scene::GraphPinDirection direction = Scene::GraphPinDirection::Input;
         Scene::GraphPinType type = Scene::GraphPinType::Pose;
         ImVec2 center = ImVec2(0.0f, 0.0f);
+        f32 radius = 3.0f;
         const char* name = "";
     };
 
@@ -68,6 +87,7 @@ private:
         Asset::AssetID id = Asset::AssetID::Invalid();
         ImVec2 min = ImVec2(0.0f, 0.0f);
         ImVec2 max = ImVec2(0.0f, 0.0f);
+        f32 scale = 1.0f;
     };
 
     [[nodiscard]] static ImVec2 GraphToScreen(const Vec2& graphPosition,
@@ -88,13 +108,24 @@ private:
     [[nodiscard]] Asset::AssetID FindHoveredNode(const ImVec2& mousePosition) const;
 
     void DrawBackgroundGrid(const ImVec2& canvasMin, const ImVec2& canvasMax, const UniversalGraphEditorState& state) const;
+    [[nodiscard]] bool DrawCanvasControls(const ImVec2& canvasMin, const ImVec2& canvasMax, Scene::NodeGraph& graph, UniversalGraphEditorState& state);
+    void DrawMinimap(const ImVec2& canvasMin, const ImVec2& canvasMax, const Scene::NodeGraph& graph, const UniversalGraphEditorState& state) const;
+    void DrawMarquee(const UniversalGraphEditorState& state) const;
     void BuildVisuals(Scene::NodeGraph& graph, UniversalGraphEditorState& state, const ImVec2& canvasMin);
     void DrawLinks(Scene::NodeGraph& graph, const UniversalGraphEditorState& state) const;
     void DrawNodes(Scene::NodeGraph& graph, const UniversalGraphEditorState& state) const;
-    void MoveDraggedNodes(Scene::NodeGraph& graph, UniversalGraphEditorState& state, const ImVec2& mouseDelta) const;
+    void MoveDraggedNodes(Scene::NodeGraph& graph, UniversalGraphEditorState& state, const ImVec2& mouseDelta);
+    void ApplyMarqueeSelection(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
+    void FrameGraph(Scene::NodeGraph& graph,
+                    UniversalGraphEditorState& state,
+                    const ImVec2& canvasSize,
+                    bool selectionOnly) const;
+    void DuplicateSelection(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
+    void MarkGraphChanged() const;
 
     void DrawContextMenu(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
     void DrawRenamePopup(Scene::NodeGraph& graph);
+    void DrawPinDragCreatePopup(Scene::NodeGraph& graph, UniversalGraphEditorState& state);
 
 private:
     CreateNodeCallback m_onCreateNode{};
@@ -102,13 +133,23 @@ private:
     DeleteNodeCallback m_onDeleteNode{};
     NodeDoubleClickCallback m_onNodeDoubleClick{};
     GetNodeStyleCallback m_getNodeStyle{};
+    GraphChangedCallback m_onGraphChanged{};
+    CanRenameNodeCallback m_canRenameNode{};
+    PinDragCreateNodeCallback m_onPinDragCreateNode{};
+    PinDragPaletteProvider m_getPinDragPalette{};
+    BreakPinCallback m_onBreakPin{};
+    ReconstructPinCallback m_onReconstructPin{};
 
     std::vector<NodePaletteEntry> m_palette{};
     f32 m_gridStep = 24.0f;
 
     Asset::AssetID m_contextNodeId = Asset::AssetID::Invalid();
+    Asset::AssetID m_contextPinId = Asset::AssetID::Invalid();
+    i32 m_contextAxisIndex = -1;
     Asset::AssetID m_renameNodeId = Asset::AssetID::Invalid();
     char m_renameBuffer[128] = {};
+    char m_contextSearch[64] = {};
+    char m_pinDragSearch[64] = {};
     bool m_openRenamePopupNextFrame = false;
 
     std::vector<PinVisual> m_pinVisuals{};

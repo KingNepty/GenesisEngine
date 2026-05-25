@@ -1,3 +1,159 @@
+## TODO - Flow Graph Event Update Frame Cost Fix (2026-05-25)
+
+### Plan
+- [x] Trace Flow Script Event Update dispatch from the editor/main loop into `VisualScriptSystem`.
+- [x] Cache runtime graph event/link/pin lookup data at graph registration so per-frame Event Update does not rescan the whole authored graph.
+- [x] Add an execution-step guard so cyclic Event Update exec chains cannot runaway inside one frame.
+- [x] Update regression lessons for the runtime graph execution cost contract.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+
+### Review
+- Root cause: Event Update dispatch was doing authored-graph discovery every frame and value/exec traversal repeatedly performed linear link/pin/node scans. A cyclic exec chain could also loop forever inside a single frame.
+- Added per-entity Flow Script runtime caches for node/pin lookup, input/output link lookup, event node lists, latent node lists, and dispatch budgets.
+- Event Start, Event Update, Event Fixed Update, Delay, and Timer now dispatch from cached node lists; linked value/exec pins resolve through cached maps.
+- Added an exec-step budget per top-level dispatch with a one-time warning that points at likely cyclic Event Update links instead of letting frame time run away.
+- Fixed editor Play Mode loop so `GameplayWorld::TickUpdate()` does not run every editor frame while the simulation clock is paused; manual step ticks now produce one variable update for the stepped time.
+- Updated implemented-feature docs for cached and bounded runtime Flow Script execution.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated `EditorApp.cpp` `[[nodiscard]]` warnings remain.
+
+---
+
+## TODO - Flow Graph Rotation Math Fix (2026-05-25)
+
+### Plan
+- [x] Trace the runtime `Rotation` pin evaluation path separately from the Euler `Set Rotation` path.
+- [x] Fix quaternion rotation math/default-value behavior so rotation helper nodes produce usable results.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+- [x] Update review notes and lessons if this exposes a subtle regression.
+
+### Review
+- Fixed getter/value rotation paths so unlinked `Local` pins default to local space consistently with Set Rotation and Set Rotation Quaternion.
+- Made Slerp Rotation and Rotate Towards explicitly use shortest-path quaternion interpolation before returning normalized results.
+- Changed Flow Graph `Rotation` pin authoring in the canvas and selection inspector from raw quaternion XYZW widgets to Euler degree fields while preserving quaternion storage.
+- Added a regression lesson for Rotation pin authoring defaults and local/world space semantics.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - Flow Graph Gameplay Utility Nodes (2026-05-25)
+
+### Plan
+- [x] Add Once, Do N, Gate, Delay, Timer, Move Towards, Rotate Towards, Print String, vector constants, and entity axis Flow Script node metadata.
+- [x] Add Debug category styling and palette glyph support.
+- [x] Add per-entity, per-node runtime state for stateful flow nodes.
+- [x] Route exec chains with entered input-pin context for multi-input nodes.
+- [x] Implement latent Delay/Timer execution for frame and fixed update domains.
+- [x] Implement vector, rotation, entity-axis, and print runtime behavior.
+- [x] Update implemented-feature docs.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added Flow Graph metadata for Once, Do N, Gate, Delay, Timer, Move Towards, Rotate Towards, Print String, world direction constants, and local/world entity axis nodes.
+- Added a Debug palette category with editor styling/glyph support for Print String.
+- Runtime visual scripting now tracks per-entity/per-node state for Once, Do N, Gate, Delay, and Timer, including frame/fixed update domain-aware latent execution.
+- Exec traversal now carries the fired input pin so multi-input nodes can distinguish Enter/Reset/Open/Close/Toggle/Start/Stop behavior.
+- Move Towards, Rotate Towards, direction constants, entity axes, Timer data outputs, and Print String runtime evaluation are implemented.
+- Updated implemented-feature docs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded; existing unrelated editor warnings remain.
+
+---
+
+## TODO - Flow Graph Time Nodes (2026-05-25)
+
+### Plan
+- [x] Add `Event Fixed Update`, `Delta Time`, `Fixed Delta Time`, `Elapsed Time`, `Frame Count`, and `Fixed Tick Count` Flow Script node types.
+- [x] Add a Time palette category and editor styling/glyph support.
+- [x] Execute fixed-update event chains from `VisualScriptSystem::OnFixedUpdate`.
+- [x] Track runtime delta, fixed delta, elapsed time, frame count, and fixed tick count for Flow Graph evaluation.
+- [x] Extend Euler rotation diagnostics to fixed-update paths.
+- [x] Update implemented-feature docs.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added the Time node category plus Event Fixed Update, Delta Time, Fixed Delta Time, Elapsed Time, Frame Count, and Fixed Tick Count node metadata.
+- Runtime visual scripting now dispatches Event Fixed Update chains from `OnFixedUpdate`, while Event Start/Event Update remain frame-update driven.
+- Time value nodes now report the active event-chain dt, most recent/current fixed dt, elapsed play time, frame count, and fixed tick count.
+- Unsafe Euler rotation diagnostics now consider fixed-update execution paths as well as frame-update paths.
+- Updated implemented-feature docs.
+- Validation: first build compiled but link was blocked by a transient `GenesisEditor.exe` file handle; immediate retry of `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - Flow Graph Quaternion Make Break Nodes (2026-05-25)
+
+### Plan
+- [x] Add `Break Rotation Quaternion` and `Make Rotation Quaternion` node types with X/Y/Z/W float component pins.
+- [x] Implement runtime quaternion component extraction and normalized construction with identity fallback for invalid input.
+- [x] Route `Rotation` pin split/reconstruct editor helpers to quaternion make/break nodes while leaving Euler rotation helpers unchanged.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added quaternion component make/break node metadata under Math; `Make Rotation Quaternion` defaults W to 1.0.
+- Runtime `Break Rotation Quaternion` returns normalized X/Y/Z/W components, and `Make Rotation Quaternion` normalizes constructed quaternions through the existing safe identity fallback.
+- Flow Graph split helpers now distinguish real `Rotation` pins from Euler `Vec3` rotation pins, creating quaternion helpers only for `Rotation` pins.
+- Updated implemented-feature docs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - Flow Graph Quaternion Rotation Nodes (2026-05-24)
+
+### Plan
+- [x] Verify transform storage remains quaternion-authoritative and avoid changing scene serialization unless required.
+- [x] Add a distinct Flow Graph rotation pin type with `.gscript` persistence and editor coloring.
+- [x] Add quaternion-safe Flow Script rotation nodes for per-frame rotation and interpolation.
+- [x] Keep Euler Get/Set nodes as convenience nodes and warn when an Event Update path feeds Euler Get Rotation into Set Rotation.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+
+### Review
+- Confirmed `TransformComponent` already stores rotation authoritatively as `Quat localRotation`; scene serialization already persists quaternion components, so no transform format migration was needed.
+- Added `GraphPinType::Rotation` with `Quat pinRotation`, `.gscript` save/load support, distinct Flow Graph pin coloring, and editor/default-value widgets.
+- Added quaternion-safe Flow Script nodes: Rotate Entity Around Axis, Add Local Rotation, Add World Rotation, Get/Set Rotation Quaternion, Make Quaternion From Axis Angle, Make Quaternion From Euler, Quaternion Multiply, Normalize Quaternion, Slerp Rotation, and Look At Rotation.
+- Runtime rotation nodes compose and normalize quaternions; world-space application resolves parent rotation before writing local transform state.
+- Renamed legacy Euler nodes in the palette to Get/Set Rotation Euler, kept them compatible, and added validation warnings for Event Update paths whose Set Rotation Euler input depends on Get Rotation Euler.
+- Updated implemented-feature/feature-location docs and added a regression lesson.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated warnings remain in animation, asset browser, inspector, and editor source files.
+
+---
+
+## TODO - Flow Graph Compatible Pin-Drag Palette (2026-05-24)
+
+### Plan
+- [x] Add a generic compatible-candidates provider seam to `UniversalGraphEditor` for pin-drag node creation.
+- [x] Rework the pin-drag popup into a searchable, stable list with category headers instead of unordered category menus.
+- [x] Add exact pin-type compatibility filtering in the Flow Graph registry so dragged pins only suggest linkable nodes.
+- [x] Restore auto-link parity for compatible `Exec` pin creation from the pin-drag popup.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added a generic `PinDragPaletteProvider` seam to `UniversalGraphEditor` so each graph domain can supply compatible node candidates without baking Flow Script rules into the shared canvas.
+- Replaced the pin-drag popup's unordered category menus with a searchable, stable category-section list that focuses the search field when the popup opens.
+- Added exact opposite-direction pin-type filtering in `FlowGraphNodeRegistry`, so pin-drag creation now mirrors the existing `NodeGraph::CanCreateLink(...)` contract.
+- Updated `FlowGraphPanel::OnPinDragCreateNode(...)` to auto-link the first truly compatible pin via `CanCreateLink(...)`, which restores `Exec` auto-link behavior alongside data pins.
+- Updated implemented-feature docs and added a regression lesson for Flow Graph pin-drag candidate filtering.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated `EditorApp.cpp` `[[nodiscard]]` warnings remain.
+
+---
+
+## TODO - Flow Graph Authoring Enhancements (2026-05-24)
+
+### Plan
+- [x] Replace anti-zoom node scaling with real graph zoom while keeping low-zoom value widgets read-only.
+- [x] Upgrade empty-canvas right-click to a searchable node palette popup.
+- [x] Add Make/Break Vector and Make/Break Rotation Flow Script nodes with runtime evaluation.
+- [x] Add unlinked Vec3/Rotation pin and axis context actions that create safe helper nodes and links.
+- [x] Validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Removed the Flow Graph anti-zoom visual clamp; node chrome, pins, labels, links, and hit boxes now follow actual canvas zoom, while far-zoom inline values stay non-interactive/compact.
+- Empty-canvas right-click now opens a searchable palette popup that creates nodes at the clicked graph position.
+- Added `Break Vector`, `Make Vector`, `Break Rotation`, and `Make Rotation` node types to the Flow Script registry and runtime value evaluators.
+- Added generic graph-editor pin/axis context callbacks and Flow Graph implementations that create/link helper nodes for unlinked Vec3/Rotation pins while preserving inline XYZ defaults.
+- Updated implemented-feature docs.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated warnings remain in AssetBrowserPanel, InspectorPanel, and EditorApp.
+
+---
+
 ## TODO - UI Panel Harmonization (Phase 1 - EditorApp Refactor) (2026-05-21)
 
 ### Plan
@@ -8850,3 +9006,67 @@ The renderer already supports GPU instancing via indirect draws (`vkCmdDrawIndex
 - Stored the grass draw flag in the GBuffer normal alpha channel, which was previously unused, so deferred lighting can identify grass pixels without changing the material ABI.
 - Updated deferred BRDF/local-light evaluation to apply the two-sided grass response only for grass pixels; non-grass normals remain one-sided.
 - Validation: `cmake --build build --config Debug --target CompileShaders` succeeded and regenerated the affected SPIR-V shaders.
+
+## TODO - Flow Graph UI Redesign (2026-05-23)
+
+### Plan
+- [x] Upgrade the reusable graph canvas visuals and interaction state for stable zoomed text, polished node cards, marquee selection, frame/zoom controls, minimap, and dirty-change signaling.
+- [x] Refresh the Flow Graph dock tab layout: toolbar, node library, inspector, diagnostics, and bottom controls without changing runtime visual-scripting execution.
+- [x] Preserve `.gscript` graph compatibility and keep node positions as the only serialized graph authoring data changed by this pass.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Reworked the Flow Graph panel around the existing dockable tab/document model: toolbar actions, categorized/searchable library, selection-aware inspector, clickable diagnostics, bottom zoom/snap controls, and minimap.
+- Extended `UniversalGraphEditor` with marquee multi-select, selected-group dragging, frame all/selection, Ctrl+A/Ctrl+D/Delete/F/Home shortcuts where supported, stable screen-space text anchoring, typed Bezier wires, polished sockets, and graph-change callbacks so edits dirty `.gscript` documents.
+- Kept runtime visual-scripting logic and `.gscript` format unchanged; node positions continue to persist through the existing graph serialization.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Flow Graph UI Follow-up Fixes (2026-05-23)
+
+### Plan
+- [x] Make node-library categories collapsible while preserving search filtering and category counts.
+- [x] Remove the visible left library/canvas splitter.
+- [x] Add drag/drop node creation from the library into the graph canvas.
+- [x] Restrict inspector title renaming to custom event/function-style nodes and variable nodes.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Node library categories now use collapsible headers with counts and keep the search-filtered ordering.
+- Removed the visible splitter between the library and canvas, leaving the left panel fixed by the existing layout ratio.
+- Palette rows now start a drag/drop payload; dropping on the canvas creates the node at the drop graph position.
+- Flow Graph rename UI now allows variable nodes and future custom event/function nodes, while built-in node titles are read-only in the inspector and disabled in the node context menu.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Flow Graph UI Tweak Pass (2026-05-24)
+
+### Plan
+- [x] Seed new empty Flow Graphs with Event Start and Event Update from both panel tabs and Asset Browser `.gscript` creation, while upgrading existing empty files on open.
+- [x] Tighten node visuals: single body tint, sharper labels, requested category/literal colors, minimap toggle controls, and no Transform inspector section.
+- [x] Keep library creation drag/drop-only, keep library categories collapsible, and place Add Variable directly after Add Custom Node in the footer.
+- [x] Make Sequence nodes start with two outputs and support editor-authored additional Exec output pins.
+- [x] Validate with focused `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Added `EnsureDefaultFlowScriptGraphNodes(...)` and reused it from untitled tab creation, Asset Browser `.gscript` creation, and empty-file open upgrade.
+- Flow Graph nodes now use one flat dark body tint with sharper pixel-snapped labels, dark grey Math/Entity headers, typed literal header colors, and Float/Bool/String pin and wire colors.
+- Library rows are drag/drop creation only, categories stay collapsible, and the footer keeps `+ Add Custom Node` and `+ Add Variable` adjacent below the filtered lists.
+- Sequence nodes now default to two Exec outputs and expose an inspector `+ Pin` action that appends stable serialized output pins.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+## TODO - Flow Script Play-Mode Execution Fix (2026-05-24)
+
+### Plan
+- [x] Persist `Scene::VisualScriptComponent` through scene save/load without serializing runtime graph state.
+- [x] Preserve Flow Script components across editor undo/restore and prefab placement copy paths.
+- [x] Refresh inspector assignment/clear behavior so `.gscript` changes clear stale graph data and expose load status.
+- [x] Reload `.gscript` assets on Play start and harden the visual script runtime against malformed pin data.
+- [x] Add the durable lesson and validate with `cmake --build build --config Debug --target GenesisEditor`.
+
+### Review
+- Scene serialization v70 now writes/reads Flow Script component asset id/path through `VS` tokens and deliberately drops cached graph runtime data.
+- Runtime Play startup now reloads each assigned `.gscript` from disk before registering entity graph contexts, so saved graph edits are authoritative.
+- Flow Script transform writes now mark `TransformComponent::dirty`, allowing the editor play loop's same-frame transform refresh to transmit local script edits into world matrices and rendering.
+- Flow Script rotation nodes now use editor-authored degrees at the graph boundary and convert to/from engine quaternion radians internally.
+- Editor undo/restore, viewport prefab placement, and inspector assignment/clear paths preserve Flow Script components while clearing stale graph caches.
+- Added docs and a lesson for wiring runtime ECS components through persistence/copy/play-mode paths.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.

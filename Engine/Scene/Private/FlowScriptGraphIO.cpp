@@ -33,6 +33,8 @@ static constexpr u32 kGscriptVersion = 1;
     if (std::strcmp(text, "Exec") == 0) return GraphPinType::Exec;
     if (std::strcmp(text, "Vec2") == 0) return GraphPinType::Vec2;
     if (std::strcmp(text, "Vec3") == 0) return GraphPinType::Vec3;
+    if (std::strcmp(text, "Rotation") == 0) return GraphPinType::Rotation;
+    if (std::strcmp(text, "Quaternion") == 0) return GraphPinType::Rotation;
     if (std::strcmp(text, "Vec4") == 0) return GraphPinType::Vec4;
     if (std::strcmp(text, "String") == 0) return GraphPinType::String;
     if (std::strcmp(text, "Object") == 0) return GraphPinType::Object;
@@ -75,23 +77,41 @@ bool SaveFlowScriptGraph(const FlowScriptGraph& graph, const char* filePath)
         std::fprintf(file, "INPUTS %zu\n", node.inputs.size());
         for (const GraphPin& pin : node.inputs)
         {
-            std::fprintf(file, "PIN %llu %llu %s %s %s\n",
+            std::fprintf(file, "PIN %llu %llu %s %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
                          static_cast<unsigned long long>(pin.id.high),
                          static_cast<unsigned long long>(pin.id.low),
                          pin.name.c_str(),
                          PinTypeToString(pin.direction == GraphPinDirection::Input ? GraphPinType::Exec : pin.type), // Save direction implicitly by section
-                         PinTypeToString(pin.type));
+                         PinTypeToString(pin.type),
+                         pin.pinFloat,
+                         pin.pinBool ? 1 : 0,
+                         pin.pinVec3.x,
+                         pin.pinVec3.y,
+                         pin.pinVec3.z,
+                         pin.pinRotation.x,
+                         pin.pinRotation.y,
+                         pin.pinRotation.z,
+                         pin.pinRotation.w);
         }
 
         std::fprintf(file, "OUTPUTS %zu\n", node.outputs.size());
         for (const GraphPin& pin : node.outputs)
         {
-            std::fprintf(file, "PIN %llu %llu %s %s %s\n",
+            std::fprintf(file, "PIN %llu %llu %s %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
                          static_cast<unsigned long long>(pin.id.high),
                          static_cast<unsigned long long>(pin.id.low),
                          pin.name.c_str(),
                          PinTypeToString(pin.direction == GraphPinDirection::Input ? GraphPinType::Exec : pin.type),
-                         PinTypeToString(pin.type));
+                         PinTypeToString(pin.type),
+                         pin.pinFloat,
+                         pin.pinBool ? 1 : 0,
+                         pin.pinVec3.x,
+                         pin.pinVec3.y,
+                         pin.pinVec3.z,
+                         pin.pinRotation.x,
+                         pin.pinRotation.y,
+                         pin.pinRotation.z,
+                         pin.pinRotation.w);
         }
     }
 
@@ -231,13 +251,24 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             char pinName[64] = {};
             char dirBuf[16] = {};
             char typeBuf2[16] = {};
+            int pinBool = 0;
 
-            if (std::sscanf(line, "PIN %llu %llu %63s %15s %15s",
-                             &pin.id.high,
-                             &pin.id.low,
-                             pinName,
-                             dirBuf,
-                             typeBuf2) != 5)
+            const int parsed = std::sscanf(line, "PIN %llu %llu %63s %15s %15s %f %d %f %f %f %f %f %f %f",
+                                           &pin.id.high,
+                                           &pin.id.low,
+                                           pinName,
+                                           dirBuf,
+                                           typeBuf2,
+                                           &pin.pinFloat,
+                                           &pinBool,
+                                           &pin.pinVec3.x,
+                                           &pin.pinVec3.y,
+                                           &pin.pinVec3.z,
+                                           &pin.pinRotation.x,
+                                           &pin.pinRotation.y,
+                                           &pin.pinRotation.z,
+                                           &pin.pinRotation.w);
+            if (parsed < 5)
             {
                 continue;
             }
@@ -246,6 +277,10 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             pin.direction = GraphPinDirection::Input;
             pin.type = ParsePinType(typeBuf2);
             pin.nodeId = node.id;
+            if (parsed >= 7)
+            {
+                pin.pinBool = (pinBool != 0);
+            }
             node.inputs.push_back(static_cast<GraphPin&&>(pin));
         }
 
@@ -267,13 +302,24 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             char pinName[64] = {};
             char dirBuf[16] = {};
             char typeBuf2[16] = {};
+            int pinBool = 0;
 
-            if (std::sscanf(line, "PIN %llu %llu %63s %15s %15s",
-                             &pin.id.high,
-                             &pin.id.low,
-                             pinName,
-                             dirBuf,
-                             typeBuf2) != 5)
+            const int parsed = std::sscanf(line, "PIN %llu %llu %63s %15s %15s %f %d %f %f %f %f %f %f %f",
+                                           &pin.id.high,
+                                           &pin.id.low,
+                                           pinName,
+                                           dirBuf,
+                                           typeBuf2,
+                                           &pin.pinFloat,
+                                           &pinBool,
+                                           &pin.pinVec3.x,
+                                           &pin.pinVec3.y,
+                                           &pin.pinVec3.z,
+                                           &pin.pinRotation.x,
+                                           &pin.pinRotation.y,
+                                           &pin.pinRotation.z,
+                                           &pin.pinRotation.w);
+            if (parsed < 5)
             {
                 continue;
             }
@@ -282,6 +328,10 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             pin.direction = GraphPinDirection::Output;
             pin.type = ParsePinType(typeBuf2);
             pin.nodeId = node.id;
+            if (parsed >= 7)
+            {
+                pin.pinBool = (pinBool != 0);
+            }
             node.outputs.push_back(static_cast<GraphPin&&>(pin));
         }
 

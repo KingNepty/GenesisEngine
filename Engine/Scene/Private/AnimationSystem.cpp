@@ -6,6 +6,7 @@
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/ECS/CommandBuffer.h>
 #include <Genesis/ECS/Query.h>
+#include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <algorithm>
@@ -113,11 +114,17 @@ void AnimationSystem::Update(
         ECS::Write<SkeletalPoseComponent>,
         ECS::Write<AnimationPlayerComponent>> query(registry);
 
-    query.ForEach([deltaTime](
+    query.ForEachWithEntity([deltaTime, &registry](
+        ECS::Entity entity,
         const SkeletalMeshComponent& mesh,
         SkeletalPoseComponent& pose,
         AnimationPlayerComponent& player)
     {
+        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        {
+            return;
+        }
+
         if (!mesh.IsValid())
         {
             pose.poseValid = false;

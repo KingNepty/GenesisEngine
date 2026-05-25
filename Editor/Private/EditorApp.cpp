@@ -25,6 +25,7 @@
 #include <Genesis/Gameplay/InputActionMap.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Gameplay/AbilitySystem.h>
+#include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Physics/CharacterControllerSystem.h>
@@ -4917,6 +4918,10 @@ void CopyRegistryToRegistry(ECS::Registry& src,
             }
             dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
         }
+        if (const auto* vscript = src.TryGetComponent<Scene::VisualScriptComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::VisualScriptComponent>(*dstEntity, *vscript);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -5155,6 +5160,10 @@ void CopyEntitySubtreeToRegistry(
             }
             dst.AddComponent<Gameplay::ScriptComponent>(*dstEntity, copy);
         }
+        if (const auto* vscript = src.TryGetComponent<Scene::VisualScriptComponent>(srcEntity))
+        {
+            dst.AddComponent<Scene::VisualScriptComponent>(*dstEntity, *vscript);
+        }
     }
 
     for (usize i = 0; i < sourceEntities.Size(); ++i)
@@ -5375,6 +5384,10 @@ void CopyEntitySubtreeToRegistry(
             scriptSlot.lastWriteTimeToken = 0;
         }
         registry.AddComponent<Gameplay::ScriptComponent>(dstEntity, copy);
+    }
+    if (const auto* vscript = registry.TryGetComponent<Scene::VisualScriptComponent>(srcEntity))
+    {
+        registry.AddComponent<Scene::VisualScriptComponent>(dstEntity, *vscript);
     }
 
     return dstEntity;
@@ -6443,6 +6456,8 @@ void EditorApp::RunFrame()
         const u32 configuredMaxFixedSteps = (ctx.config != nullptr) ? ctx.config->maxFixedStepsPerFrame : 5u;
         const f64 fixedDt = (configuredFixedDt > 0.0) ? configuredFixedDt : (1.0 / 60.0);
         const u32 maxFixedSteps = (configuredMaxFixedSteps > 0u) ? configuredMaxFixedSteps : 1u;
+        bool tickVariableUpdate = (m_state.simClockState == SimulationClockState::Playing);
+        f32 variableUpdateDt = dtF;
 
         if (configuredFixedDt <= 0.0 || configuredMaxFixedSteps == 0u)
         {
@@ -6506,6 +6521,12 @@ void EditorApp::RunFrame()
                 ++stepped;
             }
 
+            if (stepped > 0)
+            {
+                tickVariableUpdate = true;
+                variableUpdateDt = static_cast<f32>(fixedDt * static_cast<f64>(stepped));
+            }
+
             if (m_pendingStepTicks == 0)
             {
                 m_state.simClockState = SimulationClockState::Paused;
@@ -6525,7 +6546,10 @@ void EditorApp::RunFrame()
             EvaluateTransformHierarchyImmediate(*ctx.registry);
         }
 
-        m_gameplayWorld.TickUpdate(dtF);
+        if (tickVariableUpdate)
+        {
+            m_gameplayWorld.TickUpdate(variableUpdateDt);
+        }
 
         if (ctx.registry != nullptr)
         {
@@ -17980,6 +18004,8 @@ bool EditorApp::BeginRuntimePlaySession()
     if (m_visualScriptSystem != nullptr)
     {
         m_gameplayWorld.Subsystems().Register(m_visualScriptSystem);
+        const std::string projectRootStr = m_ProjectRoot.string();
+        m_visualScriptSystem->SetProjectRoot(projectRootStr.c_str());
     }
 
     m_gameplayWorld.BeginPlay();

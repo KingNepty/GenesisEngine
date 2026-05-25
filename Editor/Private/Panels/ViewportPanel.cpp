@@ -29,6 +29,7 @@
 #include <Genesis/Scene/NameComponent.h>
 #include <Genesis/Scene/AnimatorSource.h>
 #include <Genesis/Scene/SceneSerializer.h>
+#include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Scene/World.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
@@ -1311,6 +1312,12 @@ static void ClearViewportMeshViewCache()
                 scriptSlot.lastWriteTimeToken = 0;
             }
             dst.AddComponent<Genesis::Gameplay::ScriptComponent>(dstEntity, copy);
+        }
+        if (const auto* visualScript = src.TryGetComponent<Genesis::Scene::VisualScriptComponent>(srcEntity))
+        {
+            Genesis::Scene::VisualScriptComponent copy = *visualScript;
+            copy.graph = Genesis::Scene::FlowScriptGraph{};
+            dst.AddComponent<Genesis::Scene::VisualScriptComponent>(dstEntity, copy);
         }
     }
 

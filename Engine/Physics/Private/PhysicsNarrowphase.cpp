@@ -4,7 +4,6 @@
 #include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 
 namespace Genesis::Physics
@@ -454,25 +453,10 @@ struct OrientedBox
 
 void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponent& collider)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
-    static u32 s_syncCalls = 0;
-    static u32 s_syncRecompute = 0;
-    static f64 s_syncMs = 0.0;
-
-    ++s_syncCalls;
     if (!collider.dirty && collider.syncedTransformVersion == tx.version)
     {
-        s_syncMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-        if (s_syncCalls >= 240u)
-        {
-         
-            s_syncCalls = 0;
-            s_syncRecompute = 0;
-            s_syncMs = 0.0;
-        }
         return;
     }
-    ++s_syncRecompute;
 
     collider.worldCenter = ComputeWorldCenter(tx, collider);
 
@@ -562,15 +546,6 @@ void SyncColliderWorldData(const Scene::TransformComponent& tx, ColliderComponen
 
     collider.dirty = false;
     collider.syncedTransformVersion = tx.version;
-
-    s_syncMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-    if (s_syncCalls >= 240u)
-    {
-        
-        s_syncCalls = 0;
-        s_syncRecompute = 0;
-        s_syncMs = 0.0;
-    }
 }
 
 AABB ComputeWorldAABB(const Scene::TransformComponent& tx, const ColliderComponent& collider)

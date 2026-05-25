@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include <windows.h>
+#include <commdlg.h>
+
 namespace Genesis::Editor
 {
 
@@ -28,6 +31,35 @@ static constexpr f32 kSidebarMinWidth = 180.0f;
 static constexpr f32 kInspectorMinWidth = 180.0f;
 static constexpr f32 kBottomMinHeight = 60.0f;
 static constexpr f32 kToolbarHeight = 32.0f;
+static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TYPE";
+
+[[nodiscard]] Quat NormalizeRotationForUi(Quat rotation)
+{
+    if (rotation.LengthSquared() < kSmallEpsilon)
+    {
+        return Quat::Identity();
+    }
+
+    return rotation.Normalized();
+}
+
+[[nodiscard]] Vec3 RotationToEulerDegrees(Quat rotation)
+{
+    f32 pitch = 0.0f;
+    f32 yaw = 0.0f;
+    f32 roll = 0.0f;
+    NormalizeRotationForUi(rotation).ToEuler(pitch, yaw, roll);
+    return Vec3(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+}
+
+[[nodiscard]] Quat EulerDegreesToRotation(Vec3 eulerDegrees)
+{
+    return NormalizeRotationForUi(
+        Quat::FromEuler(
+            DegToRad(eulerDegrees.x),
+            DegToRad(eulerDegrees.y),
+            DegToRad(eulerDegrees.z)));
+}
 
 [[nodiscard]] bool ContainsIgnoreCase(const char* text, const char* search)
 {
@@ -65,6 +97,116 @@ static constexpr f32 kToolbarHeight = 32.0f;
     }
 
     return false;
+}
+
+[[nodiscard]] const char* DisplayCategoryName(const std::string& category)
+{
+    if (category == "Event") { return "Events"; }
+    if (category == "Variable") { return "Variables"; }
+    if (category == "Literal") { return "Literals"; }
+    if (category == "Input") { return "Input"; }
+    if (category == "Character") { return "Character"; }
+    if (category == "Time") { return "Time"; }
+    if (category == "Debug") { return "Debug"; }
+    return category.c_str();
+}
+
+[[nodiscard]] const char* CategoryGlyph(const std::string& category)
+{
+    if (category == "Event") { return ICON_FA_PLAY; }
+    if (category == "Flow") { return ICON_FA_ARROWS; }
+    if (category == "Math") { return "+"; }
+    if (category == "Entity") { return ICON_FA_CUBE; }
+    if (category == "Variable") { return ICON_FA_TAG; }
+    if (category == "Literal") { return ICON_FA_FILE_CODE; }
+    if (category == "Animator") { return ICON_FA_PLAY; }
+    if (category == "Input") { return "IN"; }
+    if (category == "Character") { return ICON_FA_USER; }
+    if (category == "Time") { return "DT"; }
+    if (category == "Debug") { return "!"; }
+    return ICON_FA_CIRCLE;
+}
+
+[[nodiscard]] bool IsInspectorRenameableFlowNode(const Scene::GraphNode& node)
+{
+    if (node.type == "GetVariable" || node.type == "SetVariable")
+    {
+        return true;
+    }
+
+    return node.type.find("CustomEvent") != std::string::npos
+        || node.type.find("CustomFunction") != std::string::npos
+        || node.type.find("Function") != std::string::npos;
+}
+
+[[nodiscard]] bool HasIncomingLink(const Scene::NodeGraph& graph, Asset::AssetID pinId)
+{
+    for (const Scene::GraphLink& link : graph.links)
+    {
+        if (link.inputPinId == pinId)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool HasOutgoingLink(const Scene::NodeGraph& graph, Asset::AssetID pinId)
+{
+    for (const Scene::GraphLink& link : graph.links)
+    {
+        if (link.outputPinId == pinId)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool IsPinLinked(const Scene::NodeGraph& graph, const Scene::GraphPin& pin)
+{
+    return pin.direction == Scene::GraphPinDirection::Input
+        ? HasIncomingLink(graph, pin.id)
+        : HasOutgoingLink(graph, pin.id);
+}
+
+[[nodiscard]] bool IsRotationPin(const Scene::NodeGraph& graph, const Scene::GraphPin& pin)
+{
+    if (pin.name.find("Rotation") != std::string::npos)
+    {
+        return true;
+    }
+
+    const Scene::GraphNode* node = graph.FindNode(pin.nodeId);
+    return node != nullptr && node->type.find("Rotation") != std::string::npos;
+}
+
+[[nodiscard]] Scene::GraphPin* FindInputPin(Scene::GraphNode& node, const char* name)
+{
+    for (Scene::GraphPin& pin : node.inputs)
+    {
+        if (pin.name == name)
+        {
+            return &pin;
+        }
+    }
+
+    return nullptr;
+}
+
+[[nodiscard]] Scene::GraphPin* FindOutputPin(Scene::GraphNode& node, const char* name)
+{
+    for (Scene::GraphPin& pin : node.outputs)
+    {
+        if (pin.name == name)
+        {
+            return &pin;
+        }
+    }
+
+    return nullptr;
 }
 
 struct DraggableSplitter
@@ -137,6 +279,34 @@ FlowGraphPanel::FlowGraphPanel()
         OnCreateNode(typeId, pos);
     });
 
+    m_editor.SetPinDragCreateNodeCallback([this](const std::string& typeId, const Vec2& pos, Asset::AssetID sourcePinId)
+    {
+        OnPinDragCreateNode(typeId, pos, sourcePinId);
+    });
+
+    m_editor.SetPinDragPaletteProvider([this](Asset::AssetID sourcePinId,
+                                              Scene::GraphPinType sourceType,
+                                              Scene::GraphPinDirection sourceDirection)
+    {
+        FlowGraphDocument* doc = ActiveDocument();
+        if (doc == nullptr || doc->graph.graph.FindPin(sourcePinId) == nullptr)
+        {
+            return std::vector<NodePaletteEntry>{};
+        }
+
+        return m_registry.GetCompatiblePalette(sourceType, sourceDirection);
+    });
+
+    m_editor.SetBreakPinCallback([this](Asset::AssetID pinId, const Vec2& pos)
+    {
+        OnBreakPin(pinId, pos);
+    });
+
+    m_editor.SetReconstructPinCallback([this](Asset::AssetID pinId, u32 axisIndex, const Vec2& pos)
+    {
+        OnReconstructPin(pinId, axisIndex, pos);
+    });
+
     m_editor.SetDeleteNodeCallback([this](Asset::AssetID nodeId)
     {
         OnDeleteNode(nodeId);
@@ -145,6 +315,16 @@ FlowGraphPanel::FlowGraphPanel()
     m_editor.SetGetNodeStyleCallback([this](const std::string& nodeTypeId)
     {
         return OnGetNodeStyle(nodeTypeId);
+    });
+
+    m_editor.SetGraphChangedCallback([this]()
+    {
+        MarkActiveDocumentModified(true);
+    });
+
+    m_editor.SetCanRenameNodeCallback([](const Scene::GraphNode& node)
+    {
+        return IsInspectorRenameableFlowNode(node);
     });
 
     RebuildPalette();
@@ -219,12 +399,12 @@ void FlowGraphPanel::DrawContent(PanelDrawContext& ctx)
     const float contentHeight = remainingY - bottomHeight - kSplitterThickness;
 
     const float contentWidth = contentAvail.x;
-    const float leftWidth = std::max(kSidebarMinWidth, contentWidth * m_leftSidebarRatio);
-    const float rightWidth = std::max(kInspectorMinWidth, contentWidth * m_rightInspectorRatio);
-    const float canvasWidth = contentWidth - leftWidth - rightWidth - kSplitterThickness * 2.0f;
+    const float leftWidth = std::clamp(contentWidth * m_leftSidebarRatio, kSidebarMinWidth, contentWidth * 0.45f);
+    const float rightWidth = std::clamp(contentWidth * m_rightInspectorRatio, kInspectorMinWidth, contentWidth * 0.45f);
+    const float canvasWidth = std::max(kCanvasMinWidth, contentWidth - leftWidth - rightWidth - (kSplitterThickness * 2.0f));
 
     // ── Left Sidebar ──────────────────────────────────────────────────────
-    if (leftWidth > 0.0f && canvasWidth > kCanvasMinWidth)
+    if (leftWidth > 0.0f)
     {
         ImGui::BeginChild("##FlowGraphLeft", ImVec2(leftWidth, contentHeight),
                           ImGuiChildFlags_Border);
@@ -232,9 +412,15 @@ void FlowGraphPanel::DrawContent(PanelDrawContext& ctx)
         ImGui::EndChild();
         ImGui::SameLine();
 
-        static DraggableSplitter leftSplitter(m_leftSidebarRatio, 0.10f, 0.35f);
-        leftSplitter.Draw(true, contentHeight,
-                          ImGui::GetID("LeftSplitter"));
+        static DraggableSplitter leftSplitter(m_leftSidebarRatio, 0.08f, 0.45f);
+        if (!leftSplitter.dragging)
+        {
+            leftSplitter.ratio = m_leftSidebarRatio;
+        }
+        if (leftSplitter.Draw(true, contentHeight, ImGui::GetID("LeftSplitter")))
+        {
+            m_leftSidebarRatio = leftSplitter.ratio;
+        }
         ImGui::SameLine();
     }
 
@@ -246,14 +432,20 @@ void FlowGraphPanel::DrawContent(PanelDrawContext& ctx)
     ImGui::SameLine();
 
     // ── Right Inspector ───────────────────────────────────────────────────
-    if (rightWidth > 0.0f && canvasWidth > kCanvasMinWidth)
+    if (rightWidth > 0.0f)
     {
         static DraggableSplitter rightSplitter(m_rightInspectorRatio, 0.10f, 0.40f);
-        rightSplitter.Draw(true, contentHeight,
-                           ImGui::GetID("RightSplitter"));
+        if (!rightSplitter.dragging)
+        {
+            rightSplitter.ratio = m_rightInspectorRatio;
+        }
+        if (rightSplitter.Draw(true, contentHeight, ImGui::GetID("RightSplitter")))
+        {
+            m_rightInspectorRatio = rightSplitter.ratio;
+        }
         ImGui::SameLine();
 
-        ImGui::BeginChild("##FlowGraphInspector", ImVec2(0.0f, contentHeight),
+        ImGui::BeginChild("##FlowGraphInspector", ImVec2(rightWidth, contentHeight),
                           ImGuiChildFlags_Border);
         DrawNodeInspector();
         ImGui::EndChild();
@@ -261,8 +453,14 @@ void FlowGraphPanel::DrawContent(PanelDrawContext& ctx)
 
     // ── Bottom Panel ──────────────────────────────────────────────────────
     static DraggableSplitter bottomSplitter(m_bottomPanelRatio, 0.08f, 0.50f);
-    bottomSplitter.Draw(false, contentAvail.x,
-                        ImGui::GetID("BottomSplitter"));
+    if (!bottomSplitter.dragging)
+    {
+        bottomSplitter.ratio = m_bottomPanelRatio;
+    }
+    if (bottomSplitter.Draw(false, contentAvail.x, ImGui::GetID("BottomSplitter")))
+    {
+        m_bottomPanelRatio = bottomSplitter.ratio;
+    }
 
     ImGui::BeginChild("##FlowGraphBottom", ImVec2(0.0f, 0.0f),
                       ImGuiChildFlags_Border);
@@ -273,10 +471,15 @@ void FlowGraphPanel::DrawContent(PanelDrawContext& ctx)
 void FlowGraphPanel::DrawToolbar()
 {
     const float availWidth = ImGui::GetContentRegionAvail().x;
-    const float buttonWidth = 100.0f;
+    const float buttonWidth = 98.0f;
 
     FlowGraphDocument* doc = ActiveDocument();
     const bool hasDoc = doc != nullptr;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(27, 35, 44, 255));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(42, 55, 70, 255));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(55, 82, 116, 255));
 
     ImGui::BeginDisabled(!hasDoc);
 
@@ -307,6 +510,107 @@ void FlowGraphPanel::DrawToolbar()
     }
     ImGui::EndDisabled();
 
+    ImGui::SameLine();
+    ImGui::Dummy(ImVec2(24.0f, 0.0f));
+    ImGui::SameLine();
+
+    if (ImGui::Button(ICON_FA_EXPAND " Auto Arrange", ImVec2(132.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            constexpr f32 columnWidth = 260.0f;
+            constexpr f32 rowHeight = 145.0f;
+            for (usize i = 0; i < doc->graph.graph.nodes.size(); ++i)
+            {
+                Scene::GraphNode& node = doc->graph.graph.nodes[i];
+                node.position.x = static_cast<f32>(i % 4u) * columnWidth;
+                node.position.y = static_cast<f32>(i / 4u) * rowHeight;
+            }
+            MarkActiveDocumentModified(false);
+            m_editor.RequestFrameAll(doc->editorState);
+        }
+    }
+    ImGui::SameLine();
+
+    if (ImGui::Button(ICON_FA_CROSSHAIRS " Frame Selection", ImVec2(150.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            m_editor.RequestFrameSelection(doc->editorState);
+        }
+    }
+    ImGui::SameLine();
+
+    ImGui::BeginDisabled(true);
+    ImGui::Button("Undo", ImVec2(52.0f, 0.0f));
+    ImGui::SameLine();
+    ImGui::Button("Redo", ImVec2(52.0f, 0.0f));
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+
+    if (ImGui::Button("Del", ImVec2(42.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            m_editor.DeleteSelection(doc->graph.graph, doc->editorState);
+        }
+    }
+    ImGui::SameLine();
+
+    if (ImGui::Button("-", ImVec2(32.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            doc->editorState.zoom = std::clamp(doc->editorState.zoom * 0.9f, 0.35f, 2.25f);
+        }
+    }
+    ImGui::SameLine(0.0f, 0.0f);
+    char zoomLabel[32] = {};
+    if (hasDoc)
+    {
+        std::snprintf(zoomLabel, sizeof(zoomLabel), "%d%%", static_cast<int>(doc->editorState.zoom * 100.0f));
+    }
+    else
+    {
+        std::snprintf(zoomLabel, sizeof(zoomLabel), "100%%");
+    }
+    if (ImGui::Button(zoomLabel, ImVec2(64.0f, 0.0f)) && hasDoc)
+    {
+        doc->editorState.zoom = 1.0f;
+    }
+    ImGui::SameLine(0.0f, 0.0f);
+    if (ImGui::Button("+", ImVec2(32.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            doc->editorState.zoom = std::clamp(doc->editorState.zoom * 1.1f, 0.35f, 2.25f);
+        }
+    }
+    ImGui::SameLine();
+
+    if (ImGui::Button(ICON_FA_EXPAND " Fit", ImVec2(72.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            if (doc->editorState.selectedNodes.empty())
+            {
+                m_editor.RequestFrameAll(doc->editorState);
+            }
+            else
+            {
+                m_editor.RequestFrameSelection(doc->editorState);
+            }
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(hasDoc && doc->editorState.showMinimap ? "Map" : "Map Off", ImVec2(70.0f, 0.0f)))
+    {
+        if (hasDoc)
+        {
+            doc->editorState.showMinimap = !doc->editorState.showMinimap;
+        }
+    }
+
     ImGui::EndDisabled();
 
     ImGui::SameLine(availWidth - 60.0f);
@@ -314,6 +618,9 @@ void FlowGraphPanel::DrawToolbar()
     {
         ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), ICON_FA_CIRCLE);
     }
+
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar();
 }
 
 void FlowGraphPanel::DrawTabBar()
@@ -370,6 +677,9 @@ void FlowGraphPanel::DrawTabBar()
     if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing))
     {
         FlowGraphDocument newDoc{};
+        static_cast<void>(Scene::EnsureDefaultFlowScriptGraphNodes(newDoc.graph));
+        newDoc.modified = true;
+        newDoc.needsValidation = true;
         m_documents.push_back(static_cast<FlowGraphDocument&&>(newDoc));
         m_activeDocumentIndex = static_cast<int>(m_documents.size()) - 1;
     }
@@ -379,10 +689,18 @@ void FlowGraphPanel::DrawTabBar()
 
 void FlowGraphPanel::DrawLeftSidebar()
 {
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(245, 247, 250, 255));
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, IM_COL32(245, 247, 250, 255));
     DrawNodePalette();
-
     ImGui::Separator();
+    DrawVariableList();
+    ImGui::Separator();
+    DrawLibraryFooter();
+    ImGui::PopStyleColor(2);
+}
 
+void FlowGraphPanel::DrawVariableList()
+{
     FlowGraphDocument* doc = ActiveDocument();
     if (doc == nullptr)
     {
@@ -403,7 +721,7 @@ void FlowGraphPanel::DrawLeftSidebar()
             if (ImGui::InputText("##VarName", nameBuf, sizeof(nameBuf)))
             {
                 variable.name = nameBuf;
-                doc->modified = true;
+                MarkActiveDocumentModified(false);
             }
             ImGui::SameLine();
 
@@ -426,7 +744,7 @@ void FlowGraphPanel::DrawLeftSidebar()
                     case 3: variable.type = Scene::GraphPinType::String; break;
                     default: break;
                 }
-                doc->modified = true;
+                MarkActiveDocumentModified(false);
             }
 
             if (ImGui::Button("X##VarRemove"))
@@ -440,23 +758,17 @@ void FlowGraphPanel::DrawLeftSidebar()
         if (variableToRemove >= 0)
         {
             doc->graph.variables.erase(doc->graph.variables.begin() + variableToRemove);
-            doc->modified = true;
-        }
-
-        if (ImGui::Button("+ Add Variable"))
-        {
-            Scene::FlowScriptVariable variable{};
-            variable.name = "NewVar";
-            variable.type = Scene::GraphPinType::Float;
-            variable.defaultFloat = 0.0f;
-            doc->graph.variables.push_back(static_cast<Scene::FlowScriptVariable&&>(variable));
-            doc->modified = true;
+            MarkActiveDocumentModified(true);
         }
     }
 }
 
 void FlowGraphPanel::DrawNodePalette()
 {
+    ImGui::TextUnformatted("Library");
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 12.0f);
+    ImGui::TextDisabled("x");
+
     ImGui::InputTextWithHint("##PaletteFilter", "Search nodes...",
                              m_paletteFilter, sizeof(m_paletteFilter));
 
@@ -474,46 +786,84 @@ void FlowGraphPanel::DrawNodePalette()
         }
     }
 
-    ImGui::BeginChild("##PaletteList", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-
     if (filtered.empty())
     {
         ImGui::TextDisabled("No nodes match filter.");
-        ImGui::EndChild();
         return;
     }
 
-    std::string lastCategory{};
-    for (const NodePaletteEntry* entry : filtered)
+    for (usize categoryStart = 0u; categoryStart < filtered.size();)
     {
-        if (lastCategory != entry->category)
+        const std::string& category = filtered[categoryStart]->category;
+        usize categoryEnd = categoryStart;
+        while (categoryEnd < filtered.size() && filtered[categoryEnd]->category == category)
         {
-            if (!lastCategory.empty())
-            {
-                ImGui::Spacing();
-            }
-            lastCategory = entry->category;
-
-            ImU32 catColor = entry->categoryColor;
-            ImGui::PushStyleColor(ImGuiCol_Text, catColor);
-            ImGui::TextUnformatted(entry->category.c_str());
-            ImGui::PopStyleColor();
+            ++categoryEnd;
         }
 
-        ImGui::PushID(entry->typeId.c_str());
-        if (ImGui::Selectable(entry->displayName.c_str(), false))
+        if (categoryStart > 0u)
         {
-            // Create node at a visible spot in the canvas
-            FlowGraphDocument* doc = ActiveDocument();
-            if (doc != nullptr)
+            ImGui::Spacing();
+        }
+
+        const int categoryCount = static_cast<int>(categoryEnd - categoryStart);
+        char headerLabel[128] = {};
+        std::snprintf(headerLabel,
+                      sizeof(headerLabel),
+                      "%s  %s  %d###FlowPaletteCategory_%s",
+                      CategoryGlyph(category),
+                      DisplayCategoryName(category),
+                      categoryCount,
+                      category.c_str());
+
+        const bool categoryOpen = ImGui::CollapsingHeader(headerLabel, ImGuiTreeNodeFlags_DefaultOpen);
+
+        if (categoryOpen)
+        {
+            for (usize entryIndex = categoryStart; entryIndex < categoryEnd; ++entryIndex)
             {
-                OnCreateNode(entry->typeId, Vec2(400.0f, 200.0f));
+                const NodePaletteEntry* entry = filtered[entryIndex];
+                ImGui::PushID(entry->typeId.c_str());
+                ImGui::Indent(10.0f);
+                ImGui::Selectable(entry->displayName.c_str(), false, ImGuiSelectableFlags_None, ImVec2(0.0f, 22.0f));
+
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+                {
+                    ImGui::SetDragDropPayload(kNodePaletteDragDropPayload,
+                                              entry->typeId.c_str(),
+                                              entry->typeId.size() + 1u);
+                    ImGui::TextUnformatted(entry->displayName.c_str());
+                    ImGui::EndDragDropSource();
+                }
+
+                ImGui::Unindent(10.0f);
+                ImGui::PopID();
             }
         }
-        ImGui::PopID();
+
+        categoryStart = categoryEnd;
     }
+}
 
-    ImGui::EndChild();
+void FlowGraphPanel::DrawLibraryFooter()
+{
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::BeginDisabled(true);
+    ImGui::Button("+ Add Custom Node", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+    ImGui::EndDisabled();
+
+    FlowGraphDocument* doc = ActiveDocument();
+    ImGui::BeginDisabled(doc == nullptr);
+    if (ImGui::Button("+ Add Variable", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)) && doc != nullptr)
+    {
+        Scene::FlowScriptVariable variable{};
+        variable.name = "NewVar";
+        variable.type = Scene::GraphPinType::Float;
+        variable.defaultFloat = 0.0f;
+        doc->graph.variables.push_back(static_cast<Scene::FlowScriptVariable&&>(variable));
+        MarkActiveDocumentModified(true);
+    }
+    ImGui::EndDisabled();
 }
 
 void FlowGraphPanel::DrawNodeInspector()
@@ -525,13 +875,62 @@ void FlowGraphPanel::DrawNodeInspector()
         return;
     }
 
+    ImGui::Text("%s Inspector", ICON_FA_GEAR);
+    ImGui::Separator();
+
     if (doc->editorState.selectedNodes.empty())
     {
+        ImGui::Spacing();
         ImGui::TextDisabled("Select a node to edit its properties.");
         return;
     }
 
-    // Inspector works with the first selected node
+    const usize selectedCount = doc->editorState.selectedNodes.size();
+    if (selectedCount > 1u)
+    {
+        ImGui::TextColored(ImVec4(0.45f, 0.70f, 1.0f, 1.0f), "%zu nodes selected", selectedCount);
+        ImGui::Separator();
+
+        if (ImGui::BeginTabBar("##FlowInspectorTabs"))
+        {
+            if (ImGui::BeginTabItem("Details"))
+            {
+                if (ImGui::CollapsingHeader("Common", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    ImGui::Text("Title");
+                    ImGui::SameLine(110.0f);
+                    ImGui::TextDisabled("Multiple Values");
+                    ImGui::Text("Comment");
+                    ImGui::SameLine(110.0f);
+                    ImGui::TextDisabled("Add a comment...");
+                    bool disabled = false;
+                    ImGui::Checkbox("Disabled", &disabled);
+                }
+
+                if (ImGui::CollapsingHeader("Selection", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    if (ImGui::Button("Focus Selection", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+                    {
+                        m_editor.RequestFrameSelection(doc->editorState);
+                    }
+                    if (ImGui::Button("Delete Selection", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+                    {
+                        m_editor.DeleteSelection(doc->graph.graph, doc->editorState);
+                    }
+                }
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Advanced"))
+            {
+                ImGui::TextDisabled("Select one node to edit node-specific properties.");
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        return;
+    }
+
     const Asset::AssetID selectedId = *doc->editorState.selectedNodes.begin();
     Scene::GraphNode* node = doc->graph.graph.FindNode(selectedId);
     if (node == nullptr)
@@ -540,62 +939,164 @@ void FlowGraphPanel::DrawNodeInspector()
         return;
     }
 
-    ImGui::Text("Node: %s", node->name.c_str());
-    ImGui::Text("Type: %s", node->type.c_str());
+    ImGui::TextColored(ImVec4(0.45f, 0.70f, 1.0f, 1.0f), "%s", node->name.c_str());
+    ImGui::TextDisabled("%s", node->type.c_str());
     ImGui::Separator();
 
-    // Position
-    f32 pos[2] = { node->position.x, node->position.y };
-    if (ImGui::DragFloat2("Position", pos, 1.0f))
+    if (ImGui::BeginTabBar("##FlowInspectorTabs"))
     {
-        node->position.x = pos[0];
-        node->position.y = pos[1];
-        doc->modified = true;
-    }
-
-    // Node name (editable)
-    char nameBuf[128] = {};
-    std::snprintf(nameBuf, sizeof(nameBuf), "%s", node->name.c_str());
-    if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf)))
-    {
-        node->name = nameBuf;
-        doc->modified = true;
-    }
-
-    ImGui::Separator();
-
-    // Input Pins
-    if (!node->inputs.empty())
-    {
-        ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "Input Pins:");
-        for (const Scene::GraphPin& pin : node->inputs)
+        if (ImGui::BeginTabItem("Details"))
         {
-            ImGui::BulletText("%s  [%s]",
-                             pin.name.c_str(),
-                             Scene::PinTypeToString(pin.type));
-        }
-    }
+            if (ImGui::CollapsingHeader("Common", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                const bool canRenameTitle = IsInspectorRenameableFlowNode(*node);
+                if (canRenameTitle)
+                {
+                    char nameBuf[128] = {};
+                    std::snprintf(nameBuf, sizeof(nameBuf), "%s", node->name.c_str());
+                    if (ImGui::InputText("Title", nameBuf, sizeof(nameBuf)))
+                    {
+                        node->name = nameBuf;
+                        MarkActiveDocumentModified(false);
+                    }
+                }
+                else
+                {
+                    ImGui::Text("Title");
+                    ImGui::SameLine(110.0f);
+                    ImGui::TextDisabled("%s", node->name.c_str());
+                    ImGui::TextDisabled("Built-in node titles are fixed.");
+                }
 
-    // Output Pins
-    if (!node->outputs.empty())
-    {
-        ImGui::Spacing();
-        ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.5f, 1.0f), "Output Pins:");
-        for (const Scene::GraphPin& pin : node->outputs)
+                static char commentBuf[128] = {};
+                ImGui::InputTextWithHint("Comment", "Add a comment...", commentBuf, sizeof(commentBuf));
+
+                bool disabled = false;
+                ImGui::Checkbox("Disabled", &disabled);
+            }
+
+            if (ImGui::CollapsingHeader("Node Properties", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                if (node->type == "Sequence")
+                {
+                    if (ImGui::Button("+ Pin", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+                    {
+                        AppendSequenceOutputPin(*node);
+                    }
+                    ImGui::Spacing();
+                }
+
+                if (node->type == "GetRotation" || node->type == "SetRotation")
+                {
+                    ImGui::TextWrapped(
+                        "Euler rotation nodes are for display and one-time convenience. Avoid Get Rotation Euler -> "
+                        "modify -> Set Rotation Euler every frame; use Rotate Entity Around Axis or Add Local Rotation.");
+                    ImGui::Spacing();
+                }
+
+                if (!node->inputs.empty())
+                {
+                    ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "Input Pins");
+                    for (size_t i = 0; i < node->inputs.size(); ++i)
+                    {
+                        Scene::GraphPin& pin = node->inputs[i];
+
+                        bool hasLink = false;
+                        for (const Scene::GraphLink& link : doc->graph.graph.links)
+                        {
+                            if (link.inputPinId == pin.id)
+                            {
+                                hasLink = true;
+                                break;
+                            }
+                        }
+
+                        if (hasLink)
+                        {
+                            ImGui::BulletText("%s  [%s]", pin.name.c_str(), Scene::PinTypeToString(pin.type));
+                        }
+                        else
+                        {
+                            switch (pin.type)
+                            {
+                                case Scene::GraphPinType::Bool:
+                                {
+                                    if (ImGui::Checkbox(pin.name.c_str(), &pin.pinBool))
+                                    {
+                                        MarkActiveDocumentModified(false);
+                                    }
+                                    break;
+                                }
+                                case Scene::GraphPinType::Float:
+                                {
+                                    char label[64];
+                                    std::snprintf(label, sizeof(label), "%s##pinfloat_%zu", pin.name.c_str(), i);
+                                    if (ImGui::DragFloat(label, &pin.pinFloat, 0.1f))
+                                    {
+                                        MarkActiveDocumentModified(false);
+                                    }
+                                    break;
+                                }
+                                case Scene::GraphPinType::Vec3:
+                                {
+                                    char label[64];
+                                    std::snprintf(label, sizeof(label), "%s##pinvec3_%zu", pin.name.c_str(), i);
+                                    if (ImGui::InputFloat3(label, &pin.pinVec3[0]))
+                                    {
+                                        MarkActiveDocumentModified(false);
+                                    }
+                                    break;
+                                }
+                                case Scene::GraphPinType::Rotation:
+                                {
+                                    char label[64];
+                                    std::snprintf(label, sizeof(label), "%s##pinrotation_%zu", pin.name.c_str(), i);
+                                    Vec3 eulerDegrees = RotationToEulerDegrees(pin.pinRotation);
+                                    if (ImGui::InputFloat3(label, &eulerDegrees.x))
+                                    {
+                                        pin.pinRotation = EulerDegreesToRotation(eulerDegrees);
+                                        MarkActiveDocumentModified(false);
+                                    }
+                                    break;
+                                }
+                                default:
+                                    ImGui::BulletText("%s  [%s]", pin.name.c_str(), Scene::PinTypeToString(pin.type));
+                                    break;
+                            }
+                        }
+                    }
+                }
+
+                if (!node->outputs.empty())
+                {
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.5f, 1.0f), "Output Pins");
+                    for (const Scene::GraphPin& pin : node->outputs)
+                    {
+                        ImGui::BulletText("%s  [%s]", pin.name.c_str(), Scene::PinTypeToString(pin.type));
+                    }
+                }
+            }
+
+            if (ImGui::Button("Focus Selection", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+            {
+                m_editor.RequestFrameSelection(doc->editorState);
+            }
+
+            if (ImGui::Button("Delete Node", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+            {
+                m_editor.DeleteSelection(doc->graph.graph, doc->editorState);
+            }
+
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Advanced"))
         {
-            ImGui::BulletText("%s  [%s]",
-                             pin.name.c_str(),
-                             Scene::PinTypeToString(pin.type));
+            ImGui::TextDisabled("Advanced node metadata is not authored yet.");
+            ImGui::EndTabItem();
         }
-    }
-
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Delete button
-    if (ImGui::Button("Delete Node", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
-    {
-        OnDeleteNode(selectedId);
+        ImGui::EndTabBar();
     }
 }
 
@@ -613,46 +1114,104 @@ void FlowGraphPanel::DrawBottomPanel()
         ValidateActiveGraph();
     }
 
-    const ImVec2 panelSize = ImGui::GetContentRegionAvail();
+    usize errorCount = 0;
+    usize warningCount = 0;
+    usize infoCount = 0;
+    for (const Scene::FlowScriptGraphValidationError& e : doc->validationErrors)
+    {
+        if (e.isWarning)
+        {
+            ++warningCount;
+        }
+        else
+        {
+            ++errorCount;
+        }
+    }
 
-    ImGui::BeginChild("##ErrorsHeader", ImVec2(0.0f, 24.0f), ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    ImGui::Text("Messages");
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(0.95f, 0.28f, 0.30f, 1.0f), "[%zu]", errorCount);
+    ImGui::SameLine(150.0f);
+    ImGui::Text("Warnings");
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(0.95f, 0.73f, 0.25f, 1.0f), "[%zu]", warningCount);
+    ImGui::SameLine(300.0f);
+    ImGui::Text("Info");
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(0.40f, 0.65f, 1.0f, 1.0f), "[%zu]", infoCount);
+
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 170.0f);
+    if (ImGui::Button("Clear", ImVec2(70.0f, 0.0f)))
+    {
+        doc->validationErrors.clear();
+        doc->needsValidation = false;
+    }
+    ImGui::SameLine();
+    const char* filters = "Show All\0Messages\0Warnings\0Info\0";
+    ImGui::SetNextItemWidth(100.0f);
+    ImGui::Combo("##DiagFilter", &m_diagnosticsFilter, filters);
+    ImGui::PopStyleVar();
+
+    ImGui::Separator();
+
+    ImGui::BeginChild("##DiagnosticsList", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     if (doc->validationErrors.empty())
     {
-        ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f),
-                          "OK  No errors. Graph is valid.");
+        ImGui::TextColored(ImVec4(0.35f, 0.9f, 0.48f, 1.0f), "OK  No diagnostics.");
+        ImGui::EndChild();
+        return;
     }
-    else
-    {
-        usize errorCount = 0;
-        usize warningCount = 0;
-        for (const Scene::FlowScriptGraphValidationError& e : doc->validationErrors)
-        {
-            if (e.isWarning)
-            {
-                ++warningCount;
-            }
-            else
-            {
-                ++errorCount;
-            }
-        }
 
-        ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
-                          "%zu Errors, %zu Warnings", errorCount, warningCount);
-    }
-    ImGui::EndChild();
+    ImGui::Columns(5, "##DiagColumns", false);
+    ImGui::SetColumnWidth(0, 28.0f);
+    ImGui::SetColumnWidth(1, 90.0f);
+    ImGui::SetColumnWidth(3, 170.0f);
+    ImGui::SetColumnWidth(4, 80.0f);
+    ImGui::TextDisabled(" "); ImGui::NextColumn();
+    ImGui::TextDisabled("Severity"); ImGui::NextColumn();
+    ImGui::TextDisabled("Message"); ImGui::NextColumn();
+    ImGui::TextDisabled("Node"); ImGui::NextColumn();
+    ImGui::TextDisabled("Location"); ImGui::NextColumn();
+    ImGui::Separator();
 
-    ImGui::BeginChild("##ErrorsList", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Border);
     for (const Scene::FlowScriptGraphValidationError& error : doc->validationErrors)
     {
-        const ImVec4 color = error.isWarning
-            ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f)
-            : ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
+        const bool isWarning = error.isWarning;
+        if ((m_diagnosticsFilter == 1 && isWarning)
+            || (m_diagnosticsFilter == 2 && !isWarning)
+            || m_diagnosticsFilter == 3)
+        {
+            continue;
+        }
 
-        const char* prefix = error.isWarning ? "[WARN] " : "[ERR]  ";
+        const ImVec4 color = isWarning
+            ? ImVec4(1.0f, 0.78f, 0.24f, 1.0f)
+            : ImVec4(1.0f, 0.30f, 0.32f, 1.0f);
+        const char* severity = isWarning ? "Warning" : "Error";
+        const char* icon = isWarning ? "!" : "x";
+        const Scene::GraphNode* node = doc->graph.graph.FindNode(error.nodeId);
+        const char* nodeName = node != nullptr ? node->name.c_str() : "-";
 
-        ImGui::TextColored(color, "%s%s", prefix, error.message.c_str());
+        ImGui::PushID(static_cast<int>(error.nodeId.low));
+        ImGui::TextColored(color, "%s", icon); ImGui::NextColumn();
+        ImGui::TextColored(color, "%s", severity); ImGui::NextColumn();
+        if (ImGui::Selectable(error.message.c_str(), false, ImGuiSelectableFlags_SpanAllColumns))
+        {
+            if (error.nodeId.IsValid())
+            {
+                doc->editorState.selectedNodes.clear();
+                doc->editorState.selectedNodes.insert(error.nodeId);
+                m_editor.RequestFrameSelection(doc->editorState);
+            }
+        }
+        ImGui::NextColumn();
+        ImGui::TextUnformatted(nodeName); ImGui::NextColumn();
+        ImGui::TextDisabled("Line 1"); ImGui::NextColumn();
+        ImGui::PopID();
     }
+    ImGui::Columns(1);
     ImGui::EndChild();
 }
 
@@ -667,12 +1226,39 @@ void FlowGraphPanel::DrawCanvas()
     m_editor.Draw(doc->graph.graph, doc->editorState);
 }
 
+void FlowGraphPanel::AppendSequenceOutputPin(Scene::GraphNode& node)
+{
+    if (node.type != "Sequence")
+    {
+        return;
+    }
+
+    Scene::GraphPin pin{};
+    pin.id = Scene::GenerateGraphId();
+    pin.direction = Scene::GraphPinDirection::Output;
+    pin.type = Scene::GraphPinType::Exec;
+    pin.nodeId = node.id;
+
+    char pinName[32] = {};
+    std::snprintf(pinName, sizeof(pinName), "Then %zu", node.outputs.size());
+    pin.name = pinName;
+
+    node.outputs.push_back(static_cast<Scene::GraphPin&&>(pin));
+    node.size.y = 0.0f;
+    MarkActiveDocumentModified(true);
+}
+
 void FlowGraphPanel::OnCreateNode(const std::string& typeId, const Vec2& position)
+{
+    static_cast<void>(CreateNodeInternal(typeId, position));
+}
+
+Scene::GraphNode* FlowGraphPanel::CreateNodeInternal(const std::string& typeId, const Vec2& position)
 {
     FlowGraphDocument* doc = ActiveDocument();
     if (doc == nullptr)
     {
-        return;
+        return nullptr;
     }
 
     const Scene::FlowScriptNodeType nodeType = Scene::ParseFlowScriptNodeType(typeId);
@@ -708,8 +1294,8 @@ void FlowGraphPanel::OnCreateNode(const std::string& typeId, const Vec2& positio
     }
 
     doc->graph.graph.nodes.push_back(static_cast<Scene::GraphNode&&>(node));
-    doc->modified = true;
-    doc->needsValidation = true;
+    MarkActiveDocumentModified(true);
+    return &doc->graph.graph.nodes.back();
 }
 
 void FlowGraphPanel::OnDeleteNode(Asset::AssetID nodeId)
@@ -722,8 +1308,165 @@ void FlowGraphPanel::OnDeleteNode(Asset::AssetID nodeId)
 
     static_cast<void>(doc->graph.graph.RemoveNode(nodeId));
     doc->editorState.selectedNodes.erase(nodeId);
+    MarkActiveDocumentModified(true);
+}
+
+void FlowGraphPanel::OnPinDragCreateNode(const std::string& typeId,
+                                         const Vec2& position,
+                                         Asset::AssetID sourcePinId)
+{
+    FlowGraphDocument* doc = ActiveDocument();
+    if (doc == nullptr)
+    {
+        return;
+    }
+
+    OnCreateNode(typeId, position);
+
+    if (doc->graph.graph.nodes.empty())
+    {
+        return;
+    }
+
+    const Scene::GraphPin* sourcePin = doc->graph.graph.FindPin(sourcePinId);
+    if (sourcePin == nullptr)
+    {
+        return;
+    }
+
+    Scene::GraphNode& newNode = doc->graph.graph.nodes.back();
+
+    if (sourcePin->direction == Scene::GraphPinDirection::Output)
+    {
+        for (const Scene::GraphPin& pin : newNode.inputs)
+        {
+            if (doc->graph.graph.CanCreateLink(sourcePinId, pin.id))
+            {
+                static_cast<void>(doc->graph.graph.AddLink(sourcePinId, pin.id));
+                break;
+            }
+        }
+    }
+    else
+    {
+        for (const Scene::GraphPin& pin : newNode.outputs)
+        {
+            if (doc->graph.graph.CanCreateLink(pin.id, sourcePinId))
+            {
+                static_cast<void>(doc->graph.graph.AddLink(pin.id, sourcePinId));
+                break;
+            }
+        }
+    }
+}
+
+void FlowGraphPanel::OnBreakPin(Asset::AssetID pinId, const Vec2& position)
+{
+    FlowGraphDocument* doc = ActiveDocument();
+    if (doc == nullptr)
+    {
+        return;
+    }
+
+    Scene::GraphPin* sourcePin = doc->graph.graph.FindPin(pinId);
+    if (sourcePin == nullptr
+        || (sourcePin->type != Scene::GraphPinType::Vec3 && sourcePin->type != Scene::GraphPinType::Rotation)
+        || IsPinLinked(doc->graph.graph, *sourcePin))
+    {
+        return;
+    }
+
+    const Asset::AssetID sourcePinId = sourcePin->id;
+    const Scene::GraphPinDirection sourceDirection = sourcePin->direction;
+    const Scene::GraphPinType sourceType = sourcePin->type;
+    const Vec3 sourceDefault = sourcePin->pinVec3;
+    const Quat sourceRotationDefault = sourcePin->pinRotation;
+    const bool quaternionPin = sourceType == Scene::GraphPinType::Rotation;
+    const bool eulerRotationPin = !quaternionPin && IsRotationPin(doc->graph.graph, *sourcePin);
+    if (sourceDirection == Scene::GraphPinDirection::Output)
+    {
+        const char* helperType = quaternionPin
+            ? "BreakRotationQuaternion"
+            : (eulerRotationPin ? "BreakRotation" : "BreakVector");
+        Scene::GraphNode* helperNode = CreateNodeInternal(helperType, Vec2(position.x + 36.0f, position.y - 42.0f));
+        if (helperNode == nullptr)
+        {
+            return;
+        }
+
+        Scene::GraphPin* helperInput = FindInputPin(*helperNode, (quaternionPin || eulerRotationPin) ? "Rotation" : "Vector");
+        if (helperInput != nullptr && doc->graph.graph.AddLink(sourcePinId, helperInput->id))
+        {
+            MarkActiveDocumentModified(true);
+        }
+        return;
+    }
+
+    const char* helperType = quaternionPin
+        ? "MakeRotationQuaternion"
+        : (eulerRotationPin ? "MakeRotation" : "MakeVector");
+    Scene::GraphNode* helperNode = CreateNodeInternal(helperType, Vec2(position.x - 260.0f, position.y - 42.0f));
+    if (helperNode == nullptr)
+    {
+        return;
+    }
+
+    if (quaternionPin)
+    {
+        if (Scene::GraphPin* xPin = FindInputPin(*helperNode, "X")) { xPin->pinFloat = sourceRotationDefault.x; }
+        if (Scene::GraphPin* yPin = FindInputPin(*helperNode, "Y")) { yPin->pinFloat = sourceRotationDefault.y; }
+        if (Scene::GraphPin* zPin = FindInputPin(*helperNode, "Z")) { zPin->pinFloat = sourceRotationDefault.z; }
+        if (Scene::GraphPin* wPin = FindInputPin(*helperNode, "W")) { wPin->pinFloat = sourceRotationDefault.w; }
+    }
+    else
+    {
+        if (Scene::GraphPin* xPin = FindInputPin(*helperNode, "X")) { xPin->pinFloat = sourceDefault.x; }
+        if (Scene::GraphPin* yPin = FindInputPin(*helperNode, "Y")) { yPin->pinFloat = sourceDefault.y; }
+        if (Scene::GraphPin* zPin = FindInputPin(*helperNode, "Z")) { zPin->pinFloat = sourceDefault.z; }
+    }
+
+    Scene::GraphPin* helperOutput = FindOutputPin(*helperNode, (quaternionPin || eulerRotationPin) ? "Rotation" : "Vector");
+    if (helperOutput != nullptr && doc->graph.graph.AddLink(helperOutput->id, sourcePinId))
+    {
+        MarkActiveDocumentModified(true);
+    }
+}
+
+void FlowGraphPanel::OnReconstructPin(Asset::AssetID pinId, u32 axisIndex, const Vec2& position)
+{
+    (void)axisIndex;
+
+    FlowGraphDocument* doc = ActiveDocument();
+    if (doc == nullptr)
+    {
+        return;
+    }
+
+    Scene::GraphPin* sourcePin = doc->graph.graph.FindPin(pinId);
+    if (sourcePin == nullptr
+        || (sourcePin->type != Scene::GraphPinType::Vec3 && sourcePin->type != Scene::GraphPinType::Rotation)
+        || sourcePin->direction != Scene::GraphPinDirection::Input
+        || IsPinLinked(doc->graph.graph, *sourcePin))
+    {
+        return;
+    }
+
+    OnBreakPin(pinId, position);
+}
+
+void FlowGraphPanel::MarkActiveDocumentModified(bool needsValidation)
+{
+    FlowGraphDocument* doc = ActiveDocument();
+    if (doc == nullptr)
+    {
+        return;
+    }
+
     doc->modified = true;
-    doc->needsValidation = true;
+    if (needsValidation)
+    {
+        doc->needsValidation = true;
+    }
 }
 
 NodeStyle FlowGraphPanel::OnGetNodeStyle(const std::string& nodeTypeId) const
@@ -758,7 +1501,22 @@ void FlowGraphPanel::SaveActiveGraph()
 
     if (doc->filePath[0] == '\0')
     {
-        return;
+        char buffer[MAX_PATH] = {};
+        OPENFILENAMEA ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = "Genesis Flow Graph (*.gscript)\0*.gscript\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = buffer;
+        ofn.nMaxFile = sizeof(buffer);
+        ofn.lpstrDefExt = "gscript";
+        ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_EXPLORER;
+
+        if (!GetSaveFileNameA(&ofn))
+        {
+            return;
+        }
+
+        std::strncpy(doc->filePath, buffer, sizeof(doc->filePath) - 1);
+        doc->filePath[sizeof(doc->filePath) - 1] = '\0';
     }
 
     if (Scene::SaveFlowScriptGraph(doc->graph, doc->filePath))
@@ -847,9 +1605,12 @@ int FlowGraphPanel::OpenGScriptFile(const char* filePath)
         }
     }
 
+    const bool seededDefaults = Scene::EnsureDefaultFlowScriptGraphNodes(loadedGraph);
+
     FlowGraphDocument newDoc{};
     newDoc.graph = static_cast<Scene::FlowScriptGraph&&>(loadedGraph);
     std::snprintf(newDoc.filePath, sizeof(newDoc.filePath), "%s", filePath);
+    newDoc.modified = seededDefaults;
     newDoc.needsValidation = true;
 
     m_documents.push_back(static_cast<FlowGraphDocument&&>(newDoc));

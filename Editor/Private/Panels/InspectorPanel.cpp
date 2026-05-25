@@ -26,6 +26,7 @@
 #include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Scene/FlowScriptGraph.h>
+#include <Genesis/Scene/FlowScriptGraphIO.h>
 #include <Genesis/Gameplay/GameplayComponents.h>
 #include <Genesis/Runtime/LuaScriptSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
@@ -1018,6 +1019,48 @@ void NormalizePathSlashes(char* path)
 #endif
 }
 
+[[nodiscard]] bool OpenGScriptDialog(const char* initialDirectory,
+                                       char* outPath,
+                                       usize outPathSize)
+{
+    if (outPath == nullptr || outPathSize == 0)
+    {
+        return false;
+    }
+
+    outPath[0] = '\0';
+
+#if defined(_WIN32)
+    std::array<char, 2048> selectedPath{};
+    std::array<char, 1024> filterBuffer = BuildDialogFilterBuffer(
+        "Genesis Flow Graph (*.gscript)|*.gscript|All Files (*.*)|*.*");
+
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFilter = filterBuffer.data();
+    ofn.lpstrFile = selectedPath.data();
+    ofn.nMaxFile = static_cast<DWORD>(selectedPath.size());
+    ofn.lpstrTitle = "Select Flow Graph Script";
+    ofn.lpstrInitialDir = (initialDirectory != nullptr && initialDirectory[0] != '\0')
+        ? initialDirectory
+        : nullptr;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_EXPLORER;
+
+    if (!::GetOpenFileNameA(&ofn))
+    {
+        return false;
+    }
+
+    std::snprintf(outPath, outPathSize, "%s", selectedPath.data());
+    NormalizePathSlashes(outPath);
+    return true;
+#else
+    (void)initialDirectory;
+    return false;
+#endif
+}
+
 [[nodiscard]] bool TryMakeProjectRelativePath(const char* projectRoot,
                                               const char* path,
                                               char* outRelative,
@@ -1982,7 +2025,7 @@ void InspectorPanel::DrawAddComponentUI(ECS::Entity entity,
         ImGui::CloseCurrentPopup();
     }
 
-    if (!hasVisualScript && ImGui::MenuItem("Visual Script"))
+    if (!hasVisualScript && ImGui::MenuItem("Flow Script"))
     {
         registry.AddComponent<Scene::VisualScriptComponent>(entity);
         ImGui::CloseCurrentPopup();
@@ -4956,7 +4999,7 @@ void InspectorPanel::DrawColliderComponent(ECS::Entity entity,
 
 }
 
-// ── Visual Script ───────────────────────────────────────────────────────────
+// ── Flow Script ───────────────────────────────────────────────────────────
 
 void InspectorPanel::DrawVisualScriptComponent(ECS::Entity entity,
                                                ECS::Registry& registry,
@@ -4975,7 +5018,7 @@ void InspectorPanel::DrawVisualScriptComponent(ECS::Entity entity,
     const bool open = BeginOrderedComponentSection(entity,
                                                    registry,
                                                    ComponentSection::VisualScript,
-                                                   "Visual Script",
+                                                    "Flow Script",
                                                    true,
                                                    &removeRequested);
     if (removeRequested)
@@ -4992,8 +5035,47 @@ void InspectorPanel::DrawVisualScriptComponent(ECS::Entity entity,
 
     // Asset reference field
     const Asset::AssetDatabase* assetDatabase = ctx.assetDatabase;
+    const char* projectRoot = ctx.projectRoot;
 
-    char assetPath[512] = {};
+    auto resolveScriptPath = [&]() -> std::filesystem::path
+    {
+        if (visualScript->scriptAssetPath[0] == '\0')
+        {
+            return {};
+        }
+
+        std::filesystem::path path(visualScript->scriptAssetPath);
+        if (!path.is_absolute() && projectRoot != nullptr && projectRoot[0] != '\0')
+        {
+            path = std::filesystem::path(projectRoot) / path;
+        }
+
+        return path.lexically_normal();
+    };
+
+    auto loadGraphForInspector = [&]() -> bool
+    {
+        visualScript->graph = Scene::FlowScriptGraph{};
+
+        const std::filesystem::path graphPath = resolveScriptPath();
+        if (graphPath.empty())
+        {
+            return false;
+        }
+
+        const std::string graphPathString = graphPath.string();
+        if (!Scene::LoadFlowScriptGraph(visualScript->graph, graphPathString.c_str()))
+        {
+            GEN_LOG_WARN(Core::Log::Category::Editor,
+                         "[InspectorPanel] Failed to load Flow Script graph: %s",
+                         graphPathString.c_str());
+            return false;
+        }
+
+        return true;
+    };
+
+    char displayPath[512] = {};
     if (visualScript->scriptAssetId.IsValid())
     {
         if (assetDatabase != nullptr)
@@ -5001,46 +5083,144 @@ void InspectorPanel::DrawVisualScriptComponent(ECS::Entity entity,
             const Asset::AssetDescriptor* desc = assetDatabase->FindByID(visualScript->scriptAssetId);
             if (desc != nullptr)
             {
-                std::snprintf(assetPath, sizeof(assetPath), "%s", desc->sourcePath);
+                std::snprintf(displayPath, sizeof(displayPath), "%s", desc->sourcePath);
             }
         }
     }
+    if (displayPath[0] == '\0' && visualScript->scriptAssetPath[0] != '\0')
+    {
+        std::snprintf(displayPath, sizeof(displayPath), "%s", visualScript->scriptAssetPath);
+    }
 
-    ImGui::InputText("Script Asset", assetPath, sizeof(assetPath), ImGuiInputTextFlags_ReadOnly);
+    ImGui::InputText("Script Asset", displayPath, sizeof(displayPath), ImGuiInputTextFlags_ReadOnly);
+
+    auto tryAssignScriptAsset = [&](const char* candidateAbsolutePath) -> bool
+    {
+        if (candidateAbsolutePath == nullptr || candidateAbsolutePath[0] == '\0')
+        {
+            return false;
+        }
+
+        if (std::strstr(candidateAbsolutePath, ".gscript") == nullptr)
+        {
+            return false;
+        }
+
+        char relativePath[512] = {};
+        if (!TryMakeProjectRelativePath(projectRoot, candidateAbsolutePath, relativePath, sizeof(relativePath)))
+        {
+            return false;
+        }
+
+        if (assetDatabase != nullptr)
+        {
+            const Asset::AssetDescriptor* desc = assetDatabase->FindBySourcePath(StringView(relativePath));
+            if (desc != nullptr)
+            {
+                visualScript->scriptAssetId = desc->assetId;
+            }
+        }
+
+        std::snprintf(visualScript->scriptAssetPath, sizeof(visualScript->scriptAssetPath), "%s", relativePath);
+        static_cast<void>(loadGraphForInspector());
+        return true;
+    };
 
     if (ImGui::BeginDragDropTarget())
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_PATH"))
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropPayloadType))
         {
-            const char* droppedPath = static_cast<const char*>(payload->Data);
-            if (droppedPath != nullptr && std::strstr(droppedPath, ".gscript") != nullptr)
+            if (payload->DataSize == sizeof(AssetDragDropPayload))
             {
-                if (assetDatabase != nullptr)
+                const auto* dropped = static_cast<const AssetDragDropPayload*>(payload->Data);
+
+                const char* candidatePath = nullptr;
+                if (assetDatabase != nullptr && dropped->assetId.IsValid())
                 {
-                    const Asset::AssetDescriptor* desc = assetDatabase->FindBySourcePath(droppedPath);
-                    if (desc != nullptr)
+                    const Asset::AssetDescriptor* desc = assetDatabase->FindByID(dropped->assetId);
+                    if (desc != nullptr && desc->sourcePath[0] != '\0')
                     {
-                        visualScript->scriptAssetId = desc->assetId;
+                        candidatePath = desc->sourcePath;
                     }
                 }
+                if (candidatePath == nullptr && dropped->runtimePath[0] != '\0')
+                {
+                    candidatePath = dropped->runtimePath;
+                }
+                if (candidatePath == nullptr && dropped->sourcePath[0] != '\0')
+                {
+                    candidatePath = dropped->sourcePath;
+                }
+
+                static_cast<void>(tryAssignScriptAsset(candidatePath));
             }
         }
         ImGui::EndDragDropTarget();
     }
 
-    if (visualScript->scriptAssetId.IsValid() && ImGui::Button("Open in Flow Graph"))
+    if (ImGui::Button("Browse..."))
     {
-        EditorState& state = ctx.editorState;
-        state.requestOpenFlowGraph = true;
-        state.flowGraphAssetPath[0] = '\0';
-        if (assetDatabase != nullptr)
+        char pickedPath[1024] = {};
+        if (OpenGScriptDialog(projectRoot, pickedPath, sizeof(pickedPath)))
         {
-            const Asset::AssetDescriptor* desc = assetDatabase->FindByID(visualScript->scriptAssetId);
-            if (desc != nullptr)
+            static_cast<void>(tryAssignScriptAsset(pickedPath));
+        }
+    }
+
+    bool hasScript = visualScript->scriptAssetId.IsValid() || visualScript->scriptAssetPath[0] != '\0';
+    if (hasScript)
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Open in Flow Graph"))
+        {
+            EditorState& state = ctx.editorState;
+            state.requestOpenFlowGraph = true;
+            state.flowGraphAssetPath[0] = '\0';
+            if (assetDatabase != nullptr && visualScript->scriptAssetId.IsValid())
             {
-                std::snprintf(state.flowGraphAssetPath, sizeof(state.flowGraphAssetPath), "%s", desc->sourcePath);
+                const Asset::AssetDescriptor* desc = assetDatabase->FindByID(visualScript->scriptAssetId);
+                if (desc != nullptr)
+                {
+                    std::snprintf(state.flowGraphAssetPath, sizeof(state.flowGraphAssetPath), "%s", desc->sourcePath);
+                }
+            }
+            if (state.flowGraphAssetPath[0] == '\0' && visualScript->scriptAssetPath[0] != '\0')
+            {
+                std::snprintf(state.flowGraphAssetPath, sizeof(state.flowGraphAssetPath), "%s", visualScript->scriptAssetPath);
             }
         }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Clear"))
+        {
+            visualScript->scriptAssetId = Asset::AssetID::Invalid();
+            visualScript->scriptAssetPath[0] = '\0';
+            visualScript->graph = Scene::FlowScriptGraph{};
+            hasScript = false;
+        }
+    }
+
+    bool inspectorGraphReady = false;
+    if (hasScript)
+    {
+        inspectorGraphReady = !visualScript->graph.graph.nodes.empty();
+        if (!inspectorGraphReady)
+        {
+            inspectorGraphReady = loadGraphForInspector();
+        }
+    }
+
+    if (!hasScript)
+    {
+        ImGui::TextDisabled("No Flow Graph assigned.");
+    }
+    else if (!inspectorGraphReady)
+    {
+        ImGui::TextDisabled("Flow Graph could not be loaded.");
+    }
+    else
+    {
+        ImGui::TextDisabled("Reloads when Play starts.");
     }
 
     ImGui::Separator();
