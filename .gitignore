@@ -57,3 +57,5 @@ build_log.txt
 # OS
 Thumbs.db
 .DS_Store
+Roadmap/DEVELOPMENT_ROADMAP.md
+.gitignore

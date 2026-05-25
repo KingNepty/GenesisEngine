@@ -1,29 +1,46 @@
 # Genesis Engine — Gameplay-Centric Development Roadmap
 
-> Version: 2.0.0  
-> Last Updated: 2026-03-20
+> Version: 3.0.0  
+> Last Updated: 2026-05-25
 
 ---
 
 ## Baseline (Already Implemented, Preserved)
 
-All completed systems remain in-place and are now treated as a stable platform for gameplay-first evolution.
+All completed systems remain in-place and are treated as a stable platform for further evolution.
 
-| Legacy Phase | System | Status |
-|---|---|---|
-| 0-5 | Foundation, Core, Platform, Job System | ✅ Done |
-| 6-9 | Vulkan Bootstrap, Pipeline, Bindless, Frame Graph | ✅ Done |
-| 10-11 | ECS Core, Runtime/Main Loop | ✅ Done |
-| 12-13 | Asset System, Scene System | ✅ Done |
-| 14-16 | Primitives, Shadows, Editor Core | ✅ Done |
-| 18 | Asset Browser + Hot Reload | ✅ Done |
+| System | Status |
+|---|---|
+| Foundation, Core, Platform, Job System | ✅ Done |
+| Vulkan Bootstrap, Pipeline, Bindless, Frame Graph | ✅ Done |
+| ECS Core, Runtime/Main Loop | ✅ Done |
+| Asset System, Scene System | ✅ Done |
+| Primitives, RT Shadows, CSM, Editor Core | ✅ Done |
+| Asset Browser, Import Pipeline, GENA Format | ✅ Done |
+| Deferred G-Buffer + Fullscreen Lighting, MSAA, IBL/Skylight | ✅ Done |
+| Post-Processing: SSAO, Bloom, FXAA, TAA, SMAA, Fog, Tone Mapping, Color Grading | ✅ Done |
+| Skeletal Animation: clips, skeleton assets, GPU skinning, animation player | ✅ Done |
+| Animator Graph Runtime: state machine, blend trees (1D/2D), transitions, trigger consumption | ✅ Done |
+| Animator Authoring UI: fused Animation System panel, node graph editor, subgraph navigation | ✅ Done |
+| Animator State-Enter/Exit events via gameplay event bridge | ✅ Done |
+| Gameplay Framework: GameplayWorld, EventQueue, InputActionMap, Tags, Abilities | ✅ Done |
+| Physics: broadphase, narrowphase, resolution, raycast/overlap/sweep queries | ✅ Done |
+| Character Controller: capsule sweep/slide, ground probe, jump, third-person relative movement | ✅ Done |
+| Play/Pause/Step, Editor/Runtime world split | ✅ Done |
+| Lua Scripting: entity lifecycle, input/events/world-query, multi-script, public/private channels | ✅ Done |
+| Visual Scripting (Flow Graph): event nodes, stateful nodes (Gate/Delay/Timer/Once/Do N), rotation/quaternion math | ✅ Done |
+| Terrain: sculpt/paint/auto-placement, chunked meshes, weightmaps, terrain streaming prep | ✅ Done |
+| Procedural Grass v1: terrain-driven density, GPU instanced, LOD, radial cull/fade | ✅ Done |
+| Particle System: authoring stubs, shape emitters, viewport visualizers (simulation not yet implemented) | ⚠️ Partial |
+| Materials: Lit/Unlit/Translucent, PBR scalars, UV animation, refraction, multi-slot | ✅ Done |
+| Prefabs, Undo/Redo, Scene Serialization (versioned), Inspector, Hierarchy | ✅ Done |
 
-Current gaps to close for shippable gameplay loop: gameplay framework, gameplay-oriented physics, animation runtime, runtime/editor world split maturity, and world streaming.
+**Current gaps:** audio, animation notify events, root motion, game UI, particle simulation, damage routing, navigation/AI, world streaming, save/load state, packaging.
 
 ---
 
 ## Architecture Direction (Applies to All New Phases)
-- Make each phases IN ORDER. DO NOT SKIP any steps.
+- Implement phases in priority order. Do not skip steps within a phase.
 - Keep ECS as source of truth; avoid object-side state duplication.
 - Keep frame graph as renderer orchestration layer; gameplay systems only emit render-relevant data/components.
 - Use job system for streaming, broadphase rebuilds, animation evaluation, and async scene chunk prep.
@@ -32,192 +49,201 @@ Current gaps to close for shippable gameplay loop: gameplay framework, gameplay-
 
 ---
 
-## Phase 1: Immediate (Make It Playable)
+## Phase 1: Animation Completions + Audio *(Highest Impact, Lowest Risk)*
 
-**Primary Outcome:** a small third-person or first-person prototype is playable in editor (Play/Pause/Step), with character movement, interaction, and basic win/lose gameplay state.
+**Primary Outcome:** Character animation reacts to gameplay moments; audio gives the world presence. Both are required for a shippable feel regardless of game genre.
 
-### 1.1 Gameplay Framework (on top of ECS)
-
-| Feature | Implementation Direction | Depends On |
-|---|---|---|
-| Gameplay module split | ✅ Done - added `Engine/Gameplay/` with `GameplayWorld`, `GameplaySystem`, and `GameplaySubsystemRegistry` layered above ECS world/scheduler. | ECS Core, Runtime |
-| Input Action Mapping | ✅ Done - added `InputActionMap` definitions + runtime evaluator with contexts, dead zones, and `Pressed/Held/Released` + axis values. | Platform Input, Asset System |
-| ECS-friendly event/message bus | ✅ Done - added per-world double-buffered `EventQueue` for frame/fixed/deferred channels with typed `StringId` events. | Core Containers, ECS |
-| Gameplay tags | ✅ Done - added compact `GameplayTag` + hierarchical `GameplayTagRegistry` with parent-child checks (`Character.Player` style). | Core Types/Containers |
-| Basic gameplay components | ✅ Done - added `CharacterControllerComponent`, `HealthComponent`, `TeamComponent`, `InteractableComponent`, `DamageOnContactComponent`, `LifetimeComponent`. | Gameplay module |
-
-### 1.2 Play Mode / Runtime Loop Maturity
+### 1.1 Animation Notify Events *(Small effort, very high return)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Play / Pause / Step | ✅ Done - explicit sim clock state machine implemented (`Stopped`, `Playing`, `Paused`, `Stepping`). | Editor Core, Runtime |
-| Editor World vs Runtime World | ✅ Done - editor registry remains authoritative; runtime registry clone is created on Play, becomes active for simulation, and is discarded on Stop with editor world restored untouched. | Scene System, ECS |
-| Runtime startup pipeline | ✅ Done - deterministic play boot order added: clone registry -> configure gameplay world -> bind action map/context -> run `OnBeginPlay`. | Asset + Scene + Gameplay |
+| Clip-level notify tracks | Per-clip authored event list (`AnimationNotify`): normalized time offset, string event name, optional payload float. Stored alongside clip keyframe data. | Animation clip format |
+| Notify emission at runtime | `AnimationSystem` samples the active clip range each tick and emits matching notifies as `AnimationNotifyEvent` on the gameplay event bus. Guard against duplicate emission within the same clip loop. | Animation Player, Event Bus |
+| Animator graph routing | Route emitted notifies through the active `AnimatorComponent` entity so Lua scripts and ability systems can subscribe. | AnimatorSystem, Gameplay Event Bus |
+| Editor authoring | Inspector row under Animation Player showing notify list; add/remove/rename entries with normalized time slider. | Editor Inspector |
 
-### 1.3 Gameplay-Oriented Physics (Minimum Viable)
+### 1.2 Root Motion Extraction *(Medium effort, high character fidelity)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Broadphase | ✅ Done - implemented uniform grid broadphase (`UniformGridBroadphase`) with per-tick candidate pair rebuild. | ECS, Job System |
-| Narrowphase | ✅ Done - implemented primitive narrowphase contacts for AABB-AABB, sphere-sphere, capsule-AABB, capsule-capsule. | Math, Physics Core |
-| Resolution | ✅ Done - implemented kinematic/impulse-lite contact resolution with positional correction and velocity projection. | Narrowphase |
-| Queries | ✅ Done - implemented `Raycast`, `OverlapSphere`, `SweepCapsule` with layer-mask and trigger filtering. | Broadphase + Narrowphase |
-| Character controller | ✅ Done - implemented gameplay-driven capsule sweep/slide + ground probe + jump integration via `CharacterControllerSystem`. | Queries + Input Actions |
+| Root delta extraction | Per-tick: compute root joint world-delta (position + yaw) from the evaluated pose before applying to skeleton. Store as `RootMotionDelta` on `AnimationPlayerComponent`. | Animation Player, AnimationSystem |
+| Character controller integration | `CharacterControllerSystem` reads `RootMotionDelta` and applies it as movement intent in the physics sweep step, respecting collision. Physics remains authoritative for ground/wall response. | Character Controller, Physics Queries |
+| Root motion toggle | Per-animator authoring flag `applyRootMotion`; when off, root joint is kept at origin and motion is fully physics/script-driven (current behavior preserved as default). | AnimatorComponent, Inspector |
+| Import-side root joint marking | Importer flag to designate which joint is the root motion joint; fall back to skeleton root if not specified. | Asset Importer, GENA format |
 
-### 1.4 Playable Vertical Slice Unlock
+### 1.3 Audio System *(Medium effort, required for any shipped game)*
 
-- ✅ Done - runtime play bootstrap now ensures a player entity exists with `CharacterControllerComponent`, `CameraFollowComponent`, and `HealthComponent`.
-- ✅ Done - runtime action map drives move/jump/interact (`Move.Forward`, `Move.Right`, `Jump`, `Interact`) in play mode.
-- ✅ Done - gameplay contact/interaction path now emits `DamageEvent`, `EnterZoneEvent`, and `InteractEvent` through the gameplay event queue.
-- ✅ Done - Pause/Step remains usable in editor play mode for deterministic gameplay debugging.
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Backend integration | Integrate `miniaudio` as the audio backend (vendored, single-header). Wrap in `Engine/Platform/Audio/` following existing platform module conventions. | Platform module |
+| ECS components | `AudioSourceComponent` (clip asset ref, volume, pitch, spatial mode, loop, auto-play), `AudioListenerComponent` (entity that drives listener transform). | ECS, Asset |
+| 3D spatialization | Listener/source position pulled from `TransformComponent` each tick; `miniaudio` spatial engine handles attenuation and panning. | Scene Transform |
+| Asset format | `.gaudio` sidecar produced by importer for WAV/OGG/MP3 sources. Loader streams or fully-decodes depending on clip duration threshold. | Asset Loader, Importer |
+| Gameplay event hooks | `AudioSystem` subscribes to gameplay events and maps event names to pre-authored sound cues (`Footstep`, `Explosion`, `UI.Click`) via a simple `AudioCueComponent`. | Gameplay Event Bus |
+| Editor authoring | Inspector for `AudioSourceComponent`; play-in-editor preview button; asset browser import integration. | Editor Inspector |
 
-**Playable Game Unlock (Phase 1):** ✅ YES
+**Phase 1 exit:** Animator-driven footstep/attack sounds fire at correct clip moments; characters move with root motion; audio sources play in 3D space.
 
 ---
 
-## Phase 2: Core Gameplay Systems
+## Phase 2: Gameplay Completions + Particle Simulation *(Medium effort, core feel)*
 
-**Primary Outcome:** gameplay authoring becomes scalable; animation and gameplay logic are production-usable for small games.
+**Primary Outcome:** Combat/interaction loops feel complete; VFX are live and reactive to gameplay.
 
-### 2.1 Animation Runtime
-
-| Feature | Implementation Direction | Depends On |
-|---|---|---|
-| Skeleton + joints | Runtime `Skeleton` asset: parent indices, inverse bind poses, joint names hashed to `StringId`. | Asset System |
-| Clip format | Compressed clips: per-joint tracks, keyframe time arrays, optional curve compression. | Skeleton |
-| Animator component | ✅ Done - `AnimatorComponent` now carries optional controller asset reference (`controllerAssetId`) alongside runtime graph instance state with inspector editing and scene persistence (`AR` suffix token). | ECS, Asset |
-| State machine + blend tree (basic) | State nodes, transition conditions, blend by speed/direction; event notifies on state enter/exit. | Gameplay Event Bus |
-| GPU skinning integration | Upload final joint matrices to SSBO; skinning in vertex/compute path integrated with existing bindless/descriptor model. | Renderer (Bindless), Frame Graph |
-
-### 2.2 Gameplay Framework Expansion
+### 2.1 Damage and Faction Routing System *(Small effort — infrastructure exists)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Ability/action execution layer | ✅ Done - added `AbilityComponent` + `GameplayTagSetComponent` data model and `AbilitySystem` runtime flow (`CanActivate`, `Activate`, `Tick`, `End`) emitting gameplay events with tag-gated activation. | Gameplay Tags, Event Bus |
-| Prefab/archetype gameplay templates | Reusable entity templates with component overrides for rapid content iteration. | Scene + Asset |
-| Damage/faction rules | Systems for damage routing, team checks, invulnerability windows, death events. | Event Bus, Tags |
+| Damage routing system | `DamageSystem` processes `DamageEvent`s: applies faction/team checks via `TeamComponent`, respects invulnerability windows on `HealthComponent`, emits `DeathEvent` when health reaches zero. | Event Bus, HealthComponent, TeamComponent |
+| Invulnerability windows | `HealthComponent` gains `invulnerabilityTime` and `lastHitTime`; `DamageSystem` skips entities still in the window. | HealthComponent |
+| Death events and cleanup | `DeathEvent` emitted on the event bus; subscribing gameplay systems handle despawn, ability cancellation, and animation state transitions. | Event Bus, Ability System |
+| Inspector authoring | Expose invulnerability window, faction flags, and death behavior on `HealthComponent` and `TeamComponent`. | Editor Inspector |
 
-### 2.3 Runtime Iteration / Hot Reload (Pragmatic)
+### 2.2 Particle System Simulation *(Medium effort — authoring already exists)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Script-first hot reload | Start with Lua/Wren layer hot reload; C++ gameplay DLL hot reload optional and isolated behind ABI-safe boundary. | Runtime World Split |
-| Safe reload points | Reload only at frame boundaries; invalidate script instances via generation IDs. | Main Loop |
-| Stateful rebind | Preserve component data, rebuild behavior bindings on reload. | ECS + Scripting bridge |
+| CPU particle simulation | Per-entity `ParticleSimulationSystem`: spawn particles per emitter rate, integrate velocity + gravity, age each particle and cull at end of lifetime. Fixed-sized per-entity pool (no heap per-tick). | ECS, ParticleSystemComponent |
+| Renderer integration | Upload live particle data (position, color, size) to per-entity GPU buffer each frame; existing billboard/mesh renderer modes consume it. | Renderer, Frame Graph |
+| Gameplay event trigger | `ParticleEmitterComponent` gains `autoPlay` flag and a Lua/event-bridge `Play()`/`Stop()` API for programmatic burst emission. | Event Bus, Lua bridge |
+| Sub-emitters | Optional child emitter spawned on particle death (e.g., spark burst on impact). Single level of nesting only; no recursive sub-emitters. | ParticleSimulationSystem |
 
-**Playable Game Unlock (Phase 2):** ✅ Better feel and iteration speed; not first unlock, but first production-feasible gameplay stack.
+### 2.3 Prefab / Archetype Gameplay Templates *(Medium effort)*
+
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Prefab overrides for gameplay | Extend prefab instantiation to allow per-instance component value overrides (`HealthComponent.maxHealth`, `TeamComponent.teamId`). | Scene, Prefab system |
+| Runtime prefab spawn API | Gameplay/Lua API `World.SpawnPrefab(assetId, position, rotation)` returning a spawned entity handle. | Asset System, Gameplay World |
+| Editor prefab override authoring | Inspector shows override delta only (bold = overridden, normal = inherited from prefab). | Editor Inspector |
+
+**Phase 2 exit:** Enemies can take damage and die with death VFX; particle bursts fire on gameplay events; prefabs can be spawned at runtime.
 
 ---
 
-## Phase 3: Scalability & Production Features
+## Phase 3: Game UI + World Streaming *(Large effort, scope expansion)*
 
-**Primary Outcome:** supports larger levels, streaming, and stable frame pacing for longer play sessions.
+**Primary Outcome:** HUD/menus are possible without editor ImGui; levels can be larger than a single scene.
 
-### 3.1 World Streaming / Large World Support
+### 3.1 Game UI Stack *(Large effort, required for shipped games)*
+
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Retained-mode canvas | `UICanvas` component with a flat list of `UIElement` children (rect, anchor, pivot). Separate from editor ImGui; rendered via a dedicated UI render pass at end of frame. | Renderer (UI pass), ECS |
+| Primitive elements | `UIImage` (texture slot, tint, alpha), `UIText` (font asset, size, color, alignment), `UIButton` (hover/pressed callbacks routed to event bus). | Asset System, Font rendering |
+| Input routing | `UIInputSystem` consumes `InputActionMap` axes/button events and routes hover/click to the focused canvas element before gameplay. | Input Action Map |
+| Lua bindings | `UI.SetText(elementId, text)`, `UI.SetVisible(elementId, bool)`, `UI.SetColor(elementId, r,g,b,a)` exposed to Lua scripts for HUD updates. | Lua bridge |
+| Editor authoring | Hierarchy shows UI entities under a canvas root; inspector shows anchor/pivot/size/color per element; viewport overlay for canvas bounds. | Editor Inspector, Hierarchy |
+
+### 3.2 World Streaming / Large World Support *(Large effort)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
 | Region/chunk model | Partition world into `WorldChunkId` (grid or authored regions). Chunk metadata in lightweight streaming DB. | Scene System |
-| Scene streaming | Stream chunk scenes in/out with dependency graph (`terrain`, `props`, `AI`, `audio`). | Asset + Scene |
-| Background asset streaming | Integrate with job system: IO jobs -> decode jobs -> GPU upload jobs -> main-thread finalize. | Job System, Asset Loader |
+| Scene streaming | Stream chunk scenes in/out with dependency graph (`terrain`, `props`, `audio`). | Asset + Scene |
+| Background asset streaming | IO jobs -> decode jobs -> GPU upload jobs -> main-thread finalize via job system. | Job System, Asset Loader |
 | Distance-based activation | ECS activation states: `Loaded`, `Active`, `Simulating`, `Dormant`. Tick filters by state and camera/player proximity. | ECS Scheduler |
-| LOD integration | Mesh/material/animation LOD driven by distance and screen size; tie into renderer resource residency. | Renderer + Asset |
+| Streaming-safe lifecycle events | `OnChunkLoaded`, `OnChunkActivated`, `OnChunkDeactivated`, `OnChunkUnloaded` events to prevent stale refs. | Event Bus |
+| LOD integration | Mesh/material/animation LOD driven by distance and screen size tied to renderer resource residency. | Renderer + Asset |
 
-### 3.2 Simulation and Performance Hardening
+### 3.3 Save / Load Runtime State *(Medium effort)*
+
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Runtime state serializer | Separate from scene serialization. Captures gameplay-relevant component deltas: entity transforms, health, inventory, flags. Keyed by stable entity GUID. | Scene, ECS |
+| Save slots | Platform-side file slots with versioned save format. Save triggered by gameplay event or Lua API. | Platform, Gameplay |
+| Load/restore | On load: apply saved deltas on top of the authored scene; skip entities that no longer exist (graceful forward compatibility). | Scene load pipeline |
+
+**Phase 3 exit:** A game with HUD, multi-region level, and a save/load flow is shippable.
+
+---
+
+## Phase 4: AI / Navigation + Performance Hardening + Packaging *(Advanced)*
+
+**Primary Outcome:** NPC behavior, production-scale performance, and a shippable build artifact.
+
+### 4.1 AI / Navigation *(Large effort)*
+
+| Feature | Implementation Direction | Depends On |
+|---|---|---|
+| Navigation mesh baking | Offline navmesh generation from scene geometry (Recast or custom). Stored as `.gnavmesh` asset baked in editor. | Scene geometry, Asset System |
+| Runtime path queries | `NavMesh.FindPath(start, end)` returning a waypoint list; async query via job system. | Physics Queries, Job System |
+| Steering and path-following | `NavAgentComponent` drives `CharacterControllerComponent` intent toward next waypoint; arrival/seek/separation behaviors. | Character Controller |
+| Behavior state | `BehaviorStateComponent` + blackboard-lite data component for AI decision-making (patrol/chase/attack state machine). | Gameplay Event Bus, Tags |
+| Editor authoring | Navmesh bake button in terrain/scene panel; navmesh debug overlay in viewport. | Editor |
+
+### 4.2 Simulation and Performance Hardening *(Medium effort)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
 | Fixed-step budget control | Clamp catch-up steps; expose sim budget warnings in editor overlay. | Main Loop |
-| Multi-threaded physics and animation jobs | Parallel broadphase updates, animation sampling batches, culling pre-pass data prep. | Job System |
-| Streaming-safe gameplay lifecycle | `OnChunkLoaded`, `OnChunkActivated`, `OnChunkDeactivated`, `OnChunkUnloaded` events to avoid invalid refs. | Event Bus |
+| Multi-threaded physics and animation jobs | Parallel broadphase updates, animation sampling batches, culling pre-pass. | Job System |
+| Animation LOD | Distance-based evaluation tiers: full blend-tree at close range, direct clip at mid range, freeze pose at far range. | AnimatorSystem |
 
-### 3.3 Shipping Path Foundation
-
-| Feature | Implementation Direction | Depends On |
-|---|---|---|
-| Packaging + startup profile | Build runtime-only executable profile, startup map list, and cook manifest. | Build Pipeline |
-| Save/load runtime state | Serialize gameplay state deltas separate from authored scene data. | Scene + Gameplay |
-
-**Playable Game Unlock (Phase 3):** ✅ Scales from prototype to small/medium shipped levels.
-
----
-
-## Phase 4: Advanced / Optional
-
-**Primary Outcome:** extensibility and feature completeness for broader game genres.
-
-### 4.1 Scripting Layer (Optional but High Value)
+### 4.3 Shipping Path Foundation *(Medium effort)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Lua or C#-like abstraction | Start with Lua (fast integration) or managed host bridge for C#-style API surface. | Gameplay Framework |
-| ECS bridge | Expose safe component access wrappers, query iterators, event publish/subscribe API. | ECS + Event Bus |
-| Editor tooling | Script inspector, live variable editing, reload diagnostics. | Editor Core |
+| Packaging + startup profile | Runtime-only executable profile (no editor code linked), startup map list, cook manifest that strips editor-only assets. | Build Pipeline, CMake |
+| Cook pipeline | Asset cook step: strip source data, validate all asset references, produce deployment-ready asset DB. | Asset System |
 
-### 4.2 Audio System (Optional, Recommended)
-
-| Feature | Implementation Direction | Depends On |
-|---|---|---|
-| 3D audio backend | `miniaudio` integration with listener/source ECS components. | Runtime |
-| Streaming clips | Stream large clips via asset loader background IO. | Asset Streaming |
-| Gameplay hooks | Trigger audio via gameplay events/tags (`Footstep`, `Explosion`, `UI.Click`). | Event Bus |
-
-### 4.3 AI / Navigation (Optional)
+### 4.4 Advanced Rendering Additions *(Lower priority — core path already strong)*
 
 | Feature | Implementation Direction | Depends On |
 |---|---|---|
-| Navigation mesh + queries | Offline navmesh generation + runtime path query API. | Scene + Physics Queries |
-| Steering/movement layer | Path-following, simple obstacle avoidance, arrival/seek behaviors. | Character Controller |
-| ECS AI components | `NavAgentComponent`, `BehaviorStateComponent`, blackboard-lite data component. | ECS + Gameplay |
+| Screen-space reflections (SSR) | Frame-graph SSR pass after G-buffer resolve; quality tier fallback to IBL. | Renderer, Frame Graph |
+| Water plane | Dedicated water material with normal animation, foam mask, shallow/deep color, SSR integration. | Renderer, Material System |
+| Volumetric fog | Ray-march froxel volume each frame; integrate with directional and point lights. | Renderer, Frame Graph |
 
-### 4.4 Advanced Rendering and Environment (from legacy backlog)
-
-| Feature | Implementation Direction | Depends On |
-|---|---|---|
-| SSAO/SSR/Bloom/Tonemap/AA | Keep as frame-graph post stack modules with quality tiers for scalability. | Renderer |
-| Terrain/sky/fog/water | Integrate with chunk streaming and LOD residency. | World Streaming |
-| Game UI stack | Game-facing UI separate from editor ImGui with input action routing. | Input Actions |
-
-**Playable Game Unlock (Phase 4):** Not required for first shipped small 3D game; improves production scope and genre flexibility.
+**Phase 4 exit:** NPCs navigate and react; the game ships as a standalone executable.
 
 ---
 
 ## Cross-System Dependencies (Critical Paths)
 
-1. Input Action Mapping -> Character Controller -> Gameplay Events -> Playable Loop.
-2. Runtime World Split -> Play/Pause/Step -> Deterministic Fixed Tick -> Reliable Debugging.
-3. Physics Queries -> Character/AI/Game Interactions -> Animation State Changes.
-4. Asset Streaming + Job System -> World Streaming -> LOD Activation -> Large Level Stability.
-5. Animation Graph -> GPU Skinning -> Renderer Bindless/FrameGraph -> Character Visual Fidelity.
+1. Animation Notify Events -> Audio Cue trigger -> Footstep/attack sounds tied to animation.
+2. Root Motion -> Character Controller -> Physics authoritative movement with animation-driven displacement.
+3. Damage Routing -> Death Events -> Particle burst VFX + animation state transitions.
+4. Particle Simulation -> Renderer integration -> Live VFX on gameplay events.
+5. Game UI -> Input routing -> HUD reacts to gameplay state via event bus.
+6. Asset Streaming + Job System -> World Streaming -> LOD Activation -> Large level stability.
+7. NavMesh + Steering -> CharacterController intent -> NPC movement.
 
 ---
 
 ## Recommended Data Structures and ECS Patterns
 
-- **Action map runtime state:** packed SoA arrays by action ID (`float value`, `u8 flags`, `u8 frameStampDelta`).
-- **Event bus:** lock-free MPSC producers per worker, single consumer merge at sync points; double-buffered for deterministic frame boundaries.
+- **Animation notifies:** array of `(f32 normalizedTime, StringId eventName, f32 payload)` per clip; track last-emitted normalized time per player instance to avoid duplicate fires across loop boundaries.
+- **Root motion delta:** `Vec3 positionDelta`, `f32 yawDelta` accumulated per tick in `AnimationPlayerComponent`; consumed and zeroed by `CharacterControllerSystem` each fixed step.
+- **Audio source state:** packed `(AssetHandle clip, f32 volume, f32 pitch, u8 flags, u32 voiceHandle)` per component; `AudioSystem` syncs to `miniaudio` voice pool each tick.
+- **Particle pool:** fixed `SmallVector<ParticleInstance, 256>` per emitter component; no heap allocation per-tick; dead particles compacted by swap-and-pop.
+- **UI element tree:** flat `std::vector<UIElement>` under `UICanvas`; parent index stored inline; z-order is vector order; no scene entity per element (canvas is one entity).
 - **Broadphase grid:** `HashMap<CellKey, SmallVector<Entity, N>>` with temporal coherence cache for moving bodies.
-- **Physics contacts:** transient contact manifolds in frame allocator; persistent pair cache keyed by `(EntityA, EntityB)` generations.
-- **Animation:** per-skeleton remap tables (`clipJointIndex -> skeletonJointIndex`) and SIMD-friendly transform arrays.
 - **Streaming:** chunk residency table with atomic state transitions and ref-counted asset residency handles.
+- **NavMesh queries:** async job returning a `PathResult` handle; caller polls generation ID to avoid stale reads.
 
 ---
 
 ## Milestone Exit Criteria
 
 ### M1 (End of Phase 1)
-- Editor Play/Pause/Step stable.
-- One playable character, one objective loop, one fail state.
-- Input actions and gameplay events replace direct raw input in gameplay code.
+- Footstep/attack audio fires at the correct animation moment via notify events.
+- Root-motion character moves through physics without floating or tunneling.
+- `AudioSourceComponent` plays 3D spatialized sound in play mode.
 
 ### M2 (End of Phase 2)
-- Animator + blend tree driving gameplay character.
-- Gameplay framework supports reusable abilities/components.
-- Optional scripting hot reload path operational (script layer at minimum).
+- Enemies take damage, trigger death VFX particle burst, and despawn.
+- Particle emitters simulate and render in play mode.
+- Prefabs can be spawned at runtime from Lua with per-instance overrides.
 
 ### M3 (End of Phase 3)
-- Streamed multi-region level with stable frame pacing.
-- Background asset streaming and LOD activation verified under stress.
+- HUD text/image elements update from Lua during play mode.
+- Multi-region level streams in/out without hitches.
+- Save/load restores player state across sessions.
+
+### M4 (End of Phase 4)
+- NPCs navigate terrain using baked navmesh and react to player proximity.
+- Game ships as a standalone runtime executable without editor code.
+- Frame pacing stable under multi-region stress with animation LOD active.
 - Runtime packaging path validated for standalone game build.
 
 ### M4 (Phase 4 Ongoing)
