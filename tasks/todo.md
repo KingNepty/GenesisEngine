@@ -3,7 +3,8 @@
 ### Plan
 - [x] Read current repo guidance and prior regression lessons for renderer shutdown and skeletal transforms.
 - [x] Inspect recently modified files tied to shutdown, transform hierarchy, skeletal submission, and editor render paths.
-- [x] Patch the smallest confirmed root cause without reverting unrelated user changes.
+- [x] Patch the transform regression candidate without reverting unrelated user changes.
+- [x] Patch the confirmed shutdown hang after `[7/12] ECS Registry shutdown`.
 - [x] Build the affected target and run the narrowest available validation.
 - [x] Record any new regression lesson if the fix exposes a subtle bug pattern.
 
@@ -11,9 +12,11 @@
 - Recently modified shutdown path (`Renderer.cpp`) already contains the ImGui descriptor guard. A focused launch-and-close probe exited cleanly and reached `[EditorApp] Shutdown complete`, so I could not reproduce the current quit hang locally.
 - Skeletal disappearance risk traced to the recently modified engine transform evaluator. It used static `std::vector` caches plus an `!anyDirty` whole-function early return, which violated engine container/lifetime rules and could skip hierarchy refresh work across runtime/editor registry transitions.
 - `Engine/Scene/Private/TransformSystem.cpp` now uses per-call engine `Array`/`HashMap` storage again, with parent lookup keyed by full `ECS::Entity`.
+- Follow-up shutdown marker from the user places the freeze after `[7/12] ECS Registry shutdown`, before `[6/12] Asset system shutdown`. That points at `AssetLoader`/`AssetRegistry` teardown, not the renderer. `AssetLoader` left file-read jobs pending across frame `JobSystem::ResetPool()` calls, so shutdown could wait forever on a counter whose job had been invalidated.
+- Fix: `AssetLoader::RequestLoad(...)` now waits for the frame job to complete and pumps the completed result before returning. This keeps file-read work inside the current frame job-pool lifetime and also means skeletal binding refreshes can see requested mesh/skeleton runtime assets as `Loaded` in the same pass instead of nulling the skeletal binding while a request is stuck in `Loading`.
 - Validation:
 	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
-	- Focused launch-and-close probe exited cleanly after rebuild and logged `[5/12] Renderer shutdown`, `[3/12] Platform shutdown`, and `[EditorApp] Shutdown complete`.
+	- Focused launch-and-close probe exited cleanly after rebuild with `ExitCode=0`.
 
 ---
 

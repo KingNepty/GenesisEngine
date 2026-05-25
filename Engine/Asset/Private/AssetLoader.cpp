@@ -1,5 +1,5 @@
 /// @file AssetLoader.cpp
-/// @brief Implementation of asynchronous asset loading.
+/// @brief Implementation of frame-scoped asset loading.
 
 #include <Genesis/Asset/AssetLoader.h>
 
@@ -133,8 +133,10 @@ AssetLoader::RequestLoad(AssetHandleBase handle, StringView path)
         &payload,
         sizeof(JobPayload),
         &request->counter);
+    m_jobSystem->WaitForCounter(&request->counter);
 
     m_pending.PushBack(request);
+    (void)PumpCompleted();
 
     AssetLoadTicket ticket{};
     ticket.handle = handle;

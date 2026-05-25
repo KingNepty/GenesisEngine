@@ -1,9 +1,9 @@
 #pragma once
 
 /// @file AssetLoader.h
-/// @brief Asynchronous binary asset loading through JobSystem.
+/// @brief Binary asset loading through the frame JobSystem.
 /// @details Dispatches file reads to worker jobs and applies results into
-///          AssetRegistry from the main thread via PumpCompleted().
+///          AssetRegistry from the main thread before returning.
 
 #include <Genesis/Asset/AssetHandle.h>
 #include <Genesis/Asset/AssetRegistry.h>
@@ -46,7 +46,7 @@ struct AssetLoadTicket
     }
 };
 
-/// @brief JobSystem-backed asynchronous asset loader.
+/// @brief JobSystem-backed asset loader.
 class AssetLoader
 {
 public:
@@ -61,7 +61,7 @@ public:
     AssetLoader(AssetLoader&&) = delete;
     AssetLoader& operator=(AssetLoader&&) = delete;
 
-    /// @brief Queues an asynchronous load of raw bytes into the given asset slot.
+    /// @brief Loads raw bytes into the given asset slot.
     [[nodiscard]] Result<AssetLoadTicket, AssetLoaderError>
     RequestLoad(AssetHandleBase handle, StringView path);
 
@@ -69,7 +69,7 @@ public:
     /// @return Number of completed requests processed this call.
     [[nodiscard]] u32 PumpCompleted();
 
-    /// @brief Returns number of currently pending async requests.
+    /// @brief Returns number of currently pending requests.
     [[nodiscard]] u32 GetPendingCount() const;
 
 private:

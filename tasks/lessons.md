@@ -2,6 +2,19 @@
 
 ---
 
+### AssetLoader - Frame Job Pool Loads Must Complete Before Returning
+
+WRONG:
+Submitting asset file-read jobs to the frame `JobSystem` and keeping their counters pending across frames. `JobSystem::ResetPool()` invalidates previous job records at frame boundaries, so an asset request can lose its job and leave shutdown blocked forever in `AssetLoader::~AssetLoader()` waiting for a counter that can never complete.
+
+CORRECT:
+Asset loads submitted to the frame job pool must wait and integrate their result before `RequestLoad()` returns, or they must use a separate long-lived async backend whose work items are not reclaimed by frame `ResetPool()`.
+
+RULE:
+Never leave `AssetLoader` work pending across frame boundaries when it is backed by the frame `JobSystem`. Cross-frame asset streaming needs its own lifetime-managed queue, not the frame job pool.
+
+---
+
 ### Scene/Transform - Hierarchy Evaluation Must Not Use Static Cross-Registry Buffers
 
 WRONG:
