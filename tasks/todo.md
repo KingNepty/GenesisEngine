@@ -1,3 +1,163 @@
+## TODO - Recheck Editor Quit Hang and Skeletal Mesh Disappearance (2026-05-25)
+
+### Plan
+- [x] Read current repo guidance and prior regression lessons for renderer shutdown and skeletal transforms.
+- [x] Inspect recently modified files tied to shutdown, transform hierarchy, skeletal submission, and editor render paths.
+- [x] Patch the smallest confirmed root cause without reverting unrelated user changes.
+- [x] Build the affected target and run the narrowest available validation.
+- [x] Record any new regression lesson if the fix exposes a subtle bug pattern.
+
+### Review
+- Recently modified shutdown path (`Renderer.cpp`) already contains the ImGui descriptor guard. A focused launch-and-close probe exited cleanly and reached `[EditorApp] Shutdown complete`, so I could not reproduce the current quit hang locally.
+- Skeletal disappearance risk traced to the recently modified engine transform evaluator. It used static `std::vector` caches plus an `!anyDirty` whole-function early return, which violated engine container/lifetime rules and could skip hierarchy refresh work across runtime/editor registry transitions.
+- `Engine/Scene/Private/TransformSystem.cpp` now uses per-call engine `Array`/`HashMap` storage again, with parent lookup keyed by full `ECS::Entity`.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+	- Focused launch-and-close probe exited cleanly after rebuild and logged `[5/12] Renderer shutdown`, `[3/12] Platform shutdown`, and `[EditorApp] Shutdown complete`.
+
+---
+
+## TODO - Editor Exit Hang Regression (2026-05-25)
+
+### Plan
+- [x] Reproduce the exit hang with a focused launch-and-close probe and identify the last shutdown log marker.
+- [x] Patch the renderer shutdown path so post-ImGui cleanup does not call into dead ImGui Vulkan texture state.
+- [x] Validate with the same focused exit probe and a `GenesisEditor` build, then record the regression lesson.
+
+### Review
+- Root cause: `Renderer::Shutdown()` destroys the ImGui Vulkan backend and descriptor pool before later cleanup helpers finish releasing cached runtime-texture descriptor handles. `TeardownBindlessDemo()` and runtime texture refresh paths still called `ImGui_ImplVulkan_RemoveTexture()` on those stale handles after `ShutdownImGui()`, which can leave editor exit stuck inside renderer teardown.
+- Fix: renderer cleanup now clears cached ImGui texture handles without calling `ImGui_ImplVulkan_RemoveTexture()` once `imguiInitialized` is false. Live ImGui paths still remove and recreate descriptors normally while the backend is active.
+- Validation:
+	- `cmake --build build --config Debug --target GenesisEditor` succeeded.
+	- Focused launch-and-close probe exited cleanly and the captured log now advances past `ImGui shutdown` to `[5/12] Renderer shutdown`, `[3/12] Platform shutdown`, and `[EditorApp] Shutdown complete`.
+
+## TODO - Flow Graph and Animation Graph Undo/Redo (2026-06-XX)
+
+### Plan
+- [x] Explore existing undo infrastructure (UndoRedoSystem, EditorCommand, terrain/foliage commands)
+- [x] Add BeforeGraphEditCallback to UniversalGraphEditor for pre-mutation snapshot capture
+- [x] Wire BeforeGraphEditCallback and fix MarkGraphChanged at all mutation sites in UniversalGraphEditor.cpp
+- [x] Add per-document UndoRedoSystem to FlowGraphDocument; implement FlowGraphNodeGraphEditCommand
+- [x] Wire SetBeforeGraphEditCallback + updated SetGraphChangedCallback in FlowGraphPanel constructor
+- [x] Implement node-drag undo tracking in DrawCanvas()
+- [x] Add per-panel UndoRedoSystem to AnimationGraphPanel; implement AnimGraphEditCommand
+- [x] Wire undo capture at: create state, delete state, create transition (state click), delete transition from state inspector, delete transition from transition inspector
+- [x] Implement ApplyUndoAnimSnapshot, cache registry+entity in DrawContent
+- [x] Gate global ProcessShortcuts Ctrl+Z/Y when flow/anim graph panels own focus
+- [x] Build validated: GenesisEditor.exe compiled successfully
+
+### Review
+- Snapshot-based undo (full NodeGraph copy per edit; full AnimatorStateMachine + AnimationGraphAsset + positions copy per edit).
+- FlowGraphDocument holds `std::unique_ptr<UndoRedoSystem>` (not by value) because UndoRedoSystem is non-copyable and non-moveable.
+- BeforeGraphEditCallback fires before all structural mutations in UniversalGraphEditor; GraphChangedCallback commits the undo entry if !m_undoInhibit && m_undoHasPendingBefore && !isDraggingNodes.
+- Node-move undo is handled separately via drag-start/drag-end detection in DrawCanvas.
+- m_undoHasPendingBefore is reset at start of DrawCanvas() each frame to discard stale captures from no-op mutations (e.g. Alt+click with no links to remove).
+- m_undoInhibit flag prevents re-capture during undo/redo replay.
+
+---
+
+
+
+### Plan
+- [x] Trace why `Add World Rotation` executes but applies no rotation in play mode.
+- [x] Patch `.gscript` pin serialization so multi-word pin names survive save/load.
+- [x] Keep the loader backward-compatible with legacy unquoted pin lines.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+
+### Review
+- Root cause: Flow Graph runtime reloads `.gscript` assets from disk on play, but `FlowScriptGraphIO` serialized pin names as whitespace-delimited tokens. Pins such as `Delta Rotation`, `Angle Degrees`, `Action Name`, and `Parameter Name` were truncated on load, so runtime lookups by exact pin name failed and nodes silently fell back to default/identity behavior.
+- `FlowScriptGraphIO` now writes quoted pin names, bumps the file version to `2`, and loads both the new quoted format and legacy unquoted lines by reconstructing the pin name from the serialized payload.
+- This restores `Add World Rotation` and other Flow Graph nodes with spaced pin names without changing runtime execution math.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - Flow Graph Rotation Pin Euler Authoring Fix (2026-05-25)
+
+### Plan
+- [x] Compare flow-graph rotation pin editing against the fixed transform inspector rotation workflow.
+- [x] Cache Euler display state per graph rotation pin in both the inline canvas widget and the side inspector.
+- [x] Apply authored Euler edits as quaternion deltas instead of absolute Euler recomposition.
+- [x] Preserve continuity when converting quaternion storage back to Euler display.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+
+### Review
+- Root cause: Flow Graph `Rotation` pin widgets decomposed quaternion storage to Euler every frame and immediately recomposed while the same widget was being edited. That feedback loop made authored defaults for `Set Rotation Quaternion` and additive quaternion nodes drift, snap, or appear unresponsive.
+- `UniversalGraphEditor` and `FlowGraphPanel` now cache Euler display state per rotation pin, resync only when the underlying quaternion value changes externally, choose the continuity-preserving equivalent Euler triple when redisplaying quaternion storage, and apply user edits as quaternion deltas with stable yaw-axis handling instead of rebuilding the full quaternion from the edited Euler triple.
+- Runtime rotation evaluation stays quaternion-native, so the fix adds no per-frame play-mode cost.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - CharacterTest Skeletal Mesh Disappears (2026-05-25)
+
+### Plan
+- [x] Check animation/skeletal regression lessons and CharacterTest scene component wiring.
+- [x] Trace skeletal render submission prerequisites: mesh binding, pose validity, transform hierarchy, and skinning upload.
+- [x] Patch the transform hierarchy cache so parent resolution respects full ECS entity identity.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+- [x] Add a regression lesson for transform parent cache identity.
+
+### Review
+- Root cause candidate: the optimized transform hierarchy evaluator used an index-addressed cache for parent lookup but did not verify the parent entity generation. In scene clone/reload/play flows, a child skeletal mesh can resolve a stale same-index entity as its parent, producing the wrong world matrix and culling/render placement.
+- The hierarchy cache now stores the full `ECS::Entity` for each index slot and accepts a parent lookup only when the cached entity exactly matches the parent reference from the current evaluator call.
+- Both hierarchy-depth calculation and world-matrix propagation use the full identity check.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - VSync Multi-Monitor Refresh Pacing Fix (2026-05-25)
+
+### Plan
+- [x] Read the existing VSync/monitor-switch notes and renderer present path.
+- [x] Patch renderer pacing so explicit refresh-rate sleeps only apply when the active present mode needs CPU pacing.
+- [x] Reset pacing history consistently on VSync/present-mode changes.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+- [x] Add a regression lesson for FIFO versus mailbox pacing.
+
+### Review
+- Root cause: the mailbox VSync pacing path always scheduled another full refresh delay when a frame was already late. On a 180 Hz monitor, a frame that took longer than 5.56 ms could become `render time + 5.56 ms`, which lands near the reported ~80 FPS range.
+- The renderer now applies explicit CPU refresh pacing only for mailbox present mode. FIFO/FIFO_RELAXED are left to the presentation engine.
+- Mailbox pacing now sleeps only when the renderer is ahead of the next refresh target; late frames skip the extra sleep and resume from the current frame boundary.
+- VSync toggles and monitor/refresh switches now use one shared pacing-history reset helper.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded.
+
+---
+
+## TODO - Flow Graph Runtime Hot-Path Parse Fix (2026-05-25)
+
+### Plan
+- [x] Trace the remaining Flow Script Event Update cost after the existing graph/link caches.
+- [x] Make node type parsing allocation-free so runtime execution does not construct metadata vectors per node.
+- [x] Cache parsed node types in the Visual Script runtime context and use that cache from exec/value evaluation.
+- [x] Validate with a focused `cmake --build build --config Debug --target GenesisEditor` build.
+- [x] Update regression lessons/review notes with the hot-path parsing contract.
+
+### Review
+- Root cause: cached Event Update dispatch still called `ParseFlowScriptNodeType()` from exec and value evaluation. That parser built full node metadata with owned strings/vectors for every enum candidate, so a simple math graph could allocate repeatedly every frame.
+- `ParseFlowScriptNodeType()` now uses an allocation-free static type-id table.
+- `VisualScriptSystem` now resolves each node's `FlowScriptNodeType` once during graph registration and reuses the cached enum during exec/value evaluation.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated `EditorApp.cpp` `[[nodiscard]]` warnings remain.
+
+---
+
+## TODO - Editor Physics Body Frame Cost Fix (2026-05-25)
+
+### Plan
+- [x] Trace edit-mode and play-mode physics paths from `EditorApp` into `PhysicsSystem`, broadphase, and collider visualization.
+- [x] Patch the broadphase so unchanged worlds reuse candidate pairs and moved colliders refresh cached bounds/version even when they stay in the same grid cells.
+- [x] Add a selected-only collider visualization fast path so edit-mode outlines do not scan every collider when only selected entities are requested.
+- [x] Validate with a focused `GenesisEditor` build.
+- [x] Update regression lessons with the hot-path caching contract.
+
+### Review
+- Root cause: physics broadphase candidate generation was coupled to every rebuild, so each fixed update paid to re-emit and deduplicate pairs even when collider grid membership had not changed. Moved colliders also failed to refresh cached bounds/version if they stayed inside the same grid cells.
+- Broadphase now keeps state refresh separate from candidate-list rebuilds, reuses candidates for unchanged membership, refreshes same-cell bounds/version, and filters static/static pairs out of simulation candidates.
+- Editor selected-only collider outlines now iterate selected entities directly instead of querying every collider.
+- Validation: `cmake --build build --config Debug --target GenesisEditor` succeeded. Existing unrelated `[[nodiscard]]` warnings in `EditorApp.cpp` and an unused-function warning in `PhysicsQueries.cpp` remain.
+
+---
+
 ## TODO - Flow Graph Event Update Frame Cost Fix (2026-05-25)
 
 ### Plan

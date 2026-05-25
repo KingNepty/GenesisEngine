@@ -12,6 +12,7 @@
 #include <Genesis/Physics/PhysicsBroadphase.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
 #include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Physics/PhysicsSystem.h>
 #include <Genesis/Core/Math/MathCommon.h>
 #include <Genesis/Core/Log/Log.h>
 
@@ -80,6 +81,13 @@ struct MouseLookState
 };
 
 static std::unordered_map<u64, MouseLookState> s_mouseLookByCamera;
+static f32 s_groundedClock = 0.0f;
+static std::unordered_map<u64, f32> s_lastGroundedTime;
+static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
+static std::unordered_map<u64, f32> s_jumpImpulseRemaining;
+#if defined(_DEBUG)
+static std::unordered_map<u64, f32> s_lastLoggedCameraYaw;
+#endif
 
 struct CharacterCapsuleShape
 {
@@ -760,6 +768,18 @@ static void TryPushDynamicBody(ECS::Registry& registry,
 
 } // namespace
 
+void ClearCharacterControllerState()
+{
+    s_mouseLookByCamera.clear();
+    s_groundedClock = 0.0f;
+    s_lastGroundedTime.clear();
+    s_lastGroundHitLogSignature.clear();
+    s_jumpImpulseRemaining.clear();
+#if defined(_DEBUG)
+    s_lastLoggedCameraYaw.clear();
+#endif
+}
+
 void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt)
 {
     ECS::Registry* registry = world.GetRegistry();
@@ -768,13 +788,6 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
         return;
     }
 
-    static f32 s_groundedClock = 0.0f;
-    static std::unordered_map<u64, f32> s_lastGroundedTime;
-    static std::unordered_map<u64, u64> s_lastGroundHitLogSignature;
-    static std::unordered_map<u64, f32> s_jumpImpulseRemaining;
-#if defined(_DEBUG)
-    static std::unordered_map<u64, f32> s_lastLoggedCameraYaw;
-#endif
     s_groundedClock += fixedDt;
 
     const auto* moveForward = world.InputActions().FindAction(StringId("Move.Forward"));
@@ -795,7 +808,13 @@ void CharacterControllerSystem::OnFixedUpdate(Gameplay::GameplayWorld& world, f3
             fixedDt);
     }
 
-    s_characterQueryBroadphase.Rebuild(*registry);
+    static u64 s_lastCharacterBroadphaseFrame = 0;
+    const u64 physicsFrame = GetPhysicsFrameCounter();
+    if (physicsFrame != s_lastCharacterBroadphaseFrame)
+    {
+        s_characterQueryBroadphase.Rebuild(*registry);
+        s_lastCharacterBroadphaseFrame = physicsFrame;
+    }
     BeginQueryBroadphaseContext(&s_characterQueryBroadphase);
 
     ECS::Query<ECS::Write<Scene::TransformComponent>,

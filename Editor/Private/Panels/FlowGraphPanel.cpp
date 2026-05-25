@@ -6,14 +6,17 @@
 #include <Genesis/Core/Log/Log.h>
 #include <Genesis/Core/String/StringView.h>
 #include <Genesis/Editor/FontAwesomeIcons.h>
+#include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Scene/NodeGraph.h>
 #include <Genesis/Scene/FlowScriptGraphIO.h>
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 #include <windows.h>
 #include <commdlg.h>
@@ -33,6 +36,31 @@ static constexpr f32 kBottomMinHeight = 60.0f;
 static constexpr f32 kToolbarHeight = 32.0f;
 static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TYPE";
 
+struct FlowGraphNodeGraphEditCommand final : EditorCommand
+{
+    FlowGraphPanel* panel = nullptr;
+    char filePath[512] = {};
+    Scene::NodeGraph before{};
+    Scene::NodeGraph after{};
+
+    void Execute() override { panel->ApplyUndoGraphSnapshot(filePath, after); }
+    void Undo()    override { panel->ApplyUndoGraphSnapshot(filePath, before); }
+};
+
+struct RotationPinEditState
+{
+    Quat cachedRotation = Quat::Identity();
+    Vec3 cachedEulerDegrees = Vec3::Zero();
+    bool hasCachedValue = false;
+};
+
+static std::unordered_map<u64, RotationPinEditState> s_rotationPinEditStates{};
+
+[[nodiscard]] u64 PackGraphId(Asset::AssetID id)
+{
+    return (static_cast<u64>(id.high) << 32u) ^ static_cast<u64>(id.low);
+}
+
 [[nodiscard]] Quat NormalizeRotationForUi(Quat rotation)
 {
     if (rotation.LengthSquared() < kSmallEpsilon)
@@ -43,13 +71,58 @@ static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TY
     return rotation.Normalized();
 }
 
-[[nodiscard]] Vec3 RotationToEulerDegrees(Quat rotation)
+[[nodiscard]] f32 NormalizeDegreesForDisplay(f32 degrees)
+{
+    f32 normalized = std::fmod(degrees + 180.0f, 360.0f);
+    if (normalized < 0.0f)
+    {
+        normalized += 360.0f;
+    }
+
+    return normalized - 180.0f;
+}
+
+[[nodiscard]] f32 WrappedDeltaDegreesForDisplay(f32 from, f32 to)
+{
+    return NormalizeDegreesForDisplay(to - from);
+}
+
+[[nodiscard]] f32 EulerDistanceForDisplay(Vec3 a, Vec3 b)
+{
+    const f32 dx = WrappedDeltaDegreesForDisplay(a.x, b.x);
+    const f32 dy = WrappedDeltaDegreesForDisplay(a.y, b.y);
+    const f32 dz = WrappedDeltaDegreesForDisplay(a.z, b.z);
+    return std::fabs(dx) + std::fabs(dy) + std::fabs(dz);
+}
+
+[[nodiscard]] Vec3 ChooseDisplayEulerDegrees(Quat rotation, const Vec3* continuityHint)
 {
     f32 pitch = 0.0f;
     f32 yaw = 0.0f;
     f32 roll = 0.0f;
     NormalizeRotationForUi(rotation).ToEuler(pitch, yaw, roll);
-    return Vec3(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+
+    const Vec3 primaryEulerDegrees(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+    const Vec3 alternateEulerDegrees(
+        NormalizeDegreesForDisplay(primaryEulerDegrees.x + 180.0f),
+        NormalizeDegreesForDisplay(180.0f - primaryEulerDegrees.y),
+        NormalizeDegreesForDisplay(primaryEulerDegrees.z + 180.0f));
+
+    if (continuityHint != nullptr)
+    {
+        const f32 primaryDistance = EulerDistanceForDisplay(*continuityHint, primaryEulerDegrees);
+        const f32 alternateDistance = EulerDistanceForDisplay(*continuityHint, alternateEulerDegrees);
+        return (alternateDistance < primaryDistance) ? alternateEulerDegrees : primaryEulerDegrees;
+    }
+
+    const f32 primarySpill = std::fabs(primaryEulerDegrees.x) + std::fabs(primaryEulerDegrees.z);
+    const f32 alternateSpill = std::fabs(alternateEulerDegrees.x) + std::fabs(alternateEulerDegrees.z);
+    return (alternateSpill < primarySpill) ? alternateEulerDegrees : primaryEulerDegrees;
+}
+
+[[nodiscard]] Vec3 RotationToEulerDegrees(Quat rotation)
+{
+    return ChooseDisplayEulerDegrees(rotation, nullptr);
 }
 
 [[nodiscard]] Quat EulerDegreesToRotation(Vec3 eulerDegrees)
@@ -59,6 +132,45 @@ static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TY
             DegToRad(eulerDegrees.x),
             DegToRad(eulerDegrees.y),
             DegToRad(eulerDegrees.z)));
+}
+
+[[nodiscard]] Quat ApplyEulerDeltaToRotation(Quat currentRotation, Vec3 fromEulerDegrees, Vec3 toEulerDegrees)
+{
+    const f32 deltaPitchDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.x, toEulerDegrees.x);
+    const f32 deltaYawDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.y, toEulerDegrees.y);
+    const f32 deltaRollDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.z, toEulerDegrees.z);
+
+    Quat newRotation = NormalizeRotationForUi(currentRotation);
+
+    if (std::fabs(deltaYawDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaYaw = Quat::FromAxisAngle(Vec3::Up(), DegToRad(deltaYawDegrees));
+        newRotation = Quat(deltaYaw * newRotation);
+    }
+
+    if (std::fabs(deltaPitchDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaPitch = Quat::FromAxisAngle(Vec3::Right(), DegToRad(deltaPitchDegrees));
+        newRotation = Quat(newRotation * deltaPitch);
+    }
+
+    if (std::fabs(deltaRollDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaRoll = Quat::FromAxisAngle(Vec3::Forward(), DegToRad(deltaRollDegrees));
+        newRotation = Quat(newRotation * deltaRoll);
+    }
+
+    return NormalizeRotationForUi(newRotation);
+}
+
+void SyncRotationPinEditState(RotationPinEditState& state, Asset::AssetID pinId, Quat rotation)
+{
+    const Quat normalizedRotation = NormalizeRotationForUi(rotation);
+    const Vec3* continuityHint = state.hasCachedValue ? &state.cachedEulerDegrees : nullptr;
+    state.cachedRotation = normalizedRotation;
+    state.cachedEulerDegrees = ChooseDisplayEulerDegrees(normalizedRotation, continuityHint);
+    state.hasCachedValue = true;
+    s_rotationPinEditStates[PackGraphId(pinId)] = state;
 }
 
 [[nodiscard]] bool ContainsIgnoreCase(const char* text, const char* search)
@@ -317,9 +429,43 @@ FlowGraphPanel::FlowGraphPanel()
         return OnGetNodeStyle(nodeTypeId);
     });
 
+    m_editor.SetBeforeGraphEditCallback([this]()
+    {
+        FlowGraphDocument* doc = ActiveDocument();
+        if (!doc || m_undoInhibit || m_undoHasPendingBefore)
+        {
+            return;
+        }
+        m_undoPendingBefore = doc->graph.graph;
+        m_undoHasPendingBefore = true;
+    });
+
     m_editor.SetGraphChangedCallback([this]()
     {
-        MarkActiveDocumentModified(true);
+        FlowGraphDocument* doc = ActiveDocument();
+        if (!doc)
+        {
+            return;
+        }
+        doc->modified = true;
+        doc->needsValidation = true;
+
+        if (!m_undoInhibit && m_undoHasPendingBefore)
+        {
+            // Do not commit while the user is actively dragging a node — wait until the drag ends.
+            const bool isDraggingNodes = doc->editorState.draggedNodeId.IsValid()
+                                      && !doc->editorState.dragStartPinId.IsValid();
+            if (!isDraggingNodes)
+            {
+                auto* cmd = new FlowGraphNodeGraphEditCommand{};
+                cmd->panel = this;
+                std::strncpy(cmd->filePath, doc->filePath, sizeof(cmd->filePath) - 1);
+                cmd->before = std::move(m_undoPendingBefore);
+                cmd->after  = doc->graph.graph;
+                doc->undoRedo->Execute(cmd);
+                m_undoHasPendingBefore = false;
+            }
+        }
     });
 
     m_editor.SetCanRenameNodeCallback([](const Scene::GraphNode& node)
@@ -1051,10 +1197,24 @@ void FlowGraphPanel::DrawNodeInspector()
                                 {
                                     char label[64];
                                     std::snprintf(label, sizeof(label), "%s##pinrotation_%zu", pin.name.c_str(), i);
-                                    Vec3 eulerDegrees = RotationToEulerDegrees(pin.pinRotation);
+                                    RotationPinEditState& editState = s_rotationPinEditStates[PackGraphId(pin.id)];
+                                    const Quat normalizedRotation = NormalizeRotationForUi(pin.pinRotation);
+                                    if (!editState.hasCachedValue
+                                        || !normalizedRotation.ApproxEqual(editState.cachedRotation, kSmallEpsilon))
+                                    {
+                                        SyncRotationPinEditState(editState, pin.id, normalizedRotation);
+                                    }
+
+                                    Vec3 eulerDegrees = editState.cachedEulerDegrees;
                                     if (ImGui::InputFloat3(label, &eulerDegrees.x))
                                     {
-                                        pin.pinRotation = EulerDegreesToRotation(eulerDegrees);
+                                        pin.pinRotation = ApplyEulerDeltaToRotation(
+                                            editState.cachedRotation,
+                                            editState.cachedEulerDegrees,
+                                            eulerDegrees);
+                                        editState.cachedEulerDegrees = eulerDegrees;
+                                        editState.cachedRotation = NormalizeRotationForUi(pin.pinRotation);
+                                        editState.hasCachedValue = true;
                                         MarkActiveDocumentModified(false);
                                     }
                                     break;
@@ -1223,7 +1383,98 @@ void FlowGraphPanel::DrawCanvas()
         return;
     }
 
+    // Discard any unclaimed before-snapshot from the previous frame (no-op mutation).
+    m_undoHasPendingBefore = false;
+
+    m_graphCanvasFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+
+    // Node-move undo: capture graph state when a drag begins.
+    const bool isDraggingNow = doc->editorState.draggedNodeId.IsValid()
+                             && !doc->editorState.dragStartPinId.IsValid();
+    if (isDraggingNow && !m_undoWasDraggingNodes && !m_undoInhibit)
+    {
+        m_undoNodeMoveBefore = doc->graph.graph;
+    }
+
     m_editor.Draw(doc->graph.graph, doc->editorState);
+
+    // Node-move undo: commit when drag ends.
+    const bool isDraggingAfter = doc->editorState.draggedNodeId.IsValid()
+                              && !doc->editorState.dragStartPinId.IsValid();
+    if (m_undoWasDraggingNodes && !isDraggingAfter && !m_undoInhibit)
+    {
+        bool anyMoved = false;
+        for (const Scene::GraphNode& nodeAfter : doc->graph.graph.nodes)
+        {
+            for (const Scene::GraphNode& nodeBefore : m_undoNodeMoveBefore.nodes)
+            {
+                if (nodeBefore.id == nodeAfter.id
+                    && (std::abs(nodeBefore.position.x - nodeAfter.position.x) > 0.01f
+                        || std::abs(nodeBefore.position.y - nodeAfter.position.y) > 0.01f))
+                {
+                    anyMoved = true;
+                    break;
+                }
+            }
+            if (anyMoved) break;
+        }
+        if (anyMoved)
+        {
+            auto* cmd = new FlowGraphNodeGraphEditCommand{};
+            cmd->panel = this;
+            std::strncpy(cmd->filePath, doc->filePath, sizeof(cmd->filePath) - 1);
+            cmd->before = std::move(m_undoNodeMoveBefore);
+            cmd->after  = doc->graph.graph;
+            doc->undoRedo->Execute(cmd);
+        }
+    }
+    m_undoWasDraggingNodes = isDraggingAfter;
+
+    // Ctrl+Z / Ctrl+Y when the graph canvas has focus.
+    if (m_graphCanvasFocused && !ImGui::GetIO().WantTextInput)
+    {
+        const bool ctrl = ImGui::GetIO().KeyCtrl;
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
+        {
+            if (ImGui::GetIO().KeyShift) { doc->undoRedo->Redo(); }
+            else                          { doc->undoRedo->Undo(); }
+        }
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        {
+            doc->undoRedo->Redo();
+        }
+    }
+}
+
+FlowGraphDocument* FlowGraphPanel::FindDocumentByPath(const char* filePath)
+{
+    if (filePath == nullptr)
+    {
+        return nullptr;
+    }
+    for (FlowGraphDocument& doc : m_documents)
+    {
+        if (std::strcmp(doc.filePath, filePath) == 0)
+        {
+            return &doc;
+        }
+    }
+    return nullptr;
+}
+
+void FlowGraphPanel::ApplyUndoGraphSnapshot(const char* filePath, const Scene::NodeGraph& snapshot)
+{
+    FlowGraphDocument* doc = FindDocumentByPath(filePath);
+    if (doc == nullptr)
+    {
+        return;
+    }
+    m_undoInhibit = true;
+    doc->graph.graph = snapshot;
+    doc->editorState.selectedNodes.clear();
+    doc->modified = true;
+    doc->needsValidation = true;
+    m_undoInhibit = false;
 }
 
 void FlowGraphPanel::AppendSequenceOutputPin(Scene::GraphNode& node)

@@ -8,9 +8,9 @@
 #include <Genesis/Scene/ActiveComponent.h>
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Physics/PhysicsQueries.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -30,6 +30,14 @@ static constexpr f32 kPositionalCorrectionPercent = 0.8f;
 static constexpr f32 kPositionalCorrectionSlop = 0.01f;
 static constexpr f32 kGroundedRelativeSpeedThreshold = 0.1f;
 static constexpr f32 kVelocityRestClamp = 0.01f;
+
+static u64 s_physicsFrameCounter = 0;
+}
+
+u64 GetPhysicsFrameCounter()
+{
+    return s_physicsFrameCounter;
+}
 
 struct BodyPresentationPose
 {
@@ -219,7 +227,6 @@ static void ApplyContactFrictionTorque(PhysicsBodyComponent& body,
     body.angularVelocity -= rollSpin * rollingFactor;
     body.angularVelocity -= spinAroundNormal * torsionalFactor;
 }
-}
 
 void RestorePhysicsBodySimulationTransforms(ECS::Registry& registry)
 {
@@ -306,6 +313,7 @@ void PhysicsSystem::Initialize()
 
 void PhysicsSystem::Shutdown()
 {
+    ClearQueryCaches();
     GEN_LOG_INFO(kLogCategory, "[PhysicsSystem] Shutdown");
 }
 
@@ -314,18 +322,33 @@ void PhysicsSystem::Update(
     ECS::Registry& registry,
     [[maybe_unused]] ECS::CommandBuffer& commandBuffer)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
     m_contacts.clear();
+
+    // Cache active-in-hierarchy results so deeply nested entities avoid
+    // redundant parent-chain walks across the integration/resolution passes.
+    Core::Memory::Allocator* allocator = registry.GetAllocator();
+    HashMap<ECS::Entity, bool, ECS::EntityHash> activeCache(allocator);
+    auto isActiveInHierarchy = [&](ECS::Entity entity) -> bool
+    {
+        const bool* cached = activeCache.Find(entity);
+        if (cached != nullptr)
+        {
+            return *cached;
+        }
+        const bool active = Scene::IsEntityActiveInHierarchy(entity, registry);
+        activeCache.Insert(entity, active);
+        return active;
+    };
 
     // Integrate only entities that have both a body and a collider.
     ECS::Query<ECS::Write<Scene::TransformComponent>, ECS::Write<PhysicsBodyComponent>, ECS::Read<ColliderComponent>> integrationQuery(registry);
     integrationQuery.ForEachWithEntity(
-        [&registry, deltaTime](ECS::Entity entity,
+        [&registry, deltaTime, &isActiveInHierarchy](ECS::Entity entity,
                                Scene::TransformComponent& tx,
                                PhysicsBodyComponent& body,
                                [[maybe_unused]] const ColliderComponent& collider)
     {
-        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        if (!isActiveInHierarchy(entity))
         {
             return;
         }
@@ -380,6 +403,7 @@ void PhysicsSystem::Update(
 
     // Detect contacts after integration so resolution uses up-to-date positions.
     m_broadphase.Rebuild(registry);
+    ++s_physicsFrameCounter;
     for (const BroadphaseCandidate& candidate : m_broadphase.Candidates())
     {
         const Scene::TransformComponent* txA = registry.TryGetComponent<Scene::TransformComponent>(candidate.a);
@@ -407,9 +431,9 @@ void PhysicsSystem::Update(
 
     // Anti-jitter: clamp tiny residual velocities after contact resolution.
     ECS::Query<ECS::Write<PhysicsBodyComponent>> restClampQuery(registry);
-    restClampQuery.ForEachWithEntity([&registry](ECS::Entity entity, PhysicsBodyComponent& body)
+    restClampQuery.ForEachWithEntity([&registry, &isActiveInHierarchy](ECS::Entity entity, PhysicsBodyComponent& body)
     {
-        if (!Scene::IsEntityActiveInHierarchy(entity, registry))
+        if (!isActiveInHierarchy(entity))
         {
             return;
         }
@@ -430,17 +454,6 @@ void PhysicsSystem::Update(
     });
 
     UpdateSleepStates(deltaTime, registry);
-
-    static u32 s_physicsFrames = 0;
-    static f64 s_physicsMs = 0.0;
-    ++s_physicsFrames;
-    s_physicsMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-    if (s_physicsFrames >= 120u)
-    {
-       
-        s_physicsFrames = 0;
-        s_physicsMs = 0.0;
-    }
 }
 
 void PhysicsSystem::ResolveContacts([[maybe_unused]] f32 deltaTime, ECS::Registry& registry)

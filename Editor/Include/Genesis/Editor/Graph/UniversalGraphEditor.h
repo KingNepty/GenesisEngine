@@ -48,6 +48,7 @@ public:
                                                                                 Scene::GraphPinDirection sourceDirection)>;
     using BreakPinCallback = std::function<void(Asset::AssetID pinId, const Vec2& graphPosition)>;
     using ReconstructPinCallback = std::function<void(Asset::AssetID pinId, u32 axisIndex, const Vec2& graphPosition)>;
+    using BeforeGraphEditCallback = std::function<void()>;
 
     void SetCreateNodeCallback(CreateNodeCallback callback);
     void SetRenameNodeCallback(RenameNodeCallback callback);
@@ -60,6 +61,7 @@ public:
     void SetPinDragPaletteProvider(PinDragPaletteProvider callback);
     void SetBreakPinCallback(BreakPinCallback callback);
     void SetReconstructPinCallback(ReconstructPinCallback callback);
+    void SetBeforeGraphEditCallback(BeforeGraphEditCallback callback);
 
     void SetNodePalette(Span<const NodePaletteEntry> palette);
     void SetGridStep(f32 step);
@@ -139,6 +141,7 @@ private:
     PinDragPaletteProvider m_getPinDragPalette{};
     BreakPinCallback m_onBreakPin{};
     ReconstructPinCallback m_onReconstructPin{};
+    BeforeGraphEditCallback m_onBeforeGraphEdit{};
 
     std::vector<NodePaletteEntry> m_palette{};
     f32 m_gridStep = 24.0f;

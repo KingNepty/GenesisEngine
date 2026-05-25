@@ -2,6 +2,84 @@
 
 ---
 
+### Scene/Transform - Hierarchy Evaluation Must Not Use Static Cross-Registry Buffers
+
+WRONG:
+Optimizing transform hierarchy evaluation with static `std::vector` lookup buffers and a whole-function `!anyDirty` early return. Static buffers can retain cross-registry state assumptions, violate engine container/lifetime rules, and the coarse early-out can skip hierarchy refresh work needed after editor/runtime registry transitions.
+
+CORRECT:
+Use per-call engine-owned containers for transform evaluation, key parent lookup by full `ECS::Entity`, and let the depth-ordered pass decide per-transform whether `dirty` or parent propagation requires recomputation.
+
+RULE:
+Transform hierarchy evaluation must be registry-local and full-entity keyed. Do not introduce static mutable lookup buffers or whole-evaluator dirty early-outs in the transform system.
+
+---
+
+### Editor - UndoRedoSystem Cannot Be Stored By Value in Vector Elements
+
+WRONG:
+Adding `UndoRedoSystem undoRedo{}` as a plain value member of a struct that is stored in a `std::vector` (e.g. `FlowGraphDocument`). UndoRedoSystem has deleted copy and no move operations (user-declared destructor + deleted copy = implicitly suppressed move). The vector cannot resize or move-insert documents.
+
+CORRECT:
+Store `std::unique_ptr<UndoRedoSystem> undoRedo = std::make_unique<UndoRedoSystem>();` in the document struct. unique_ptr is moveable, so the vector can grow and emplace without needing UndoRedoSystem to be copyable or moveable itself.
+
+RULE:
+Any non-copyable, non-moveable system member that must live inside a vector element must be wrapped in unique_ptr. Check for deleted copy ops (= delete) and user-declared destructors on large system classes before embedding them by value.
+
+---
+
+### Editor - Flow Graph and Animation Graph Undo Architecture
+
+WRONG:
+Capturing a "before" snapshot in BeforeGraphEditCallback but not having any safeguard against stale captures when a mutation is a no-op (e.g. Alt+click on a pin with no links). The pending snapshot leaks into the next real mutation, causing incorrect undo history.
+
+CORRECT:
+Reset m_undoHasPendingBefore to false at the START of DrawCanvas() each frame, before calling m_editor.Draw(). This discards any unclaimed snapshot from the previous frame. Since BeforeGraphEditCallback and GraphChangedCallback both execute inside the same Draw() call, a legitimate mutation will always complete its pair (capture → commit) within the same frame.
+
+RULE:
+For frame-synchronous undo capture (pre/post snapshot within the same frame's Draw call), always reset the "pending capture" flag at the start of the frame so no-op mutations do not corrupt the undo history. The reset is safe because real mutations pair their before/after capture within the same Draw() frame.
+
+---
+
+
+
+WRONG:
+Applying an extra monitor-refresh sleep whenever VSync is enabled, regardless of swapchain present mode, and scheduling another full refresh delay after a frame that already missed the refresh interval. On high-refresh monitors this can compound render time plus sleep time and collapse a 180 Hz output toward half-rate or worse.
+
+CORRECT:
+Only apply explicit CPU refresh pacing for present modes that need it, such as mailbox. FIFO/FIFO_RELAXED are already presentation-engine paced. For mailbox pacing, sleep only when the renderer is ahead of the next refresh target; if a frame is already late, skip the sleep and resume pacing from the current frame boundary.
+
+RULE:
+VSync pacing is a present-mode contract. Never layer app-side frame sleeps on top of FIFO present, and never add a full refresh delay after a late mailbox frame.
+
+---
+
+### Scene/Transform - Parent Lookup Caches Need Full Entity Identity
+
+WRONG:
+Caching transform parent lookups by `ECS::Entity::index` only. After scene clone, reload, undo/redo, or entity reuse, a parent reference can share an index with a different generation, causing children such as skeletal mesh render children to inherit the wrong world transform or culling bounds.
+
+CORRECT:
+Any transform hierarchy cache that uses an index-addressed acceleration table must also store and compare the full `ECS::Entity` value before accepting a parent hit, and verify the cache slot belongs to the current evaluator call. Stale or generation-mismatched entries must be treated as missing parents.
+
+RULE:
+ECS entity identity is index plus generation. Transform parent caches must never resolve hierarchy links from index alone.
+
+---
+
+### Physics/Broadphase - Stable Worlds Must Reuse Candidate Lists
+
+WRONG:
+Rebuilding and deduplicating broadphase candidate pairs every fixed update, even when collider grid membership and simulation-body participation have not changed, and failing to refresh cached bounds/version when a collider moves inside the same grid cells.
+
+CORRECT:
+Keep collider world data and broadphase entity state current, but regenerate candidate pairs only when grid/global membership or simulation participation changes. When bounds change inside the same cells, update cached bounds/version immediately and only dirty global-pair filtering when global colliders are involved. Editor selected-only collider outlines should iterate selected entities directly instead of scanning every collider.
+
+RULE:
+Physics/editor hot paths must distinguish state refresh from candidate-list rebuilds. Unchanged broadphase membership reuses candidates, static/static pairs stay out of simulation candidates, and selected-only debug visualization must scale with selection count.
+
+---
+
 ### Runtime/Flow Graph - Event Update Execution Must Be Cached And Bounded
 
 WRONG:
@@ -12,6 +90,19 @@ Build per-entity Flow Script runtime lookup tables when the graph is registered,
 
 RULE:
 Flow Graph Event Update is a hot path. Runtime execution must avoid authored-graph linear scans where stable caches are available, and every per-frame exec chain must have a bounded step budget to prevent runaway cycles.
+
+---
+
+### Runtime/Flow Graph - Node Type Parsing Must Stay Out Of The Hot Path
+
+WRONG:
+Parsing Flow Script node type strings during Event Update by constructing full node metadata records, including owned strings and pin vectors. Even tiny math graphs can allocate repeatedly during play-mode execution.
+
+CORRECT:
+Resolve type-id strings with an allocation-free lookup, cache each node's parsed `FlowScriptNodeType` when the graph is registered, and execute runtime nodes from cached enum values.
+
+RULE:
+Flow Script runtime evaluation must not construct editor/authoring metadata in per-frame exec or value paths. Parse authored strings at load/register boundaries and keep hot-path dispatch enum-based.
 
 ---
 
@@ -1300,6 +1391,20 @@ Deserialized editor worlds must be finalized immediately at the load seam; do no
 ---
 
 
+### Rendering/Editor - ImGui Texture Removal Must Not Outlive The Backend
+
+WRONG:
+Calling `ImGui_ImplVulkan_RemoveTexture()` from late renderer cleanup after `ShutdownImGui()` has already destroyed the ImGui Vulkan backend and descriptor pool. Cached runtime/editor texture handles can then hang or misbehave during editor exit while renderer teardown is still in progress.
+
+CORRECT:
+Only remove ImGui Vulkan texture descriptors while the ImGui backend is initialized. After `ShutdownImGui()`, cleanup should just clear cached descriptor handles and continue releasing the underlying Vulkan resources.
+
+RULE:
+Renderer shutdown must treat ImGui descriptor removal as a live-backend operation. Do not call ImGui Vulkan texture APIs after the ImGui backend or descriptor pool has been shut down.
+
+---
+
+
 ### Physics - Mesh Triangle World Cache Transform Contract
 
 WRONG:
@@ -1608,6 +1713,34 @@ RULE:
 Inspector transform rotation editing must avoid per-frame quaternion->Euler->quaternion feedback loops and absolute Euler writeback near singularities; use cached Euler display + quaternion delta writes with stable yaw-axis handling.
 
 Inspector Euler display must preserve axis intent across equivalent Euler solutions; avoid presenting mathematically equivalent but misleading axis-spill triples for single-axis rotations.
+
+---
+
+
+### Editor/Flow Graph - Rotation Pin Euler Feedback Contract
+
+❌ WRONG:
+Decomposing `Rotation` pin quaternion defaults to Euler every graph frame, then recomposing while the same Flow Graph pin widget is being edited. Quaternion setter and additive-rotation nodes can look broken because the authored default drifts or snaps under the cursor.
+
+✅ CORRECT:
+Cache Euler display state per `Rotation` pin while the widget is active, only resync the cached display when the stored quaternion changes externally, choose the continuity-preserving equivalent Euler triple when converting quaternion storage back to UI degrees, and apply authored Euler edits as quaternion deltas with stable yaw-axis handling instead of absolute Euler recomposition.
+
+RULE:
+Flow Graph `Rotation` pin editing must avoid per-frame quaternion->Euler->quaternion feedback loops and absolute Euler writeback near singularities. Keep quaternion storage authoritative and runtime quaternion-native, but present/edit pin defaults through cached Euler display values plus quaternion-delta writes with continuity-preserving remapping.
+
+---
+
+
+### Scene/Flow Graph - Multi-Word Pin Names Must Round-Trip Through .gscript
+
+❌ WRONG:
+Serializing Flow Graph pin names as plain whitespace-delimited tokens in `.gscript`. Multi-word pins such as `Delta Rotation`, `Angle Degrees`, `Action Name`, and `Parameter Name` reload with truncated names, so runtime exact-name lookups fail and nodes fall back to default values or identity rotations.
+
+✅ CORRECT:
+Serialize pin names in a format that preserves spaces, and keep the loader backward-compatible so previously saved graphs still recover the full pin name from legacy lines when possible.
+
+RULE:
+Flow Graph runtime resolves pins by exact authored name. `.gscript` pin serialization must preserve multi-word names losslessly across save/load, or any node with spaced pin labels will execute with missing inputs.
 
 ---
 

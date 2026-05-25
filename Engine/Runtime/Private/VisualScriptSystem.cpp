@@ -19,9 +19,13 @@
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 #include <Genesis/Scene/VisualScriptComponent.h>
 #include <Genesis/Scene/FlowScriptGraphIO.h>
+#include <Genesis/Physics/PhysicsComponents.h>
+#include <Genesis/Scene/ParticleSystemComponent.h>
+#include <Genesis/Scene/LightComponent.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -273,6 +277,7 @@ u64 VisualScriptSystem::PackEntity(ECS::Entity entity)
 void VisualScriptSystem::BuildRuntimeCache(EntityRuntimeContext& ctx)
 {
     ctx.nodesById.clear();
+    ctx.nodeTypesById.clear();
     ctx.pinsById.clear();
     ctx.outputPinByInputPin.clear();
     ctx.inputPinByOutputPin.clear();
@@ -291,13 +296,17 @@ void VisualScriptSystem::BuildRuntimeCache(EntityRuntimeContext& ctx)
 
     Scene::NodeGraph& nodeGraph = ctx.graph->graph;
     ctx.nodesById.reserve(nodeGraph.nodes.size());
+    ctx.nodeTypesById.reserve(nodeGraph.nodes.size());
     ctx.pinsById.reserve(nodeGraph.nodes.size() * 4u);
     ctx.outputPinByInputPin.reserve(nodeGraph.links.size());
     ctx.inputPinByOutputPin.reserve(nodeGraph.links.size());
 
     for (Scene::GraphNode& node : nodeGraph.nodes)
     {
-        ctx.nodesById[NodeRuntimeKey(node.id)] = &node;
+        const u64 nodeKey = NodeRuntimeKey(node.id);
+        ctx.nodesById[nodeKey] = &node;
+        const Scene::FlowScriptNodeType nodeType = Scene::ParseFlowScriptNodeType(node.type);
+        ctx.nodeTypesById[nodeKey] = nodeType;
 
         for (Scene::GraphPin& input : node.inputs)
         {
@@ -308,7 +317,7 @@ void VisualScriptSystem::BuildRuntimeCache(EntityRuntimeContext& ctx)
             ctx.pinsById[NodeRuntimeKey(output.id)] = &output;
         }
 
-        switch (Scene::ParseFlowScriptNodeType(node.type))
+        switch (nodeType)
         {
             case Scene::FlowScriptNodeType::EventStart:
                 ctx.startEventNodes.push_back(&node);
@@ -375,6 +384,12 @@ Scene::GraphNode* VisualScriptSystem::FindCachedNode(EntityRuntimeContext& ctx, 
 {
     const auto it = ctx.nodesById.find(NodeRuntimeKey(nodeId));
     return (it != ctx.nodesById.end()) ? it->second : nullptr;
+}
+
+Scene::FlowScriptNodeType VisualScriptSystem::FindCachedNodeType(EntityRuntimeContext& ctx, const Scene::GraphNode& node)
+{
+    const auto it = ctx.nodeTypesById.find(NodeRuntimeKey(node.id));
+    return (it != ctx.nodeTypesById.end()) ? it->second : Scene::ParseFlowScriptNodeType(node.type);
 }
 
 Scene::GraphPin* VisualScriptSystem::FindCachedPin(EntityRuntimeContext& ctx, Asset::AssetID pinId)
@@ -681,7 +696,7 @@ void VisualScriptSystem::ExecuteExecChain(EntityRuntimeContext& ctx,
             return;
         }
 
-        const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(currentNode->type);
+        const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, *currentNode);
 
         switch (type)
         {
@@ -1337,6 +1352,237 @@ void VisualScriptSystem::ExecuteExecChain(EntityRuntimeContext& ctx,
                 break;
             }
 
+            case Scene::FlowScriptNodeType::FlipFlop:
+            {
+                EntityRuntimeContext::NodeRuntimeState& state = GetNodeState(ctx, currentNode->id);
+                state.flipFlopIsA = !state.flipFlopIsA;
+                if (state.flipFlopIsA)
+                {
+                    currentNode = GetExecTargetFromOutputName(ctx, graph, *currentNode, "A", &currentInputPinId);
+                }
+                else
+                {
+                    currentNode = GetExecTargetFromOutputName(ctx, graph, *currentNode, "B", &currentInputPinId);
+                }
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::ForLoop:
+            {
+                Scene::GraphPin* startPin = FindInputPin(*currentNode, "Start");
+                Scene::GraphPin* endPin   = FindInputPin(*currentNode, "End");
+                const i32 start = (startPin != nullptr)
+                    ? static_cast<i32>(EvaluateFloatInput(ctx, graph, startPin->id, entity, registry))
+                    : 0;
+                const i32 end = (endPin != nullptr)
+                    ? static_cast<i32>(EvaluateFloatInput(ctx, graph, endPin->id, entity, registry))
+                    : 0;
+
+                EntityRuntimeContext::NodeRuntimeState& loopState = GetNodeState(ctx, currentNode->id);
+                for (i32 i = start; i < end; ++i)
+                {
+                    loopState.forLoopCurrentIndex = static_cast<f32>(i);
+                    Asset::AssetID loopBodyInputPinId{};
+                    Scene::GraphNode* loopBodyNode = GetExecTargetFromOutputName(ctx, graph, *currentNode, "Loop Body", &loopBodyInputPinId);
+                    if (loopBodyNode != nullptr)
+                    {
+                        ExecuteExecChain(ctx, graph, loopBodyNode, loopBodyInputPinId, entity, registry, dt);
+                    }
+                    if (ctx.remainingExecSteps == 0u)
+                    {
+                        return;
+                    }
+                }
+                currentNode = GetExecTargetFromOutputName(ctx, graph, *currentNode, "Completed", &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetEntityActive:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* activePin = FindInputPin(*currentNode, "Active");
+                const bool active = (activePin != nullptr)
+                    ? EvaluateBoolInput(ctx, graph, activePin->id, entity, registry)
+                    : true;
+
+                Scene::ActiveComponent* activeComp = registry.TryGetComponent<Scene::ActiveComponent>(target);
+                if (activeComp != nullptr)
+                {
+                    activeComp->active = active;
+                }
+                else if (active)
+                {
+                    registry.AddComponent<Scene::ActiveComponent>(target);
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetVelocity:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* velPin = FindInputPin(*currentNode, "Velocity");
+                if (velPin != nullptr)
+                {
+                    const Vec3 vel = EvaluateVec3Input(ctx, graph, velPin->id, entity, registry);
+                    Physics::PhysicsBodyComponent* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(target);
+                    if (body != nullptr)
+                    {
+                        body->velocity = vel.Glm();
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::AddVelocity:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* deltaPin = FindInputPin(*currentNode, "Delta");
+                if (deltaPin != nullptr)
+                {
+                    const Vec3 delta = EvaluateVec3Input(ctx, graph, deltaPin->id, entity, registry);
+                    Physics::PhysicsBodyComponent* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(target);
+                    if (body != nullptr)
+                    {
+                        body->velocity += delta.Glm();
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetHealth:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* valuePin = FindInputPin(*currentNode, "Value");
+                if (valuePin != nullptr)
+                {
+                    const f32 value = EvaluateFloatInput(ctx, graph, valuePin->id, entity, registry);
+                    Gameplay::HealthComponent* health = registry.TryGetComponent<Gameplay::HealthComponent>(target);
+                    if (health != nullptr)
+                    {
+                        health->current = Clamp(value, 0.0f, health->max);
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::ApplyDamage:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* damagePin = FindInputPin(*currentNode, "Damage");
+                if (damagePin != nullptr)
+                {
+                    const f32 damage = EvaluateFloatInput(ctx, graph, damagePin->id, entity, registry);
+                    Gameplay::HealthComponent* health = registry.TryGetComponent<Gameplay::HealthComponent>(target);
+                    if (health != nullptr)
+                    {
+                        health->current = std::max(0.0f, health->current - damage);
+                        if (health->current <= 0.0f)
+                        {
+                            Asset::AssetID deathInputPinId{};
+                            Scene::GraphNode* deathNode = GetExecTargetFromOutputName(ctx, graph, *currentNode, "On Death", &deathInputPinId);
+                            if (deathNode != nullptr)
+                            {
+                                ExecuteExecChain(ctx, graph, deathNode, deathInputPinId, entity, registry, dt);
+                            }
+                        }
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetParticleSystemPlaying:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* playingPin = FindInputPin(*currentNode, "Playing");
+                const bool playing = (playingPin != nullptr)
+                    ? EvaluateBoolInput(ctx, graph, playingPin->id, entity, registry)
+                    : true;
+                Scene::ParticleSystemComponent* particles = registry.TryGetComponent<Scene::ParticleSystemComponent>(target);
+                if (particles != nullptr)
+                {
+                    particles->playing = playing;
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetLightIntensity:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* intensityPin = FindInputPin(*currentNode, "Intensity");
+                if (intensityPin != nullptr)
+                {
+                    const f32 intensity = std::max(0.0f, EvaluateFloatInput(ctx, graph, intensityPin->id, entity, registry));
+                    if (Scene::PointLightComponent* pt = registry.TryGetComponent<Scene::PointLightComponent>(target))
+                    {
+                        pt->intensity = intensity;
+                    }
+                    else if (Scene::DirectionalLightComponent* dir = registry.TryGetComponent<Scene::DirectionalLightComponent>(target))
+                    {
+                        dir->intensity = intensity;
+                    }
+                    else if (Scene::SpotLightComponent* spot = registry.TryGetComponent<Scene::SpotLightComponent>(target))
+                    {
+                        spot->intensity = intensity;
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
+            case Scene::FlowScriptNodeType::SetLightColor:
+            {
+                Scene::GraphPin* entityPin = FindInputPin(*currentNode, "Entity");
+                const ECS::Entity target = (entityPin != nullptr)
+                    ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                    : entity;
+                Scene::GraphPin* colorPin = FindInputPin(*currentNode, "Color");
+                if (colorPin != nullptr)
+                {
+                    const Vec3 color = EvaluateVec3Input(ctx, graph, colorPin->id, entity, registry);
+                    if (Scene::PointLightComponent* pt = registry.TryGetComponent<Scene::PointLightComponent>(target))
+                    {
+                        pt->color = color;
+                    }
+                    else if (Scene::DirectionalLightComponent* dir = registry.TryGetComponent<Scene::DirectionalLightComponent>(target))
+                    {
+                        dir->color = color;
+                    }
+                    else if (Scene::SpotLightComponent* spot = registry.TryGetComponent<Scene::SpotLightComponent>(target))
+                    {
+                        spot->color = color;
+                    }
+                }
+                currentNode = GetNextExecNode(ctx, graph, currentNode, &currentInputPinId);
+                break;
+            }
+
             default:
             {
                 // Data-only nodes should not appear in exec chains
@@ -1589,7 +1835,7 @@ f32 VisualScriptSystem::EvaluateFloatNode(EntityRuntimeContext& ctx,
                                            ECS::Registry& registry,
                                            const char* outputPinName)
 {
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -1840,6 +2086,183 @@ f32 VisualScriptSystem::EvaluateFloatNode(EntityRuntimeContext& ctx,
             return state->value;
         }
 
+        case Scene::FlowScriptNodeType::Abs:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return std::abs(x);
+        }
+
+        case Scene::FlowScriptNodeType::Min:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const f32 a = (aPin != nullptr) ? EvaluateFloatInput(ctx, graph, aPin->id, entity, registry) : 0.0f;
+            const f32 b = (bPin != nullptr) ? EvaluateFloatInput(ctx, graph, bPin->id, entity, registry) : 0.0f;
+            return std::min(a, b);
+        }
+
+        case Scene::FlowScriptNodeType::Max:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const f32 a = (aPin != nullptr) ? EvaluateFloatInput(ctx, graph, aPin->id, entity, registry) : 0.0f;
+            const f32 b = (bPin != nullptr) ? EvaluateFloatInput(ctx, graph, bPin->id, entity, registry) : 0.0f;
+            return std::max(a, b);
+        }
+
+        case Scene::FlowScriptNodeType::Clamp:
+        {
+            Scene::GraphPin* valuePin = FindInputPin(node, "Value");
+            Scene::GraphPin* minPin   = FindInputPin(node, "Min");
+            Scene::GraphPin* maxPin   = FindInputPin(node, "Max");
+            const f32 value  = (valuePin != nullptr) ? EvaluateFloatInput(ctx, graph, valuePin->id, entity, registry) : 0.0f;
+            const f32 minVal = (minPin   != nullptr) ? EvaluateFloatInput(ctx, graph, minPin->id,   entity, registry) : 0.0f;
+            const f32 maxVal = (maxPin   != nullptr) ? EvaluateFloatInput(ctx, graph, maxPin->id,   entity, registry) : 1.0f;
+            return Clamp(value, minVal, maxVal);
+        }
+
+        case Scene::FlowScriptNodeType::Sin:
+        {
+            Scene::GraphPin* degPin = FindInputPin(node, "Degrees");
+            const f32 deg = (degPin != nullptr) ? EvaluateFloatInput(ctx, graph, degPin->id, entity, registry) : 0.0f;
+            return std::sin(DegToRad(deg));
+        }
+
+        case Scene::FlowScriptNodeType::Cos:
+        {
+            Scene::GraphPin* degPin = FindInputPin(node, "Degrees");
+            const f32 deg = (degPin != nullptr) ? EvaluateFloatInput(ctx, graph, degPin->id, entity, registry) : 0.0f;
+            return std::cos(DegToRad(deg));
+        }
+
+        case Scene::FlowScriptNodeType::Sqrt:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return (x >= 0.0f) ? std::sqrt(x) : 0.0f;
+        }
+
+        case Scene::FlowScriptNodeType::Pow:
+        {
+            Scene::GraphPin* basePin = FindInputPin(node, "Base");
+            Scene::GraphPin* expPin  = FindInputPin(node, "Exp");
+            const f32 base = (basePin != nullptr) ? EvaluateFloatInput(ctx, graph, basePin->id, entity, registry) : 0.0f;
+            const f32 exp  = (expPin  != nullptr) ? EvaluateFloatInput(ctx, graph, expPin->id,  entity, registry) : 1.0f;
+            return std::pow(base, exp);
+        }
+
+        case Scene::FlowScriptNodeType::Modulo:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const f32 a = (aPin != nullptr) ? EvaluateFloatInput(ctx, graph, aPin->id, entity, registry) : 0.0f;
+            const f32 b = (bPin != nullptr) ? EvaluateFloatInput(ctx, graph, bPin->id, entity, registry) : 1.0f;
+            return (std::abs(b) > 1e-6f) ? std::fmod(a, b) : 0.0f;
+        }
+
+        case Scene::FlowScriptNodeType::Round:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return std::round(x);
+        }
+
+        case Scene::FlowScriptNodeType::Floor:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return std::floor(x);
+        }
+
+        case Scene::FlowScriptNodeType::Ceil:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return std::ceil(x);
+        }
+
+        case Scene::FlowScriptNodeType::NegateFloat:
+        {
+            Scene::GraphPin* xPin = FindInputPin(node, "X");
+            const f32 x = (xPin != nullptr) ? EvaluateFloatInput(ctx, graph, xPin->id, entity, registry) : 0.0f;
+            return -x;
+        }
+
+        case Scene::FlowScriptNodeType::Dot:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx, graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx, graph, bPin->id, entity, registry) : Vec3::Zero();
+            return a.Dot(b);
+        }
+
+        case Scene::FlowScriptNodeType::VectorLength:
+        {
+            Scene::GraphPin* vecPin = FindInputPin(node, "Vector");
+            const Vec3 v = (vecPin != nullptr) ? EvaluateVec3Input(ctx, graph, vecPin->id, entity, registry) : Vec3::Zero();
+            return v.Length();
+        }
+
+        case Scene::FlowScriptNodeType::Distance:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx, graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx, graph, bPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 diff = b - a;
+            return diff.Length();
+        }
+
+        case Scene::FlowScriptNodeType::LiteralInt:
+        {
+            // Integer value stored as float in the output pin
+            Scene::GraphPin* valuePin = FindOutputPin(node, "Value");
+            return (valuePin != nullptr) ? std::floor(valuePin->pinFloat) : 0.0f;
+        }
+
+        case Scene::FlowScriptNodeType::FloatToInt:
+        {
+            Scene::GraphPin* valuePin = FindInputPin(node, "Value");
+            const f32 value = (valuePin != nullptr) ? EvaluateFloatInput(ctx, graph, valuePin->id, entity, registry) : 0.0f;
+            return static_cast<f32>(static_cast<i32>(value));
+        }
+
+        case Scene::FlowScriptNodeType::IntToFloat:
+        {
+            Scene::GraphPin* valuePin = FindInputPin(node, "Value");
+            return (valuePin != nullptr) ? EvaluateFloatInput(ctx, graph, valuePin->id, entity, registry) : 0.0f;
+        }
+
+        case Scene::FlowScriptNodeType::BoolToFloat:
+        {
+            Scene::GraphPin* valuePin = FindInputPin(node, "Value");
+            const bool value = (valuePin != nullptr) ? EvaluateBoolInput(ctx, graph, valuePin->id, entity, registry) : false;
+            return value ? 1.0f : 0.0f;
+        }
+
+        case Scene::FlowScriptNodeType::ForLoop:
+        {
+            // Returns the current iteration index stored during exec-chain evaluation
+            return GetNodeState(ctx, node.id).forLoopCurrentIndex;
+        }
+
+        case Scene::FlowScriptNodeType::GetHealth:
+        {
+            Scene::GraphPin* entityPin = FindInputPin(node, "Entity");
+            const ECS::Entity target = (entityPin != nullptr)
+                ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                : entity;
+            const Gameplay::HealthComponent* health = registry.TryGetComponent<Gameplay::HealthComponent>(target);
+            if (health == nullptr) { return 0.0f; }
+            if (outputPinName != nullptr && std::strcmp(outputPinName, "Max") == 0)
+            {
+                return health->max;
+            }
+            return health->current;
+        }
+
         default:
             return 0.0f;
     }
@@ -1851,7 +2274,7 @@ bool VisualScriptSystem::EvaluateBoolNode(EntityRuntimeContext& ctx,
                                            ECS::Entity entity,
                                            ECS::Registry& registry)
 {
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -1929,6 +2352,22 @@ bool VisualScriptSystem::EvaluateBoolNode(EntityRuntimeContext& ctx,
             return cc->grounded;
         }
 
+        case Scene::FlowScriptNodeType::GetEntityActive:
+        {
+            Scene::GraphPin* entityPin = FindInputPin(node, "Entity");
+            const ECS::Entity target = (entityPin != nullptr)
+                ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                : entity;
+            const Scene::ActiveComponent* activeComp = registry.TryGetComponent<Scene::ActiveComponent>(target);
+            return (activeComp != nullptr) ? activeComp->active : true;
+        }
+
+        case Scene::FlowScriptNodeType::FlipFlop:
+        {
+            // "Is A" output pin — reflects the current state after the last flip
+            return GetNodeState(ctx, node.id).flipFlopIsA;
+        }
+
         default:
             return false;
     }
@@ -1940,7 +2379,7 @@ Vec3 VisualScriptSystem::EvaluateVec3Node(EntityRuntimeContext& ctx,
                                             ECS::Entity entity,
                                             ECS::Registry& registry)
 {
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -2067,6 +2506,78 @@ Vec3 VisualScriptSystem::EvaluateVec3Node(EntityRuntimeContext& ctx,
             return Vec3(x, y, z);
         }
 
+        case Scene::FlowScriptNodeType::AddVector:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx, graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx, graph, bPin->id, entity, registry) : Vec3::Zero();
+            return a + b;
+        }
+
+        case Scene::FlowScriptNodeType::SubtractVector:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx, graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx, graph, bPin->id, entity, registry) : Vec3::Zero();
+            return a - b;
+        }
+
+        case Scene::FlowScriptNodeType::ScaleVector:
+        {
+            Scene::GraphPin* vecPin   = FindInputPin(node, "Vector");
+            Scene::GraphPin* scalePin = FindInputPin(node, "Scale");
+            const Vec3 vec   = (vecPin   != nullptr) ? EvaluateVec3Input(ctx,  graph, vecPin->id,   entity, registry) : Vec3::Zero();
+            const f32  scale = (scalePin != nullptr) ? EvaluateFloatInput(ctx, graph, scalePin->id, entity, registry) : 1.0f;
+            return vec * scale;
+        }
+
+        case Scene::FlowScriptNodeType::NegateVector:
+        {
+            Scene::GraphPin* vecPin = FindInputPin(node, "Vector");
+            const Vec3 v = (vecPin != nullptr) ? EvaluateVec3Input(ctx, graph, vecPin->id, entity, registry) : Vec3::Zero();
+            return -v;
+        }
+
+        case Scene::FlowScriptNodeType::LerpVector:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            Scene::GraphPin* tPin = FindInputPin(node, "T");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx,  graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx,  graph, bPin->id, entity, registry) : Vec3::Zero();
+            const f32  t = (tPin != nullptr) ? EvaluateFloatInput(ctx, graph, tPin->id, entity, registry) : 0.0f;
+            return a + (b - a) * Clamp(t, 0.0f, 1.0f);
+        }
+
+        case Scene::FlowScriptNodeType::Cross:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const Vec3 a = (aPin != nullptr) ? EvaluateVec3Input(ctx, graph, aPin->id, entity, registry) : Vec3::Zero();
+            const Vec3 b = (bPin != nullptr) ? EvaluateVec3Input(ctx, graph, bPin->id, entity, registry) : Vec3::Zero();
+            return a.Cross(b);
+        }
+
+        case Scene::FlowScriptNodeType::NormalizeVector:
+        {
+            Scene::GraphPin* vecPin = FindInputPin(node, "Vector");
+            const Vec3 v = (vecPin != nullptr) ? EvaluateVec3Input(ctx, graph, vecPin->id, entity, registry) : Vec3::Zero();
+            return v.NormalizedSafe();
+        }
+
+        case Scene::FlowScriptNodeType::GetVelocity:
+        {
+            Scene::GraphPin* entityPin = FindInputPin(node, "Entity");
+            const ECS::Entity target = (entityPin != nullptr)
+                ? EvaluateObjectInput(ctx, graph, entityPin->id, entity, registry)
+                : entity;
+            const Physics::PhysicsBodyComponent* body = registry.TryGetComponent<Physics::PhysicsBodyComponent>(target);
+            if (body == nullptr) { return Vec3::Zero(); }
+            return Vec3(body->velocity.x, body->velocity.y, body->velocity.z);
+        }
+
         default:
             return Vec3::Zero();
     }
@@ -2078,7 +2589,7 @@ Quat VisualScriptSystem::EvaluateRotationNode(EntityRuntimeContext& ctx,
                                               ECS::Entity entity,
                                               ECS::Registry& registry)
 {
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -2208,6 +2719,15 @@ Quat VisualScriptSystem::EvaluateRotationNode(EntityRuntimeContext& ctx,
             return MakeLookAtRotation(from, target, up);
         }
 
+        case Scene::FlowScriptNodeType::QuaternionInverse:
+        {
+            Scene::GraphPin* rotPin = FindInputPin(node, "Rotation");
+            const Quat q = (rotPin != nullptr)
+                ? EvaluateRotationInput(ctx, graph, rotPin->id, entity, registry)
+                : Quat::Identity();
+            return NormalizeRotationSafe(glm::inverse(q.Glm()));
+        }
+
         default:
             return Quat::Identity();
     }
@@ -2248,7 +2768,7 @@ ECS::Entity VisualScriptSystem::EvaluateObjectNode(EntityRuntimeContext& ctx,
 {
     (void)ctx;
     (void)graph;
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -2272,6 +2792,36 @@ ECS::Entity VisualScriptSystem::EvaluateObjectNode(EntityRuntimeContext& ctx,
                 }
             });
             return result;
+        }
+
+        case Scene::FlowScriptNodeType::GetEntityByName:
+        {
+            Scene::GraphPin* namePin = FindInputPin(node, "Name");
+            if (namePin == nullptr) { return ECS::Entity::Invalid(); }
+            const std::string searchName = EvaluateStringInput(ctx, graph, namePin->id, selfEntity, registry);
+            if (searchName.empty()) { return ECS::Entity::Invalid(); }
+
+            ECS::Query<ECS::Read<Scene::NameComponent>> nameQuery(registry);
+            ECS::Entity result = ECS::Entity::Invalid();
+            nameQuery.ForEachWithEntity([&](ECS::Entity e, const Scene::NameComponent& nameComp)
+            {
+                if (!result.IsValid() && nameComp.name == searchName)
+                {
+                    result = e;
+                }
+            });
+            return result;
+        }
+
+        case Scene::FlowScriptNodeType::GetParentEntity:
+        {
+            Scene::GraphPin* entityPin = FindInputPin(node, "Entity");
+            const ECS::Entity target = (entityPin != nullptr)
+                ? EvaluateObjectInput(ctx, graph, entityPin->id, selfEntity, registry)
+                : selfEntity;
+            const Scene::TransformComponent* tx = registry.TryGetComponent<Scene::TransformComponent>(target);
+            if (tx == nullptr || !tx->parent.IsValid()) { return ECS::Entity::Invalid(); }
+            return tx->parent;
         }
 
         default:
@@ -2315,7 +2865,7 @@ std::string VisualScriptSystem::EvaluateStringNode(EntityRuntimeContext& ctx,
     (void)ctx;
     (void)graph;
     (void)entity;
-    const Scene::FlowScriptNodeType type = Scene::ParseFlowScriptNodeType(node.type);
+    const Scene::FlowScriptNodeType type = FindCachedNodeType(ctx, node);
 
     switch (type)
     {
@@ -2334,6 +2884,24 @@ std::string VisualScriptSystem::EvaluateStringNode(EntityRuntimeContext& ctx,
                 return nameComp->name;
             }
             return {};
+        }
+
+        case Scene::FlowScriptNodeType::AppendString:
+        {
+            Scene::GraphPin* aPin = FindInputPin(node, "A");
+            Scene::GraphPin* bPin = FindInputPin(node, "B");
+            const std::string a = (aPin != nullptr) ? EvaluateStringInput(ctx, graph, aPin->id, entity, registry) : std::string{};
+            const std::string b = (bPin != nullptr) ? EvaluateStringInput(ctx, graph, bPin->id, entity, registry) : std::string{};
+            return a + b;
+        }
+
+        case Scene::FlowScriptNodeType::FloatToString:
+        {
+            Scene::GraphPin* valuePin = FindInputPin(node, "Value");
+            const f32 value = (valuePin != nullptr) ? EvaluateFloatInput(ctx, graph, valuePin->id, entity, registry) : 0.0f;
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.3f", value);
+            return std::string(buf);
         }
 
         default:

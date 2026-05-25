@@ -116,6 +116,72 @@ enum class FlowScriptNodeType : u8
     GetWorldRight,
     GetWorldUp,
     PrintString,
+
+    // Flow control
+    FlipFlop,
+    ForLoop,
+
+    // Math float
+    Abs,
+    Min,
+    Max,
+    Clamp,
+    Sin,
+    Cos,
+    Sqrt,
+    Pow,
+    Modulo,
+    Round,
+    Floor,
+    Ceil,
+    NegateFloat,
+
+    // Math vector
+    AddVector,
+    SubtractVector,
+    ScaleVector,
+    NegateVector,
+    LerpVector,
+    Dot,
+    Cross,
+    VectorLength,
+    Distance,
+    NormalizeVector,
+
+    // Math quaternion
+    QuaternionInverse,
+
+    // Literal / Conversion
+    LiteralInt,
+    FloatToInt,
+    IntToFloat,
+    BoolToFloat,
+    AppendString,
+    FloatToString,
+
+    // Entity management
+    SetEntityActive,
+    GetEntityActive,
+    GetEntityByName,
+    GetParentEntity,
+
+    // Physics body
+    GetVelocity,
+    SetVelocity,
+    AddVelocity,
+
+    // Gameplay
+    GetHealth,
+    SetHealth,
+    ApplyDamage,
+
+    // Particles
+    SetParticleSystemPlaying,
+
+    // Lighting
+    SetLightIntensity,
+    SetLightColor,
+
     Count,
 };
 

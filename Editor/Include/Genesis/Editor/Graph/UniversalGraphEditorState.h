@@ -42,6 +42,7 @@ struct UniversalGraphEditorState
     bool pendingFrameAll = false;
     bool snapEnabled = false;
     bool showMinimap = true;
+    bool dragNodeAltDisconnect = false;
     f32 snapStep = 16.0f;
 };
 

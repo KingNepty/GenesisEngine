@@ -734,6 +734,13 @@ struct ProceduralGrassComputePushConstants
     }
 }
 
+[[nodiscard]] bool PresentModeNeedsCpuRefreshPacing(VkPresentModeKHR mode)
+{
+    // Mailbox is tear-free but does not naturally block to the refresh cadence.
+    // FIFO/FIFO_RELAXED are already paced by the presentation engine.
+    return mode == VK_PRESENT_MODE_MAILBOX_KHR;
+}
+
 [[nodiscard]] f32 HaltonSequence(u32 index, u32 base)
 {
     f32 result = 0.0f;
@@ -1245,6 +1252,15 @@ struct Renderer::Impl
     [[nodiscard]] bool EnsureSceneMeshResident(const BindlessMeshResidentDesc& mesh,
                                                u32& outCacheIndex);
     void InvalidateSceneMeshResident(u64 meshKey);
+
+    void ResetPresentPacingHistory()
+    {
+        presentedFpsEwma = 0.0f;
+        presentIntervalCount = 0u;
+        presentIntervalCursor = 0u;
+        hasLastPresentTime = false;
+        hasNextPacedFrameTime = false;
+    }
 
     void RecordSceneDrawCommand(u32 logicalDrawCount = 1u)
     {
@@ -2819,11 +2835,7 @@ bool Renderer::BeginFrame()
         m_impl->monitorSwitchCooldownFrames == 0u)
     {
         // Drop pacing history when output timing domain changes.
-        m_impl->presentedFpsEwma = 0.0f;
-        m_impl->presentIntervalCount = 0u;
-        m_impl->presentIntervalCursor = 0u;
-        m_impl->hasLastPresentTime = false;
-        m_impl->hasNextPacedFrameTime = false;
+        m_impl->ResetPresentPacingHistory();
         m_impl->monitorSwitchCooldownFrames = 30u;
         (void)swapchain.Recreate(m_width, m_height);
         return false;
@@ -3166,9 +3178,11 @@ void Renderer::EndFrame()
         m_impl->hasLastPresentTime = true;
         ++m_impl->presentedFrames;
 
-        // Explicit monitor-refresh pacing for mailbox-driven VSync behavior.
-        // This keeps VSync caps aligned to the active output refresh.
-        if (swapchain.IsVSyncEnabled() && m_impl->activeMonitorRefreshHz > 1.0f)
+        // Explicit monitor-refresh pacing is only for mailbox-driven VSync.
+        // FIFO present modes are already refresh-paced by the presentation engine.
+        if (swapchain.IsVSyncEnabled() &&
+            PresentModeNeedsCpuRefreshPacing(swapchain.Info().presentMode) &&
+            m_impl->activeMonitorRefreshHz > 1.0f)
         {
             using Clock = std::chrono::steady_clock;
             const f64 frameIntervalMs = 1000.0 / static_cast<f64>(m_impl->activeMonitorRefreshHz);
@@ -3183,20 +3197,26 @@ void Renderer::EndFrame()
             else
             {
                 m_impl->nextPacedFrameTime += frameInterval;
-                if (m_impl->nextPacedFrameTime < now)
-                {
-                    m_impl->nextPacedFrameTime = now + frameInterval;
-                }
             }
 
-            auto remaining = m_impl->nextPacedFrameTime - Clock::now();
-            if (remaining > std::chrono::microseconds(300))
+            const auto paceNow = Clock::now();
+            if (m_impl->nextPacedFrameTime <= paceNow)
             {
-                std::this_thread::sleep_for(remaining - std::chrono::microseconds(200));
+                // The frame was already slower than the monitor interval. Do not add
+                // another full refresh delay; resume from the current frame boundary.
+                m_impl->nextPacedFrameTime = paceNow;
             }
-            while (Clock::now() < m_impl->nextPacedFrameTime)
+            else
             {
-                std::this_thread::yield();
+                auto remaining = m_impl->nextPacedFrameTime - paceNow;
+                if (remaining > std::chrono::milliseconds(2))
+                {
+                    std::this_thread::sleep_for(remaining - std::chrono::milliseconds(1));
+                }
+                while (Clock::now() < m_impl->nextPacedFrameTime)
+                {
+                    std::this_thread::yield();
+                }
             }
         }
         else
@@ -3308,7 +3328,7 @@ void Renderer::SetVSyncEnabled(bool enabled)
     }
 
     m_impl->swapchain.SetVSyncEnabled(enabled);
-    m_impl->hasNextPacedFrameTime = false;
+    m_impl->ResetPresentPacingHistory();
     (void)m_impl->swapchain.Recreate(m_width, m_height);
 }
 
@@ -4865,7 +4885,10 @@ void Renderer::TeardownBindlessDemo()
 
         if (entry.imguiDesc != VK_NULL_HANDLE)
         {
-            ImGui_ImplVulkan_RemoveTexture(entry.imguiDesc);
+            if (m_impl->imguiInitialized)
+            {
+                ImGui_ImplVulkan_RemoveTexture(entry.imguiDesc);
+            }
             entry.imguiDesc = VK_NULL_HANDLE;
         }
         if (entry.textureIndex != kInvalidIndex)
@@ -5442,7 +5465,10 @@ bool Renderer::UpdateRuntimeTextureRgba8(u32 textureIndex,
 
     if (entry->imguiDesc != VK_NULL_HANDLE)
     {
-        ImGui_ImplVulkan_RemoveTexture(entry->imguiDesc);
+        if (m_impl->imguiInitialized)
+        {
+            ImGui_ImplVulkan_RemoveTexture(entry->imguiDesc);
+        }
         entry->imguiDesc = VK_NULL_HANDLE;
 
         if (m_impl->imguiInitialized && m_impl->viewportSampler != VK_NULL_HANDLE)
@@ -5881,7 +5907,10 @@ bool Renderer::UpdateRuntimeTextureR16Snorm(u32 textureIndex,
 
     if (entry->imguiDesc != VK_NULL_HANDLE)
     {
-        ImGui_ImplVulkan_RemoveTexture(entry->imguiDesc);
+        if (m_impl->imguiInitialized)
+        {
+            ImGui_ImplVulkan_RemoveTexture(entry->imguiDesc);
+        }
         entry->imguiDesc = VK_NULL_HANDLE;
 
         if (m_impl->imguiInitialized && m_impl->viewportSampler != VK_NULL_HANDLE)

@@ -6,10 +6,8 @@
 #include <Genesis/Scene/TransformSystem.h>
 #include <Genesis/Physics/PhysicsComponents.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
-#include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 
 namespace Genesis::Physics
@@ -17,7 +15,15 @@ namespace Genesis::Physics
 
 namespace
 {
-static constexpr auto kLogCategory = Core::Log::Category::Physics;
+[[nodiscard]] bool BoundsApproxEqual(const AABB& a, const AABB& b)
+{
+    return a.min.ApproxEqual(b.min) && a.max.ApproxEqual(b.max);
+}
+
+[[nodiscard]] bool IsSimulationBody(const PhysicsBodyComponent* body)
+{
+    return body != nullptr && !IsStaticBody(*body);
+}
 }
 
 UniformGridBroadphase::CellKey UniformGridBroadphase::ToCell(const Vec3& worldPoint) const
@@ -160,10 +166,8 @@ usize UniformGridBroadphase::CellRangeVolume(const CellRange& range) const
 
 void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
-
-    m_candidates.clear();
     m_staleEntities.clear();
+    bool pairsDirty = false;
 
     for (const auto& [entity, state] : m_entityStates)
     {
@@ -176,6 +180,7 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
                 RemoveEntityFromRange(entity, state.range);
             }
             m_staleEntities.push_back(entity);
+            pairsDirty = true;
         }
     }
     for (ECS::Entity entity : m_staleEntities)
@@ -183,11 +188,15 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
         m_entityStates.erase(entity);
     }
 
+    const bool hadGlobalEntities = !m_globalEntities.empty();
+
     ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<PhysicsColliderComponent>> query(registry);
-    query.ForEachWithEntity([this, &registry](ECS::Entity entity,
+    query.ForEachWithEntity([this, &registry, &pairsDirty, hadGlobalEntities](ECS::Entity entity,
                                               const Scene::TransformComponent& tx,
                                               PhysicsColliderComponent& collider)
     {
+        const bool participatesInSimulation = IsSimulationBody(registry.TryGetComponent<PhysicsBodyComponent>(entity));
+
         if (!Scene::IsEntityActiveInHierarchy(entity, registry))
         {
             auto existing = m_entityStates.find(entity);
@@ -198,8 +207,26 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
                     RemoveEntityFromRange(entity, existing->second.range);
                 }
                 m_entityStates.erase(existing);
+                pairsDirty = true;
             }
             return;
+        }
+
+        // Skip entities whose transform version hasn't changed since last rebuild.
+        // Their cell range (or global status) and world bounds are still valid.
+        const auto existing = m_entityStates.find(entity);
+        if (existing != m_entityStates.end())
+        {
+            if (existing->second.participatesInSimulation != participatesInSimulation)
+            {
+                existing->second.participatesInSimulation = participatesInSimulation;
+                pairsDirty = true;
+            }
+
+            if (!collider.dirty && existing->second.syncedTransformVersion == tx.version)
+            {
+                return;
+            }
         }
 
         SyncColliderWorldData(tx, collider);
@@ -210,14 +237,20 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
         };
         const bool newIsGlobal = CellRangeVolume(newRange) > kMaxCellsPerEntityInGrid;
 
-        const auto existing = m_entityStates.find(entity);
         if (existing == m_entityStates.end())
         {
             if (!newIsGlobal)
             {
                 AddEntityToRange(entity, newRange);
             }
-            m_entityStates.emplace(entity, EntityBroadphaseState{.range = newRange, .isGlobal = newIsGlobal});
+            m_entityStates.emplace(entity, EntityBroadphaseState{
+                .range = newRange,
+                .isGlobal = newIsGlobal,
+                .participatesInSimulation = participatesInSimulation,
+                .syncedTransformVersion = tx.version,
+                .worldBounds = bounds,
+            });
+            pairsDirty = true;
         }
         else if (!CellRangeEqual(existing->second.range, newRange)
                  || existing->second.isGlobal != newIsGlobal)
@@ -232,8 +265,28 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
             }
             existing->second.range = newRange;
             existing->second.isGlobal = newIsGlobal;
+            existing->second.participatesInSimulation = participatesInSimulation;
+            existing->second.syncedTransformVersion = tx.version;
+            existing->second.worldBounds = bounds;
+            pairsDirty = true;
+        }
+        else
+        {
+            const bool boundsChanged = !BoundsApproxEqual(existing->second.worldBounds, bounds);
+            existing->second.participatesInSimulation = participatesInSimulation;
+            existing->second.syncedTransformVersion = tx.version;
+            existing->second.worldBounds = bounds;
+            if (boundsChanged && (hadGlobalEntities || newIsGlobal))
+            {
+                pairsDirty = true;
+            }
         }
     });
+
+    if (!pairsDirty)
+    {
+        return;
+    }
 
     m_globalEntities.clear();
     m_globalEntities.reserve(m_entityStates.size());
@@ -245,36 +298,62 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
         }
     }
 
-    m_emittedPairs.clear();
+    m_emittedPairKeys.clear();
     for (auto& [cell, entities] : m_cells)
     {
         (void)cell;
-        for (usize i = 0; i < entities.size(); ++i)
+        const usize n = entities.size();
+        for (usize i = 0; i < n; ++i)
         {
-            for (usize j = i + 1; j < entities.size(); ++j)
+            for (usize j = i + 1; j < n; ++j)
             {
                 ECS::Entity a = entities[i];
                 ECS::Entity b = entities[j];
+                const auto stateA = m_entityStates.find(a);
+                const auto stateB = m_entityStates.find(b);
+                if (stateA == m_entityStates.end()
+                    || stateB == m_entityStates.end()
+                    || (!stateA->second.participatesInSimulation && !stateB->second.participatesInSimulation))
+                {
+                    continue;
+                }
+
                 if (b.index < a.index)
                 {
                     std::swap(a, b);
                 }
 
                 const u64 key = (static_cast<u64>(a.index) << 32ull) | static_cast<u64>(b.index);
-                if (m_emittedPairs.insert(key).second)
-                {
-                    m_candidates.push_back(BroadphaseCandidate{a, b});
-                }
+                m_emittedPairKeys.push_back(key);
             }
         }
     }
 
     for (ECS::Entity globalEntity : m_globalEntities)
     {
+        const auto globalIt = m_entityStates.find(globalEntity);
+        if (globalIt == m_entityStates.end())
+        {
+            continue;
+        }
+
+        const AABB& globalBounds = globalIt->second.worldBounds;
+
         for (const auto& [entity, state] : m_entityStates)
         {
-            (void)state;
             if (entity == globalEntity)
+            {
+                continue;
+            }
+
+            if (!globalIt->second.participatesInSimulation && !state.participatesInSimulation)
+            {
+                continue;
+            }
+
+            // AABB early-out: skip if entity bounds don't overlap global bounds.
+            if (globalBounds.IsValid() && state.worldBounds.IsValid()
+                && !globalBounds.Intersects(state.worldBounds))
             {
                 continue;
             }
@@ -287,33 +366,21 @@ void UniformGridBroadphase::Rebuild(ECS::Registry& registry)
             }
 
             const u64 key = (static_cast<u64>(a.index) << 32ull) | static_cast<u64>(b.index);
-            if (m_emittedPairs.insert(key).second)
-            {
-                m_candidates.push_back(BroadphaseCandidate{a, b});
-            }
+            m_emittedPairKeys.push_back(key);
         }
     }
 
-    static u32 s_frameCounter = 0;
-    static f64 s_accumulatedMs = 0.0;
-    ++s_frameCounter;
-    const auto endTime = std::chrono::high_resolution_clock::now();
-    const f64 elapsedMs = std::chrono::duration<f64, std::milli>(endTime - startTime).count();
-    s_accumulatedMs += elapsedMs;
-    if (s_frameCounter >= 120u)
+    // Deduplicate and emit candidates in a single sort+unique pass.
+    std::sort(m_emittedPairKeys.begin(), m_emittedPairKeys.end());
+    const auto uniqueEnd = std::unique(m_emittedPairKeys.begin(), m_emittedPairKeys.end());
+    m_candidates.clear();
+    m_candidates.reserve(static_cast<usize>(std::distance(m_emittedPairKeys.begin(), uniqueEnd)));
+    for (auto it = m_emittedPairKeys.begin(); it != uniqueEnd; ++it)
     {
-        const f64 averageMs = s_accumulatedMs / static_cast<f64>(s_frameCounter);
-        GEN_LOG_INFO(
-            kLogCategory,
-            "[PhysicsBroadphase] avg=%.4fms tracked=%u cells=%u global=%u candidates=%u staleRemoved=%u",
-            averageMs,
-            static_cast<u32>(m_entityStates.size()),
-            static_cast<u32>(m_cells.size()),
-            static_cast<u32>(m_globalEntities.size()),
-            static_cast<u32>(m_candidates.size()),
-            static_cast<u32>(m_staleEntities.size()));
-        s_frameCounter = 0;
-        s_accumulatedMs = 0.0;
+        const u64 key = *it;
+        m_candidates.push_back(BroadphaseCandidate{
+            ECS::Entity{static_cast<u32>(key >> 32ull), 0u},
+            ECS::Entity{static_cast<u32>(key & 0xFFFFFFFFull), 0u}});
     }
 }
 

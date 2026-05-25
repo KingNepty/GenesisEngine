@@ -14,4 +14,6 @@ public:
     void OnFixedUpdate(Gameplay::GameplayWorld& world, f32 fixedDt) override;
 };
 
+void ClearCharacterControllerState();
+
 } // namespace Genesis::Physics

@@ -66,6 +66,9 @@ private:
             bool timerActive = false;
             bool timerFixedUpdate = false;
             f32 timerElapsed = 0.0f;
+
+            bool flipFlopIsA = true;        ///< FlipFlop: alternates each call (true = will fire A next)
+            f32 forLoopCurrentIndex = 0.0f; ///< ForLoop: current iteration index for value pin reads
         };
 
         // Per-entity variable overrides
@@ -74,6 +77,7 @@ private:
         std::unordered_map<u64, NodeRuntimeState> nodeStates;
 
         std::unordered_map<u64, Scene::GraphNode*> nodesById;
+        std::unordered_map<u64, Scene::FlowScriptNodeType> nodeTypesById;
         std::unordered_map<u64, Scene::GraphPin*> pinsById;
         std::unordered_map<u64, Asset::AssetID> outputPinByInputPin;
         std::unordered_map<u64, Asset::AssetID> inputPinByOutputPin;
@@ -92,6 +96,7 @@ private:
     void BeginExecDispatch(EntityRuntimeContext& ctx);
     [[nodiscard]] bool ConsumeExecStep(EntityRuntimeContext& ctx, const Scene::GraphNode& node);
     [[nodiscard]] Scene::GraphNode* FindCachedNode(EntityRuntimeContext& ctx, Asset::AssetID nodeId);
+    [[nodiscard]] Scene::FlowScriptNodeType FindCachedNodeType(EntityRuntimeContext& ctx, const Scene::GraphNode& node);
     [[nodiscard]] Scene::GraphPin* FindCachedPin(EntityRuntimeContext& ctx, Asset::AssetID pinId);
     [[nodiscard]] const Asset::AssetID* FindLinkedOutputPin(EntityRuntimeContext& ctx, Asset::AssetID inputPinId);
     [[nodiscard]] const Asset::AssetID* FindLinkedInputPin(EntityRuntimeContext& ctx, Asset::AssetID outputPinId);

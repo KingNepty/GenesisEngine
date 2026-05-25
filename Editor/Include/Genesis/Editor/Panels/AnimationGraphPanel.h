@@ -6,8 +6,10 @@
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Math/Vec2.h>
 #include <Genesis/Asset/AssetID.h>
+#include <Genesis/ECS/Entity.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
 #include <Genesis/Editor/PanelDrawContext.h>
+#include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/Scene/SkeletalAnimationComponent.h>
 
 #include <vector>
@@ -33,6 +35,14 @@ public:
     {
         return m_hasStandaloneAnimator ? &m_standaloneAnimator : nullptr;
     }
+
+    /// @brief Returns true when the graph canvas window currently has focus.
+    [[nodiscard]] bool IsGraphCanvasFocused() const { return m_graphCanvasFocused; }
+
+    /// @brief Applies a full animator snapshot for undo/redo.
+    void ApplyUndoAnimSnapshot(const Scene::AnimatorStateMachine& sm,
+                               const Scene::AnimationGraphAsset& graphAsset,
+                               const std::vector<Vec2>& nodePositions);
 
     /// @brief Draws the animation graph panel with its own ImGui window.
     /// @return true if content was modified.
@@ -63,6 +73,12 @@ private:
     bool m_pendingStandaloneControllerSync = false;
     char m_standaloneAnimatorPath[1024] = {};
     Scene::AnimatorComponent m_standaloneAnimator{};
+
+    UndoRedoSystem m_undoRedo{};
+    bool m_undoInhibit = false;
+    bool m_graphCanvasFocused = false;
+    ECS::Registry* m_cachedRegistry = nullptr;
+    ECS::Entity m_cachedEntity{};
 
     void DrawParametersSidebar(Scene::AnimatorComponent& animator);
     void DrawPoseSourceInspectorStrip(Scene::AnimatorComponent& animator,

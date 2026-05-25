@@ -117,6 +117,9 @@ struct HierarchyFrameCache
 {
     std::vector<ECS::Entity> roots{};
     std::unordered_map<u64, std::vector<ECS::Entity>> childrenByParent{};
+    u32 entityCount = 0;
+    u32 archetypeCount = 0;
+    bool valid = false;
 };
 
 [[nodiscard]] static u64 BuildEntityKey(ECS::Entity entity)
@@ -375,44 +378,56 @@ bool HierarchyPanel::Draw(PanelDrawContext& ctx,
     ECS::Registry& registry = *ctx.registry;
     const auto& archetypes = registry.GetArchetypes();
 
-    g_hierarchyFrameCache.roots.clear();
-    g_hierarchyFrameCache.childrenByParent.clear();
+    // Skip full rebuild if entity/architecture structure hasn't changed.
+    const bool structureChanged = !g_hierarchyFrameCache.valid
+        || g_hierarchyFrameCache.entityCount != registry.GetEntityCount()
+        || g_hierarchyFrameCache.archetypeCount != static_cast<u32>(archetypes.Size());
 
-    for (usize ai = 0; ai < archetypes.Size(); ++ai)
+    if (structureChanged)
     {
-        ECS::Archetype* archetype = archetypes[ai];
-        u32 chunkCount = archetype->GetChunkCount();
+        g_hierarchyFrameCache.roots.clear();
+        g_hierarchyFrameCache.childrenByParent.clear();
 
-        for (u32 ci = 0; ci < chunkCount; ++ci)
+        for (usize ai = 0; ai < archetypes.Size(); ++ai)
         {
-            const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
-            const ECS::Entity* entities = archetype->GetEntityArray(ci);
+            ECS::Archetype* archetype = archetypes[ai];
+            u32 chunkCount = archetype->GetChunkCount();
 
-            for (u32 row = 0; row < chunk.count; ++row)
+            for (u32 ci = 0; ci < chunkCount; ++ci)
             {
-                ECS::Entity entity = entities[row];
-                if (ShouldHideFromHierarchy(entity, registry))
-                {
-                    continue;
-                }
+                const ECS::Archetype::Chunk& chunk = archetype->GetChunk(ci);
+                const ECS::Entity* entities = archetype->GetEntityArray(ci);
 
-                auto* transform = registry.TryGetComponent<Scene::TransformComponent>(entity);
-                const bool hasValidParent =
-                    (transform != nullptr)
-                    && transform->parent.IsValid()
-                    && registry.IsAlive(transform->parent)
-                    && !ShouldHideFromHierarchy(transform->parent, registry);
+                for (u32 row = 0; row < chunk.count; ++row)
+                {
+                    ECS::Entity entity = entities[row];
+                    if (ShouldHideFromHierarchy(entity, registry))
+                    {
+                        continue;
+                    }
 
-                if (hasValidParent)
-                {
-                    g_hierarchyFrameCache.childrenByParent[BuildEntityKey(transform->parent)].push_back(entity);
-                }
-                else
-                {
-                    g_hierarchyFrameCache.roots.push_back(entity);
+                    auto* transform = registry.TryGetComponent<Scene::TransformComponent>(entity);
+                    const bool hasValidParent =
+                        (transform != nullptr)
+                        && transform->parent.IsValid()
+                        && registry.IsAlive(transform->parent)
+                        && !ShouldHideFromHierarchy(transform->parent, registry);
+
+                    if (hasValidParent)
+                    {
+                        g_hierarchyFrameCache.childrenByParent[BuildEntityKey(transform->parent)].push_back(entity);
+                    }
+                    else
+                    {
+                        g_hierarchyFrameCache.roots.push_back(entity);
+                    }
                 }
             }
         }
+
+        g_hierarchyFrameCache.entityCount = registry.GetEntityCount();
+        g_hierarchyFrameCache.archetypeCount = static_cast<u32>(archetypes.Size());
+        g_hierarchyFrameCache.valid = true;
     }
 
     // Pass 2: render root entities as tree nodes.

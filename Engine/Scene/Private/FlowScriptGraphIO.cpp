@@ -8,6 +8,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cctype>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace Genesis::Scene
 {
@@ -16,7 +20,172 @@ namespace
 {
 
 static constexpr auto kLogCategory = Core::Log::Category::Scene;
-static constexpr u32 kGscriptVersion = 1;
+static constexpr u32 kGscriptVersion = 2;
+
+[[nodiscard]] GraphPinType ParsePinType(const char* text);
+
+[[nodiscard]] bool ParsePinLinePayload(const char* payload,
+                                       char* outDirBuf,
+                                       char* outTypeBuf,
+                                       f32& outPinFloat,
+                                       int& outPinBool,
+                                       Vec3& outPinVec3,
+                                       Quat& outPinRotation)
+{
+    return std::sscanf(payload,
+                       "%15s %15s %f %d %f %f %f %f %f %f %f",
+                       outDirBuf,
+                       outTypeBuf,
+                       &outPinFloat,
+                       &outPinBool,
+                       &outPinVec3.x,
+                       &outPinVec3.y,
+                       &outPinVec3.z,
+                       &outPinRotation.x,
+                       &outPinRotation.y,
+                       &outPinRotation.z,
+                       &outPinRotation.w) >= 2;
+}
+
+[[nodiscard]] bool ParseQuotedPinLine(const char* line,
+                                      GraphPinDirection direction,
+                                      GraphPin& outPin)
+{
+    char pinName[64] = {};
+    char dirBuf[16] = {};
+    char typeBuf[16] = {};
+    int pinBool = 0;
+
+    const int parsed = std::sscanf(line,
+                                   "PIN %llu %llu \"%63[^\"]\" %15s %15s %f %d %f %f %f %f %f %f %f",
+                                   &outPin.id.high,
+                                   &outPin.id.low,
+                                   pinName,
+                                   dirBuf,
+                                   typeBuf,
+                                   &outPin.pinFloat,
+                                   &pinBool,
+                                   &outPin.pinVec3.x,
+                                   &outPin.pinVec3.y,
+                                   &outPin.pinVec3.z,
+                                   &outPin.pinRotation.x,
+                                   &outPin.pinRotation.y,
+                                   &outPin.pinRotation.z,
+                                   &outPin.pinRotation.w);
+    if (parsed < 5)
+    {
+        return false;
+    }
+
+    outPin.name = pinName;
+    outPin.direction = direction;
+    outPin.type = ParsePinType(typeBuf);
+    if (parsed >= 7)
+    {
+        outPin.pinBool = (pinBool != 0);
+    }
+    return true;
+}
+
+[[nodiscard]] bool ParseLegacyPinLine(const char* line,
+                                      GraphPinDirection direction,
+                                      GraphPin& outPin)
+{
+    std::string text = (line != nullptr) ? line : "";
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+    {
+        text.pop_back();
+    }
+
+    if (text.rfind("PIN ", 0) != 0)
+    {
+        return false;
+    }
+
+    const char* cursor = text.c_str() + 4;
+    char* endPtr = nullptr;
+
+    const unsigned long long high = std::strtoull(cursor, &endPtr, 10);
+    if (endPtr == cursor)
+    {
+        return false;
+    }
+    cursor = endPtr;
+    while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor)) != 0)
+    {
+        ++cursor;
+    }
+
+    const unsigned long long low = std::strtoull(cursor, &endPtr, 10);
+    if (endPtr == cursor)
+    {
+        return false;
+    }
+    cursor = endPtr;
+    while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor)) != 0)
+    {
+        ++cursor;
+    }
+
+    std::istringstream tokenStream(cursor);
+    std::vector<std::string> tokens{};
+    std::string token{};
+    while (tokenStream >> token)
+    {
+        tokens.push_back(token);
+    }
+
+    static constexpr usize kPinPayloadTokenCount = 11;
+    if (tokens.size() < kPinPayloadTokenCount + 1)
+    {
+        return false;
+    }
+
+    const usize nameTokenCount = tokens.size() - kPinPayloadTokenCount;
+    std::string pinName = tokens[0];
+    for (usize i = 1; i < nameTokenCount; ++i)
+    {
+        pinName += ' ';
+        pinName += tokens[i];
+    }
+
+    std::string payload = tokens[nameTokenCount];
+    for (usize i = nameTokenCount + 1; i < tokens.size(); ++i)
+    {
+        payload += ' ';
+        payload += tokens[i];
+    }
+
+    char dirBuf[16] = {};
+    char typeBuf[16] = {};
+    int pinBool = 0;
+    if (!ParsePinLinePayload(payload.c_str(),
+                             dirBuf,
+                             typeBuf,
+                             outPin.pinFloat,
+                             pinBool,
+                             outPin.pinVec3,
+                             outPin.pinRotation))
+    {
+        return false;
+    }
+
+    outPin.id.high = high;
+    outPin.id.low = low;
+    outPin.name = pinName;
+    outPin.direction = direction;
+    outPin.type = ParsePinType(typeBuf);
+    outPin.pinBool = (pinBool != 0);
+    return true;
+}
+
+[[nodiscard]] bool ParsePinLine(const char* line,
+                                GraphPinDirection direction,
+                                GraphPin& outPin)
+{
+    return ParseQuotedPinLine(line, direction, outPin)
+        || ParseLegacyPinLine(line, direction, outPin);
+}
 
 [[nodiscard]] GraphPinType ParsePinType(const char* text)
 {
@@ -77,7 +246,7 @@ bool SaveFlowScriptGraph(const FlowScriptGraph& graph, const char* filePath)
         std::fprintf(file, "INPUTS %zu\n", node.inputs.size());
         for (const GraphPin& pin : node.inputs)
         {
-            std::fprintf(file, "PIN %llu %llu %s %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
+            std::fprintf(file, "PIN %llu %llu \"%s\" %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
                          static_cast<unsigned long long>(pin.id.high),
                          static_cast<unsigned long long>(pin.id.low),
                          pin.name.c_str(),
@@ -97,7 +266,7 @@ bool SaveFlowScriptGraph(const FlowScriptGraph& graph, const char* filePath)
         std::fprintf(file, "OUTPUTS %zu\n", node.outputs.size());
         for (const GraphPin& pin : node.outputs)
         {
-            std::fprintf(file, "PIN %llu %llu %s %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
+            std::fprintf(file, "PIN %llu %llu \"%s\" %s %s %.6f %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
                          static_cast<unsigned long long>(pin.id.high),
                          static_cast<unsigned long long>(pin.id.low),
                          pin.name.c_str(),
@@ -248,39 +417,12 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             }
 
             GraphPin pin{};
-            char pinName[64] = {};
-            char dirBuf[16] = {};
-            char typeBuf2[16] = {};
-            int pinBool = 0;
-
-            const int parsed = std::sscanf(line, "PIN %llu %llu %63s %15s %15s %f %d %f %f %f %f %f %f %f",
-                                           &pin.id.high,
-                                           &pin.id.low,
-                                           pinName,
-                                           dirBuf,
-                                           typeBuf2,
-                                           &pin.pinFloat,
-                                           &pinBool,
-                                           &pin.pinVec3.x,
-                                           &pin.pinVec3.y,
-                                           &pin.pinVec3.z,
-                                           &pin.pinRotation.x,
-                                           &pin.pinRotation.y,
-                                           &pin.pinRotation.z,
-                                           &pin.pinRotation.w);
-            if (parsed < 5)
+            if (!ParsePinLine(line, GraphPinDirection::Input, pin))
             {
                 continue;
             }
 
-            pin.name = pinName;
-            pin.direction = GraphPinDirection::Input;
-            pin.type = ParsePinType(typeBuf2);
             pin.nodeId = node.id;
-            if (parsed >= 7)
-            {
-                pin.pinBool = (pinBool != 0);
-            }
             node.inputs.push_back(static_cast<GraphPin&&>(pin));
         }
 
@@ -299,39 +441,12 @@ bool LoadFlowScriptGraph(FlowScriptGraph& outGraph, const char* filePath)
             }
 
             GraphPin pin{};
-            char pinName[64] = {};
-            char dirBuf[16] = {};
-            char typeBuf2[16] = {};
-            int pinBool = 0;
-
-            const int parsed = std::sscanf(line, "PIN %llu %llu %63s %15s %15s %f %d %f %f %f %f %f %f %f",
-                                           &pin.id.high,
-                                           &pin.id.low,
-                                           pinName,
-                                           dirBuf,
-                                           typeBuf2,
-                                           &pin.pinFloat,
-                                           &pinBool,
-                                           &pin.pinVec3.x,
-                                           &pin.pinVec3.y,
-                                           &pin.pinVec3.z,
-                                           &pin.pinRotation.x,
-                                           &pin.pinRotation.y,
-                                           &pin.pinRotation.z,
-                                           &pin.pinRotation.w);
-            if (parsed < 5)
+            if (!ParsePinLine(line, GraphPinDirection::Output, pin))
             {
                 continue;
             }
 
-            pin.name = pinName;
-            pin.direction = GraphPinDirection::Output;
-            pin.type = ParsePinType(typeBuf2);
             pin.nodeId = node.id;
-            if (parsed >= 7)
-            {
-                pin.pinBool = (pinBool != 0);
-            }
             node.outputs.push_back(static_cast<GraphPin&&>(pin));
         }
 

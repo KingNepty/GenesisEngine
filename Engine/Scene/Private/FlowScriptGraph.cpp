@@ -830,6 +830,404 @@ FlowScriptNodeTypeInfo GetFlowScriptNodeTypeInfo(FlowScriptNodeType type)
             info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
             break;
 
+        case FlowScriptNodeType::FlipFlop:
+            info.typeId = "FlipFlop";
+            info.displayName = "Flip Flop";
+            info.category = FlowScriptNodeCategory::Flow;
+            info.inputs.push_back(MakePin("Enter", GraphPinType::Exec));
+            info.outputs.push_back(MakePin("A", GraphPinType::Exec));
+            info.outputs.push_back(MakePin("B", GraphPinType::Exec));
+            info.outputs.push_back(MakePin("Is A", GraphPinType::Bool));
+            break;
+
+        case FlowScriptNodeType::ForLoop:
+            info.typeId = "ForLoop";
+            info.displayName = "For Loop";
+            info.category = FlowScriptNodeCategory::Flow;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Start", GraphPinType::Float));
+            info.inputs.push_back(MakePin("End", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Loop Body", GraphPinType::Exec));
+            info.outputs.push_back(MakePin("Index", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Completed", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::Abs:
+            info.typeId = "Abs";
+            info.displayName = "Abs";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Min:
+            info.typeId = "Min";
+            info.displayName = "Min";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Float));
+            info.inputs.push_back(MakePin("B", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Max:
+            info.typeId = "Max";
+            info.displayName = "Max";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Float));
+            info.inputs.push_back(MakePin("B", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Clamp:
+            info.typeId = "Clamp";
+            info.displayName = "Clamp";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Value", GraphPinType::Float));
+            info.inputs.push_back(MakePin("Min", GraphPinType::Float));
+            info.inputs.push_back(MakePin("Max", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Sin:
+            info.typeId = "Sin";
+            info.displayName = "Sin";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Degrees", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Cos:
+            info.typeId = "Cos";
+            info.displayName = "Cos";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Degrees", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Sqrt:
+            info.typeId = "Sqrt";
+            info.displayName = "Sqrt";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Pow:
+            info.typeId = "Pow";
+            info.displayName = "Pow";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Base", GraphPinType::Float));
+            info.inputs.push_back(MakePin("Exp", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Modulo:
+            info.typeId = "Modulo";
+            info.displayName = "Modulo";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Float));
+            info.inputs.push_back(MakePin("B", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Round:
+            info.typeId = "Round";
+            info.displayName = "Round";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Floor:
+            info.typeId = "Floor";
+            info.displayName = "Floor";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Ceil:
+            info.typeId = "Ceil";
+            info.displayName = "Ceil";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::NegateFloat:
+            info.typeId = "NegateFloat";
+            info.displayName = "Negate";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("X", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::AddVector:
+            info.typeId = "AddVector";
+            info.displayName = "Add Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::SubtractVector:
+            info.typeId = "SubtractVector";
+            info.displayName = "Subtract Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::ScaleVector:
+            info.typeId = "ScaleVector";
+            info.displayName = "Scale Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Vector", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("Scale", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::NegateVector:
+            info.typeId = "NegateVector";
+            info.displayName = "Negate Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Vector", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::LerpVector:
+            info.typeId = "LerpVector";
+            info.displayName = "Lerp Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("T", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::Dot:
+            info.typeId = "Dot";
+            info.displayName = "Dot Product";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Cross:
+            info.typeId = "Cross";
+            info.displayName = "Cross Product";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::VectorLength:
+            info.typeId = "VectorLength";
+            info.displayName = "Vector Length";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Vector", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Length", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::Distance:
+            info.typeId = "Distance";
+            info.displayName = "Distance";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("A", GraphPinType::Vec3));
+            info.inputs.push_back(MakePin("B", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Distance", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::NormalizeVector:
+            info.typeId = "NormalizeVector";
+            info.displayName = "Normalize Vector";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Vector", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::QuaternionInverse:
+            info.typeId = "QuaternionInverse";
+            info.displayName = "Quaternion Inverse";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Rotation", GraphPinType::Rotation));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Rotation));
+            break;
+
+        case FlowScriptNodeType::LiteralInt:
+            info.typeId = "LiteralInt";
+            info.displayName = "Int";
+            info.category = FlowScriptNodeCategory::Literal;
+            info.outputs.push_back(MakePin("Value", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::FloatToInt:
+            info.typeId = "FloatToInt";
+            info.displayName = "Float To Int";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Value", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::IntToFloat:
+            info.typeId = "IntToFloat";
+            info.displayName = "Int To Float";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Value", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::BoolToFloat:
+            info.typeId = "BoolToFloat";
+            info.displayName = "Bool To Float";
+            info.category = FlowScriptNodeCategory::Math;
+            info.inputs.push_back(MakePin("Value", GraphPinType::Bool));
+            info.outputs.push_back(MakePin("Result", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::AppendString:
+            info.typeId = "AppendString";
+            info.displayName = "Append String";
+            info.category = FlowScriptNodeCategory::Debug;
+            info.inputs.push_back(MakePin("A", GraphPinType::String));
+            info.inputs.push_back(MakePin("B", GraphPinType::String));
+            info.outputs.push_back(MakePin("Result", GraphPinType::String));
+            break;
+
+        case FlowScriptNodeType::FloatToString:
+            info.typeId = "FloatToString";
+            info.displayName = "Float To String";
+            info.category = FlowScriptNodeCategory::Debug;
+            info.inputs.push_back(MakePin("Value", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Result", GraphPinType::String));
+            break;
+
+        case FlowScriptNodeType::SetEntityActive:
+            info.typeId = "SetEntityActive";
+            info.displayName = "Set Entity Active";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Active", GraphPinType::Bool));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::GetEntityActive:
+            info.typeId = "GetEntityActive";
+            info.displayName = "Get Entity Active";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.outputs.push_back(MakePin("Active", GraphPinType::Bool));
+            break;
+
+        case FlowScriptNodeType::GetEntityByName:
+            info.typeId = "GetEntityByName";
+            info.displayName = "Get Entity By Name";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Name", GraphPinType::String));
+            info.outputs.push_back(MakePin("Entity", GraphPinType::Object));
+            break;
+
+        case FlowScriptNodeType::GetParentEntity:
+            info.typeId = "GetParentEntity";
+            info.displayName = "Get Parent Entity";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.outputs.push_back(MakePin("Parent", GraphPinType::Object));
+            break;
+
+        case FlowScriptNodeType::GetVelocity:
+            info.typeId = "GetVelocity";
+            info.displayName = "Get Velocity";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.outputs.push_back(MakePin("Velocity", GraphPinType::Vec3));
+            break;
+
+        case FlowScriptNodeType::SetVelocity:
+            info.typeId = "SetVelocity";
+            info.displayName = "Set Velocity";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Velocity", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::AddVelocity:
+            info.typeId = "AddVelocity";
+            info.displayName = "Add Velocity";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Delta", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::GetHealth:
+            info.typeId = "GetHealth";
+            info.displayName = "Get Health";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.outputs.push_back(MakePin("Current", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Max", GraphPinType::Float));
+            break;
+
+        case FlowScriptNodeType::SetHealth:
+            info.typeId = "SetHealth";
+            info.displayName = "Set Health";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Value", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::ApplyDamage:
+            info.typeId = "ApplyDamage";
+            info.displayName = "Apply Damage";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Damage", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.outputs.push_back(MakePin("On Death", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::SetParticleSystemPlaying:
+            info.typeId = "SetParticleSystemPlaying";
+            info.displayName = "Set Particle Playing";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Playing", GraphPinType::Bool));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::SetLightIntensity:
+            info.typeId = "SetLightIntensity";
+            info.displayName = "Set Light Intensity";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Intensity", GraphPinType::Float));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
+        case FlowScriptNodeType::SetLightColor:
+            info.typeId = "SetLightColor";
+            info.displayName = "Set Light Color";
+            info.category = FlowScriptNodeCategory::Entity;
+            info.inputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            info.inputs.push_back(MakePin("Entity", GraphPinType::Object));
+            info.inputs.push_back(MakePin("Color", GraphPinType::Vec3));
+            info.outputs.push_back(MakePin("Exec", GraphPinType::Exec));
+            break;
+
         default:
             info.typeId = "Unknown";
             info.displayName = "Unknown";
@@ -842,12 +1240,148 @@ FlowScriptNodeTypeInfo GetFlowScriptNodeTypeInfo(FlowScriptNodeType type)
 
 FlowScriptNodeType ParseFlowScriptNodeType(const std::string& typeId)
 {
-    for (u32 i = 0; i < static_cast<u32>(FlowScriptNodeType::Count); ++i)
+    struct NodeTypeEntry
     {
-        const FlowScriptNodeTypeInfo info = GetFlowScriptNodeTypeInfo(static_cast<FlowScriptNodeType>(i));
-        if (info.typeId == typeId)
+        const char* typeId;
+        FlowScriptNodeType type;
+    };
+
+    static constexpr NodeTypeEntry kNodeTypes[] = {
+        {"EventStart", FlowScriptNodeType::EventStart},
+        {"EventUpdate", FlowScriptNodeType::EventUpdate},
+        {"EventFixedUpdate", FlowScriptNodeType::EventFixedUpdate},
+        {"Sequence", FlowScriptNodeType::Sequence},
+        {"If", FlowScriptNodeType::If},
+        {"Add", FlowScriptNodeType::Add},
+        {"Subtract", FlowScriptNodeType::Subtract},
+        {"Multiply", FlowScriptNodeType::Multiply},
+        {"Divide", FlowScriptNodeType::Divide},
+        {"Compare", FlowScriptNodeType::Compare},
+        {"Lerp", FlowScriptNodeType::Lerp},
+        {"GetPosition", FlowScriptNodeType::GetPosition},
+        {"SetPosition", FlowScriptNodeType::SetPosition},
+        {"GetEntityName", FlowScriptNodeType::GetEntityName},
+        {"GetVariable", FlowScriptNodeType::GetVariable},
+        {"SetVariable", FlowScriptNodeType::SetVariable},
+        {"LiteralFloat", FlowScriptNodeType::LiteralFloat},
+        {"LiteralBool", FlowScriptNodeType::LiteralBool},
+        {"LiteralString", FlowScriptNodeType::LiteralString},
+        {"GetAnimatorFloat", FlowScriptNodeType::GetAnimatorFloat},
+        {"GetAnimatorInt", FlowScriptNodeType::GetAnimatorInt},
+        {"GetAnimatorBool", FlowScriptNodeType::GetAnimatorBool},
+        {"SetAnimatorFloat", FlowScriptNodeType::SetAnimatorFloat},
+        {"SetAnimatorInt", FlowScriptNodeType::SetAnimatorInt},
+        {"SetAnimatorBool", FlowScriptNodeType::SetAnimatorBool},
+        {"SetAnimatorTrigger", FlowScriptNodeType::SetAnimatorTrigger},
+        {"AnimatorParameterName", FlowScriptNodeType::AnimatorParameterName},
+        {"GetInputActionValue", FlowScriptNodeType::GetInputActionValue},
+        {"GetInputActionPressed", FlowScriptNodeType::GetInputActionPressed},
+        {"GetInputActionHeld", FlowScriptNodeType::GetInputActionHeld},
+        {"SetCharacterScriptDriven", FlowScriptNodeType::SetCharacterScriptDriven},
+        {"SetCharacterMoveInput", FlowScriptNodeType::SetCharacterMoveInput},
+        {"CharacterJump", FlowScriptNodeType::CharacterJump},
+        {"GetCharacterGrounded", FlowScriptNodeType::GetCharacterGrounded},
+        {"SetCharacterMoveSpeed", FlowScriptNodeType::SetCharacterMoveSpeed},
+        {"SetCharacterJumpImpulse", FlowScriptNodeType::SetCharacterJumpImpulse},
+        {"ClampInputVector", FlowScriptNodeType::ClampInputVector},
+        {"GetRotation", FlowScriptNodeType::GetRotation},
+        {"SetRotation", FlowScriptNodeType::SetRotation},
+        {"GetScale", FlowScriptNodeType::GetScale},
+        {"SetScale", FlowScriptNodeType::SetScale},
+        {"Self", FlowScriptNodeType::Self},
+        {"GetEntityByTag", FlowScriptNodeType::GetEntityByTag},
+        {"BreakVector", FlowScriptNodeType::BreakVector},
+        {"MakeVector", FlowScriptNodeType::MakeVector},
+        {"BreakRotation", FlowScriptNodeType::BreakRotation},
+        {"MakeRotation", FlowScriptNodeType::MakeRotation},
+        {"RotateEntityAroundAxis", FlowScriptNodeType::RotateEntityAroundAxis},
+        {"AddLocalRotation", FlowScriptNodeType::AddLocalRotation},
+        {"AddWorldRotation", FlowScriptNodeType::AddWorldRotation},
+        {"GetRotationQuaternion", FlowScriptNodeType::GetRotationQuaternion},
+        {"SetRotationQuaternion", FlowScriptNodeType::SetRotationQuaternion},
+        {"MakeQuaternionFromAxisAngle", FlowScriptNodeType::MakeQuaternionFromAxisAngle},
+        {"MakeQuaternionFromEuler", FlowScriptNodeType::MakeQuaternionFromEuler},
+        {"QuaternionMultiply", FlowScriptNodeType::QuaternionMultiply},
+        {"NormalizeQuaternion", FlowScriptNodeType::NormalizeQuaternion},
+        {"BreakRotationQuaternion", FlowScriptNodeType::BreakRotationQuaternion},
+        {"MakeRotationQuaternion", FlowScriptNodeType::MakeRotationQuaternion},
+        {"SlerpRotation", FlowScriptNodeType::SlerpRotation},
+        {"LookAtRotation", FlowScriptNodeType::LookAtRotation},
+        {"DeltaTime", FlowScriptNodeType::DeltaTime},
+        {"FixedDeltaTime", FlowScriptNodeType::FixedDeltaTime},
+        {"ElapsedTime", FlowScriptNodeType::ElapsedTime},
+        {"FrameCount", FlowScriptNodeType::FrameCount},
+        {"FixedTickCount", FlowScriptNodeType::FixedTickCount},
+        {"Once", FlowScriptNodeType::Once},
+        {"DoN", FlowScriptNodeType::DoN},
+        {"Gate", FlowScriptNodeType::Gate},
+        {"Delay", FlowScriptNodeType::Delay},
+        {"Timer", FlowScriptNodeType::Timer},
+        {"MoveTowards", FlowScriptNodeType::MoveTowards},
+        {"RotateTowards", FlowScriptNodeType::RotateTowards},
+        {"ForwardVector", FlowScriptNodeType::ForwardVector},
+        {"RightVector", FlowScriptNodeType::RightVector},
+        {"UpVector", FlowScriptNodeType::UpVector},
+        {"GetLocalForward", FlowScriptNodeType::GetLocalForward},
+        {"GetLocalRight", FlowScriptNodeType::GetLocalRight},
+        {"GetLocalUp", FlowScriptNodeType::GetLocalUp},
+        {"GetWorldForward", FlowScriptNodeType::GetWorldForward},
+        {"GetWorldRight", FlowScriptNodeType::GetWorldRight},
+        {"GetWorldUp", FlowScriptNodeType::GetWorldUp},
+        {"PrintString", FlowScriptNodeType::PrintString},
+        {"FlipFlop", FlowScriptNodeType::FlipFlop},
+        {"ForLoop", FlowScriptNodeType::ForLoop},
+        {"Abs", FlowScriptNodeType::Abs},
+        {"Min", FlowScriptNodeType::Min},
+        {"Max", FlowScriptNodeType::Max},
+        {"Clamp", FlowScriptNodeType::Clamp},
+        {"Sin", FlowScriptNodeType::Sin},
+        {"Cos", FlowScriptNodeType::Cos},
+        {"Sqrt", FlowScriptNodeType::Sqrt},
+        {"Pow", FlowScriptNodeType::Pow},
+        {"Modulo", FlowScriptNodeType::Modulo},
+        {"Round", FlowScriptNodeType::Round},
+        {"Floor", FlowScriptNodeType::Floor},
+        {"Ceil", FlowScriptNodeType::Ceil},
+        {"NegateFloat", FlowScriptNodeType::NegateFloat},
+        {"AddVector", FlowScriptNodeType::AddVector},
+        {"SubtractVector", FlowScriptNodeType::SubtractVector},
+        {"ScaleVector", FlowScriptNodeType::ScaleVector},
+        {"NegateVector", FlowScriptNodeType::NegateVector},
+        {"LerpVector", FlowScriptNodeType::LerpVector},
+        {"Dot", FlowScriptNodeType::Dot},
+        {"Cross", FlowScriptNodeType::Cross},
+        {"VectorLength", FlowScriptNodeType::VectorLength},
+        {"Distance", FlowScriptNodeType::Distance},
+        {"NormalizeVector", FlowScriptNodeType::NormalizeVector},
+        {"QuaternionInverse", FlowScriptNodeType::QuaternionInverse},
+        {"LiteralInt", FlowScriptNodeType::LiteralInt},
+        {"FloatToInt", FlowScriptNodeType::FloatToInt},
+        {"IntToFloat", FlowScriptNodeType::IntToFloat},
+        {"BoolToFloat", FlowScriptNodeType::BoolToFloat},
+        {"AppendString", FlowScriptNodeType::AppendString},
+        {"FloatToString", FlowScriptNodeType::FloatToString},
+        {"SetEntityActive", FlowScriptNodeType::SetEntityActive},
+        {"GetEntityActive", FlowScriptNodeType::GetEntityActive},
+        {"GetEntityByName", FlowScriptNodeType::GetEntityByName},
+        {"GetParentEntity", FlowScriptNodeType::GetParentEntity},
+        {"GetVelocity", FlowScriptNodeType::GetVelocity},
+        {"SetVelocity", FlowScriptNodeType::SetVelocity},
+        {"AddVelocity", FlowScriptNodeType::AddVelocity},
+        {"GetHealth", FlowScriptNodeType::GetHealth},
+        {"SetHealth", FlowScriptNodeType::SetHealth},
+        {"ApplyDamage", FlowScriptNodeType::ApplyDamage},
+        {"SetParticleSystemPlaying", FlowScriptNodeType::SetParticleSystemPlaying},
+        {"SetLightIntensity", FlowScriptNodeType::SetLightIntensity},
+        {"SetLightColor", FlowScriptNodeType::SetLightColor},
+    };
+    static_assert((sizeof(kNodeTypes) / sizeof(kNodeTypes[0])) == static_cast<usize>(FlowScriptNodeType::Count));
+
+    for (const NodeTypeEntry& entry : kNodeTypes)
+    {
+        if (typeId == entry.typeId)
         {
-            return info.type;
+            return entry.type;
         }
     }
 

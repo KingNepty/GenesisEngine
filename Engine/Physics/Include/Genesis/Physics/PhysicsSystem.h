@@ -35,5 +35,6 @@ private:
 void RestorePhysicsBodySimulationTransforms(ECS::Registry& registry);
 void AdvancePhysicsBodyInterpolationHistory(ECS::Registry& registry);
 void ApplyPhysicsBodyPresentation(ECS::Registry& registry, f32 alpha, f32 fixedDt);
+u64 GetPhysicsFrameCounter();
 
 } // namespace Genesis::Physics

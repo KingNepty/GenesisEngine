@@ -9,6 +9,7 @@
 #include <Genesis/Editor/ImGuiPanelHelpers.h>
 #include <Genesis/Editor/EditorState.h>
 #include <Genesis/Editor/Graph/GraphEditor.h>
+#include <Genesis/Editor/UndoRedo.h>
 #include <Genesis/ECS/Query.h>
 #include <Genesis/ECS/Registry.h>
 #include <Genesis/Platform/FileSystem.h>
@@ -34,6 +35,20 @@ namespace
 
 static constexpr auto kLogCategory = Core::Log::Category::Editor;
 static constexpr i32 kOutputPoseStateIndex = -2;
+
+struct AnimGraphEditCommand final : EditorCommand
+{
+    AnimationGraphPanel* panel = nullptr;
+    Scene::AnimatorStateMachine smBefore{};
+    Scene::AnimationGraphAsset  graphAssetBefore{};
+    std::vector<Vec2>           positionsBefore{};
+    Scene::AnimatorStateMachine smAfter{};
+    Scene::AnimationGraphAsset  graphAssetAfter{};
+    std::vector<Vec2>           positionsAfter{};
+
+    void Execute() override { panel->ApplyUndoAnimSnapshot(smAfter,  graphAssetAfter,  positionsAfter); }
+    void Undo()    override { panel->ApplyUndoAnimSnapshot(smBefore, graphAssetBefore, positionsBefore); }
+};
 
 [[nodiscard]] bool IsAbsolutePath(const char* path)
 {
@@ -1516,6 +1531,46 @@ void AnimationGraphPanel::UseSelectedEntityAnimator()
     m_standaloneAnimatorPath[0] = '\0';
 }
 
+void AnimationGraphPanel::ApplyUndoAnimSnapshot(
+    const Scene::AnimatorStateMachine& sm,
+    const Scene::AnimationGraphAsset& graphAsset,
+    const std::vector<Vec2>& nodePositions)
+{
+    m_undoInhibit = true;
+
+    if (m_hasStandaloneAnimator)
+    {
+        m_standaloneAnimator.stateMachine = sm;
+        m_standaloneAnimator.graphAsset   = graphAsset;
+        m_pendingStandaloneControllerSync = true;
+    }
+    else if (m_cachedRegistry != nullptr && m_cachedRegistry->IsAlive(m_cachedEntity))
+    {
+        Scene::AnimatorComponent* comp =
+            m_cachedRegistry->TryGetComponent<Scene::AnimatorComponent>(m_cachedEntity);
+        if (comp != nullptr)
+        {
+            comp->stateMachine = sm;
+            comp->graphAsset   = graphAsset;
+        }
+    }
+
+    m_stateNodePositions = nodePositions;
+    m_selectedTransitionIndex = -1;
+
+    const i32 stateCount = static_cast<i32>(sm.states.size());
+    if (stateCount == 0)
+    {
+        m_selectedStateIndex = 0;
+    }
+    else
+    {
+        m_selectedStateIndex = std::clamp(m_selectedStateIndex, 0, stateCount - 1);
+    }
+
+    m_undoInhibit = false;
+}
+
 void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
 {
     ECS::Registry& registry = *ctx.registry;
@@ -1589,6 +1644,10 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
     const u32 ownerGeneration = m_hasStandaloneAnimator ? 0xFFFFFFFEu : entity.generation;
     const bool ownerChanged =
         m_layoutOwnerIndex != ownerIndex || m_layoutOwnerGeneration != ownerGeneration;
+
+    // Cache registry and entity so undo commands can restore state later.
+    m_cachedRegistry = &registry;
+    m_cachedEntity = entity;
     if (ownerChanged)
     {
         m_layoutOwnerIndex = ownerIndex;
@@ -2457,14 +2516,39 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
                 {
                     if (!TransitionExists(*animator, m_pendingTransitionFromState, i))
                     {
-                        Scene::AnimatorTransition transition{};
-                        transition.fromStateIndex = m_pendingTransitionFromState;
-                        transition.toStateIndex = i;
-                        transition.duration = 0.15f;
-                        transition.hasExitTime = false;
-                        transition.exitTime = 0.0f;
-                        transition.canInterrupt = false;
-                        animator->stateMachine.transitions.push_back(transition);
+                        if (!m_undoInhibit)
+                        {
+                            auto* undoCmd = new AnimGraphEditCommand{};
+                            undoCmd->panel = this;
+                            undoCmd->smBefore         = animator->stateMachine;
+                            undoCmd->graphAssetBefore  = animator->graphAsset;
+                            undoCmd->positionsBefore   = m_stateNodePositions;
+
+                            Scene::AnimatorTransition transition{};
+                            transition.fromStateIndex = m_pendingTransitionFromState;
+                            transition.toStateIndex = i;
+                            transition.duration = 0.15f;
+                            transition.hasExitTime = false;
+                            transition.exitTime = 0.0f;
+                            transition.canInterrupt = false;
+                            animator->stateMachine.transitions.push_back(transition);
+
+                            undoCmd->smAfter         = animator->stateMachine;
+                            undoCmd->graphAssetAfter  = animator->graphAsset;
+                            undoCmd->positionsAfter   = m_stateNodePositions;
+                            m_undoRedo.Execute(undoCmd);
+                        }
+                        else
+                        {
+                            Scene::AnimatorTransition transition{};
+                            transition.fromStateIndex = m_pendingTransitionFromState;
+                            transition.toStateIndex = i;
+                            transition.duration = 0.15f;
+                            transition.hasExitTime = false;
+                            transition.exitTime = 0.0f;
+                            transition.canInterrupt = false;
+                            animator->stateMachine.transitions.push_back(transition);
+                        }
                     }
 
                     m_pendingTransitionFromState = -2;
@@ -2583,18 +2667,46 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
         {
             if (ImGui::MenuItem("Create State"))
             {
-                AddState(*animator,
-                         m_canvasContextSpawnGraphPos,
-                         m_stateNodePositions,
-                         m_selectedStateIndex);
-
-                if (m_selectedStateIndex >= 0
-                    && static_cast<usize>(m_selectedStateIndex) < animator->stateMachine.states.size())
+                if (!m_undoInhibit)
                 {
-                    Scene::AnimatorState& newState = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
-                    EnsureStateMotionGraph(animator->graphAsset, newState, newState.name);
+                    auto* undoCmd = new AnimGraphEditCommand{};
+                    undoCmd->panel = this;
+                    undoCmd->smBefore        = animator->stateMachine;
+                    undoCmd->graphAssetBefore = animator->graphAsset;
+                    undoCmd->positionsBefore  = m_stateNodePositions;
+
+                    AddState(*animator,
+                             m_canvasContextSpawnGraphPos,
+                             m_stateNodePositions,
+                             m_selectedStateIndex);
+
+                    if (m_selectedStateIndex >= 0
+                        && static_cast<usize>(m_selectedStateIndex) < animator->stateMachine.states.size())
+                    {
+                        Scene::AnimatorState& newState = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
+                        EnsureStateMotionGraph(animator->graphAsset, newState, newState.name);
+                    }
+
+                    undoCmd->smAfter        = animator->stateMachine;
+                    undoCmd->graphAssetAfter = animator->graphAsset;
+                    undoCmd->positionsAfter  = m_stateNodePositions;
+                    m_undoRedo.Execute(undoCmd);
                 }
-            }
+                else
+                {
+                    AddState(*animator,
+                             m_canvasContextSpawnGraphPos,
+                             m_stateNodePositions,
+                             m_selectedStateIndex);
+
+                    if (m_selectedStateIndex >= 0
+                        && static_cast<usize>(m_selectedStateIndex) < animator->stateMachine.states.size())
+                    {
+                        Scene::AnimatorState& newState = animator->stateMachine.states[static_cast<usize>(m_selectedStateIndex)];
+                        EnsureStateMotionGraph(animator->graphAsset, newState, newState.name);
+                    }
+                }
+            } // if (ImGui::MenuItem("Create State"))
 
             const bool canCreateTransition = !animator->stateMachine.states.empty()
                 && m_selectedStateIndex >= 0
@@ -2642,16 +2754,44 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
 
         if (deleteStateIndex >= 0)
         {
-            if (static_cast<usize>(deleteStateIndex) < animator->stateMachine.states.size())
+            if (!m_undoInhibit)
             {
-                RemoveStateMotionGraph(
-                    animator->graphAsset,
-                    animator->stateMachine.states[static_cast<usize>(deleteStateIndex)]);
+                auto* undoCmd = new AnimGraphEditCommand{};
+                undoCmd->panel = this;
+                undoCmd->smBefore         = animator->stateMachine;
+                undoCmd->graphAssetBefore  = animator->graphAsset;
+                undoCmd->positionsBefore   = m_stateNodePositions;
+
+                if (static_cast<usize>(deleteStateIndex) < animator->stateMachine.states.size())
+                {
+                    RemoveStateMotionGraph(
+                        animator->graphAsset,
+                        animator->stateMachine.states[static_cast<usize>(deleteStateIndex)]);
+                }
+                RemoveStateAndFixTransitions(*animator, deleteStateIndex);
+                if (static_cast<usize>(deleteStateIndex) < m_stateNodePositions.size())
+                {
+                    m_stateNodePositions.erase(m_stateNodePositions.begin() + deleteStateIndex);
+                }
+
+                undoCmd->smAfter         = animator->stateMachine;
+                undoCmd->graphAssetAfter  = animator->graphAsset;
+                undoCmd->positionsAfter   = m_stateNodePositions;
+                m_undoRedo.Execute(undoCmd);
             }
-            RemoveStateAndFixTransitions(*animator, deleteStateIndex);
-            if (static_cast<usize>(deleteStateIndex) < m_stateNodePositions.size())
+            else
             {
-                m_stateNodePositions.erase(m_stateNodePositions.begin() + deleteStateIndex);
+                if (static_cast<usize>(deleteStateIndex) < animator->stateMachine.states.size())
+                {
+                    RemoveStateMotionGraph(
+                        animator->graphAsset,
+                        animator->stateMachine.states[static_cast<usize>(deleteStateIndex)]);
+                }
+                RemoveStateAndFixTransitions(*animator, deleteStateIndex);
+                if (static_cast<usize>(deleteStateIndex) < m_stateNodePositions.size())
+                {
+                    m_stateNodePositions.erase(m_stateNodePositions.begin() + deleteStateIndex);
+                }
             }
 
             if (m_pendingTransitionFromState == deleteStateIndex)
@@ -2756,7 +2896,23 @@ void AnimationGraphPanel::DrawContent(PanelDrawContext& ctx)
         drawList->PopClipRect();
         }
     }
+    m_graphCanvasFocused = ImGui::IsWindowFocused();
     ImGui::EndChild();
+
+    // Handle Ctrl+Z / Ctrl+Y when the graph canvas has focus.
+    if (m_graphCanvasFocused && !ImGui::GetIO().WantTextInput)
+    {
+        const bool ctrl = ImGui::GetIO().KeyCtrl;
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
+        {
+            if (ImGui::GetIO().KeyShift) { m_undoRedo.Redo(); }
+            else                          { m_undoRedo.Undo(); }
+        }
+        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        {
+            m_undoRedo.Redo();
+        }
+    }
 
     ImGui::Spacing();
 
@@ -3162,8 +3318,27 @@ void AnimationGraphPanel::DrawStateInspectorStrip(Scene::AnimatorComponent& anim
     if (removeTransitionIdx >= 0
         && static_cast<usize>(removeTransitionIdx) < animator.stateMachine.transitions.size())
     {
-        animator.stateMachine.transitions.erase(
-            animator.stateMachine.transitions.begin() + removeTransitionIdx);
+        if (!m_undoInhibit)
+        {
+            auto* undoCmd = new AnimGraphEditCommand{};
+            undoCmd->panel = this;
+            undoCmd->smBefore         = animator.stateMachine;
+            undoCmd->graphAssetBefore  = animator.graphAsset;
+            undoCmd->positionsBefore   = m_stateNodePositions;
+
+            animator.stateMachine.transitions.erase(
+                animator.stateMachine.transitions.begin() + removeTransitionIdx);
+
+            undoCmd->smAfter         = animator.stateMachine;
+            undoCmd->graphAssetAfter  = animator.graphAsset;
+            undoCmd->positionsAfter   = m_stateNodePositions;
+            m_undoRedo.Execute(undoCmd);
+        }
+        else
+        {
+            animator.stateMachine.transitions.erase(
+                animator.stateMachine.transitions.begin() + removeTransitionIdx);
+        }
     }
 }
 
@@ -3312,9 +3487,29 @@ void AnimationGraphPanel::DrawTransitionInspectorStrip(Scene::AnimatorComponent&
     ImGui::SameLine(0, 12);
     if (ImGui::SmallButton("Delete Transition##TDel"))
     {
-        animator.stateMachine.transitions.erase(
-            animator.stateMachine.transitions.begin() + m_selectedTransitionIndex);
-        m_selectedTransitionIndex = -1;
+        if (!m_undoInhibit)
+        {
+            auto* undoCmd = new AnimGraphEditCommand{};
+            undoCmd->panel = this;
+            undoCmd->smBefore         = animator.stateMachine;
+            undoCmd->graphAssetBefore  = animator.graphAsset;
+            undoCmd->positionsBefore   = m_stateNodePositions;
+
+            animator.stateMachine.transitions.erase(
+                animator.stateMachine.transitions.begin() + m_selectedTransitionIndex);
+            m_selectedTransitionIndex = -1;
+
+            undoCmd->smAfter         = animator.stateMachine;
+            undoCmd->graphAssetAfter  = animator.graphAsset;
+            undoCmd->positionsAfter   = m_stateNodePositions;
+            m_undoRedo.Execute(undoCmd);
+        }
+        else
+        {
+            animator.stateMachine.transitions.erase(
+                animator.stateMachine.transitions.begin() + m_selectedTransitionIndex);
+            m_selectedTransitionIndex = -1;
+        }
     }
 }
 

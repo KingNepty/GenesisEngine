@@ -12,7 +12,6 @@
 #include <Genesis/Core/Log/Log.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -888,13 +887,8 @@ bool Raycast(
     const PhysicsQueryFilter& filter,
     RaycastHit& outHit)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
     bool found = false;
     f32 bestDistance = maxDistance;
-    u32 testedColliders = 0;
-    u32 passedFilter = 0;
-    u32 excludedSelf = 0;
-    u32 typeCounts[5]{};
 
     const Vec3 rayDir = Vec3(ray.direction).NormalizedSafe();
     const Vec3 rayInv(
@@ -909,19 +903,14 @@ bool Raycast(
                                                        const Scene::TransformComponent& tx,
                                                        PhysicsColliderComponent& collider)
     {
-        ++testedColliders;
-        ++typeCounts[ColliderTypeToIndex(collider.type)];
-
         if ((filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
             || (filter.excludeEntitySecondary.IsValid() && entity == filter.excludeEntitySecondary))
         {
-            ++excludedSelf;
         }
         if (!PassesFilter(entity, collider, filter))
         {
             return;
         }
-        ++passedFilter;
 
         SyncColliderWorldData(tx, collider);
 
@@ -986,37 +975,6 @@ bool Raycast(
         found = true;
     });
 
-    static u32 s_raycastFrames = 0;
-    static f64 s_raycastMs = 0.0;
-    ++s_raycastFrames;
-    s_raycastMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-    if (s_raycastFrames >= kDebugLogInterval)
-    {
-        GEN_LOG_INFO(
-            kLogCategory,
-            "[PhysicsQueries::Raycast] avg=%.4fms tested=%u passed=%u excludedSelf=%u types(B/S/C/P/M)=(%u/%u/%u/%u/%u) found=%d closest=%.4f origin=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f) maxDist=%.3f",
-            s_raycastMs / static_cast<f64>(s_raycastFrames),
-            testedColliders,
-            passedFilter,
-            excludedSelf,
-            typeCounts[0],
-            typeCounts[1],
-            typeCounts[2],
-            typeCounts[3],
-            typeCounts[4],
-            found ? 1 : 0,
-            found ? bestDistance : -1.0f,
-            ray.origin.x,
-            ray.origin.y,
-            ray.origin.z,
-            rayDir.x,
-            rayDir.y,
-            rayDir.z,
-            maxDistance);
-        s_raycastFrames = 0;
-        s_raycastMs = 0.0;
-    }
-
     return found;
 }
 
@@ -1027,7 +985,6 @@ bool OverlapSphere(
     const PhysicsQueryFilter& filter,
     ECS::Entity& outEntity)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
     const f32 radiusSq = radius * radius;
     const AABB overlapBounds = AABB::FromCenterExtents(center, Vec3(radius));
 
@@ -1053,17 +1010,6 @@ bool OverlapSphere(
         }
     });
 
-    static u32 s_overlapFrames = 0;
-    static f64 s_overlapMs = 0.0;
-    ++s_overlapFrames;
-    s_overlapMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-    if (s_overlapFrames >= 240u)
-    {
-        GEN_LOG_INFO(kLogCategory, "[PhysicsQueries::OverlapSphere] avg=%.4f ms", s_overlapMs / static_cast<f64>(s_overlapFrames));
-        s_overlapFrames = 0;
-        s_overlapMs = 0.0;
-    }
-
     return outEntity.IsValid();
 }
 
@@ -1077,7 +1023,6 @@ bool SweepCapsule(
     const PhysicsQueryFilter& filter,
     SweepHit& outHit)
 {
-    const auto startTime = std::chrono::high_resolution_clock::now();
     const Vec3 rawDirection = direction;
     direction = direction.NormalizedSafe();
     if (distance <= 0.0f || direction.LengthSquared() <= kEpsilon)
@@ -1097,10 +1042,6 @@ bool SweepCapsule(
 
     bool found = false;
     f32 bestFraction = 1.0f;
-    u32 testedColliders = 0;
-    u32 passedFilter = 0;
-    u32 excludedSelf = 0;
-    u32 typeCounts[5]{};
     const f32 stepDistance = std::max(capsuleRadius * kSweepStepDistanceFactor, 0.01f);
     const i32 adaptiveMinSteps = (distance <= capsuleRadius * 0.75f)
         ? kSweepAdaptiveMinStepsNear
@@ -1121,19 +1062,14 @@ bool SweepCapsule(
                                                           const Scene::TransformComponent& tx,
                                                           PhysicsColliderComponent& collider)
     {
-        ++testedColliders;
-        ++typeCounts[ColliderTypeToIndex(collider.type)];
-
         if ((filter.excludeEntity.IsValid() && entity == filter.excludeEntity)
             || (filter.excludeEntitySecondary.IsValid() && entity == filter.excludeEntitySecondary))
         {
-            ++excludedSelf;
         }
         if (!PassesFilter(entity, collider, filter))
         {
             return;
         }
-        ++passedFilter;
 
         SyncColliderWorldData(tx, collider);
 
@@ -1297,37 +1233,13 @@ bool SweepCapsule(
         }
     });
 
-    static u32 s_sweepFrames = 0;
-    static f64 s_sweepMs = 0.0;
-    ++s_sweepFrames;
-    s_sweepMs += std::chrono::duration<f64, std::milli>(std::chrono::high_resolution_clock::now() - startTime).count();
-    if (s_sweepFrames >= kDebugLogInterval)
-    {
-      //  GEN_LOG_INFO(
-      //      kLogCategory,
-      //      "[PhysicsQueries::SweepCapsule] avg=%.4fms tested=%u passed=%u excludedSelf=%u types(B/S/C/P)=(%u/%u/%u/%u) found=%d closest=%.4f center=(%.3f,%.3f,%.3f) dir=(%.3f,%.3f,%.3f) dist=%.3f",
-      //      s_sweepMs / static_cast<f64>(s_sweepFrames),
-      //      testedColliders,
-      //      passedFilter,
-      //      excludedSelf,
-      //      typeCounts[0],
-      //      typeCounts[1],
-      //      typeCounts[2],
-      //      typeCounts[3],
-      //      found ? 1 : 0,
-      //      closestHitDistance,
-      //      capsuleCenter.x,
-      //      capsuleCenter.y,
-      //      capsuleCenter.z,
-      //      direction.x,
-      //      direction.y,
-      //      direction.z,
-      //      distance);
-        s_sweepFrames = 0;
-        s_sweepMs = 0.0;
-    }
-
     return found;
+}
+
+void ClearQueryCaches()
+{
+    s_triangleMeshCache.clear();
+    s_worldTriangleMeshCache.clear();
 }
 
 } // namespace Genesis::Physics

@@ -25,6 +25,20 @@ static constexpr f32 kInlineOverviewMinZoom = 0.62f;
 static constexpr f32 kMarqueeThreshold = 4.0f;
 static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TYPE";
 
+struct RotationPinEditState
+{
+    Quat cachedRotation = Quat::Identity();
+    Vec3 cachedEulerDegrees = Vec3::Zero();
+    bool hasCachedValue = false;
+};
+
+static std::unordered_map<u64, RotationPinEditState> s_rotationPinEditStates{};
+
+[[nodiscard]] u64 PackGraphId(Asset::AssetID id)
+{
+    return (static_cast<u64>(id.high) << 32u) ^ static_cast<u64>(id.low);
+}
+
 [[nodiscard]] Quat NormalizeRotationForUi(Quat rotation)
 {
     if (rotation.LengthSquared() < kSmallEpsilon)
@@ -35,13 +49,58 @@ static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TY
     return rotation.Normalized();
 }
 
-[[nodiscard]] Vec3 RotationToEulerDegrees(Quat rotation)
+[[nodiscard]] f32 NormalizeDegreesForDisplay(f32 degrees)
+{
+    f32 normalized = std::fmod(degrees + 180.0f, 360.0f);
+    if (normalized < 0.0f)
+    {
+        normalized += 360.0f;
+    }
+
+    return normalized - 180.0f;
+}
+
+[[nodiscard]] f32 WrappedDeltaDegreesForDisplay(f32 from, f32 to)
+{
+    return NormalizeDegreesForDisplay(to - from);
+}
+
+[[nodiscard]] f32 EulerDistanceForDisplay(Vec3 a, Vec3 b)
+{
+    const f32 dx = WrappedDeltaDegreesForDisplay(a.x, b.x);
+    const f32 dy = WrappedDeltaDegreesForDisplay(a.y, b.y);
+    const f32 dz = WrappedDeltaDegreesForDisplay(a.z, b.z);
+    return std::fabs(dx) + std::fabs(dy) + std::fabs(dz);
+}
+
+[[nodiscard]] Vec3 ChooseDisplayEulerDegrees(Quat rotation, const Vec3* continuityHint)
 {
     f32 pitch = 0.0f;
     f32 yaw = 0.0f;
     f32 roll = 0.0f;
     NormalizeRotationForUi(rotation).ToEuler(pitch, yaw, roll);
-    return Vec3(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+
+    const Vec3 primaryEulerDegrees(RadToDeg(pitch), RadToDeg(yaw), RadToDeg(roll));
+    const Vec3 alternateEulerDegrees(
+        NormalizeDegreesForDisplay(primaryEulerDegrees.x + 180.0f),
+        NormalizeDegreesForDisplay(180.0f - primaryEulerDegrees.y),
+        NormalizeDegreesForDisplay(primaryEulerDegrees.z + 180.0f));
+
+    if (continuityHint != nullptr)
+    {
+        const f32 primaryDistance = EulerDistanceForDisplay(*continuityHint, primaryEulerDegrees);
+        const f32 alternateDistance = EulerDistanceForDisplay(*continuityHint, alternateEulerDegrees);
+        return (alternateDistance < primaryDistance) ? alternateEulerDegrees : primaryEulerDegrees;
+    }
+
+    const f32 primarySpill = std::fabs(primaryEulerDegrees.x) + std::fabs(primaryEulerDegrees.z);
+    const f32 alternateSpill = std::fabs(alternateEulerDegrees.x) + std::fabs(alternateEulerDegrees.z);
+    return (alternateSpill < primarySpill) ? alternateEulerDegrees : primaryEulerDegrees;
+}
+
+[[nodiscard]] Vec3 RotationToEulerDegrees(Quat rotation)
+{
+    return ChooseDisplayEulerDegrees(rotation, nullptr);
 }
 
 [[nodiscard]] Quat EulerDegreesToRotation(Vec3 eulerDegrees)
@@ -51,6 +110,45 @@ static constexpr const char* kNodePaletteDragDropPayload = "GENESIS_FLOW_NODE_TY
             DegToRad(eulerDegrees.x),
             DegToRad(eulerDegrees.y),
             DegToRad(eulerDegrees.z)));
+}
+
+[[nodiscard]] Quat ApplyEulerDeltaToRotation(Quat currentRotation, Vec3 fromEulerDegrees, Vec3 toEulerDegrees)
+{
+    const f32 deltaPitchDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.x, toEulerDegrees.x);
+    const f32 deltaYawDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.y, toEulerDegrees.y);
+    const f32 deltaRollDegrees = WrappedDeltaDegreesForDisplay(fromEulerDegrees.z, toEulerDegrees.z);
+
+    Quat newRotation = NormalizeRotationForUi(currentRotation);
+
+    if (std::fabs(deltaYawDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaYaw = Quat::FromAxisAngle(Vec3::Up(), DegToRad(deltaYawDegrees));
+        newRotation = Quat(deltaYaw * newRotation);
+    }
+
+    if (std::fabs(deltaPitchDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaPitch = Quat::FromAxisAngle(Vec3::Right(), DegToRad(deltaPitchDegrees));
+        newRotation = Quat(newRotation * deltaPitch);
+    }
+
+    if (std::fabs(deltaRollDegrees) > kSmallEpsilon)
+    {
+        const Quat deltaRoll = Quat::FromAxisAngle(Vec3::Forward(), DegToRad(deltaRollDegrees));
+        newRotation = Quat(newRotation * deltaRoll);
+    }
+
+    return NormalizeRotationForUi(newRotation);
+}
+
+void SyncRotationPinEditState(RotationPinEditState& state, Asset::AssetID pinId, Quat rotation)
+{
+    const Quat normalizedRotation = NormalizeRotationForUi(rotation);
+    const Vec3* continuityHint = state.hasCachedValue ? &state.cachedEulerDegrees : nullptr;
+    state.cachedRotation = normalizedRotation;
+    state.cachedEulerDegrees = ChooseDisplayEulerDegrees(normalizedRotation, continuityHint);
+    state.hasCachedValue = true;
+    s_rotationPinEditStates[PackGraphId(pinId)] = state;
 }
 
 struct FlowNodeStyle
@@ -327,6 +425,11 @@ void UniversalGraphEditor::SetReconstructPinCallback(ReconstructPinCallback call
     m_onReconstructPin = static_cast<ReconstructPinCallback&&>(callback);
 }
 
+void UniversalGraphEditor::SetBeforeGraphEditCallback(BeforeGraphEditCallback callback)
+{
+    m_onBeforeGraphEdit = static_cast<BeforeGraphEditCallback&&>(callback);
+}
+
 void UniversalGraphEditor::SetNodePalette(Span<const NodePaletteEntry> palette)
 {
     m_palette.clear();
@@ -368,6 +471,11 @@ void UniversalGraphEditor::DeleteSelection(Scene::NodeGraph& graph, UniversalGra
         return;
     }
 
+    if (m_onBeforeGraphEdit)
+    {
+        m_onBeforeGraphEdit();
+    }
+
     std::vector<Asset::AssetID> toDelete{};
     toDelete.reserve(state.selectedNodes.size());
     for (const Asset::AssetID nodeId : state.selectedNodes)
@@ -376,11 +484,13 @@ void UniversalGraphEditor::DeleteSelection(Scene::NodeGraph& graph, UniversalGra
     }
 
     bool deletedAny = false;
+    bool usedCallback = false;
     for (const Asset::AssetID nodeId : toDelete)
     {
         if (m_onDeleteNode)
         {
             m_onDeleteNode(nodeId);
+            usedCallback = true;
         }
         else if (graph.RemoveNode(nodeId))
         {
@@ -391,7 +501,7 @@ void UniversalGraphEditor::DeleteSelection(Scene::NodeGraph& graph, UniversalGra
     state.selectedNodes.clear();
     state.draggedNodeId = Asset::AssetID::Invalid();
     state.dragStartPinId = Asset::AssetID::Invalid();
-    if (deletedAny)
+    if (deletedAny || usedCallback)
     {
         MarkGraphChanged();
     }
@@ -417,6 +527,7 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
     const bool canvasHovered = ImGui::IsItemHovered(
         ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_AllowWhenOverlappedByItem);
     const bool canvasFocused = ImGui::IsItemFocused();
+    const bool canvasRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
 
     if (ImGui::BeginDragDropTarget())
     {
@@ -426,7 +537,9 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
             {
                 const char* nodeTypeId = static_cast<const char*>(payload->Data);
                 const Vec2 graphPosition = ScreenToGraph(io.MousePos, canvasMin, state.panOffset, state.zoom);
+                if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                 m_onCreateNode(std::string(nodeTypeId), graphPosition);
+                MarkGraphChanged();
             }
         }
         ImGui::EndDragDropTarget();
@@ -624,10 +737,24 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
                 }
                 if (mutablePin != nullptr && inlineEditable)
                 {
-                    Vec3 eulerDegrees = RotationToEulerDegrees(mutablePin->pinRotation);
+                    RotationPinEditState& editState = s_rotationPinEditStates[PackGraphId(mutablePin->id)];
+                    const Quat normalizedRotation = NormalizeRotationForUi(mutablePin->pinRotation);
+                    if (!editState.hasCachedValue
+                        || !normalizedRotation.ApproxEqual(editState.cachedRotation, kSmallEpsilon))
+                    {
+                        SyncRotationPinEditState(editState, mutablePin->id, normalizedRotation);
+                    }
+
+                    Vec3 eulerDegrees = editState.cachedEulerDegrees;
                     if (ImGui::DragFloat3(widgetId, &eulerDegrees.x, 0.25f, -360.0f, 360.0f, "%.2f deg"))
                     {
-                        mutablePin->pinRotation = EulerDegreesToRotation(eulerDegrees);
+                        mutablePin->pinRotation = ApplyEulerDeltaToRotation(
+                            editState.cachedRotation,
+                            editState.cachedEulerDegrees,
+                            eulerDegrees);
+                        editState.cachedEulerDegrees = eulerDegrees;
+                        editState.cachedRotation = NormalizeRotationForUi(mutablePin->pinRotation);
+                        editState.hasCachedValue = true;
                         MarkGraphChanged();
                     }
                 }
@@ -659,7 +786,6 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
 
         ImGui::SetCursorScreenPos(cursorOrig);
     }
-    defaultWidgetsOwnMouse = defaultWidgetsOwnMouse || ImGui::IsAnyItemActive();
 
     DrawMarquee(state);
     DrawMinimap(canvasMin, canvasMax, graph, state);
@@ -688,8 +814,81 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
     {
         if (hoveredPin != nullptr)
         {
-            if (hoveredPin->direction == Scene::GraphPinDirection::Output
-                || hoveredPin->direction == Scene::GraphPinDirection::Input)
+            if (io.KeyAlt)
+            {
+                // ALT + click on a pin: disconnect all links from this pin immediately.
+                bool changed = false;
+                if (hoveredPin->direction == Scene::GraphPinDirection::Input)
+                {
+                    if (HasIncomingLink(graph, hoveredPin->id))
+                    {
+                        if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                        graph.RemoveLinkByInputPin(hoveredPin->id);
+                        changed = true;
+                    }
+                }
+                else
+                {
+                    if (std::any_of(graph.links.begin(), graph.links.end(),
+                        [id = hoveredPin->id](const Scene::GraphLink& l) { return l.outputPinId == id; }))
+                    {
+                        if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                    }
+                    const usize before = graph.links.size();
+                    graph.links.erase(
+                        std::remove_if(graph.links.begin(), graph.links.end(),
+                            [id = hoveredPin->id](const Scene::GraphLink& l) { return l.outputPinId == id; }),
+                        graph.links.end());
+                    changed = graph.links.size() != before;
+                }
+                if (changed) { MarkGraphChanged(); }
+                // Do not start a drag on ALT disconnect.
+            }
+            else if (io.KeyCtrl)
+            {
+                // CTRL + drag on a pin steals an existing link instead of creating a new one.
+                bool stoleLink = false;
+                if (hoveredPin->direction == Scene::GraphPinDirection::Input)
+                {
+                    for (usize li = 0; li < graph.links.size(); ++li)
+                    {
+                        if (graph.links[li].inputPinId == hoveredPin->id)
+                        {
+                            if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                            const Asset::AssetID stolenOutput = graph.links[li].outputPinId;
+                            graph.links.erase(graph.links.begin() + static_cast<ptrdiff_t>(li));
+                            state.dragStartPinId = stolenOutput;
+                            state.draggedNodeId = Asset::AssetID::Invalid();
+                            MarkGraphChanged();
+                            stoleLink = true;
+                            break;
+                        }
+                    }
+                }
+                else if (hoveredPin->direction == Scene::GraphPinDirection::Output)
+                {
+                    for (usize li = graph.links.size(); li-- > 0;)
+                    {
+                        if (graph.links[li].outputPinId == hoveredPin->id)
+                        {
+                            if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                            const Asset::AssetID stolenInput = graph.links[li].inputPinId;
+                            graph.links.erase(graph.links.begin() + static_cast<ptrdiff_t>(li));
+                            state.dragStartPinId = stolenInput;
+                            state.draggedNodeId = Asset::AssetID::Invalid();
+                            MarkGraphChanged();
+                            stoleLink = true;
+                            break;
+                        }
+                    }
+                }
+                if (!stoleLink)
+                {
+                    state.dragStartPinId = hoveredPin->id;
+                    state.draggedNodeId = Asset::AssetID::Invalid();
+                }
+            }
+            else
             {
                 state.dragStartPinId = hoveredPin->id;
                 state.draggedNodeId = Asset::AssetID::Invalid();
@@ -697,7 +896,56 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
         }
         else if (state.hoveredNodeId.IsValid())
         {
-            if (io.KeyCtrl)
+            if (io.KeyAlt)
+            {
+                // ALT + click on a node: immediately disconnect all links from all pins.
+                if (Scene::GraphNode* altNode = graph.FindNode(state.hoveredNodeId))
+                {
+                    bool changed = false;
+                    // Check if any pin has a link before capturing the undo snapshot.
+                    bool hasAnyLink = false;
+                    for (const Scene::GraphPin& pin : altNode->inputs)
+                    {
+                        if (HasIncomingLink(graph, pin.id)) { hasAnyLink = true; break; }
+                    }
+                    if (!hasAnyLink)
+                    {
+                        for (const Scene::GraphPin& pin : altNode->outputs)
+                        {
+                            for (const Scene::GraphLink& lk : graph.links)
+                            {
+                                if (lk.outputPinId == pin.id) { hasAnyLink = true; break; }
+                            }
+                            if (hasAnyLink) break;
+                        }
+                    }
+                    if (hasAnyLink && m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                    for (const Scene::GraphPin& pin : altNode->inputs)
+                    {
+                        if (HasIncomingLink(graph, pin.id))
+                        {
+                            graph.RemoveLinkByInputPin(pin.id);
+                            changed = true;
+                        }
+                    }
+                    const usize before = graph.links.size();
+                    for (const Scene::GraphPin& pin : altNode->outputs)
+                    {
+                        graph.links.erase(
+                            std::remove_if(graph.links.begin(), graph.links.end(),
+                                [&pin](const Scene::GraphLink& l) { return l.outputPinId == pin.id; }),
+                            graph.links.end());
+                    }
+                    changed = changed || (graph.links.size() != before);
+                    if (changed) { MarkGraphChanged(); }
+                }
+                if (!io.KeyShift && state.selectedNodes.find(state.hoveredNodeId) == state.selectedNodes.end())
+                    state.selectedNodes.clear();
+                state.selectedNodes.insert(state.hoveredNodeId);
+                state.draggedNodeId = state.hoveredNodeId;
+                state.dragNodeAltDisconnect = false;
+            }
+            else if (io.KeyCtrl)
             {
                 if (state.selectedNodes.find(state.hoveredNodeId) != state.selectedNodes.end())
                 {
@@ -707,6 +955,8 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
                 {
                     state.selectedNodes.insert(state.hoveredNodeId);
                 }
+                state.draggedNodeId = state.hoveredNodeId;
+                state.dragNodeAltDisconnect = false;
             }
             else
             {
@@ -715,13 +965,13 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
                     state.selectedNodes.clear();
                 }
                 state.selectedNodes.insert(state.hoveredNodeId);
-            }
+                state.draggedNodeId = state.hoveredNodeId;
+                state.dragNodeAltDisconnect = false;
 
-            state.draggedNodeId = state.hoveredNodeId;
-
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && m_onNodeDoubleClick)
-            {
-                m_onNodeDoubleClick(state.hoveredNodeId);
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && m_onNodeDoubleClick)
+                {
+                    m_onNodeDoubleClick(state.hoveredNodeId);
+                }
             }
         }
         else
@@ -744,6 +994,7 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
         else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
         {
             state.draggedNodeId = Asset::AssetID::Invalid();
+            state.dragNodeAltDisconnect = false;
         }
     }
 
@@ -802,6 +1053,7 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
                         ? hoveredPin->id : dragStartPin->id;
                     if (graph.CanCreateLink(outputPinId, inputPinId))
                     {
+                        if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                         const bool created = graph.AddLink(outputPinId, inputPinId);
                         if (created)
                         {
@@ -821,29 +1073,20 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
         }
     }
 
-    if (graphInputAllowed
-        && ImGui::IsMouseClicked(ImGuiMouseButton_Right)
-        && state.hoveredPinId.IsValid())
+    const bool rightClickInCanvas = canvasRightClicked && !controlsOwnedMouse && !defaultWidgetsOwnMouse;
+    if (rightClickInCanvas && state.hoveredPinId.IsValid())
     {
         m_contextPinId = state.hoveredPinId;
         m_contextAxisIndex = -1;
         state.contextMenuGraphPosition = ScreenToGraph(io.MousePos, canvasMin, state.panOffset, state.zoom);
         ImGui::OpenPopup("pin_context");
     }
-
-    if (graphInputAllowed
-        && ImGui::IsMouseClicked(ImGuiMouseButton_Right)
-        && state.hoveredNodeId.IsValid()
-        && !state.hoveredPinId.IsValid())
+    else if (rightClickInCanvas && state.hoveredNodeId.IsValid() && !state.hoveredPinId.IsValid())
     {
         m_contextNodeId = state.hoveredNodeId;
         ImGui::OpenPopup("node_context");
     }
-
-    if (graphInputAllowed
-        && ImGui::IsMouseClicked(ImGuiMouseButton_Right)
-        && !state.hoveredNodeId.IsValid()
-        && !state.hoveredPinId.IsValid())
+    else if (rightClickInCanvas && !state.hoveredNodeId.IsValid() && !state.hoveredPinId.IsValid())
     {
         state.contextMenuGraphPosition = ScreenToGraph(io.MousePos, canvasMin, state.panOffset, state.zoom);
         ImGui::OpenPopup("canvas_context");
@@ -928,9 +1171,11 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
                 && m_onReconstructPin;
             if (ImGui::MenuItem("Reconstruct Pin", nullptr, false, canReconstruct))
             {
+                if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                 m_onReconstructPin(m_contextPinId,
                                    static_cast<u32>(m_contextAxisIndex),
                                    state.contextMenuGraphPosition);
+                MarkGraphChanged();
                 m_contextPinId = Asset::AssetID::Invalid();
                 m_contextAxisIndex = -1;
                 ImGui::CloseCurrentPopup();
@@ -941,7 +1186,9 @@ void UniversalGraphEditor::Draw(Scene::NodeGraph& graph, UniversalGraphEditorSta
             const bool canBreak = isSplittablePin && unlinked && m_onBreakPin;
             if (ImGui::MenuItem("Break Pin", nullptr, false, canBreak))
             {
+                if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                 m_onBreakPin(m_contextPinId, state.contextMenuGraphPosition);
+                MarkGraphChanged();
                 m_contextPinId = Asset::AssetID::Invalid();
                 ImGui::CloseCurrentPopup();
             }
@@ -1005,26 +1252,50 @@ void UniversalGraphEditor::DrawContextMenu(Scene::NodeGraph& graph, UniversalGra
         }
         else
         {
+            const bool isSearching = m_contextSearch[0] != '\0';
             std::string currentCategory{};
+            bool inOpenTree = false;
+
             for (const NodePaletteEntry* entry : filtered)
             {
                 if (entry->category != currentCategory)
                 {
-                    currentCategory = entry->category;
-                    if (entry != filtered.front())
+                    if (!isSearching && inOpenTree)
                     {
-                        ImGui::Spacing();
+                        ImGui::TreePop();
+                        inOpenTree = false;
                     }
-                    ImGui::TextDisabled("%s", currentCategory.c_str());
+                    currentCategory = entry->category;
+                    if (isSearching)
+                    {
+                        if (entry != filtered.front())
+                            ImGui::Spacing();
+                        ImGui::TextDisabled("%s", currentCategory.c_str());
+                    }
+                    else
+                    {
+                        inOpenTree = ImGui::TreeNodeEx(currentCategory.c_str(),
+                            ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+                    }
                 }
 
-                ImGui::PushID(entry->typeId.c_str());
-                if (ImGui::Selectable(entry->displayName.c_str()) && m_onCreateNode)
+                if (isSearching || inOpenTree)
                 {
-                    m_onCreateNode(entry->typeId, state.contextMenuGraphPosition);
-                    ImGui::CloseCurrentPopup();
+                    ImGui::PushID(entry->typeId.c_str());
+                    if (ImGui::Selectable(entry->displayName.c_str()) && m_onCreateNode)
+                    {
+                        if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
+                        m_onCreateNode(entry->typeId, state.contextMenuGraphPosition);
+                        MarkGraphChanged();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::PopID();
                 }
-                ImGui::PopID();
+            }
+
+            if (!isSearching && inOpenTree)
+            {
+                ImGui::TreePop();
             }
         }
 
@@ -1146,9 +1417,11 @@ void UniversalGraphEditor::DrawPinDragCreatePopup(Scene::NodeGraph& graph, Unive
                 ImGui::PushID(entry->typeId.c_str());
                 if (ImGui::Selectable(entry->displayName.c_str()) && m_onPinDragCreateNode)
                 {
+                    if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                     m_onPinDragCreateNode(entry->typeId,
                                           state.pinDragCreationPosition,
                                           state.pinDragSourcePinId);
+                    MarkGraphChanged();
                     state.pinDragSourcePinId = Asset::AssetID::Invalid();
                     ImGui::CloseCurrentPopup();
                 }
@@ -1187,6 +1460,7 @@ void UniversalGraphEditor::DrawRenamePopup(Scene::NodeGraph& graph)
         {
             if (Scene::GraphNode* node = graph.FindNode(m_renameNodeId))
             {
+                if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                 node->name = m_renameBuffer;
                 MarkGraphChanged();
             }
@@ -1203,6 +1477,7 @@ void UniversalGraphEditor::DrawRenamePopup(Scene::NodeGraph& graph)
         {
             if (Scene::GraphNode* node = graph.FindNode(m_renameNodeId))
             {
+                if (m_onBeforeGraphEdit) { m_onBeforeGraphEdit(); }
                 node->name = m_renameBuffer;
                 MarkGraphChanged();
             }
@@ -1906,6 +2181,11 @@ void UniversalGraphEditor::DuplicateSelection(Scene::NodeGraph& graph, Universal
     if (state.selectedNodes.empty())
     {
         return;
+    }
+
+    if (m_onBeforeGraphEdit)
+    {
+        m_onBeforeGraphEdit();
     }
 
     std::unordered_map<Asset::AssetID, Asset::AssetID, AssetIDHasher> pinIdMap{};

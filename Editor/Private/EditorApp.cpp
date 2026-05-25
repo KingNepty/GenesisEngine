@@ -31,6 +31,7 @@
 #include <Genesis/Physics/CharacterControllerSystem.h>
 #include <Genesis/Physics/OrbitCameraSystem.h>
 #include <Genesis/Physics/PhysicsNarrowphase.h>
+#include <Genesis/Physics/PhysicsQueries.h>
 #include <Genesis/Core/Types.h>
 #include <Genesis/Core/Assert.h>
 #include <Genesis/Core/Math/Frustum.h>
@@ -11422,10 +11423,9 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
     }
 
     ECS::Registry& registry = *m_ctx->registry;
-    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<Physics::ColliderComponent>> colliderQuery(registry);
-    colliderQuery.ForEachWithEntity([&](ECS::Entity entity,
-                                        const Scene::TransformComponent& tx,
-                                        Physics::ColliderComponent& collider)
+    auto submitCollider = [&](ECS::Entity entity,
+                              const Scene::TransformComponent& tx,
+                              Physics::ColliderComponent& collider)
     {
         if (m_preferences.colliderOutlinesOnlySelected && !m_selectionSystem.IsEntitySelected(entity))
         {
@@ -11580,6 +11580,35 @@ void EditorApp::SubmitColliderVisualization(Render::Renderer& renderer)
         }
 
         renderer.SubmitEditorWireDraw(draw);
+    };
+
+    if (m_preferences.colliderOutlinesOnlySelected)
+    {
+        for (ECS::Entity entity : m_selectionSystem.State().selected)
+        {
+            if (!entity.IsValid() || !registry.IsAlive(entity))
+            {
+                continue;
+            }
+
+            const Scene::TransformComponent* tx = registry.TryGetComponent<Scene::TransformComponent>(entity);
+            Physics::ColliderComponent* collider = registry.TryGetComponent<Physics::ColliderComponent>(entity);
+            if (tx == nullptr || collider == nullptr)
+            {
+                continue;
+            }
+
+            submitCollider(entity, *tx, *collider);
+        }
+        return;
+    }
+
+    ECS::Query<ECS::Read<Scene::TransformComponent>, ECS::Write<Physics::ColliderComponent>> colliderQuery(registry);
+    colliderQuery.ForEachWithEntity([&](ECS::Entity entity,
+                                        const Scene::TransformComponent& tx,
+                                        Physics::ColliderComponent& collider)
+    {
+        submitCollider(entity, tx, collider);
     });
 }
 
@@ -12776,6 +12805,12 @@ void EditorApp::ProcessShortcuts()
 
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput)
+    {
+        return;
+    }
+
+    // Defer to the graph panels when they own the canvas focus.
+    if (m_flowGraphPanel.IsGraphCanvasFocused() || m_animationGraphPanel.IsGraphCanvasFocused())
     {
         return;
     }
@@ -17855,6 +17890,9 @@ void EditorApp::EnterPlayMode()
     m_state.simClockState = SimulationClockState::Playing;
     m_playFixedAccumulator = 0.0;
     m_pendingStepTicks = 0;
+
+    Physics::ClearCharacterControllerState();
+    Physics::ClearQueryCaches();
 }
 
 void EditorApp::ExitPlayMode()

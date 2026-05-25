@@ -63,6 +63,9 @@ private:
     {
         CellRange range{};
         bool isGlobal = false;
+        bool participatesInSimulation = false;
+        u32 syncedTransformVersion = 0;
+        AABB worldBounds{};
     };
 
     struct CellKeyHash
@@ -88,7 +91,7 @@ private:
     std::vector<BroadphaseCandidate> m_candidates{};
     std::vector<ECS::Entity> m_globalEntities{};
     std::vector<ECS::Entity> m_staleEntities{};
-    std::unordered_set<u64> m_emittedPairs{};
+    std::vector<u64> m_emittedPairKeys{};
     mutable u32 m_queryStamp = 1u;
     mutable std::unordered_map<ECS::Entity, u32, ECS::EntityHash> m_queryVisitedStamp{};
 };

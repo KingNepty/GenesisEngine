@@ -45,6 +45,7 @@ struct SweepHit
 
 void BeginQueryBroadphaseContext(const UniformGridBroadphase* broadphase);
 void EndQueryBroadphaseContext();
+void ClearQueryCaches();
 
 [[nodiscard]] bool Raycast(
     ECS::Registry& registry,
